@@ -3,21 +3,26 @@
 // after the cursor, which kept lines move and each kept step's turn tail advances, so a step inserted anywhere
 // lands where the trajectory has it. Every field that depends on the final order is settled in one pass over
 // the sorted lines, kept and fresh alike: ordinals, history numbers, the turn a usage record belongs to, usage
-// totals, the window chain, and the usage a compaction names. The file alone is the session: codex-cli 0.179.0
-// resumes it by the id in its name with no index beside it, and the cwd it records is the target workspace.
+// totals, the window chain, the usage a compaction names, and where each later header's history continues from.
+// A thread Codex reverted is a lineage of files whose ordinals run on across them: the writer plans them as one
+// run of lines and cuts it at the kept headers, one file each, so a step appended lands in the newest file and an
+// earlier file comes back as the prefix its successor retained. The files alone are the session: codex-cli
+// 0.179.0 resumes the newest by the id in its name with no index beside it, follows each header's history base
+// by the rollout id in a file name, and the cwd it records is the target workspace.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, omit } from "es-toolkit";
+import { partitionWhen } from "@thi.ng/transducers";
+import { difference, omit, zip } from "es-toolkit";
 import { v7 } from "uuid";
-import { rootTrajectory } from "../../../atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { framed, writeStaged } from "../../../shared/lines.ts";
+import { framed, type StagedWrite, stageWrite } from "../../../shared/lines.ts";
 import {
   refusalOf,
   type SessionDocument,
@@ -30,19 +35,24 @@ import {
   HARNESS_NAME,
   MODEL_PROVIDER,
   type ResponseItemMetadata,
+  type SessionMetaLine,
   type StepExtension,
   type TokenUsage,
-  type TrajectoryExtension,
   writtenProvider,
 } from "../harness/records.ts";
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
-import { compareKeys, type Key } from "../store/ordinals.ts";
+import { byPlace, type Key } from "../store/ordinals.ts";
 import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "../store/plan.ts";
 import {
+  checkHomeHolds,
+  compareRollouts,
   extensionOf,
+  freshRolloutName,
   type KeptName,
   keptExtension,
-  keptNameFate,
+  keptSegments,
+  laterHeaderOrdinals,
+  type RolloutName,
   rolloutPath,
   threadIdOf,
   usageOf,
@@ -842,16 +852,24 @@ function freshMeta(profile: Profile): Record<string, JsonValue> {
   };
 }
 
+/** What every header of a write is laid under: the profile, the trajectory, the target, the thread id, and the trajectory's start. */
+interface LaidRun {
+  readonly profile: Profile;
+  readonly trajectory: TrajectoryWithSteps;
+  readonly target: SessionTarget;
+  readonly id: string;
+  readonly startTime: string;
+}
+
+// One segment's header payload: the kept header's, else the exemplar's, under the thread, `startTime` (the
+// segment's own), the target.
 function sessionMeta(
-  profile: Profile,
-  kept: TrajectoryExtension | undefined,
-  trajectory: TrajectoryWithSteps,
-  id: string,
+  kept: SessionMetaLine | undefined,
   startTime: string,
-  target: SessionTarget,
+  run: LaidRun,
 ): Record<string, JsonValue> {
-  const payload =
-    kept === undefined ? freshMeta(profile) : { ...jsonOf(kept.rollout.meta.payload) };
+  const { profile, trajectory, id, target } = run;
+  const payload = kept === undefined ? freshMeta(profile) : { ...jsonOf(kept.payload) };
   const roots = Array.isArray(payload.runtime_workspace_roots)
     ? payload.runtime_workspace_roots
     : [];
@@ -865,7 +883,8 @@ function sessionMeta(
         ? [target.workspace]
         : roots.map((root) => (root === payload.cwd ? target.workspace : root)),
   });
-  // The provider is the trajectory's: present, it is the record's; absent, the record carries none, fresh or kept.
+  // The provider is the trajectory's: present, it is the header's; absent, the header carries none, fresh or kept,
+  // and the settings events carry the launcher's name (`writtenProvider`).
   const provider = trajectory.trajectory.agent.model?.provider;
   if (provider === undefined) delete payload.model_provider;
   else payload.model_provider = provider;
@@ -889,16 +908,39 @@ function sessionMeta(
 export type FinalSettler = (sorted: readonly Placed[], pass: FinalPass) => void;
 
 /**
- * What the final pass settles against: the thread's first window, the identity change, if any, and the
- * trajectory's model (none when no turn context is written).
+ * What the final pass settles against: the thread's first window, the identity change, if any, the trajectory's
+ * model (none when no turn context is written), and the rollout id of each segment's file, oldest first.
  */
 export interface FinalPass {
   readonly firstWindowId: string;
   readonly identity: { readonly from: string | undefined; readonly to: string };
   readonly model: string | undefined;
+  readonly rolloutIds: readonly string[];
 }
 
-/** The final pass, in order; Lines.file runs exactly this list. */
+// Each header after the first names where its history continues from (Codex's HistoryPosition): the file before it
+// by its rollout id and its own ordinal, the first its predecessor does not keep; the byte count joins in Lines.texts.
+function settleLineage(sorted: readonly Placed[], pass: FinalPass): void {
+  let segment = 0;
+  for (const placed of sorted) {
+    if (placed.line.type !== SESSION_META) continue;
+
+    const payload = payloadOf(placed);
+    const before = pass.rolloutIds[segment - 1];
+    if (segment === 0) delete payload.history_base;
+    else if (before === undefined) {
+      throw new Error(`header ${segment} has no file before it, which the plan never places`);
+    } else {
+      payload.history_base = {
+        thread_id: before,
+        end_ordinal_exclusive: Number(placed.line.ordinal),
+      };
+    }
+    segment += 1;
+  }
+}
+
+/** The final pass, in order; Lines.texts runs exactly this list. */
 export const FINAL_PASS: readonly FinalSettler[] = [
   numberOrdinals,
   numberHistory,
@@ -907,10 +949,69 @@ export const FINAL_PASS: readonly FinalSettler[] = [
   settleIdentity,
   settleModel,
   settleResume,
+  settleLineage,
 ];
 
-/** What writes a derived field: a settler of the final pass, the session_meta builder, or the history builder. */
-type Deriver = FinalSettler | typeof sessionMeta | typeof ItemBuilder.prototype.history;
+/**
+ * The lines of the file as the plan places them (plan.ts): each at its planned key and rank, so that the file's
+ * order is the plan's. `text` settles what depends on the final order.
+ */
+class Lines {
+  readonly #placed: Placed[] = [];
+
+  put(line: Record<string, JsonValue>, planned: PlannedLine, mark: Mark): Placed {
+    // The final pass settles fields in place; a kept payload is the caller's document, so the line is its own copy.
+    const placed: Placed = {
+      key: planned.key,
+      order: planned.order,
+      line: structuredClone(line),
+      fresh: mark.fresh,
+      sampledFrom: mark.sampledFrom,
+      rebuilt: mark.rebuilt,
+    };
+    this.#placed.push(placed);
+
+    return placed;
+  }
+
+  /**
+   * The files' lines, oldest first, cut at each header after the first, each line framed once (`framed`, the
+   * one framer, no string holding a file whole); each later header's `end_byte_offset` is the byte count of the
+   * file before it as emitted.
+   */
+  texts(pass: FinalPass): string[][] {
+    const sorted = this.#placed.toSorted(byPlace);
+    for (const settle of FINAL_PASS) settle(sorted, pass);
+
+    const files = [
+      ...partitionWhen(
+        (line) => line.type === SESSION_META,
+        sorted.map((placed) => placed.line),
+      ),
+    ];
+    const texts: string[][] = [];
+    let before = 0;
+    for (const rows of files) {
+      const header = rows[0]?.payload;
+      if (texts.length > 0 && isJsonObject(header) && isJsonObject(header.history_base)) {
+        (header.history_base as Record<string, JsonValue>).end_byte_offset = before;
+      }
+
+      const emitted = [...framed(rows)];
+      before = emitted.reduce((sum, text) => sum + Buffer.byteLength(text, "utf8"), 0);
+      texts.push(emitted);
+    }
+
+    return texts;
+  }
+}
+
+/** What writes a derived field: a settler of the final pass, the session_meta builder, the history builder, or the files' serialization. */
+type Deriver =
+  | FinalSettler
+  | typeof sessionMeta
+  | typeof ItemBuilder.prototype.history
+  | typeof Lines.prototype.texts;
 
 /**
  * The fields the writer derives, as `<kind>.<field>` by the line kind's discriminator (`line.<field>` for the
@@ -977,38 +1078,11 @@ export const DERIVED_FIELDS: Readonly<Record<string, Deriver>> = {
   "turn_context.model": settleModel,
   "session_meta.id": sessionMeta,
   "session_meta.session_id": sessionMeta,
+  "session_meta.history_base": settleLineage,
+  "session_meta.history_base.thread_id": settleLineage,
+  "session_meta.history_base.end_ordinal_exclusive": settleLineage,
+  "session_meta.history_base.end_byte_offset": Lines.prototype.texts,
 };
-
-/**
- * The lines of the file as the plan places them (plan.ts): each at its planned key and rank, so that the file's
- * order is the plan's. `file` settles what depends on the final order.
- */
-class Lines {
-  readonly #placed: Placed[] = [];
-
-  put(line: Record<string, JsonValue>, planned: PlannedLine, mark: Mark): Placed {
-    // The final pass settles fields in place; a kept payload is the caller's document, so the line is its own copy.
-    const placed: Placed = {
-      key: planned.key,
-      order: planned.order,
-      line: structuredClone(line),
-      fresh: mark.fresh,
-      sampledFrom: mark.sampledFrom,
-      rebuilt: mark.rebuilt,
-    };
-    this.#placed.push(placed);
-
-    return placed;
-  }
-
-  /** The file's lines in their final order, each with its newline, the derived fields settled first. */
-  file(pass: FinalPass): Generator<string> {
-    const sorted = this.#placed.toSorted((a, b) => compareKeys(a.key, b.key) || a.order - b.order);
-    for (const settle of FINAL_PASS) settle(sorted, pass);
-
-    return framed(sorted.map(({ line }) => line));
-  }
-}
 
 function line(
   type: string,
@@ -1256,7 +1330,7 @@ export async function writeSeed(
     history_mode: "paginated",
     context_window: { window_id: v7() },
   };
-  const path = rolloutPath(home, id, timestamp);
+  const path = rolloutPath(home, freshRolloutName(id, timestamp));
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(line(SESSION_META, timestamp, payload))}\n`);
 
@@ -1266,12 +1340,12 @@ export async function writeSeed(
 // The admission under the profile: the shared helper runs the walk to its fixed point (one pass when nothing goes),
 // the walk being the store's own plus a compaction step with no kept record refused by name where the profile holds
 // no compacted record to write it from (one built under a provider whose compaction the recorder cannot answer; a
-// kept record is written as read), so every caller writing
-// under such a profile (the writer suite, `request` under the provider's) meets one refusal through one path and a
-// drop removes the step's compaction; `to` writes under the launcher's own profile, which holds the record. The last
-// pass, on the document the drops leave, resolves the model every turn context and usage record carries, none when
-// the document writes neither.
-function admitted(document: SessionDocument, profile: Profile): string | undefined {
+// kept record is written as read), so every caller writing under such a profile (the writer suite, `request` under
+// the provider's) meets one refusal through one path and a drop removes the step's compaction; `to` writes under the
+// launcher's own profile, which holds the record. The last pass, on the document the drops leave, resolves the model
+// the turn contexts and usage records carry, none when the document writes neither, and the kept name of each
+// segment.
+function admitted(document: SessionDocument, profile: Profile): Admission {
   const passes: Admission[] = [];
   const under = profile.provider === undefined ? "" : ` under the provider ${profile.provider}`;
   const noRecord =
@@ -1293,7 +1367,7 @@ function admitted(document: SessionDocument, profile: Profile): string | undefin
   if (last === undefined)
     throw new Error("the walk ran no pass, which the shared helper never does");
 
-  return last.model;
+  return last;
 }
 
 /** Where a settings event is moved to: the target workspace, the provider the thread resumes under, and the model as settled. */
@@ -1304,11 +1378,11 @@ interface SettledSettings {
   readonly readModel: JsonValue | undefined;
 }
 
-// A settings event's cwd and workspace roots under the target workspace, the roots that named the old cwd moved
-// with it as session_meta's are; its provider the one the thread resumes under (`writtenProvider`: Codex resumes
-// under the last settings event's `model_provider_id` before session_meta's `model_provider`), since the snapshot
-// requires one (`ThreadSettingsSnapshot` in `protocol.rs`) and Codex skips a line it cannot read; and its model as
-// the turn contexts' where it carried the model the trajectory was read with.
+// A settings event under the target workspace, the roots that named its cwd or the session's recorded one (`from`)
+// moved as session_meta's are; its provider the one the thread resumes under (`writtenProvider`: Codex resumes under
+// the newest file's last settings event, any thread's, before its header, measured), since the snapshot requires
+// one (`ThreadSettingsSnapshot` in `protocol.rs`) and Codex skips a line it cannot read; its model as the turn
+// contexts' where it carried the one read.
 function movedSettings(
   settings: JsonObject,
   from: JsonValue | undefined,
@@ -1331,25 +1405,35 @@ function movedSettings(
   };
 }
 
-// The lines before the body, as planned: session_meta, and the kept context lines the plan keeps, each turn
-// context under the target's workspace and, where it carried the model the trajectory was read with, the model
-// as edited (an edit of the trajectory's model reaches every turn context that carried it).
-function placeHead(
-  lines: Lines,
-  plan: Plan,
-  meta: Record<string, JsonValue>,
-  settled: {
-    readonly model: string | undefined;
-    readonly workspace: string;
-    readonly provider: string;
-  },
-): void {
+// A segment's header line at its planned place, every segment's.
+function placeHeaders(lines: Lines, plan: Plan, metas: readonly Record<string, JsonValue>[]): void {
+  for (const planned of plan.lines) {
+    if (planned.kind !== "session_meta") continue;
+
+    const meta = metas[planned.segment];
+    if (meta === undefined) throw new Error(`the plan has a header for segment ${planned.segment}`);
+
+    lines.put(meta, planned, KEPT);
+  }
+}
+
+/** What the kept context lines are settled against: the trajectory's model, the target, the provider the thread resumes under, and the session's recorded cwd, which the roots are matched by. */
+interface SettledContext {
+  readonly model: string | undefined;
+  readonly workspace: string;
+  readonly provider: string;
+  readonly recordedCwd: JsonValue | undefined;
+}
+
+// The kept context lines the plan keeps, each turn context under the target's workspace and, where it carried
+// the model the trajectory was read with, the model as edited (an edit of the trajectory's model reaches every
+// turn context that carried it).
+function placeContext(lines: Lines, plan: Plan, settled: SettledContext): void {
   const turns = plan.lines.flatMap((planned) =>
     planned.kind === "context" && planned.line.type === TURN_CONTEXT ? [planned.line] : [],
   );
   const readModel = turns.at(-1)?.payload.model;
   for (const planned of plan.lines) {
-    if (planned.kind === "session_meta") lines.put(meta, planned, KEPT);
     if (planned.kind !== "context") continue;
 
     const entry = planned.line;
@@ -1365,7 +1449,7 @@ function placeHead(
       payload.type === THREAD_SETTINGS_APPLIED &&
       isJsonObject(payload.thread_settings)
     ) {
-      payload.thread_settings = movedSettings(payload.thread_settings, meta.cwd, {
+      payload.thread_settings = movedSettings(payload.thread_settings, settled.recordedCwd, {
         workspace: settled.workspace,
         provider: settled.provider,
         model: settled.model,
@@ -1377,27 +1461,68 @@ function placeHead(
   }
 }
 
-// The retained name kept under the thread's id; one the writer does not keep is the walk's to refuse first.
-function keptNameOf(kept: TrajectoryExtension | undefined, id: string): KeptName | undefined {
-  if (kept?.rollout.file === undefined) return undefined;
+/** One file of the lineage as the writer lays it: its header line, its path, and its name taken apart. */
+interface Laid {
+  readonly header: Record<string, JsonValue>;
+  readonly path: string;
+  readonly name: RolloutName;
+}
 
-  const fate = keptNameFate(kept.rollout.file, id, kept.rollout.meta.payload.id);
-  if (fate.kind !== "kept") {
-    throw new Error(
-      `the retained rollout name "${kept.rollout.file}" is ${fate.kind}, which the walk refuses first`,
+/** A segment to lay: its kept header, none for the one fresh file of a document that kept none, and its kept name as the walk admitted it, none for a fresh file. */
+interface Segment {
+  readonly header: SessionMetaLine | undefined;
+  readonly name: KeptName | undefined;
+}
+
+// A segment's file: at its kept name, else a fresh one by `start`, a successor's with a rollout id of its own; a
+// fresh successor must sort after the file before it (Codex resumes the newest name), a kept one the walk held.
+function segmentPath(
+  target: SessionTarget,
+  id: string,
+  start: string,
+  kept: KeptName | undefined,
+  previous: RolloutName | undefined,
+): { readonly path: string; readonly name: RolloutName } {
+  const name = kept ?? freshRolloutName(id, start, previous === undefined ? id : v7());
+  const path = rolloutPath(target.home, name);
+  if (previous !== undefined && kept === undefined && compareRollouts(previous, name) >= 0) {
+    throw new UnwritableDocumentError(
+      `codex cannot name the rollout that continues ${previous.stamp}'s: its header's time ${start} does not sort after that file's name, and Codex resumes a thread at its newest name`,
     );
   }
 
-  return fate;
+  return { path, name };
+}
+
+// The lineage's files, oldest first: each segment's header under the thread's identity (the first's start the
+// trajectory's, a later one's its own, which Codex stamps at the revert) at the path segmentPath gives it.
+function laidFiles(run: LaidRun, segments: readonly Segment[]): Laid[] {
+  const { target, id, startTime } = run;
+  const laid: Laid[] = [];
+  let previous: RolloutName | undefined;
+  for (const [index, segment] of segments.entries()) {
+    const start = index === 0 ? startTime : (segment.header?.payload.timestamp ?? startTime);
+    const payload = sessionMeta(segment.header, start, run);
+    const { path, name } = segmentPath(target, id, start, segment.name, previous);
+    laid.push({
+      header: line(SESSION_META, segment.header?.timestamp ?? startTime, payload),
+      path,
+      name,
+    });
+    previous = name;
+  }
+
+  return laid;
 }
 
 /**
- * Write the document's root trajectory as one rollout under `target.home`.
+ * Write the document's root trajectory as a rollout under `target.home`: one file, or the files of the lineage
+ * the trajectory kept, each header after the first naming the file before it.
  *
- * @returns the thread id the harness resumes by, and the one file written
+ * @returns the thread id the harness resumes by, and the files written, oldest first
  * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named
- * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
- * and names no model for it
+ * @throws {UnwritableDocumentError} the document holds no trajectory, writes a turn context or usage record and
+ * names no model for it, or has a lineage's fresh successor that would not be the thread's newest file
  * @throws {Error} the profile lacks an exemplar a fresh step needs
  */
 export async function write(
@@ -1405,23 +1530,44 @@ export async function write(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const model = admitted(document, profile);
+  const { model, names } = admitted(document, profile);
   const trajectory = rootTrajectory(document.trajectory);
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
   const id = threadIdOf(trajectory.trajectory_id);
   const startTime =
     trajectory.trajectory.start_time ?? trajectory.steps[0]?.start_time ?? new Date().toISOString();
-  const plan = planLines(trajectory.steps, context);
+  const segments = keptSegments(kept).map((segment, k) => ({
+    header: segment.header,
+    name: names[k],
+  }));
+  const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
   const lines = new Lines();
-  const meta = sessionMeta(profile, kept, trajectory, id, startTime, target);
-  const metaLine = line(SESSION_META, kept?.rollout.meta.timestamp ?? startTime, meta);
-  placeHead(lines, plan, metaLine, {
+  const laid = laidFiles(
+    { profile, trajectory, target, id, startTime },
+    segments.length === 0 ? [{ header: undefined, name: undefined }] : segments,
+  );
+  checkHomeHolds(
+    target.home,
+    id,
+    laid.map((file) => ({ ...file.name, path: file.path })),
+  );
+  placeHeaders(
+    lines,
+    plan,
+    laid.map((file) => file.header),
+  );
+  placeContext(lines, plan, {
     model,
     workspace: target.workspace,
     provider: writtenProvider(trajectory.trajectory),
+    recordedCwd: kept?.rollout.meta.payload.cwd,
   });
-  const windowId = isJsonObject(meta.context_window) ? String(meta.context_window.window_id) : "";
+  const first = laid[0]?.header.payload;
+  const windowId =
+    isJsonObject(first) && isJsonObject(first.context_window)
+      ? String(first.context_window.window_id)
+      : "";
   const body = new Body({
     profile,
     target,
@@ -1433,21 +1579,33 @@ export async function write(
   });
   for (const [index, step] of trajectory.steps.entries()) body.place(step, index);
 
-  const path = rolloutPath(target.home, id, startTime, keptNameOf(kept, id));
-  await mkdir(dirname(path), { recursive: true });
-  await writeStaged(
-    path,
-    lines.file({
-      firstWindowId: windowId,
-      identity: {
-        from: kept === undefined ? undefined : uuidSpelled(kept.rollout.meta.payload.id),
-        to: id,
-      },
-      model,
-    }),
-  );
+  const texts = lines.texts({
+    firstWindowId: windowId,
+    identity: {
+      from: kept === undefined ? undefined : uuidSpelled(kept.rollout.meta.payload.id),
+      to: id,
+    },
+    model,
+    rolloutIds: laid.map((file) => file.name.rolloutId),
+  });
+  if (texts.length !== laid.length) {
+    throw new Error(`${texts.length} files serialized for ${laid.length} segments laid`);
+  }
 
-  return { sessionId: id, paths: [path] };
+  // Every file is staged before any is replaced, so a destination refused (a file this process may not write) or
+  // a write that fails leaves the lineage as it was: a child never names a base that changed under it.
+  const staged: StagedWrite[] = [];
+  try {
+    for (const [file, text] of zip(laid, texts)) {
+      await mkdir(dirname(file.path), { recursive: true });
+      staged.push(await stageWrite(file.path, text));
+    }
+    for (const write of staged) await write.commit();
+  } finally {
+    for (const write of staged) write.discard();
+  }
+
+  return { sessionId: id, paths: laid.map((file) => file.path) };
 }
 
 /** A new thread id: a UUID, the grammar the rollout file name and the session_meta line carry. */

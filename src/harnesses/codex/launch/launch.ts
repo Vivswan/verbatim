@@ -26,8 +26,6 @@ import { basename, dirname, join } from "node:path";
 import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject, parsedObject } from "../../../shared/json.ts";
-import { fileLines } from "../../../shared/lines.ts";
 import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type { CompactInput, EnvInput, Launch, ResumeInput, Roots } from "../../contract/records.ts";
 import { pastLimit } from "../../contract/records.ts";
@@ -40,6 +38,8 @@ import {
 import { CONFIG_FILE, forwardedConfig, homeConfig } from "../request/settings.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
+import { readRollout } from "../store/rollout.ts";
+import { providerOf } from "../store/util.ts";
 
 const BINARY_NAME = "codex";
 const VERSION_LINE = /codex-cli (\S+)/;
@@ -68,7 +68,6 @@ const RESERVED_PROVIDERS = [
   "ollama",
   "lmstudio",
 ];
-const THREAD_SETTINGS_APPLIED = "thread_settings_applied";
 
 /** What codex publishes for a host: the tarball's platform suffix, and the target triple its vendor directory is named by. */
 interface Published {
@@ -94,37 +93,17 @@ function homesOf(placement: Roots): Record<string, string> {
   return { HOME: placement.osHome, [HOME_VARIABLE]: placement.home };
 }
 
-// The provider the config names is the thread's own: Codex resumes a rollout under the `model_provider_id` of
-// its last settings event, else the `model_provider` its first line records (`extract.rs` in the state crate
-// applies both to the thread's metadata, `apply_event_msg` the events; `resumed_thread_settings` in the history
-// crate reads the snapshot back), and refuses one the config has no table for (`modelProviderNotConfigured`), so
-// the recorder goes under that id; a thread not yet written takes the provider the run asks for, else the launcher's name, and the
-// seed then records it; a thread recording none takes the launcher's name. A built-in other than `openai` takes
-// overrides the launcher does not write, so it is refused.
-// The provider a rollout's lines record, as the resume takes it: the header's `model_provider`, displaced by the
-// `model_provider_id` of each later `thread_settings_applied` event, in file order; nothing where no line names one.
-function providerFromLines(lines: Iterable<JsonObject | undefined>): string | undefined {
-  let provider: string | undefined;
-  for (const line of lines) {
-    const payload = isJsonObject(line?.payload) ? line.payload : undefined;
-    if (line?.type === "session_meta" && typeof payload?.model_provider === "string") {
-      provider = payload.model_provider;
-    }
-    const settings =
-      payload?.type === THREAD_SETTINGS_APPLIED && isJsonObject(payload.thread_settings)
-        ? payload.thread_settings.model_provider_id
-        : undefined;
-    if (typeof settings === "string") provider = settings;
-  }
-
-  return provider;
-}
-
+// The provider the config names is the thread's own: Codex resumes a rollout under the provider its newest file
+// records, the header's `model_provider` displaced by each later settings event's `model_provider_id`, any
+// thread's (`providerOf`, the reading the reader shares, measured in the fence; `extract.rs` in the state crate),
+// and refuses one the config has no table for (`modelProviderNotConfigured`), so the recorder goes under that id;
+// a thread not yet written takes the provider the run asks for, else the launcher's name, and the seed then
+// records it; a thread recording none takes the launcher's name. A built-in other than `openai` takes overrides
+// the launcher does not write, so it is refused.
 async function recordedProvider(path: string): Promise<string | undefined> {
-  const lines: (JsonObject | undefined)[] = [];
-  for await (const text of fileLines(path)) lines.push(parsedObject(text));
+  const leaf = await readRollout(path);
 
-  return providerFromLines(lines);
+  return providerOf(leaf.meta.payload, leaf.lines);
 }
 
 /**
@@ -143,7 +122,9 @@ export function launchedProvider(provider: string | undefined): string {
   return provider ?? MODEL_PROVIDER;
 }
 
-async function providerOf(
+// The provider the config names for the thread under `home`: the recorded one under the launcher's rule, the one
+// the run asks for while the thread is not yet written.
+async function configuredProvider(
   home: string,
   sessionId: string,
   asked: string | undefined,
@@ -324,7 +305,7 @@ export const launch: Launch = {
     await mkdir(input.home, { recursive: true });
     // The home's config.toml as the placement laid it, read as the derivation reads it (`homeConfig`), so a file
     // Codex could not load is refused by its path and position alone, no line of it quoted.
-    const provider = await providerOf(input.home, input.sessionId, input.provider);
+    const provider = await configuredProvider(input.home, input.sessionId, input.provider);
     await writeFile(
       join(input.home, CONFIG_FILE),
       configText(input, provider, homeConfig(input.home).table),

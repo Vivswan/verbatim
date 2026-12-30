@@ -42,6 +42,7 @@ import {
   INSTRUCTIONS_TAG,
   inserting,
   MIRROR_PATH,
+  REVERTED,
   ROLLOUTS,
   readFixtureDocument,
   replacing,
@@ -1735,6 +1736,8 @@ DOCUMENTS.set(
   "text-turn.jsonl with a base step",
   inserting(TEXT_TURN_DOCUMENT, 0, baseStep("You are an example coding agent.")),
 );
+// A reverted thread's lineage: every edit crosses or lands beside the cut between its two files.
+DOCUMENTS.set("reverted pair", await readFixtureDocument(join("reverted", REVERTED.child)));
 const VOCABULARY = [...DOCUMENTS].map(([name, document]) => [name, casesOf(document)] as const);
 
 test("every family yields cases for every fixture that has the shape it edits", () => {

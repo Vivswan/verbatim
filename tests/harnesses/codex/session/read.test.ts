@@ -4,9 +4,18 @@
 // from the extension, a rollout refused for its version alone, or a line out of shape read as if it fit instead of
 // refused by name.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { jsonl } from "js-jsonl";
 import type { MediaPart, Step, TextPart } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
@@ -26,6 +35,7 @@ import { messageOf } from "../../../../src/shared/error.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   type Line,
+  REVERTED,
   rolloutFileName,
   WORKSPACE,
   withHome,
@@ -903,3 +913,280 @@ test("a header out of shape names its own version, and a second header its own",
     `payload lacks "cli_version"; this plug-in is verified at ${CODEX_VERSION}`,
   );
 });
+
+// Codex 0.179.0's `thread/revert` writes a new rollout, `rollout-<stamp>-<thread id>_<rollout id>.jsonl`, whose
+// header's `history_base` names the retained prefix of the earlier rollout (rollout_lineage.rs at the tag): the
+// thread's history is that prefix and the new file's own lines, the reverted tail unread. A reader that took the
+// child alone would lose the first turn; one that took the base alone would keep the reverted one.
+// The base a day before the child, as Codex lays a thread whose revert came the next day: a lookup reading the
+// child's directory alone would miss it.
+const PAIR_HOME_DAYS = {
+  base: join("sessions", "2026", "03", "03"),
+  child: join("sessions", "2026", "03", "04"),
+} as const;
+
+/**
+ * The pair laid under a home as Codex lays it, each line of a file edited by `edit` when given, the child's
+ * `end_byte_offset` following the base as laid (an edit of the base's header moves its bytes), so a case tests the
+ * fault it names; the two paths.
+ */
+function layPair(
+  home: string,
+  edit: Partial<Record<"base" | "child", (line: Record<string, unknown>) => unknown>> = {},
+  names: { readonly base?: string; readonly child?: string } = {},
+): { readonly base: string; readonly child: string } {
+  for (const day of Object.values(PAIR_HOME_DAYS)) mkdirSync(join(home, day), { recursive: true });
+  const linesOf = (which: "base" | "child"): Record<string, unknown>[] =>
+    jsonl
+      .parse<Record<string, unknown>>(readFileSync(join(REVERTED.dir, REVERTED[which]), "utf8"))
+      .map(
+        (line) => (edit[which] === undefined ? line : edit[which](line)) as Record<string, unknown>,
+      );
+  const base = linesOf("base");
+  // The retained prefix is the header and the lines numbered before the cut, whatever the header's own ordinal.
+  const retained = base.filter((line, k) => k === 0 || (line.ordinal as number) < REVERTED.cut);
+  const offset = Buffer.byteLength(`${jsonl.stringify(retained)}\n`);
+  const child = jsonl
+    .parse<Record<string, unknown>>(readFileSync(join(REVERTED.dir, REVERTED.child), "utf8"))
+    .map((line, index) => (index === 0 ? editHistoryBase(line, { end_byte_offset: offset }) : line))
+    .map((line) => (edit.child === undefined ? line : edit.child(line)) as Record<string, unknown>);
+  const laid = {
+    base: join(home, PAIR_HOME_DAYS.base, names.base ?? REVERTED.base),
+    child: join(home, PAIR_HOME_DAYS.child, names.child ?? REVERTED.child),
+  };
+  writeFileSync(laid.base, `${jsonl.stringify(base)}\n`);
+  writeFileSync(laid.child, `${jsonl.stringify(child)}\n`);
+
+  return laid;
+}
+
+test("a reverted rollout reads as its base's retained prefix and its own lines, one trajectory, the reverted turn absent; the base alone reads with it", async () => {
+  const child = await read(join(REVERTED.dir, REVERTED.child));
+  const [trajectory] = child.trajectory.trajectories;
+  const steps = trajectory?.steps ?? [];
+  const data = child.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
+
+  expect(steps.map((step) => step.source)).toEqual([
+    "system",
+    "system",
+    "user",
+    "agent",
+    "user",
+    "agent",
+  ]);
+  expect(steps.flatMap(texts)).toEqual(
+    expect.arrayContaining([
+      "First question.",
+      "First answer.",
+      "Third question.",
+      "Third answer.",
+    ]),
+  );
+  expect(steps.flatMap(texts)).not.toContain("Second question.");
+  expect(
+    steps.flatMap((step) => ext<StepExtension>(step)?.items.map((kept) => kept.line.ordinal)),
+  ).toEqual([1, 4, 6, 7, 11, 12]);
+  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([2, 3, 5, 10]);
+  expect(data.rollout.file).toBe(REVERTED.child);
+  expect(data.rollout.meta.ordinal).toBe(REVERTED.cut);
+  expect(data.rollout.meta.payload.history_base).toEqual({
+    thread_id: REVERTED.thread,
+    end_ordinal_exclusive: REVERTED.cut,
+    end_byte_offset: REVERTED.offset,
+  });
+  expect(data.rollout.ancestors?.map((ancestor) => [ancestor.file, ancestor.meta.ordinal])).toEqual(
+    [[REVERTED.base, 0]],
+  );
+  // The thread starts where its base did; the model is the last turn context's, the third turn's, not the
+  // reverted second turn's.
+  expect(trajectory?.trajectory.start_time).toBe("2026-03-04T12:00:00.000Z");
+  expect(trajectory?.trajectory.agent.model).toEqual({
+    name: "example-model",
+    provider: "verbatim",
+  });
+  expect(trajectory?.session_id).toBe(REVERTED.thread);
+  expect(child.writtenBy).toEqual(["0.179.0"]);
+
+  const base = await read(join(REVERTED.dir, REVERTED.base));
+  const baseSteps = base.trajectory.trajectories[0]?.steps ?? [];
+  const baseData = base.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
+
+  expect(baseSteps.flatMap(texts)).toContain("Second question.");
+  expect(baseSteps.flatMap(texts)).not.toContain("Third question.");
+  expect(base.trajectory.trajectories[0]?.trajectory.agent.model?.name).toBe("example-model-2");
+  expect(baseData.rollout.ancestors).toBeUndefined();
+});
+
+// Codex reads the base up to the offset and never past it (model_context.rs), so a tail no reader could parse,
+// or a base shorter than the offset says, must not change what the child reads.
+test("the base is read up to end_byte_offset alone: a tail that is no JSON leaves the child readable, a compressed base is refused by name", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  const laid = layPair(home.path);
+  const prefix = readFileSync(laid.base).subarray(0, REVERTED.offset);
+  writeFileSync(laid.base, Buffer.concat([prefix, Buffer.from('{not json\n{"half":')]));
+  const document = await read(laid.child);
+
+  expect(document.trajectory.trajectories[0]?.steps.flatMap(texts)).toContain("Third question.");
+
+  renameSync(laid.base, `${laid.base}.zst`);
+  await expect(read(laid.child)).rejects.toThrow(".jsonl.zst");
+});
+
+// Codex reads a named thread from archived storage when the active sessions hold none of it
+// (`thread_rollout_resolver.rs`): a home read of the active tree alone would give nothing for an archived thread,
+// over which the launcher would seed a new one.
+test("a reverted rollout held under archived_sessions alone reads by the thread id", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  layPair(home.path);
+  renameSync(join(home.path, "sessions"), join(home.path, "archived_sessions"));
+
+  const byId = await harness.session.read(home.path, REVERTED.thread);
+
+  const read = byId?.trajectory.trajectories[0]?.steps.flatMap(texts);
+  expect(read).toContain("Third question.");
+  expect(read).not.toContain("Second question.");
+});
+
+// Codex backfills each file of a lineage on its own, the newest last (`extract.rs` in the state crate), so the
+// provider is the newest file's: a pair whose base held the only owned settings event resumed under the child
+// header's provider (measured on 0.179.0, GAPS `model-provider`); a reader taking the base's gave the wrong one.
+test("a reverted rollout's provider is the newest file's, the base's header not read for it", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  const laid = layPair(home.path, {
+    base: (line) =>
+      line.type === "session_meta"
+        ? { ...line, payload: { ...(line.payload as object), model_provider: "base-provider" } }
+        : line,
+  });
+
+  const document = await read(laid.child);
+
+  expect(document.trajectory.trajectories[0]?.trajectory.agent.model?.provider).toBe("verbatim");
+});
+
+test("a reverted rollout under a home reads through the home's sessions tree, the thread read by its id to the newest rollout", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  const laid = layPair(home.path);
+  const byPath = await read(laid.child);
+  const byId = await harness.session.read(home.path, REVERTED.thread);
+
+  expect(byId).toBeDefined();
+  expect(byId?.trajectory.trajectories[0]?.steps.flatMap(texts)).toEqual(
+    byPath.trajectory.trajectories[0]?.steps.flatMap(texts),
+  );
+  expect(byId?.trajectory.trajectories[0]?.steps.flatMap(texts)).toContain("Third question.");
+});
+
+// Each refusal names the file and what the base does not give: the retained prefix is the base's bytes before the
+// offset, which must end a line whose ordinal is the last before the cut, in a paginated rollout of this thread.
+const LINEAGE_REFUSALS: readonly {
+  readonly name: string;
+  readonly base?: (line: Record<string, unknown>) => unknown;
+  readonly child?: (line: Record<string, unknown>) => unknown;
+  readonly names?: { readonly base?: string; readonly child?: string };
+  readonly why: string;
+}[] = [
+  {
+    name: "a base no file under the home carries the rollout id of",
+    names: { base: REVERTED.base.replace("000011.jsonl", "000099.jsonl") },
+    why: `no rollout ${REVERTED.thread}`,
+  },
+  {
+    name: "an offset that ends inside a line",
+    child: (line) =>
+      line.type === "session_meta"
+        ? editHistoryBase(line, { end_byte_offset: REVERTED.offset - 1 })
+        : line,
+    why: `end_byte_offset ${REVERTED.offset - 1}`,
+  },
+  {
+    // The header continues at the cut (ordinal 8), so the base's retained lines are examined: nine lines end at
+    // ordinal 8 where a cut at 8 names 7 as the last retained.
+    name: "a cut whose ordinal and offset name different prefixes",
+    child: (line) =>
+      line.type === "session_meta"
+        ? { ...editHistoryBase(line, { end_ordinal_exclusive: 8 }), ordinal: 8 }
+        : line,
+    why: "end_ordinal_exclusive 8 names 7",
+  },
+  {
+    name: "a cut past the base's retained lines",
+    child: (line) =>
+      line.type === "session_meta"
+        ? { ...editHistoryBase(line, { end_ordinal_exclusive: 10 }), ordinal: 10 }
+        : { ...line, ordinal: (line.ordinal as number) + 1 },
+    why: "end_ordinal_exclusive 10 names 9",
+  },
+  {
+    // The base's own header numbered at the cut, its lines before it: the header is not retained either.
+    name: "a base whose header is at the cut",
+    base: (line) => (line.type === "session_meta" ? { ...line, ordinal: 9 } : line),
+    why: "header ordinal 9 is not before end_ordinal_exclusive 9",
+  },
+  {
+    name: "a base that ends before the offset",
+    child: (line) =>
+      line.type === "session_meta" ? editHistoryBase(line, { end_byte_offset: 10_000_000 }) : line,
+    why: "before end_byte_offset 10000000",
+  },
+  {
+    name: "a child whose own lines do not continue past the cut",
+    child: (line) => (line.type === "turn_context" ? { ...line, ordinal: 4 } : line),
+    why: "ordinal 4",
+  },
+  {
+    name: "a base that is not paginated",
+    base: (line) =>
+      line.type === "session_meta"
+        ? { ...line, payload: { ...(line.payload as object), history_mode: "legacy" } }
+        : line,
+    why: "history_mode",
+  },
+  {
+    name: "a base of another thread, a fork's",
+    base: (line) =>
+      line.type === "session_meta"
+        ? {
+            ...line,
+            payload: {
+              ...(line.payload as object),
+              id: "00000000-0000-4000-8000-000000000098",
+              session_id: "00000000-0000-4000-8000-000000000098",
+            },
+          }
+        : line,
+    why: "another thread",
+  },
+  {
+    name: "a base naming the child as its own base, a cycle",
+    base: (line) =>
+      line.type === "session_meta"
+        ? editHistoryBase(line, {
+            thread_id: REVERTED.rollout,
+            end_ordinal_exclusive: 1,
+            end_byte_offset: 10,
+          })
+        : line,
+    why: "cycle",
+  },
+];
+
+function editHistoryBase(
+  line: Record<string, unknown>,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  const payload = line.payload as Record<string, unknown>;
+  const base = (payload.history_base as Record<string, unknown> | undefined) ?? {};
+
+  return { ...line, payload: { ...payload, history_base: { ...base, ...fields } } };
+}
+
+test.each(LINEAGE_REFUSALS)(
+  "a lineage the base does not give is refused by name: $name",
+  async ({ base, child, names, why }) => {
+    using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+    const laid = layPair(home.path, { base, child }, names);
+
+    await expect(read(laid.child)).rejects.toThrow(why);
+  },
+);

@@ -78,12 +78,20 @@ export const EARLIEST_RESUMED_START_MS = -8334601228;
 // Why a retained rollout name goes by its path, by the fate the store gives it (keptNameFate in store/util.ts).
 export const KEPT_NAME_REASONS: Readonly<Record<Exclude<KeptNameFate["kind"], "kept">, string>> = {
   "off-grammar":
-    "the writer keeps a rollout file name of the one-id form rollout-<stamp>-<thread id>.jsonl, which Codex lists a thread by; this retained name is not of that form (a reverted thread's <thread id>_<rollout id> name among them)",
+    "the writer keeps a rollout file name of Codex's grammar, rollout-<stamp>-<thread id>.jsonl or a reverted thread's rollout-<stamp>-<thread id>_<rollout id>.jsonl, which Codex lists a thread by; this retained name is of neither form",
   "unlistable-stamp":
     "Codex parses a rollout file's stamp as a calendar time and lists no file named otherwise; this retained name's stamp is no calendar time (a 60th second, an impossible day, an hour past 23)",
   "other-thread":
     "Codex finds a thread's rollout by the thread id in its file name, and this retained name names neither this thread nor the one the rollout was recorded under",
+  compressed:
+    "this retained name is a compressed rollout's (.jsonl.zst), which the writer never writes and the reader does not read",
 };
+
+export const NAME_NOT_UNIQUE =
+  "Codex finds a lineage's files by the rollout id in each name, and this retained name carries the rollout id of a file before it, so the written header would name the file as its own base";
+
+export const NAME_NOT_NEWEST =
+  "Codex resumes a thread at its newest rollout by the name's stamp, then the rollout id, and this retained name does not sort after the name of the file its history continues from; the writer names the file afresh by its header's time";
 
 export const COUNTS_MISSING =
   "the usage record writes an input and an output count; this record lacks one, or spells one as a negative zero, and a zero would stand in";

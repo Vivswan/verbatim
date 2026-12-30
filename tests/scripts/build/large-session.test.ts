@@ -7,6 +7,8 @@
 //   to    -> six steps of 100 MB of text each into every store, row by row, each read back as given; the
 //            example's file is one JSON string, so it refuses the document, or a blob whose base64 alone passes,
 //            by name with the limit
+//   lineage -> a reverted codex thread whose retained prefix is six 100 MB rows: the prefix is read up to the
+//              offset line by line, and the writer lays each file line by line, the base offset counted as emitted
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -14,8 +16,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
+  readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -53,6 +57,22 @@ const READ_BACK = `
   const { document } = await readAtifFile(process.argv[1]);
   process.stdout.write(JSON.stringify(document.trajectories.map((entry) => entry.steps.map((step) => step.content?.[0]?.text?.length))));
 `;
+// The lineage's write-back by the source under node: the leaf read with its base, laid into another home through
+// the writer under the hand profile, the written files' paths printed.
+const WRITE_BACK = `
+  const { readFileSync } = await import("node:fs");
+  const { read } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/harnesses/codex/session/read.ts"))});
+  const { write } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/harnesses/codex/session/write.ts"))});
+  const profile = JSON.parse(readFileSync(process.argv[3], "utf8"));
+  const document = await read(process.argv[1]);
+  const files = await write(document, profile, { home: process.argv[2], workspace: ${JSON.stringify(WORKSPACE)} });
+  process.stdout.write(JSON.stringify(files.paths));
+`;
+const CODEX_PROFILE = resolve(import.meta.dir, "../../fixtures/sessions/codex/profile.json");
+const LINEAGE_THREAD = "55555555-5555-4555-8555-555555555555";
+const LINEAGE_ROLLOUT = "00000000-0000-7000-8000-000000000055";
+const LINEAGE_ROWS = 6;
+const LINEAGE_LAST = "Last question.";
 // The write's peak over the output's size: the rows as read, the document, and the reader's copy of it on the way
 // out are each the text's size, and the runtime's slack is the rest.
 const WRITE_RSS_FACTOR = 6;
@@ -87,6 +107,9 @@ const STEPS_BACK = `
     return [step.source, text.length, digest(text)];
   }))));
 `;
+// The lineage case reads its 629 MB prefix three times (the CLI, the source's read-back, the write-back's read) and
+// writes it twice.
+const LINEAGE_CAP = PACKAGE_BUILD_CAP + 600_000;
 const USER_ROW = {
   parentUuid: null,
   isSidechain: false,
@@ -143,6 +166,86 @@ function* retainedLines(): Generator<string> {
   }
 }
 
+// A codex rollout header at `ordinal`, as 0.179.0 writes one, with `extra` fields (a successor's history_base).
+function codexHeader(ordinal: number, timestamp: string, extra: Record<string, unknown>): string {
+  const payload = {
+    account_scoped: true,
+    session_id: LINEAGE_THREAD,
+    id: LINEAGE_THREAD,
+    timestamp,
+    cwd: WORKSPACE,
+    runtime_workspace_roots: [WORKSPACE],
+    originator: "codex_exec",
+    cli_version: "0.179.0",
+    source: "exec",
+    thread_source: "user",
+    model_provider: "verbatim",
+    history_mode: "paginated",
+    context_window: { window_id: "00000000-0000-7000-8000-0000000000b5" },
+    ...extra,
+  };
+
+  return `${JSON.stringify({ timestamp, ordinal, type: "session_meta", payload })}\n`;
+}
+
+// A user message line at `ordinal` carrying `text`.
+function codexUserLine(ordinal: number, timestamp: string, text: string): string {
+  const payload = {
+    type: "message",
+    id: `msg_user_${ordinal}`,
+    role: "user",
+    content: [{ type: "input_text", text }],
+  };
+
+  return `${JSON.stringify({ timestamp, ordinal, type: "response_item", payload })}\n`;
+}
+
+// The turn context the base opens with, naming the model the writer requires of the thread.
+function codexTurnContext(ordinal: number, timestamp: string): string {
+  const payload = {
+    turn_id: "00000000-0000-4000-8000-0000000000b1",
+    root_turn_id: "00000000-0000-4000-8000-0000000000b1",
+    disabled_plugin_ids: [],
+    cwd: WORKSPACE,
+    approval_policy: "never",
+    approvals_reviewer: "user",
+    permission_profile: { type: "disabled" },
+    model: "example-model",
+    multi_agent_version: "v1",
+    realtime_active: false,
+    summary: "none",
+    sandbox_policy: { type: "danger-full-access" },
+  };
+
+  return `${JSON.stringify({ timestamp, ordinal, type: "turn_context", payload })}\n`;
+}
+
+// The base rollout's lines: its header, a turn context, then LINEAGE_ROWS user rows of RETAINED_BYTES each, all
+// retained.
+function* baseLines(): Generator<string> {
+  yield codexHeader(0, "2026-03-04T09:00:00.000Z", {});
+  yield codexTurnContext(1, "2026-03-04T09:00:00.500Z");
+  const text = "a".repeat(RETAINED_BYTES);
+  for (let index = 1; index <= LINEAGE_ROWS; index += 1) {
+    yield codexUserLine(index + 1, `2026-03-04T09:00:${String(index).padStart(2, "0")}.000Z`, text);
+  }
+}
+
+// The reverted rollout's lines: its header continuing the base at the first ordinal after its rows, naming the
+// base whole by its rollout id (the thread's) and its byte count, then one user row of its own.
+function childText(baseBytes: number): string {
+  const cut = LINEAGE_ROWS + 2;
+  const header = codexHeader(cut, "2026-03-04T09:10:00.000Z", {
+    history_base: {
+      thread_id: LINEAGE_THREAD,
+      end_ordinal_exclusive: cut,
+      end_byte_offset: baseBytes,
+    },
+  });
+
+  return header + codexUserLine(cut + 1, "2026-03-04T09:10:01.000Z", LINEAGE_LAST);
+}
+
 /** The session file of `sessionId` under `home`, its lines streamed so no string holds the file. */
 async function plantSession(
   home: string,
@@ -186,9 +289,10 @@ beforeAll(async () => {
   );
 }, PACKAGE_BUILD_CAP);
 
+// The scratch holds gigabytes by the end, which the removal takes seconds over.
 afterAll(() => {
   scratch[Symbol.dispose]();
-});
+}, 60_000);
 
 test(
   "the built CLI under node reads a session file past the engine's maximum string length, which node's whole-file read refuses",
@@ -421,4 +525,76 @@ test.each([
     rmSync(dir, { recursive: true, force: true });
   },
   CAP,
+);
+
+test(
+  "the built CLI under node reads a reverted codex thread whose retained prefix sums past the engine's maximum string length, and the source under node writes the lineage back line by line",
+  async () => {
+    const home = join(scratch.path, "lineage-home");
+    const day = join(home, "sessions", "2026", "03", "04");
+    mkdirSync(day, { recursive: true });
+    const base = join(day, `rollout-2026-03-04T09-00-00-${LINEAGE_THREAD}.jsonl`);
+    await pipeline(Readable.from(baseLines()), createWriteStream(base));
+    const baseBytes = statSync(base).size;
+    expect(baseBytes).toBeGreaterThan(V8_MAX_STRING_LENGTH);
+    const child = join(
+      day,
+      `rollout-2026-03-04T09-10-00-${LINEAGE_THREAD}_${LINEAGE_ROLLOUT}.jsonl`,
+    );
+    writeFileSync(child, childText(baseBytes));
+
+    const whole = node(["-e", WHOLE_READ, base]);
+    expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
+
+    const lengths = [
+      ...Array.from({ length: LINEAGE_ROWS }, () => RETAINED_BYTES),
+      LINEAGE_LAST.length,
+    ];
+    const out = join(scratch.path, "lineage.atif.jsonl");
+    const read = node([
+      join(dist, "cli.js"),
+      "from",
+      "codex",
+      "--home",
+      home,
+      "--id",
+      LINEAGE_THREAD,
+      "--out",
+      out,
+    ]);
+    expect([read.stderr, read.code, read.stdout]).toEqual(["", 0, `${out}\n`]);
+    const back = node(["--input-type=module", "-e", READ_BACK, out]);
+    expect([back.stderr, back.code]).toEqual(["", 0]);
+    expect(JSON.parse(back.stdout)).toEqual([lengths]);
+
+    const target = join(scratch.path, "lineage-target");
+    const written = node(["--input-type=module", "-e", WRITE_BACK, child, target, CODEX_PROFILE]);
+    expect([written.stderr, written.code]).toEqual(["", 0]);
+    const [writtenBase, writtenChild] = JSON.parse(written.stdout) as string[];
+    const writtenBaseBytes = statSync(writtenBase ?? "").size;
+    expect(writtenBaseBytes).toBeGreaterThan(V8_MAX_STRING_LENGTH);
+    const childHeader = JSON.parse(
+      readFileSync(writtenChild ?? "", "utf8").split("\n")[0] ?? "",
+    ) as {
+      payload: { history_base: { end_byte_offset: number } };
+    };
+    expect(childHeader.payload.history_base.end_byte_offset).toBe(writtenBaseBytes);
+
+    const again = join(scratch.path, "lineage-again.atif.jsonl");
+    const reread = node([
+      join(dist, "cli.js"),
+      "from",
+      "codex",
+      "--home",
+      target,
+      "--id",
+      LINEAGE_THREAD,
+      "--out",
+      again,
+    ]);
+    expect([reread.stderr, reread.code]).toEqual(["", 0]);
+    const backAgain = node(["--input-type=module", "-e", READ_BACK, again]);
+    expect(JSON.parse(backAgain.stdout)).toEqual([lengths]);
+  },
+  LINEAGE_CAP,
 );

@@ -8,6 +8,7 @@ import { expect } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { jsonl } from "js-jsonl";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
 import { modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
@@ -29,9 +30,11 @@ import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsup
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import {
   extensionOf,
+  freshRolloutName,
   isKeptRecord,
   keptExtension,
-  rolloutPath,
+  parseRolloutName,
+  renderRolloutName,
 } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
@@ -71,6 +74,21 @@ export const ROLLOUTS = [
   "openai.jsonl",
 ];
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * The hand-authored reverted pair under FIXTURES/reverted, as Codex 0.179.0's `thread/revert` leaves one: the base
+ * holds two turns, the child names the base's first nine lines (`cut`, `offset`) as its history and carries a third
+ * turn; the base's second turn is the reverted tail, which no reading of the child reaches.
+ */
+export const REVERTED = {
+  dir: join(FIXTURES, "reverted"),
+  thread: "00000000-0000-4000-8000-000000000011",
+  rollout: "00000000-0000-7000-8000-000000000012",
+  base: "rollout-2026-03-04T12-00-00-00000000-0000-4000-8000-000000000011.jsonl",
+  child:
+    "rollout-2026-03-04T12-10-00-00000000-0000-4000-8000-000000000011_00000000-0000-7000-8000-000000000012.jsonl",
+  cut: 9,
+  offset: 5703,
+} as const;
 export const STORE = "(the store's)";
 export const NEXT_TURN = { type: "user", text: "Next." } as const;
 export const PLACEMENT = {
@@ -100,8 +118,10 @@ export interface Line {
   readonly metadata?: Record<string, unknown>;
 }
 
+/** What a write left: the newest file's path, every file's oldest first, the session id, and the lines of all the files in order. */
 export interface Written {
   readonly path: string;
+  readonly paths: readonly string[];
   readonly sessionId: string;
   readonly lines: Line[];
 }
@@ -117,7 +137,7 @@ export function rolloutFileName(meta: {
   readonly timestamp: string;
   readonly payload: { readonly id?: unknown };
 }): string {
-  return basename(rolloutPath("", String(meta.payload.id), meta.timestamp));
+  return renderRolloutName(freshRolloutName(String(meta.payload.id), meta.timestamp));
 }
 
 /** The document with its kept rollout record naming `file`. */
@@ -138,7 +158,7 @@ export function writeRollout(directory: string, lines: readonly Line[]): string 
 
   const path = join(directory, rolloutFileName(meta));
   mkdirSync(directory, { recursive: true });
-  writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  writeFileSync(path, `${jsonl.stringify(lines)}\n`);
 
   return path;
 }
@@ -157,15 +177,16 @@ export async function writeInto(
   profile = PROFILE,
 ): Promise<Written> {
   const files = await write(document, profile, { home, workspace });
-  const [path] = files.paths;
+  const path = files.paths.at(-1);
   if (path === undefined) throw new Error("nothing written");
 
-  const lines = linesOf(path);
+  // A lineage's files hold one run of lines, so the invariants are held over all of them in order.
+  const lines = files.paths.flatMap(linesOf);
   const window =
     (lines[0]?.payload.context_window as { window_id?: string } | undefined)?.window_id ?? "";
   expect(brokenInvariants(lines, window)).toEqual([]);
 
-  return { path, sessionId: files.sessionId, lines };
+  return { path, paths: files.paths, sessionId: files.sessionId, lines };
 }
 
 /** The index of the root's rollout record among the document's extension records, the one the writer reads; -1 for none. */
@@ -190,13 +211,14 @@ export function outputFailed(parts: readonly ContentPart[] | undefined): boolean
   return code !== undefined && Number(code) !== 0;
 }
 
-// The fixtures sit under descriptive names, which the reader records as the file, and `to` keeps only a name of
+// Most fixtures sit under descriptive names, which the reader records as the file, and `to` keeps only a name of
 // Codex's form (GAPS `rollout-file`), so the read document takes a valid name from the fixture's own session_meta
-// line.
+// line; a fixture already under a name of the form (the reverted pair's) keeps it.
 export async function readFixtureDocument(name: string): Promise<SessionDocument> {
   const document = await read(join(FIXTURES, name));
   const kept = keptExtension(document, rootTrajectory(document.trajectory).trajectory_id);
   if (kept === undefined) throw new Error(`${name} kept no rollout record`);
+  if (parseRolloutName(basename(name)) !== undefined) return document;
 
   return withRolloutFile(document, rolloutFileName(kept.rollout.meta));
 }
@@ -256,6 +278,20 @@ export function withRoot(
   return {
     ...document,
     trajectory: { ...document.trajectory, trajectories: [edit(root), ...rest] },
+  };
+}
+
+/** The thread under another id, as a caller moving one renames it: the root trajectory's, its session's, and its records' alike. */
+export function withThreadId(document: SessionDocument, id: string): SessionDocument {
+  const rooted = withRoot(document, (root) => ({ ...root, trajectory_id: id, session_id: id }));
+
+  return {
+    ...rooted,
+    trajectory: {
+      ...rooted.trajectory,
+      sessions: rooted.trajectory.sessions.map((record) => ({ ...record, session_id: id })),
+      extensions: rooted.trajectory.extensions.map((record) => ({ ...record, trajectory_id: id })),
+    },
   };
 }
 

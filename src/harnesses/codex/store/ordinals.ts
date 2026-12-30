@@ -1,6 +1,7 @@
 // The kept ordinals of a step's lines and the order they keep in the file, for the plan (plan.ts): the key a line
 // lands at, where each kept step's turn ends, and which kept steps the trajectory moved out of their file order.
 
+import { Order } from "effect";
 import type { Step } from "../../../atif/document/records.ts";
 import type { ActionExtension, CompactionExtension, StepExtension } from "../harness/records.ts";
 import { extensionOf } from "./util.ts";
@@ -11,9 +12,23 @@ export interface Key {
   readonly minor: number;
 }
 
-export function compareKeys(a: Key, b: Key): number {
-  return a.major - b.major || a.minor - b.minor;
+/** A line placed: its key, and its rank among the lines planned, which settles equal keys. */
+export interface PlacedLine {
+  readonly key: Key;
+  readonly order: number;
 }
+
+/** The order of keys: the kept ordinal, then the fresh lines after it. */
+export const compareKeys: Order.Order<Key> = Order.Struct({
+  major: Order.Number,
+  minor: Order.Number,
+});
+
+/** The order of placed lines, the file's: by key, then by rank. */
+export const byPlace: Order.Order<PlacedLine> = Order.Struct({
+  key: compareKeys,
+  order: Order.Number,
+});
 
 /**
  * The ordinals of a step's kept lines: its items, its usage record, its outputs, or its compaction; none for a

@@ -11,7 +11,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { validate } from "uuid";
+import { validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
@@ -38,6 +38,7 @@ import { planted, without } from "../../census/record-contract.ts";
 import {
   baseStep,
   inserting,
+  keptRecordIndex,
   MIRROR_PATH,
   PROFILE,
   readFixtureDocument,
@@ -90,6 +91,78 @@ function heads(request: ReturnType<typeof deriveRequest>): string[] {
 function stepless(document: SessionDocument): SessionDocument {
   return { ...document, trajectory: withoutFields(document.trajectory, ["agent.model"]) };
 }
+
+// Codex keeps a stored window id only when it is a UUIDv7 (`ContextWindowId::validated` in
+// rollout_reconstruction.rs) and mints one otherwise (measured: under a v4 header id the live turn carried a
+// fresh v7, GAPS `lineage`): a derivation sending the stored v4 literal differed from the live request there.
+test("the context window id is the header's when it is a UUIDv7 and a fresh UUIDv7 when the stored one is not", async () => {
+  const stored = await readFixtureDocument("second-turn.jsonl");
+  const kept = keptRecordIndex(stored.trajectory);
+  const at = [
+    "extensions",
+    kept,
+    "extension",
+    "data",
+    "rollout",
+    "meta",
+    "payload",
+    "context_window",
+    "window_id",
+  ];
+  // The live turn's metadata string carries the key (0.179.0's `x-codex-turn-metadata`), which the hand
+  // profile's request does not spell: the derive replaces the keys the live string names.
+  const live = PROFILE.request.turn.client_metadata as JsonObject;
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        client_metadata: {
+          ...live,
+          "x-codex-turn-metadata": JSON.stringify({
+            context_window_id: "00000000-0000-7000-8000-00000000ffff",
+          }),
+        },
+      },
+    },
+  };
+  const windowOf = (document: SessionDocument) => {
+    const request = deriveRequest(
+      document,
+      profile,
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    );
+    const turnMetadata = JSON.parse(
+      String(metadataOf(request)["x-codex-turn-metadata"]),
+    ) as JsonObject;
+
+    return String(turnMetadata.context_window_id);
+  };
+
+  const minted = windowOf(stored);
+  expect(version(minted)).toBe(7);
+  expect(minted).not.toBe("00000000-0000-4000-8000-0000000000a4");
+  expect(windowOf(planted(stored, at, "00000000-0000-7000-8000-0000000000a4"))).toBe(
+    "00000000-0000-7000-8000-0000000000a4",
+  );
+  // Codex reads the version nibble alone (`get_version_num`), never the variant bits, and refuses nothing: a
+  // version-7 id with a zero variant is kept, a version-1 or version-9 id is minted over; a check through uuid's
+  // RFC validation threw on all three.
+  expect(windowOf(planted(stored, at, "00000000-0000-7000-0000-000000000001"))).toBe(
+    "00000000-0000-7000-0000-000000000001",
+  );
+  for (const stored_ of [
+    "11111111-1111-1111-1111-111111111111",
+    "00000000-0000-9000-8000-000000000001",
+  ]) {
+    const fresh = windowOf(planted(stored, at, stored_));
+    expect(fresh).not.toBe(stored_);
+    expect(version(fresh)).toBe(7);
+  }
+});
 
 test("a user turn at the recorded world: the base item under Codex's derived id, the stored items without passthrough, no injected item, then the turn's item with a fresh id", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");

@@ -209,6 +209,24 @@
               "items": {
                 "$ref": "#/$defs/contextLine"
               }
+            },
+            "ancestors": {
+              "description": "The rollouts the history continues from, oldest first, each by the file name its successor's history_base names the rollout id of; absent for a rollout with no history_base.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["file", "meta"],
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "meta": {
+                    "$ref": "#/$defs/sessionMeta"
+                  }
+                },
+                "additionalProperties": false
+              }
             }
           },
           "additionalProperties": false

@@ -22,6 +22,7 @@ import type {
   KeptItem,
   LineEnvelope,
   PartExtension,
+  SessionMetaLine,
   StepExtension,
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
@@ -381,12 +382,13 @@ const IMAGE_SOURCE_KEPT = ["digest", "uri", "media_type", "size_bytes"];
 const REASONING_KEPT = ["text", "summarized", "signature"];
 const MODEL_KEPT = ["name", "extensions"];
 const AGENT_MODEL_KEPT = ["name", "provider", "extensions"];
-// Codex finds a thread's rollout by the thread id in its file name and lists it by the name's stamp, read as a
-// calendar time: a retained name off that form, with a stamp that is no calendar time (a 60th second, an
-// impossible day), or naming a thread that is neither the trajectory's nor the recorded one goes, and the writer
-// names the file afresh.
+// Codex finds a thread's rollout by the thread id in its file name, a reverted thread's `_<rollout id>` suffix
+// behind it, and lists it by the name's stamp, read as a calendar time: a retained name off that form, with a
+// stamp that is no calendar time (a 60th second, an impossible day), or naming a thread that is neither the
+// trajectory's nor the recorded one goes, and the writer names the file afresh. Codex resumes the thread at its
+// newest name (the stamp, then the rollout id), so a name not after the file its history continues from goes too.
 const ROLLOUT_NAME =
-  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[^_./]+)(?:_(?<rollout>[^_./]+))?\.jsonl(?<zst>\.zst)?$/;
 const RESPONSE_ITEM_KINDS: readonly unknown[] = [
   "message",
   "reasoning",
@@ -1545,13 +1547,105 @@ function unnameableStart(root: TrajectoryWithSteps, first: number | undefined): 
   return [...(ownGoes ? ["start_time"] : []), ...(firstGoes ? [`steps[${first}].start_time`] : [])];
 }
 
-// The kept rollout record, as the writer reads it: one of the reader's shape (the schema), else whole; a name
-// whose stamp Codex cannot parse goes by its path.
+// A name's two ids as Codex parses them (any UUID spelling, either case), the rollout's the thread's where the
+// name carries one id; nothing for a name off the grammar.
+function namedIds(
+  name: string,
+): { readonly threadId: string; readonly rolloutId: string } | undefined {
+  const groups = ROLLOUT_NAME.exec(name)?.groups;
+  const threadId = groups?.id === undefined ? undefined : uuidSpelled(groups.id);
+  const rolloutId = groups?.rollout === undefined ? threadId : uuidSpelled(groups.rollout);
+  if (threadId === undefined || rolloutId === undefined) return undefined;
+
+  return { threadId, rolloutId };
+}
+
+// The rollout id a kept name carries once under the trajectory's thread id as the segment at `position`: its own
+// under the thread it was recorded for, the thread's where the name carries one id, and under a renamed thread the
+// thread's id counted up by the position, as the writer derives it so a copy shares no rollout id with its original
+// and keeps its files' order under one second.
+function renamedRolloutId(
+  document: AtifTrajectory,
+  file: string,
+  position: number,
+): string | undefined {
+  const ids = namedIds(file);
+  if (ids === undefined) return undefined;
+
+  const thread = threadIdOf(rootTrajectory(document).trajectory_id);
+  if (ids.rolloutId === ids.threadId) return thread;
+
+  return ids.threadId === thread ? ids.rolloutId : countedUp(thread, position);
+}
+
+// A UUID counted up by `position` as a 128-bit number, spelled back in the hyphenated form: the model's own count,
+// so the writer's successor id is checked and not restated.
+function countedUp(uuid: string, position: number): string {
+  const hex = (BigInt(`0x${uuid.replaceAll("-", "")}`) + BigInt(position))
+    .toString(16)
+    .padStart(32, "0")
+    .slice(-32);
+
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+// Whether a lineage's headers are as the reader gives them: every one the leaf's thread (a fork's base is not
+// followed), every one paginated (the one mode Codex follows a base under), and each ordinal past the one before
+// it, as a successor takes the first ordinal not retained.
+function headersAgree(headers: readonly SessionMetaLine[]): boolean {
+  const thread = uuidSpelled(headers.at(-1)?.payload.id ?? "");
+
+  return headers.every(
+    (header, k) =>
+      uuidSpelled(header.payload.id) === thread &&
+      header.payload.history_mode === "paginated" &&
+      (k === 0 || header.ordinal > (headers[k - 1]?.ordinal ?? 0)),
+  );
+}
+
+// Why the kept lineage is none the reader wrote: a history_base with no ancestors or ancestors under none, a
+// header of the lineage not paginated (the one mode Codex follows a base under), an ancestor's name the writer
+// does not keep (keptNameFaulty), not after the file before it, or carrying a rollout id already named.
+function lineageWhole(document: AtifTrajectory, data: TrajectoryExtension): boolean {
+  const { ancestors, meta } = data.rollout;
+  const headers = [...(ancestors ?? []).map((ancestor) => ancestor.meta), meta];
+  // The oldest header names no base and every later one names one, as the reader gives them.
+  if (headers.some((header, k) => (header.payload.history_base === undefined) !== (k === 0))) {
+    return true;
+  }
+  if (ancestors === undefined) return false;
+  if (!headersAgree(headers)) return true;
+
+  const seen: string[] = [];
+  let previous: string | undefined;
+  for (const [k, ancestor] of ancestors.entries()) {
+    if (keptNameFaulty(document, data, ancestor.file)) return true;
+    if (previous !== undefined && !namedAfter(document, previous, k - 1, ancestor.file, k)) {
+      return true;
+    }
+
+    const id = renamedRolloutId(document, ancestor.file, k);
+    if (id !== undefined && seen.includes(id)) return true;
+    if (id !== undefined) seen.push(id);
+    previous = ancestor.file;
+  }
+
+  return false;
+}
+
+// The kept rollout record, as the writer reads it: one of the reader's shape (the schema, the lineage as the
+// reader gives it), else whole; a name whose stamp Codex cannot parse goes by its path.
 function keptRecordPaths(document: AtifTrajectory, index: number): string[] {
   if (index === -1) return [];
 
   const data = keptRecordOf(document, index);
-  if (data === undefined) return [`extensions[${index}]`];
+  if (data === undefined || lineageWhole(document, data)) return [`extensions[${index}]`];
 
   // The session_meta line is built anew, so metadata on the kept meta line has nowhere to go.
   const meta =
@@ -1571,15 +1665,37 @@ function keptBasePaths(
   survivors: readonly ContentPart[],
 ): string[] {
   const data = index === -1 ? undefined : keptRecordOf(document, index);
-  if (data?.rollout.meta.payload.base_instructions === undefined) return [];
+  if (data === undefined) return [];
 
   const part = basePartOf(survivors);
   const mirror = root.trajectory.agent.system_instructions;
   if (part?.type === "text" || (mirror !== undefined && spelledLeaf(mirror))) return [];
 
-  const meta = ["extensions", index, "extension", "data", "rollout", "meta", "payload"] as const;
+  return headerFieldPaths(data, index, "base_instructions");
+}
 
-  return [fieldPath(...meta, "base_instructions")];
+// The path of `field` on each header of the kept lineage that carries it, the leaf's then each ancestor's: the
+// writer settles every header's provider and base instructions from the trajectory alike.
+function headerFieldPaths(data: TrajectoryExtension, index: number, field: string): string[] {
+  const rollout: readonly (string | number)[] = [
+    "extensions",
+    index,
+    "extension",
+    "data",
+    "rollout",
+  ];
+  const headers: (readonly [SessionMetaLine, readonly (string | number)[]])[] = [
+    [data.rollout.meta, [...rollout, "meta"]],
+    ...(data.rollout.ancestors ?? []).map(
+      (ancestor, k) => [ancestor.meta, [...rollout, "ancestors", k, "meta"]] as const,
+    ),
+  ];
+
+  return headers.flatMap(([header, keys]) =>
+    (header.payload as unknown as Record<string, unknown>)[field] === undefined
+      ? []
+      : [fieldPath(...keys, "payload", field)],
+  );
 }
 
 // The provider the file carries is the agent's model's: with none there once the paths so far are dropped, the
@@ -1591,14 +1707,12 @@ function keptProviderPaths(
   paths: readonly string[],
 ): string[] {
   const data = index === -1 ? undefined : keptRecordOf(document, index);
-  if (data?.rollout.meta.payload.model_provider === undefined) return [];
+  if (data === undefined) return [];
 
   const gone = underAny("agent.model.provider", paths) || paths.includes("agent.model.provider");
   if (!gone && root.trajectory.agent.model?.provider !== undefined) return [];
 
-  const meta = ["extensions", index, "extension", "data", "rollout", "meta", "payload"] as const;
-
-  return [fieldPath(...meta, "model_provider")];
+  return headerFieldPaths(data, index, "model_provider");
 }
 
 // A kept usage record no turn context precedes in the plan has no turn to carry its ids: it goes by its path.
@@ -1664,20 +1778,22 @@ function keptRecordOf(document: AtifTrajectory, index: number): TrajectoryExtens
     : undefined;
 }
 
-function keptNamePaths(document: AtifTrajectory, index: number): string[] {
-  const kept = keptRecordOf(document, index);
-  const file = kept?.rollout.file;
-  if (kept === undefined || file === undefined) return [];
-
-  const path = fieldPath("extensions", index, "extension", "data", "rollout", "file");
+// Whether a retained name is one the writer does not keep: off the grammar, a compressed file's, naming a thread
+// that is neither the trajectory's nor the recorded one, or stamped with no calendar time.
+function keptNameFaulty(
+  document: AtifTrajectory,
+  kept: TrajectoryExtension,
+  file: string,
+): boolean {
   const groups = ROLLOUT_NAME.exec(file)?.groups;
-  if (groups?.stamp === undefined) return [path];
+  const ids = namedIds(file);
+  if (groups?.stamp === undefined || groups.zst !== undefined || ids === undefined) return true;
 
   const threads = [
     threadIdOf(rootTrajectory(document).trajectory_id),
     uuidSpelled(kept.rollout.meta.payload.id),
   ];
-  if (!threads.includes(groups.id ?? "")) return [path];
+  if (!threads.includes(ids.threadId)) return true;
 
   const parts = groups.stamp.split(/[-T]/).map(Number);
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts;
@@ -1691,7 +1807,46 @@ function keptNamePaths(document: AtifTrajectory, index: number): string[] {
     at.getUTCSeconds(),
   ].every((part, position) => part === parts[position]);
 
-  return same ? [] : [path];
+  return !same;
+}
+
+// Whether `file`, the segment at `at`, sorts after `before`, the segment at `beforeAt`, as Codex orders a thread's
+// rollouts once written: the stamp, then the rollout id each carries under the trajectory's thread (renamedRolloutId).
+function namedAfter(
+  document: AtifTrajectory,
+  before: string,
+  beforeAt: number,
+  file: string,
+  at: number,
+): boolean {
+  const key = (name: string, position: number): string => {
+    const groups = ROLLOUT_NAME.exec(name)?.groups ?? {};
+
+    return `${groups.stamp ?? ""} ${renamedRolloutId(document, name, position) ?? ""}`;
+  };
+
+  return key(before, beforeAt) < key(file, at);
+}
+
+function keptNamePaths(document: AtifTrajectory, index: number): string[] {
+  const kept = keptRecordOf(document, index);
+  const file = kept?.rollout.file;
+  if (kept === undefined || file === undefined) return [];
+
+  const path = fieldPath("extensions", index, "extension", "data", "rollout", "file");
+  if (keptNameFaulty(document, kept, file)) return [path];
+
+  const ancestors = kept.rollout.ancestors ?? [];
+  const before = ancestors.at(-1)?.file;
+  const at = ancestors.length;
+  if (before !== undefined && !namedAfter(document, before, at - 1, file, at)) return [path];
+
+  const id = renamedRolloutId(document, file, at);
+  const taken = ancestors.some(
+    (ancestor, k) => renamedRolloutId(document, ancestor.file, k) === id,
+  );
+
+  return taken ? [path] : [];
 }
 
 // The keys the rollout indexes, each written once: a kept item's id (a response_item line's) and a response's id
@@ -2146,7 +2301,17 @@ function plannedBody(
             : [j],
         );
 
-  return { plan: planLines(rootTrajectory(left).steps, context?.rollout.lines ?? []), lines };
+  const headers = [
+    ...(context?.rollout.ancestors ?? []).map((ancestor) => ancestor.meta),
+    context?.rollout.meta,
+  ]
+    .slice(1)
+    .flatMap((header) => (header === undefined ? [] : [header.ordinal]));
+
+  return {
+    plan: planLines(rootTrajectory(left).steps, context?.rollout.lines ?? [], headers),
+    lines,
+  };
 }
 
 // The kept context usage lines the reader would give to a response (the plan says which), by their given path.

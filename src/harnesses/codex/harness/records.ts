@@ -1,8 +1,9 @@
 // Codex's rollout store as the verified codex-cli writes it, a rollout of another version read through the same
-// shapes: one JSONL file per thread under `sessions/YYYY/MM/DD/`,
-// every line `{timestamp, ordinal, type, payload}`, and a response_item line carrying a Responses API item verbatim
-// plus the thread's own `metadata`. The named keys are the ones a conversion reads; the harness adds more by
-// configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
+// shapes: one JSONL file per thread under `sessions/YYYY/MM/DD/`, one more per revert, each later one naming the
+// retained prefix of the one before it; every line `{timestamp, ordinal, type, payload}`, and a response_item
+// line carrying a Responses API item verbatim plus the thread's own `metadata`. The named keys are the ones a
+// conversion reads; the harness adds more by configuration (git state, reasoning effort, collaboration mode), and
+// the reader carries a line whole.
 
 import type { Trajectory } from "../../../atif/document/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
@@ -32,27 +33,32 @@ export const AUTO_COMPACT_TOKEN_LIMIT = 20000;
 /** The directory under `CODEX_HOME` that holds the rollouts, one subtree per day. */
 export const SESSIONS_DIR = "sessions";
 
-/** The rollout file name: a local-time stamp and the thread's UUID. */
-export const ROLLOUT_FILE_NAME =
-  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+/** The directory under `CODEX_HOME` an archived thread's rollouts move to, one flat directory (`ThreadListLayout::Flat`). */
+export const ARCHIVED_SESSIONS_DIR = "archived_sessions";
 
 /**
- * The provider a written thread resumes under, one rule for the writer, the launcher and the derivation: the
- * trajectory's agent provider, else the launcher's own name. The writer puts the trajectory's provider on the
- * header when it names one and this value on every settings event; Codex reads the header's `model_provider`,
- * then each `thread_settings_applied` event's `model_provider_id`, and the config's provider where both are empty
- * (`extract.rs` in the state crate).
+ * The rollout file name (`rollout_file_name.rs`, `compression.rs`): a local-time stamp, the thread's UUID, on a
+ * rollout `thread/revert` wrote an underscore and the rollout's own UUID (without one the rollout id is the thread
+ * id), and on a rollout Codex compressed a `.zst` suffix, which this plug-in names and does not read. The two
+ * ids are any text without an underscore here, held to the UUID spellings Codex's parser takes where the name
+ * is taken apart (store/util.ts).
+ */
+export const ROLLOUT_FILE_NAME =
+  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[^_./]+)(?:_(?<rollout>[^_./]+))?\.jsonl(?<zst>\.zst)?$/;
+
+/** The one `history_mode` under which Codex numbers lines and follows a `history_base` (`ordinal.rs`, `model_context.rs`). */
+export const PAGINATED = "paginated";
+
+/**
+ * The provider a written thread resumes under, one value for the writer and the derivation: the trajectory's
+ * agent provider, else the launcher's own name. The writer puts the trajectory's provider on the header when it
+ * names one and this value on every settings event, since Codex resumes under the newest file's header displaced
+ * by each later settings event, any thread's (`providerOf`, measured), and the config's provider where no line
+ * names one (`extract.rs` in the state crate).
  */
 export function writtenProvider(trajectory: Pick<Trajectory, "agent">): string {
   return trajectory.agent.model?.provider ?? MODEL_PROVIDER;
 }
-
-/**
- * A reverted session's rollout name: the thread's UUID, an underscore, and the rollout's own UUID; its
- * `session_meta.history_base` names the retained rollout the history continues from.
- */
-export const REVERTED_ROLLOUT_NAME =
-  /^rollout-.*_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
 
 /** Where a thread's base instructions came from, as Codex's `BaseInstructionsProvenance` serializes it. */
 export type BaseInstructionsProvenance =
@@ -83,6 +89,17 @@ export type SessionSource =
   | { readonly subagent: SubAgentSource };
 
 /**
+ * Where a rollout's history continues from, as Codex's `HistoryPosition` serializes it: the rollout id of the
+ * retained file (named `thread_id` since the struct predates `thread/revert`; an original rollout's is its thread
+ * id), the first ordinal not retained, and the byte count of the retained lines, the header's included.
+ */
+export interface HistoryPosition {
+  readonly thread_id: string;
+  readonly end_ordinal_exclusive: number;
+  readonly end_byte_offset: number;
+}
+
+/**
  * The first line of every rollout: the thread's identity, its cwd, and the binary that wrote it. A thread Codex
  * started on its ordinary route records its base instructions here alone, rebuilding the developer item on each
  * request where the text it sends is non-empty (an incremental-tools window records a fragment item too, GAPS `seed`); a
@@ -100,6 +117,7 @@ export interface SessionMeta {
   readonly thread_source: string;
   readonly model_provider: string;
   readonly history_mode: string;
+  readonly history_base?: HistoryPosition;
   readonly account_scoped: boolean;
   readonly context_window: JsonObject;
   readonly base_instructions?: BaseInstructions;
@@ -456,7 +474,18 @@ export interface CompactionExtension {
 /** A rollout line that is neither an item nor a compaction; these ride on the trajectory in file order. */
 export type ContextLine = TurnContextLine | WorldStateLine | EventMsgLine | TokenUsageLine;
 
-/** What the trajectory keeps: which harness wrote the file, its name, its first line, and every context line. */
+/** A rollout the thread's history continues from: its file name, which its successor's `history_base` names by the rollout id, and its first line. */
+export interface AncestorRollout {
+  readonly file: string;
+  readonly meta: SessionMetaLine;
+}
+
+/**
+ * What the trajectory keeps: which harness wrote the file, its name, its first line, every context line of the
+ * lineage in file order, and the rollouts the history continues from. The ordinals of the kept lines run on
+ * across the lineage (a successor's header takes the first ordinal not retained), which is how the writer tells
+ * each file's lines apart.
+ */
 export interface TrajectoryExtension {
   readonly harness: { readonly name: string; readonly version: string };
   readonly rollout: {
@@ -464,6 +493,8 @@ export interface TrajectoryExtension {
     readonly file?: string;
     readonly meta: SessionMetaLine;
     readonly lines: readonly ContextLine[];
+    /** The rollouts the history continues from, oldest first; absent for a rollout with no `history_base`. */
+    readonly ancestors?: readonly AncestorRollout[];
   };
 }
 

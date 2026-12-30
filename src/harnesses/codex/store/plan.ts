@@ -34,7 +34,15 @@ import type {
   PartExtension,
   StepExtension,
 } from "../harness/records.ts";
-import { compareKeys, firstKeptOrdinal, type Key, keptOrdinals, tailsOf } from "./ordinals.ts";
+import {
+  byPlace,
+  compareKeys,
+  firstKeptOrdinal,
+  type Key,
+  keptOrdinals,
+  type PlacedLine,
+  tailsOf,
+} from "./ordinals.ts";
 import { extensionOf, imageSourceOf } from "./util.ts";
 
 const USER_ROLE_KINDS: ReadonlySet<InjectedKind> = new Set(["agents_md", "environment_context"]);
@@ -87,14 +95,11 @@ export interface StepPlan {
 }
 
 /** Where a planned line lands, and its rank among the lines planned, which settles equal keys. */
-interface Placed {
-  readonly key: Key;
-  readonly order: number;
-}
+type Placed = PlacedLine;
 
-/** One line of the body as planned: where it lands, and what it is. */
+/** One line of the body as planned: where it lands, and what it is; a `session_meta` is a segment's header, the file's first line. */
 export type PlannedLine =
-  | (Placed & { readonly kind: "session_meta" })
+  | (Placed & { readonly kind: "session_meta"; readonly segment: number })
   | (Placed & { readonly kind: "context"; readonly index: number; readonly line: ContextLine })
   | (Placed & { readonly kind: "turn_context"; readonly step: number })
   | (Placed & { readonly kind: "item"; readonly step: number; readonly slot: ItemSlot })
@@ -618,12 +623,13 @@ class Planner {
   #order = 0;
   #turnPlaced = false;
 
-  constructor(steps: readonly Step[], context: readonly ContextLine[]) {
+  constructor(steps: readonly Step[], context: readonly ContextLine[], headers: readonly number[]) {
     this.#steps = steps;
     this.#maxKept = Math.max(
       0,
       ...context.map((line) => line.ordinal),
       ...steps.flatMap(keptOrdinals),
+      ...headers,
     );
     const turnContexts = context.flatMap((line) =>
       line.type === "turn_context" ? [line.ordinal] : [],
@@ -632,9 +638,16 @@ class Planner {
     this.#tails = tailsOf(steps, turnContexts, this.#maxKept);
   }
 
-  /** The lines before the body: session_meta, then the kept context lines at their ordinals. */
-  head(context: readonly ContextLine[]): PlannedLine[] {
-    const lines: PlannedLine[] = [this.#placed(0, { kind: "session_meta" })];
+  /**
+   * The lines before the body: the first header at 0, each later segment's header at its kept ordinal (not a
+   * turn's boundary, so a fresh step after a segment's last step lands after the next header, in the successor),
+   * then the kept context lines at their ordinals.
+   */
+  head(context: readonly ContextLine[], headers: readonly number[]): PlannedLine[] {
+    const lines: PlannedLine[] = [this.#placed(0, { kind: "session_meta", segment: 0 })];
+    for (const [index, ordinal] of headers.entries()) {
+      lines.push(this.#placed(ordinal, { kind: "session_meta", segment: index + 1 }));
+    }
     for (const [index, line] of context.entries()) {
       lines.push(this.#placed(line.ordinal, { kind: "context", index, line }));
     }
@@ -753,16 +766,20 @@ function withIndexes(plan: Plan, origin: readonly number[]): Plan {
 }
 
 // One reading of the plan over the context lines given, the empty turns gone.
-function planOnce(steps: readonly Step[], context: readonly ContextLine[]): Plan {
-  const planner = new Planner(steps, context);
-  const lines = planner.head(context);
+function planOnce(
+  steps: readonly Step[],
+  context: readonly ContextLine[],
+  headers: readonly number[],
+): Plan {
+  const planner = new Planner(steps, context, headers);
+  const lines = planner.head(context, headers);
   const byStep: PlannedLine[][] = [];
   for (const position of steps.keys()) {
     const own = planner.step(position);
     byStep.push(own);
     lines.push(...own);
   }
-  const sorted = lines.toSorted((a, b) => compareKeys(a.key, b.key) || a.order - b.order);
+  const sorted = lines.toSorted(byPlace);
   const kept = new Set(withoutEmptyTurns(sorted));
 
   return {
@@ -778,15 +795,20 @@ function planOnce(steps: readonly Step[], context: readonly ContextLine[]): Plan
  * reached, see the planner) lands by the cursor like a fresh one. A step's lines are its items, its usage record
  * when it counts, then its outputs, each at its kept ordinal while the step keeps its file order, else after the
  * cursor. The lines sort by key, a context line before a step's line at one ordinal, and the empty turns go; the
- * plan is then read again without the turn contexts it removed, until none goes, so the placement is the one the
- * document without those lines gets. A context line's `index` is its place as given.
+ * plan is then read again without the turn contexts it removed, until none goes. A context line's `index` is its
+ * place as given; `headers` are a lineage's later headers' kept ordinals, each a kept line opening its segment.
  */
-export function planLines(steps: readonly Step[], context: readonly ContextLine[]): Plan {
+export function planLines(
+  steps: readonly Step[],
+  context: readonly ContextLine[],
+  headers: readonly number[] = [],
+): Plan {
   let kept = context.map((line, index) => ({ line, index }));
   for (;;) {
     const plan = planOnce(
       steps,
       kept.map(({ line }) => line),
+      headers,
     );
     const placed = new Set(
       plan.lines.flatMap((line) => (line.kind === "context" ? [line.index] : [])),

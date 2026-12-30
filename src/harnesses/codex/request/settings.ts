@@ -16,7 +16,13 @@ import {
   type StepExtension,
 } from "../harness/records.ts";
 import type { PlannedLine } from "../store/plan.ts";
-import { extensionOf, usageOf, uuidSpelled } from "../store/util.ts";
+import {
+  extensionOf,
+  lacksRequired,
+  SETTINGS_REQUIRED,
+  usageOf,
+  uuidSpelled,
+} from "../store/util.ts";
 import { fileText } from "./files.ts";
 import type { ItemMetadata, WireShape } from "./passthrough.ts";
 
@@ -110,13 +116,9 @@ type ProjectsTable = ReadonlyMap<string, TrustLevel | undefined>;
 // typed optional ones (`ReasoningEffort` parses any string but an empty one, `ReasoningSummary` its four levels,
 // `service_tier` any string), and `thread_id`, a UUID in any of the four spellings Codex parses (`ThreadId`). The
 // shapes of the four structured fields, and `disabled_plugin_ids` at null, are not checked.
-const RECORD_REQUIRED = [
-  "model",
-  "approval_policy",
-  "approvals_reviewer",
-  "permission_profile",
-  "collaboration_mode",
-];
+const RECORD_REQUIRED = SETTINGS_REQUIRED.filter(
+  (key) => key !== "cwd" && key !== "model_provider_id",
+);
 
 // Codex's default `project_doc_max_bytes` (`config.rs`).
 const PROJECT_DOC_BUDGET = 32_768;
@@ -385,7 +387,7 @@ function optionalString(settings: JsonObject, key: string): { ok: boolean; value
 function decodedRecord(payload: JsonObject): SettingsRecord | undefined {
   const settings = payload.thread_settings;
   if (!isJsonObject(settings)) return undefined;
-  if (RECORD_REQUIRED.some((key) => settings[key] === undefined)) return undefined;
+  if (lacksRequired(settings, RECORD_REQUIRED)) return undefined;
   if (typeof settings.model !== "string") return undefined;
 
   const thread = payload.thread_id;

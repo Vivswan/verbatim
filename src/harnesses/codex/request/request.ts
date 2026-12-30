@@ -119,7 +119,14 @@ import {
   planLines,
   writesTurnContext,
 } from "../store/plan.ts";
-import { extensionOf, foldWorld, keptExtension, threadIdOf } from "../store/util.ts";
+import {
+  extensionOf,
+  foldWorld,
+  keptExtension,
+  laterHeaderOrdinals,
+  threadIdOf,
+  uuidSpelled,
+} from "../store/util.ts";
 import { fileBytes, fileText, isAbsent } from "./files.ts";
 import { checkListing } from "./listing.ts";
 import { clientMetadata, INSTALLATION_FILE, type TurnIds } from "./metadata.ts";
@@ -1701,20 +1708,35 @@ function windowOf(trajectory: TrajectoryWithSteps, history: readonly OriginatedI
 }
 
 // The context window Codex is in: the newest compaction's, else the thread's first from session_meta, else one
-// minted here as Codex mints one for a thread with neither (`restore_auto_compact_window`).
+// minted here, as the reconstruction leaves a thread with neither no window id and the session mints one
+// (rollout_reconstruction.rs); a stored id that is not a UUIDv7 is one Codex discards and mints over
+// (`ContextWindowId::validated`, there).
 function contextWindowId(document: SessionDocument, trajectory: TrajectoryWithSteps): string {
   const compactions = trajectory.steps.flatMap(
     (step) => extensionOf<CompactionExtension>(step)?.compacted?.payload.window_id ?? [],
   );
   const newest = compactions.at(-1);
-  if (newest !== undefined && newest !== "") return newest;
+  if (newest !== undefined) return validWindowId(newest);
 
   const meta = keptExtension(document, trajectory.trajectory_id)?.rollout.meta.payload as
     | JsonObject
     | undefined;
-  const first = isJsonObject(meta?.context_window) ? meta.context_window.window_id : undefined;
 
-  return typeof first === "string" && first !== "" ? first : v7();
+  return validWindowId(
+    isJsonObject(meta?.context_window) ? meta.context_window.window_id : undefined,
+  );
+}
+
+// The position of the version nibble in a hyphenated UUID (`xxxxxxxx-xxxx-Vxxx-...`), the one Codex reads.
+const VERSION_NIBBLE = 14;
+
+// A stored window id as Codex keeps one: a 128-bit value in any spelling whose version nibble is 7
+// (`ContextWindowId::parse`: uuid-rs's `parse_str`, then `get_version_num() == 7`, the variant bits unread), in
+// its hyphenated spelling; else a fresh one, an unstable span the check masks as it masks every minted id.
+function validWindowId(stored: unknown): string {
+  const spelled = typeof stored === "string" ? uuidSpelled(stored) : undefined;
+
+  return spelled !== undefined && spelled[VERSION_NIBBLE] === "7" ? spelled : v7();
 }
 
 // The live body with this turn's input and model, the thread's cache key, and the metadata minted for the turn, an
@@ -1815,7 +1837,7 @@ export function deriveRequest(
   const threadId = threadIdOf(trajectory.trajectory_id);
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
-  const plan = planLines(trajectory.steps, context);
+  const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
   const recordedUnder = kept?.rollout.meta.payload.id;
   const resumed = resumeState(
     trajectory,

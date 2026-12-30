@@ -1,8 +1,10 @@
-// One Codex rollout into an ATIF v2 document with nothing dropped. A message item is a step, a reasoning item a
-// part, a function call an action with its output; each keeps its line's envelope under the verbatim namespace,
-// and every other line rides on the trajectory's extension record in file order, so the writer can put the
-// file back as it was. One model response is one agent step: its items run until an output arrives, and the
-// next assistant-side item after an output opens the next step. The lines come parsed and checked from rollout.ts.
+// One Codex thread into an ATIF v2 document with nothing dropped: its rollout, behind it the retained prefix of
+// each rollout a header's `history_base` names (a reverted thread's lineage), read as one run of lines. A message
+// item is a step, a reasoning item a part, a function call an action with its output; each keeps its line's
+// envelope under the verbatim namespace, and every other line rides on the trajectory's extension record in file
+// order, so the writer can put the files back as they were. One model response is one agent step: its items run
+// until an output arrives, and the next assistant-side item after an output opens the next step. The lines come
+// parsed and checked from rollout.ts.
 
 import { basename } from "node:path";
 import type { Blobs } from "../../../atif/document/blobs.ts";
@@ -24,6 +26,7 @@ import {
 } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { compact } from "../../../request/util.ts";
+import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, parsedObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { blockKind } from "../harness/blocks.ts";
@@ -52,9 +55,9 @@ import {
   type TrajectoryExtension,
   type TurnContextLine,
 } from "../harness/records.ts";
-import { readRollout, refusal } from "../store/rollout.ts";
-import { exitedNonZero, imageSourceOf, isBareItem } from "../store/util.ts";
-import { files } from "./locate.ts";
+import { readLineage, refusal } from "../store/rollout.ts";
+import { exitedNonZero, imageSourceOf, isBareItem, providerOf } from "../store/util.ts";
+import { locate } from "./locate.ts";
 
 const SOURCE_BY_ROLE: Readonly<Record<MessageItem["role"], StepSource>> = {
   developer: "system",
@@ -345,21 +348,20 @@ function attachOutput(
   open.end_time = line.timestamp;
 }
 
-/** The walk over a rollout's body: steps close as the next one opens, context lines ride beside them. */
+/**
+ * The walk over a thread's lines, the lineage's in order: steps close as the next one opens, context lines ride
+ * beside them. The header that rules the blocks and names the version is the leaf's, as Codex puts the leaf's
+ * session_meta before the lineage's items on resume.
+ */
 class Walk {
   readonly steps: Step[] = [];
   readonly context: ContextLine[] = [];
   readonly blobs = new Map<Sha256Urn, Uint8Array>();
-  readonly #path: string;
   readonly #baseText: string | undefined;
-  readonly #writtenBy: string;
-  #lineNumber = 1;
   #open: OpenStep | undefined;
 
-  constructor(rollout: Rollout) {
-    this.#path = rollout.path;
-    this.#baseText = rollout.meta.payload.base_instructions?.text;
-    this.#writtenBy = rollout.meta.payload.cli_version;
+  constructor(leaf: Rollout) {
+    this.#baseText = leaf.meta.payload.base_instructions?.text;
   }
 
   close(): void {
@@ -367,8 +369,8 @@ class Walk {
     this.#open = undefined;
   }
 
-  take(line: BodyLine): void {
-    this.#lineNumber += 1;
+  /** Take one line; `where` is its file and line number and `writtenBy` that file's version, for a refusal. */
+  take(line: BodyLine, where: string, writtenBy: string): void {
     if (line.type === "compacted") {
       this.close();
       this.steps.push(compactionStep(line));
@@ -382,14 +384,7 @@ class Walk {
 
     const item = line.payload;
     if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
-      attachOutput(
-        `${this.#path}:${this.#lineNumber}`,
-        this.#open,
-        line,
-        item,
-        this.blobs,
-        this.#writtenBy,
-      );
+      attachOutput(where, this.#open, line, item, this.blobs, writtenBy);
     } else if (item.type === "message" && item.role !== "assistant") {
       this.close();
       this.steps.push(messageStep(line, item, this.#baseText, this.blobs));
@@ -437,28 +432,48 @@ class Walk {
 }
 
 /**
- * Read a rollout file into a session document: one session, one trajectory, one extension record, and the bytes
- * of every image the rollout carried inline, by digest.
+ * Read a rollout file, with the lineage its header names before it, into a session document: one session, one
+ * trajectory, one extension record, and the bytes of every image the thread carried inline, by digest. The
+ * thread starts where its oldest rollout did; its agent, model and base instructions are the leaf's, which Codex
+ * resumes under.
  *
- * @throws {Error} the file cannot be read, or a line is not one the verified codex-cli writes, in that line's shape
+ * @throws {Error} a file cannot be read, a line is not one the verified codex-cli writes, in that line's shape, or
+ * the lineage is not as its headers name it (readLineage)
  */
 export async function read(path: string): Promise<SessionDocument> {
-  const rollout = await readRollout(path);
-  const walk = new Walk(rollout);
-  for (const line of rollout.lines) walk.take(line);
+  const lineage = await readLineage(path);
+  const leaf = lineage.at(-1) as Rollout;
+  const walk = new Walk(leaf);
+  for (const rollout of lineage) {
+    for (const [index, line] of rollout.lines.entries()) {
+      walk.take(line, `${rollout.path}:${index + 2}`, rollout.meta.payload.cli_version);
+    }
+  }
   walk.close();
 
   const { steps, context } = walk;
-  const meta = rollout.meta.payload;
+  const meta = leaf.meta.payload;
+  const first = lineage[0] as Rollout;
   const lastTurn = context.findLast(
     (line): line is TurnContextLine => line.type === "turn_context",
   );
+  const ancestors = lineage
+    .slice(0, -1)
+    .map((rollout) => ({ file: basename(rollout.path), meta: rollout.meta }));
   const extension: TrajectoryExtension = {
     harness: { name: HARNESS_NAME, version: meta.cli_version },
-    rollout: { file: basename(path), meta: rollout.meta, lines: context },
+    rollout: compact({
+      file: basename(path),
+      meta: leaf.meta,
+      lines: context,
+      ancestors: ancestors.length === 0 ? undefined : ancestors,
+    }),
   };
   // A rollout with no turn context and no provider names no model; an empty record would be one the walk refuses.
-  const model = compact({ name: lastTurn?.payload.model, provider: meta.model_provider });
+  const model = compact({
+    name: lastTurn?.payload.model,
+    provider: providerOf(meta, leaf.lines),
+  });
   const trajectory: TrajectoryWithSteps = {
     type: "trajectory",
     session_id: meta.id,
@@ -470,7 +485,7 @@ export async function read(path: string): Promise<SessionDocument> {
         model: Object.keys(model).length === 0 ? undefined : model,
         system_instructions: meta.base_instructions?.text,
       }),
-      start_time: meta.timestamp,
+      start_time: first.meta.payload.timestamp,
     }),
     steps,
   };
@@ -493,16 +508,20 @@ export async function read(path: string): Promise<SessionDocument> {
     ],
   };
 
-  return { trajectory: document, blobs: walk.blobs as Blobs, writtenBy: [meta.cli_version] };
+  const writtenBy = [...new Set(lineage.map((rollout) => rollout.meta.payload.cli_version))];
+
+  return { trajectory: document, blobs: walk.blobs as Blobs, writtenBy };
 }
 
 /**
- * The thread under `home` with `id` as one document, or nothing when the home holds no rollout for it yet.
+ * The thread under `home` with `id` as one document, read from its newest rollout and the lineage behind it, or
+ * nothing when the home holds no rollout for it yet.
  *
- * @throws {Error} the sessions directory cannot be read, or a line of the rollout is out of its shape
+ * @throws {Error} the sessions directory or the rollout cannot be read for a reason other than absence, or a
+ * line of a rollout is out of its shape
  */
 export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
-  const [path] = files(home, id);
+  const path = locate(home, id);
 
-  return path === undefined ? undefined : read(path);
+  return isPresent(path) ? read(path) : undefined;
 }

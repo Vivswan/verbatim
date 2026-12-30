@@ -12,7 +12,8 @@
           "type": "string"
         },
         "ordinal": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "type": {
           "type": "string"
@@ -207,6 +208,25 @@
             },
             "history_mode": {
               "type": "string"
+            },
+            "history_base": {
+              "description": "Where the history continues from (Codex's HistoryPosition): the retained rollout's id, the first ordinal not retained, and the retained bytes; the reader follows it, the writer derives it.",
+              "type": "object",
+              "required": ["thread_id", "end_ordinal_exclusive", "end_byte_offset"],
+              "properties": {
+                "thread_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "end_ordinal_exclusive": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "end_byte_offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
             },
             "account_scoped": {
               "type": "boolean"

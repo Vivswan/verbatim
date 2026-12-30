@@ -31,6 +31,7 @@ import {
   keptRecordIndex,
   type Line,
   linesOf,
+  REVERTED,
   readFixtureDocument,
   stepsOf,
   withHome,
@@ -220,6 +221,7 @@ const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: n
   ["reasoning-and-custom-tool.jsonl", 15, 102],
   ["compaction.jsonl", 16, 143],
   ["openai.jsonl", 16, 142],
+  [join("reverted", REVERTED.child), 15, 111],
 ];
 
 test.each(ROLLOUTS)(

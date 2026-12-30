@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { lay, locate } from "../../../../src/harnesses/codex/session/locate.ts";
+import { files, lay, locate, pick } from "../../../../src/harnesses/codex/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/codex/session/read.ts";
 import { FIXTURES } from "../harness/fixtures.ts";
 
@@ -51,11 +51,33 @@ test("an id selects its rollout among several, by the id in the file name; an id
   });
 });
 
-test("without an id, one rollout is found and two are refused with the count", () => {
+// Codex resolves a named thread among the active sessions and reads archived storage on a miss alone
+// (`thread_rollout_resolver.rs`): a locate reading the active tree alone would seed a new thread over an archived
+// history, and one reading both as one tree would resume an archived file over the active one.
+test("an id the active sessions hold none of locates among the archived sessions; an archived file is passed over while an active one holds the thread", () => {
+  withHome([FIRST], (home) => {
+    const archived = join(home, "archived_sessions", "2026", "03", "05");
+    mkdirSync(archived, { recursive: true });
+    const second = join(archived, `rollout-2026-03-05T09-00-00-${SECOND}.jsonl`);
+    const firstLater = join(archived, `rollout-2026-03-05T09-00-00-${FIRST}.jsonl`);
+    writeFileSync(second, "");
+    writeFileSync(firstLater, "");
+
+    expect(locate(home, SECOND)).toBe(second);
+    expect(files(home, SECOND)).toEqual([second]);
+    expect(locate(home, FIRST)).toBe(
+      join(home, "sessions", "2026", "03", "01", `rollout-2026-03-01T09-00-00-${FIRST}.jsonl`),
+    );
+    expect(files(home, FIRST)).toHaveLength(1);
+    expect(existsSync(locate(home, UNKNOWN))).toBe(false);
+  });
+});
+
+test("without an id, one thread is found and two are refused with the count", () => {
   withHome([FIRST], (one) => {
     withHome([FIRST, SECOND], (two) => {
       expect(locate(one)).toContain(FIRST);
-      expect(() => locate(two)).toThrow("2 rollouts under");
+      expect(() => locate(two)).toThrow("2 threads under");
       expect(() => locate(join(one, "sessions", "2026"))).toThrow();
     });
   });
@@ -130,4 +152,98 @@ test("lay refuses a reverted session's rollout by its name's rollout id and by i
   await expect(lay(byMeta, join(scratch.path, "by-meta"))).rejects.toThrow("history_base");
   expect(existsSync(join(scratch.path, "by-name", "sessions"))).toBe(false);
   expect(existsSync(join(scratch.path, "by-meta", "sessions"))).toBe(false);
+});
+
+// Codex names a reverted thread's rollout `rollout-<stamp>-<thread id>_<rollout id>.jsonl` and resumes the thread
+// at its newest rollout by the name's stamp, then by the rollout id when two share a second
+// (`find_thread_path_by_id_from_filenames` in list.rs at the tag): a locate that passed the two-id form over, or
+// took the first by path, would resume the base and lose the revert.
+const ROLLOUT_A = "00000000-0000-7000-8000-00000000000a";
+const ROLLOUT_B = "00000000-0000-7000-8000-00000000000b";
+// A thread id with hex letters, so its upper-case spelling differs from its lower-case one.
+const LETTERED = "0000000a-000b-4000-8000-0000000000cd";
+
+function laid(home: string, day: string, name: string): string {
+  const dir = join(home, "sessions", "2026", "03", day);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), "");
+
+  return join(dir, name);
+}
+
+test("a thread's rollouts are its one-id and two-id names by stamp, the newest located, a tie by stamp broken by the rollout id, and the home's one thread picked across its files", () => {
+  withHome([], (home) => {
+    const first = laid(home, "01", `rollout-2026-03-01T09-00-00-${FIRST}.jsonl`);
+    const newest = laid(home, "02", `rollout-2026-03-02T09-00-00-${FIRST}_${ROLLOUT_A}.jsonl`);
+    const older = laid(home, "02", `rollout-2026-03-01T10-00-00-${FIRST}_${ROLLOUT_B}.jsonl`);
+
+    expect(files(home, FIRST)).toEqual([first, older, newest]);
+    expect(locate(home, FIRST)).toBe(newest);
+    expect(locate(home)).toBe(newest);
+    expect(pick(home)).toBe(FIRST);
+    expect(files(home, SECOND)).toEqual([]);
+  });
+  withHome([], (home) => {
+    const a = laid(home, "01", `rollout-2026-03-01T09-00-00-${FIRST}_${ROLLOUT_A}.jsonl`);
+    const b = laid(home, "01", `rollout-2026-03-01T09-00-00-${FIRST}_${ROLLOUT_B}.jsonl`);
+
+    expect(files(home, FIRST)).toEqual([a, b]);
+    expect(locate(home, FIRST)).toBe(b);
+  });
+});
+
+// Codex parses a name's two ids through its UUID parser (`ThreadId::from_string`), which takes upper-case hex, and
+// compares the parsed ids: a locate reading lower-case alone would pass a newer file over in silence and resume
+// the older history, and refuse an id given in upper case.
+test("a name whose ids are spelled in upper case is the thread's, ranked by its parsed rollout id, and an id given in upper case locates it", () => {
+  withHome([], (home) => {
+    const older = laid(home, "01", `rollout-2026-03-01T09-00-00-${LETTERED}.jsonl`);
+    const newer = laid(
+      home,
+      "02",
+      `rollout-2026-03-02T09-00-00-${LETTERED.toUpperCase()}_${ROLLOUT_A.toUpperCase()}.jsonl`,
+    );
+
+    expect(files(home, LETTERED)).toEqual([older, newer]);
+    expect(locate(home, LETTERED)).toBe(newer);
+    expect(locate(home, LETTERED.toUpperCase())).toBe(newer);
+    expect(pick(home)).toBe(LETTERED);
+  });
+  // Two files of one second whose suffixes' raw spellings sort the other way round from their parsed ids: the
+  // upper-case `B` sorts before the lower-case `a` as text, after it as a UUID, which is how Codex ranks them.
+  withHome([], (home) => {
+    const lower = laid(home, "01", `rollout-2026-03-01T09-00-00-${LETTERED}_${ROLLOUT_A}.jsonl`);
+    const upper = laid(
+      home,
+      "01",
+      `rollout-2026-03-01T09-00-00-${LETTERED}_${ROLLOUT_B.toUpperCase()}.jsonl`,
+    );
+
+    expect(files(home, LETTERED)).toEqual([lower, upper]);
+    expect(locate(home, LETTERED)).toBe(upper);
+  });
+});
+
+// Codex lists a compressed rollout (`.jsonl.zst`) as a candidate, passing it over only beside its own plain file,
+// and parses a name's stamp as a calendar time, listing none it cannot (compression.rs, rollout_file_name.rs): a
+// locate that skipped every compressed name would resume an older plain file in silence, and one that ranked an
+// impossible stamp would pick a file Codex never lists.
+test("a compressed newest rollout is refused by name, one beside its plain file is passed over, and a name with an impossible stamp is not listed", () => {
+  withHome([], (home) => {
+    const plain = laid(home, "01", `rollout-2026-03-01T09-00-00-${FIRST}.jsonl`);
+    laid(home, "01", `rollout-2026-03-01T09-00-00-${FIRST}.jsonl.zst`);
+    laid(home, "01", `rollout-2026-13-01T09-00-00-${FIRST}_${ROLLOUT_B}.jsonl`);
+
+    expect(files(home, FIRST)).toEqual([plain]);
+    expect(locate(home, FIRST)).toBe(plain);
+
+    const compressed = laid(
+      home,
+      "02",
+      `rollout-2026-03-02T09-00-00-${FIRST}_${ROLLOUT_A}.jsonl.zst`,
+    );
+    expect(files(home, FIRST)).toEqual([plain, compressed]);
+    expect(() => locate(home, FIRST)).toThrow(".jsonl.zst");
+    expect(() => locate(home)).toThrow(".jsonl.zst");
+  });
 });

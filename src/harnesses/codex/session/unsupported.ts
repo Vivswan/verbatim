@@ -50,7 +50,7 @@ import type {
   StepExtension,
   TrajectoryExtension,
 } from "../harness/records.ts";
-import { ENCODING, HARNESS_NAME } from "../harness/records.ts";
+import { ENCODING, HARNESS_NAME, PAGINATED } from "../harness/records.ts";
 import { keptSummaryOf } from "../store/items.ts";
 import {
   attachedUsageLines,
@@ -62,12 +62,17 @@ import {
 } from "../store/plan.ts";
 import { recordFault } from "../store/record-schema.ts";
 import {
+  compareRollouts,
   extensionOf,
   isKeptRecord,
   isSpelled,
+  type KeptName,
   keptNameFate,
+  keptSegments,
+  laterHeaderOrdinals,
   rolloutStamp,
   threadIdOf,
+  uuidSpelled,
 } from "../store/util.ts";
 import { keptItemsOf, unrecorded, withoutRecordKey } from "./assignments.ts";
 import {
@@ -84,6 +89,8 @@ import {
   META_PROVIDER,
   MIRROR,
   MISMARKED,
+  NAME_NOT_NEWEST,
+  NAME_NOT_UNIQUE,
   NO_FIELD,
   NO_TURN_LINE,
   NOTHING_LEFT,
@@ -193,35 +200,160 @@ function checkStart(
   if (refusal !== undefined) refuseField(out, [...at, "steps", first, "start_time"], refusal);
 }
 
-/** The root's kept rollout record, when the document has one the reader wrote. */
+/** The root's kept rollout record, when the document has one the reader wrote, with its lineage's names as admitted: the ancestors' kept names, and the leaf's where kept and not refused. */
 interface KeptRollout {
   readonly index: number;
   readonly data: TrajectoryExtension;
+  readonly ancestors: readonly KeptName[];
+  readonly leaf: KeptName | undefined;
 }
 
-// The rollout record the writer reads: one the reader wrote (extension.schema.json), else the record goes whole
-// and the writer renders afresh; a retained name the writer does not keep (the one-id form alone, GAPS
-// `rollout-file`) goes by its path, and a fresh name follows from the start.
+/** One segment's retained name as admitted: kept as the writer keeps it, or refused for the reason given. */
+type AdmittedName =
+  | { readonly kind: "kept"; readonly name: KeptName }
+  | { readonly kind: "refused"; readonly fault: string };
+
+// One segment's retained name admitted beside the names before it: kept as the writer keeps it, after the file
+// before it (Codex resumes the thread at its newest name), and under a rollout id none before it carries; else
+// why not. The caller decides what the fault takes: an ancestor's the record whole, the leaf's its own path.
+function admitName(
+  file: string,
+  id: string,
+  recordedId: string,
+  before: readonly KeptName[],
+): AdmittedName {
+  const fate = keptNameFate(file, id, recordedId, before.length);
+  if (fate.kind !== "kept") return { kind: "refused", fault: KEPT_NAME_REASONS[fate.kind] };
+
+  const previous = before.at(-1);
+  if (previous !== undefined && compareRollouts(previous, fate) >= 0) {
+    return { kind: "refused", fault: NAME_NOT_NEWEST };
+  }
+  if (before.some((name) => name.rolloutId === fate.rolloutId)) {
+    return { kind: "refused", fault: NAME_NOT_UNIQUE };
+  }
+
+  return { kind: "kept", name: fate };
+}
+
+// The kept names of a lineage's ancestors, oldest first; the first at fault names the record's fault, since an
+// ancestor's name is required of it.
+function ancestorNames(
+  data: TrajectoryExtension,
+  id: string,
+): { readonly names: KeptName[]; readonly fault?: string } {
+  const names: KeptName[] = [];
+  for (const [k, ancestor] of (data.rollout.ancestors ?? []).entries()) {
+    const admitted = admitName(ancestor.file, id, data.rollout.meta.payload.id, names);
+    if (admitted.kind === "refused") {
+      return { names, fault: `ancestors[${k}].file: ${admitted.fault}` };
+    }
+
+    names.push(admitted.name);
+  }
+
+  return { names };
+}
+
+// Why a kept lineage is none the reader wrote: the oldest header naming a history base, a later one naming none
+// (the reader gives every later segment one and the first none), a header of the lineage not paginated (the one
+// mode Codex follows a base under), a header's ordinal not after the one before it, or an ancestor's name at
+// fault (`fault`); the record then goes whole.
+function lineageFault(data: TrajectoryExtension, fault: string | undefined): string | undefined {
+  const segments = keptSegments(data);
+  const missing = segments.findIndex(
+    (segment, k) => (segment.header.payload.history_base === undefined) !== (k === 0),
+  );
+  if (missing !== -1) {
+    return missing === 0
+      ? "its oldest header names a history_base, where the lineage starts"
+      : `header ${missing} of ${segments.length} names no history_base, where every header after the first continues the one before it`;
+  }
+  if (segments.length === 1) return undefined;
+
+  // A lineage's headers are all the thread's: a fork's base belongs to another thread, which the reader does not
+  // follow (checkBase), so a record naming one is none it wrote.
+  const thread = uuidSpelled(data.rollout.meta.payload.id) ?? data.rollout.meta.payload.id;
+  const foreign = segments.findIndex(
+    (segment) => (uuidSpelled(segment.header.payload.id) ?? segment.header.payload.id) !== thread,
+  );
+  if (foreign !== -1) {
+    return `header ${foreign} of ${segments.length} belongs to thread ${segments[foreign]?.header.payload.id}, not ${thread}: a fork's base, which the reader does not follow`;
+  }
+  const legacy = segments.findIndex((segment) => segment.header.payload.history_mode !== PAGINATED);
+  if (legacy !== -1) {
+    return `a lineage's headers are all ${JSON.stringify(PAGINATED)}, the one mode Codex follows a history_base under, and header ${legacy} of ${segments.length} is not`;
+  }
+  // Each successor's header takes the first ordinal its predecessor does not keep (ordinal.rs), so the headers'
+  // ordinals climb with the segments; the plan places lines by ordinal and would swap the files' metadata otherwise.
+  const behind = segments.findIndex(
+    (segment, k) => k > 0 && segment.header.ordinal <= (segments[k - 1]?.header.ordinal ?? 0),
+  );
+  if (behind !== -1) {
+    const ordinals = `${segments[behind - 1]?.header.ordinal} then ${segments[behind]?.header.ordinal}`;
+
+    return `headers ${behind - 1} and ${behind} of ${segments.length} are at ordinals ${ordinals}, where a successor's header takes the first ordinal its predecessor does not keep`;
+  }
+
+  return fault;
+}
+
+// The rollout record the writer reads: one the reader wrote (extension.schema.json, the lineage as the reader
+// gives it), else the record goes whole and the writer renders afresh; a retained leaf name the writer does not
+// keep (GAPS `rollout-file`), or one out of its lineage's order or carrying an ancestor's rollout id, goes by its
+// path, and a fresh name follows from the start, or from the header's time behind a lineage. The names resolved
+// here are the writer's, carried out through the admission.
 function checkKeptRecord(out: Out, document: AtifTrajectory, id: string): KeptRollout | undefined {
   const index = document.extensions.findIndex((record) => isKeptRecord(record, id));
   const record: ExtensionRecord | undefined = document.extensions[index];
   if (record === undefined) return undefined;
 
   const at: FieldKey[] = ["extensions", index];
-  const fault = recordFault("trajectory", record.extension.data);
+  const data = record.extension.data as unknown as TrajectoryExtension;
+  const shape = recordFault("trajectory", record.extension.data);
+  const ancestors = shape === undefined ? ancestorNames(data, threadIdOf(id)) : { names: [] };
+  const fault = shape ?? lineageFault(data, ancestors.fault);
   if (fault !== undefined) {
     refuseField(out, at, `${RECORD_FAULT} (${fault})`);
     return undefined;
   }
 
-  const data = record.extension.data as unknown as TrajectoryExtension;
   const { file, meta } = data.rollout;
-  const fate = file === undefined ? undefined : keptNameFate(file, threadIdOf(id), meta.payload.id);
-  if (fate !== undefined && fate.kind !== "kept") {
-    refuseField(out, [...at, "extension", "data", "rollout", "file"], KEPT_NAME_REASONS[fate.kind]);
+  const leaf =
+    file === undefined
+      ? undefined
+      : admitName(file, threadIdOf(id), meta.payload.id, ancestors.names);
+  if (leaf?.kind === "refused") {
+    refuseField(out, [...at, "extension", "data", "rollout", "file"], leaf.fault);
   }
 
-  return { index, data };
+  return {
+    index,
+    data,
+    ancestors: ancestors.names,
+    leaf: leaf?.kind === "kept" ? leaf.name : undefined,
+  };
+}
+
+/** One header of the kept lineage with its path: the ancestors' first, then the leaf's, as keptSegments orders them. */
+interface KeptHeader {
+  readonly payload: TrajectoryExtension["rollout"]["meta"]["payload"];
+  readonly path: FieldKey[];
+}
+
+// Every header of the kept lineage paired with its own path in one projection: the writer settles each header's
+// provider and base instructions from the trajectory, so a field it drops goes from each by that path.
+function keptHeaders(rollout: KeptRollout): KeptHeader[] {
+  const base = ["extensions", rollout.index, "extension", "data", "rollout"];
+  const segments = keptSegments(rollout.data);
+
+  return segments.map((segment, k) => ({
+    payload: segment.header.payload,
+    path:
+      k === segments.length - 1
+        ? [...base, "meta", "payload"]
+        : [...base, "ancestors", k, "meta", "payload"],
+  }));
 }
 
 // The base instructions the file carries are the trajectory's: the first base part the drops leave, else the
@@ -232,33 +364,43 @@ function checkKeptBase(
   root: TrajectoryWithSteps,
   walked: readonly WalkedStep[],
 ): void {
-  if (rollout === undefined || rollout.data.rollout.meta.payload.base_instructions === undefined) {
-    return;
-  }
+  if (rollout === undefined) return;
+
+  const headers = keptHeaders(rollout).filter(
+    (header) => header.payload.base_instructions !== undefined,
+  );
+  if (headers.length === 0) return;
+
   // The mirror as checkHeader leaves it: one JSON would spell otherwise is gone.
   const part = basePartOf(basePartsOf(walked));
   const mirror = root.trajectory.agent.system_instructions;
   if (part?.type === "text" || (mirror !== undefined && isSpelled(mirror))) return;
 
-  const meta = ["extensions", rollout.index, "extension", "data", "rollout", "meta", "payload"];
-  refuseField(out, [...meta, "base_instructions"], BASE_FROM_TRAJECTORY);
+  for (const header of headers) {
+    refuseField(out, [...header.path, "base_instructions"], BASE_FROM_TRAJECTORY);
+  }
 }
 
 // The provider the file carries is the agent's model's: with none there once the drops are made, the writer
-// drops the kept record's, so it goes by its path.
+// drops the kept record's, from every header of the lineage, so each goes by its path (a kept settings event keeps
+// one, the launcher's name, which its snapshot requires).
 function checkKeptProvider(
   out: Out,
   rollout: KeptRollout | undefined,
   root: TrajectoryWithSteps,
   at: readonly FieldKey[],
 ): void {
-  if (rollout?.data.rollout.meta.payload.model_provider === undefined) return;
+  if (rollout === undefined) return;
 
-  const gone = underNamed([...at, "agent", "model", "provider"], namedKeys(out));
+  const named = namedKeys(out);
+  const gone = underNamed([...at, "agent", "model", "provider"], named);
   if (!gone && root.trajectory.agent.model?.provider !== undefined) return;
 
-  const meta = ["extensions", rollout.index, "extension", "data", "rollout", "meta", "payload"];
-  refuseField(out, [...meta, "model_provider"], META_PROVIDER);
+  for (const header of keptHeaders(rollout)) {
+    if (header.payload.model_provider !== undefined) {
+      refuseField(out, [...header.path, "model_provider"], META_PROVIDER);
+    }
+  }
 }
 
 // A usage record carries the ids of the turn active at its place: a kept context usage line that no turn context
@@ -450,6 +592,8 @@ function requiredModel(document: AtifTrajectory): string {
 export interface Admission {
   readonly fields: UnsupportedField[];
   readonly model: string | undefined;
+  /** The kept name of each segment of the kept lineage, oldest first, as the writer keeps it; none for a segment whose name is absent or refused, and none at all without a kept record. */
+  readonly names: readonly (KeptName | undefined)[];
 }
 
 // The steps as walked: a compaction with no summary it can write goes whole; every other step is read with its
@@ -753,7 +897,9 @@ function plannedBody(
           return underNamed(at, named) ? [] : [j];
         });
 
-  return { plan: planLines(rootTrajectory(left).steps, context), lines };
+  const headers = laterHeaderOrdinals(kept?.extension.data as TrajectoryExtension | undefined);
+
+  return { plan: planLines(rootTrajectory(left).steps, context, headers), lines };
 }
 
 // The reader gives a usage line to the response open when it arrives while that response has none, so a kept
@@ -851,7 +997,9 @@ export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
     out.map((field) => field.path),
   );
 
-  return { fields: out, model: modelLine ? requiredModel(left) : undefined };
+  const names = rollout === undefined ? [] : [...rollout.ancestors, rollout.leaf];
+
+  return { fields: out, model: modelLine ? requiredModel(left) : undefined, names };
 }
 
 /** The fields of one pass alone, the walk as the shared helper and the tests run it. */

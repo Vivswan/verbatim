@@ -6,10 +6,12 @@
 // identities or per-response totals as cumulative, a fresh compaction restarting the window chain, or a profile
 // exemplar missing without a name in the refusal.
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import { jsonl } from "js-jsonl";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   ActionExtension,
   StepExtension,
@@ -39,6 +41,7 @@ import {
   PLACEMENT,
   PROFILE,
   RECORDED,
+  REVERTED,
   ROLLOUTS,
   readFixtureDocument,
   refusalOf,
@@ -51,7 +54,9 @@ import {
   without,
   withRoot,
   withSteps,
+  withThreadId,
   writeInto,
+  writeRollout,
 } from "../harness/fixtures.ts";
 import { runCase } from "./differential.ts";
 
@@ -295,7 +300,8 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
       guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
     });
   });
-  // A trajectory naming no provider leaves the launcher's own, the provider the launcher then configures.
+  // A trajectory naming no provider leaves the launcher's own on the event, whose snapshot requires one, the
+  // provider the launcher then configures.
   await withHome(async (home) => {
     const named = withoutFields(document.trajectory, ["agent.model.provider"]);
     const unnamed = {
@@ -311,6 +317,125 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
     );
 
     expect(settings?.payload.thread_settings).toMatchObject({ model_provider_id: "verbatim" });
+  });
+});
+
+// Codex resumes a thread under the provider its newest file records: the header's, displaced by each later settings
+// event's, whatever thread the event names, an event whose snapshot does not decode skipped (measured on 0.179.0
+// for another thread's later event, GAPS `model-provider`; the skip from `decode_rollout_line`). A reader taking the
+// thread's own newest event gave a provider the resume does not use.
+test("a thread's provider is its newest file's last decodable settings event's, another thread's included, else the header's; a write puts the trajectory's on the header and every event", async () => {
+  const lines = jsonl.parse<Line>(
+    readFileSync(join(FIXTURES, "second-turn.jsonl"), "utf8"),
+  ) as Line[];
+  const [meta] = lines;
+  if (meta === undefined) throw new Error("the fixture has a session_meta line");
+  const thread = String(meta.payload.id);
+  const last = lines.at(-1);
+  if (last === undefined) throw new Error("the fixture has lines");
+  const settingsLine = (
+    ordinal: number,
+    threadId: string,
+    provider: string,
+    approval: "never" | null | "absent" = "never",
+  ): Line =>
+    ({
+      timestamp: last.timestamp,
+      ordinal,
+      type: "event_msg",
+      payload: {
+        type: "thread_settings_applied",
+        thread_id: threadId,
+        thread_settings: {
+          model: "example-model",
+          model_provider_id: provider,
+          ...(approval === "absent" ? {} : { approval_policy: approval }),
+          approvals_reviewer: "user",
+          requested_approvals_reviewer: "user",
+          permission_profile: { type: "disabled" },
+          cwd: "/home/example/project",
+          runtime_workspace_roots: ["/home/example/project"],
+          collaboration_mode: {
+            mode: "default",
+            settings: {
+              model: "example-model",
+              reasoning_effort: null,
+              developer_instructions: null,
+            },
+          },
+          disabled_plugin_ids: [],
+          guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
+        },
+      },
+    }) as Line;
+  const header = {
+    ...meta,
+    payload: { ...meta.payload, model_provider: "example-provider" },
+  } as Line;
+  const owned = settingsLine(last.ordinal + 1, thread, "later-provider");
+  const other = settingsLine(
+    last.ordinal + 2,
+    "00000000-0000-4000-8000-00000000eeee",
+    "other-thread-provider",
+  );
+  const undecodable = settingsLine(last.ordinal + 3, thread, "skipped-provider", "absent");
+  const nulled = settingsLine(last.ordinal + 3, thread, "skipped-provider", null);
+  const unnamedThread = settingsLine(last.ordinal + 3, "not-a-uuid", "skipped-provider");
+  const emptied = settingsLine(last.ordinal + 3, thread, "");
+  const unprovided = { ...meta, payload: { ...meta.payload, model_provider: "" } } as Line;
+  const providerOfLaid = async (
+    home: string,
+    laid: readonly Line[],
+  ): Promise<string | undefined> => {
+    const document = await read(writeRollout(home, laid));
+
+    return document.trajectory.trajectories[0]?.trajectory.agent.model?.provider;
+  };
+  await withHome(async (home) => {
+    expect(await providerOfLaid(join(home, "owned"), [header, ...lines.slice(1), owned])).toBe(
+      "later-provider",
+    );
+    expect(
+      await providerOfLaid(join(home, "other"), [header, ...lines.slice(1), owned, other]),
+    ).toBe("other-thread-provider");
+    // A snapshot serde would refuse is one Codex skips, the record before it standing: a required field absent or
+    // null, or a thread_id present and no UUID; an empty provider is one the backfill replaces with the default.
+    for (const [name, line] of [
+      ["skipped", undecodable],
+      ["nulled", nulled],
+      ["unnamed-thread", unnamedThread],
+    ] as const) {
+      expect(await providerOfLaid(join(home, name), [header, ...lines.slice(1), owned, line])).toBe(
+        "later-provider",
+      );
+    }
+    expect(
+      await providerOfLaid(join(home, "emptied"), [header, ...lines.slice(1), owned, emptied]),
+    ).toBeUndefined();
+    expect(
+      await providerOfLaid(join(home, "unprovided"), [unprovided, ...lines.slice(1)]),
+    ).toBeUndefined();
+
+    // The trajectory's provider, the newest event's once read, goes on the header and on every event, so the
+    // written thread resumes under it (`writtenProvider`).
+    const document = await read(
+      writeRollout(join(home, "source"), [header, ...lines.slice(1), owned]),
+    );
+    const target = join(home, "target");
+    const written = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const back = linesOf(written.paths[0] ?? "");
+    const settings = back.find(
+      (line) => line.type === "event_msg" && line.payload.type === "thread_settings_applied",
+    );
+
+    expect(back[0]?.payload.model_provider).toBe("later-provider");
+    expect(settings?.payload.thread_settings).toMatchObject({
+      model_provider_id: "later-provider",
+    });
+    const again = await harness.session.read(target, thread);
+    expect(again?.trajectory.trajectories[0]?.trajectory.agent.model?.provider).toBe(
+      "later-provider",
+    );
   });
 });
 
@@ -953,5 +1078,80 @@ test("a time finer than a millisecond reads back as the text written", async () 
   await withHome(async (home) => {
     const { path } = await writeInto(home, edited);
     expect(stepsOf(await read(path))[index]?.start_time).toBe(given);
+  });
+});
+
+// A reverted thread is two files, the child's header naming the base's retained prefix by ordinal and byte: `to`
+// writes the lineage back as it was, the base as its retained prefix (the reverted tail is not the thread's), the
+// child byte for byte, so Codex resumes the child and reads the same history; one file would lose the lineage, and
+// a child written alone would name a base the home does not hold.
+test("to(from(a reverted pair)) keeps the lineage: the child byte for byte under its two-id name, the base as its retained prefix, both listed as the session's files", async () => {
+  const document = await read(join(REVERTED.dir, REVERTED.child));
+  await withHome(async (home) => {
+    const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
+    const [base = "", child = ""] = files.paths;
+
+    expect(files.sessionId).toBe(REVERTED.thread);
+    expect(files.paths.map((path) => relative(home, path))).toEqual([
+      `sessions/2026/03/04/${REVERTED.base}`,
+      `sessions/2026/03/04/${REVERTED.child}`,
+    ]);
+    expect(readFileSync(child, "utf8")).toBe(
+      readFileSync(join(REVERTED.dir, REVERTED.child), "utf8"),
+    );
+    expect(readFileSync(base)).toEqual(
+      readFileSync(join(REVERTED.dir, REVERTED.base)).subarray(0, REVERTED.offset),
+    );
+    expect(harness.session.files(home, REVERTED.thread)).toEqual([base, child]);
+
+    const back = await harness.session.read(home, REVERTED.thread);
+    expectReadsBackAs(back as SessionDocument, document);
+  });
+});
+
+// A step appended to the thread lands in the child, after the leaf's header, so the base comes back as read and the
+// child's history base still names the same prefix; the thread's identity reaches both files and the base's name.
+test("a step appended to a reverted pair lands in the child and leaves the base's prefix as read; a changed trajectory id renames both files and the history base", async () => {
+  const document = await read(join(REVERTED.dir, REVERTED.child));
+  const appended = withSteps(document, (steps) => [
+    ...steps,
+    { source: "user", content: [{ type: "text", text: "Fourth question." }] },
+  ]);
+  await withHome(async (home) => {
+    const files = await write(appended, PROFILE, { home, workspace: WORKSPACE });
+    const [base, child] = files.paths;
+
+    expect(readFileSync(base ?? "")).toEqual(
+      readFileSync(join(REVERTED.dir, REVERTED.base)).subarray(0, REVERTED.offset),
+    );
+    const lines = linesOf(child ?? "");
+    expect(lines.map((line) => line.ordinal)).toEqual([9, 10, 11, 12, 13, 14, 15]);
+    expect(lines[0]?.payload.history_base).toEqual({
+      thread_id: REVERTED.thread,
+      end_ordinal_exclusive: REVERTED.cut,
+      end_byte_offset: REVERTED.offset,
+    });
+    expect(firstText(items(lines).at(-1))).toBe("Fourth question.");
+  });
+
+  const other = "00000000-0000-4000-8000-000000000077";
+  const renamed = withThreadId(document, other);
+  await withHome(async (home) => {
+    const files = await write(renamed, PROFILE, { home, workspace: WORKSPACE });
+    const [base, child] = files.paths;
+
+    // The copy's successor takes a rollout id of its own under the new thread, the thread's id plus its position
+    // in the lineage, so the two threads' files never share a rollout id in one home and a same-second lineage
+    // keeps its filename order (GAPS `lineage`).
+    expect(files.paths.map((path) => basename(path))).toEqual([
+      REVERTED.base.replace(REVERTED.thread, other),
+      `rollout-2026-03-04T12-10-00-${other}_00000000-0000-4000-8000-000000000078.jsonl`,
+    ]);
+    expect(linesOf(child ?? "")[0]?.payload.history_base).toEqual({
+      thread_id: other,
+      end_ordinal_exclusive: REVERTED.cut,
+      end_byte_offset: statSync(base ?? "").size,
+    });
+    expect(linesOf(base ?? "")[0]?.payload.id).toBe(other);
   });
 });

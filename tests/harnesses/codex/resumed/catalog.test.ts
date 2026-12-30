@@ -362,9 +362,9 @@ test("a home away from the launcher's own keys refuses on every window; a retain
   });
 });
 
-// The home is compared under the provider the thread resumes under, which the writer puts on every line it writes
-// (`writtenProvider`): the trajectory's agent provider, else the launcher's name; the kept header's own is
-// rewritten, so a header saying otherwise does not decide.
+// The home is compared under the provider the thread resumes under: the trajectory's agent provider, which the
+// writer puts where Codex reads it (`providerOf`: the newest file's last decodable settings event, any thread's,
+// else the header), else the launcher's name (`launchedProvider`); a kept header saying otherwise is not read.
 test("the laid provider is the trajectory's agent provider, else the launcher's, whatever the kept header records; a built-in the launcher refuses stops the turn", async () => {
   const lite = await readFixtureDocument("lite.jsonl");
   const openai = await readFixtureDocument("openai.jsonl");

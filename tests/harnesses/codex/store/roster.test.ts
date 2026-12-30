@@ -136,7 +136,11 @@ test("every settler a derived field names runs in the final pass, and every sett
   const derivers = new Set(Object.values(DERIVED_FIELDS));
   const outside = [...derivers].filter((deriver) => !FINAL_PASS.includes(deriver as FinalSettler));
 
-  expect(outside.map((deriver) => deriver.name).toSorted()).toEqual(["history", "sessionMeta"]);
+  expect(outside.map((deriver) => deriver.name).toSorted()).toEqual([
+    "history",
+    "sessionMeta",
+    "texts",
+  ]);
   expect(FINAL_PASS.filter((settle) => !derivers.has(settle))).toEqual([]);
 });
 
