@@ -18,6 +18,7 @@ import {
   type StoreRow,
   type UserRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
@@ -68,12 +69,7 @@ export const FULL_SLOTS: SlotValues = {
 };
 
 /** The session file inside the full home. */
-export const FULL_SESSION = join(
-  FULL_HOME,
-  "projects",
-  "-home-example-project",
-  `${SESSION_ID}.jsonl`,
-);
+export const FULL_SESSION = sessionPath(FULL_HOME, WORKSPACE, SESSION_ID);
 
 /** The sidechain transcript and its meta file inside the full home. */
 export const FULL_SIDECHAIN = join(
@@ -131,6 +127,15 @@ export const OWN_ROWS_SESSION = join(
   "-home-example-project",
   `${OWN_ROWS_SESSION_ID}.jsonl`,
 );
+
+// The example session id the compacted fixture uses.
+const COMPACTED_SESSION_ID = "22222222-2222-4222-8222-222222222222";
+
+/** The hand-authored home holding one session the harness compacted, its rows in the order the harness writes them. */
+export const COMPACTED_HOME = join(ROOT, "compacted", "home");
+
+/** The session file inside the compacted home. */
+export const COMPACTED_SESSION = sessionPath(COMPACTED_HOME, WORKSPACE, COMPACTED_SESSION_ID);
 
 /** A hand-authored ATIF document from another harness. */
 export const FOREIGN_ATIF = join(ROOT, "foreign.atif.jsonl");

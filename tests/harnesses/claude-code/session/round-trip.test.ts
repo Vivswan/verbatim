@@ -18,6 +18,7 @@ import type {
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import {
   type Block,
+  COMPACT_BOUNDARY,
   isChainKind,
   isChainRow,
   type Row,
@@ -30,9 +31,12 @@ import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
+import { asWritten } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
+  COMPACTED_HOME,
+  COMPACTED_SESSION,
   chained,
   FULL_HOME,
   FULL_SESSION,
@@ -124,6 +128,57 @@ test("to(from(s)) writes the session, its sidechain, and the sidechain's meta by
     expect(JSON.parse(readFileSync(meta ?? "", "utf8"))).toEqual(
       JSON.parse(readFileSync(FULL_SIDECHAIN.replace(".jsonl", ".meta.json"), "utf8")),
     );
+  });
+});
+
+// The latest stamp among the steps can sit on a row before the file's final chain row (measured on 2.1.353: a manual
+// compaction's command stdout row, written ahead of the attachments that follow it).
+// `to` and `request` hold the written file's session end and rollups to that latest stamp.
+// A header end taken from the final chain row sat before it and was refused there.
+test("to(from(s)) on a session the harness compacted passes the derivation check as `to` reads the file and round-trips byte for byte, its end the stdout row's stamp and not the final chain row's; cut before the boundary it is the control", async () => {
+  await withScratch(async (scratch) => {
+    const rows = await rowsOf<Row>(COMPACTED_SESSION);
+    const chain = rows.filter(isChainRow);
+    const stdout = chain.find(
+      (row) =>
+        row.type === "user" &&
+        typeof row.message.content === "string" &&
+        row.message.content.startsWith("<local-command-stdout>"),
+    );
+    const final = chain.at(-1);
+    if (stdout === undefined || final === undefined) {
+      throw new Error("the fixture has no stdout row");
+    }
+    expect(
+      stdout.timestamp > final.timestamp,
+      "the stdout row is stamped after the final chain row",
+    ).toBe(true);
+
+    const boundary = rows.findIndex(
+      (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
+    );
+    if (boundary === -1) throw new Error("the fixture has no compaction boundary");
+    const before = rows.slice(0, boundary);
+    const control = join(scratch, "control", relative(COMPACTED_HOME, COMPACTED_SESSION));
+    writeRows(control, before);
+
+    const cases = [
+      ["compacted", COMPACTED_SESSION, stdout.timestamp],
+      ["control", control, before.filter(isChainRow).at(-1)?.timestamp],
+    ] as const;
+    for (const [name, path, end] of cases) {
+      const { trajectory, blobs } = await readSession(path);
+      const written = asWritten(trajectory);
+
+      expect(written.trajectories[0]?.trajectory.end_time, name).toBe(end);
+      expect(written.sessions[0]?.session.end_time, name).toBe(end);
+      expect(unsupportedFields(written, WORKSPACE, blobs), name).toEqual([]);
+      const files = await writeChecked({ trajectory: written, blobs }, profile(), {
+        home: join(scratch, name, "home"),
+        workspace: WORKSPACE,
+      });
+      expect(readFileSync(files.paths[0] ?? "", "utf8"), name).toBe(readFileSync(path, "utf8"));
+    }
   });
 });
 
