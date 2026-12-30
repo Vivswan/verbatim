@@ -150,6 +150,8 @@ export interface TurnContext {
   readonly sandbox_policy: JsonObject;
   readonly permission_profile: JsonObject;
   readonly summary: string;
+  /** The compaction compatibility hash of the model the turn ran under (`comp_hash`), absent where its catalog entry names none. */
+  readonly comp_hash?: string | null;
 }
 
 /** The key of the metadata Codex attaches to a message item it stored, describing the content as it was. */
@@ -412,6 +414,9 @@ export type RolloutLine =
 
 /** The kind of the command sessions block (`command_sessions.rs`), which a retained fragment draws anew on resume. */
 export const COMMAND_SESSIONS_KIND = "command_sessions";
+
+/** The block an ordinary window announces another model with (`model.rs`, `ModelSwitchInstructions`), outside the injected kinds whose passthrough the built-in provider's profile measured. */
+export const MODEL_SWITCH_KIND = "model_switch";
 
 /** A block the harness wrote into the conversation, named by the text it opens with; `tools` is the deferred namespaces block of the Responses Lite route. */
 export type InjectedKind =

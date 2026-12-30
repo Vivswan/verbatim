@@ -40,7 +40,6 @@ import type { AtifTrajectory, ContentPart } from "../../src/atif/document/record
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
 
-import { harness as codexHarness } from "../../src/harnesses/codex/harness/harness.ts";
 import { pathUnder, stripFields, withoutFields } from "../../src/harnesses/contract/paths.ts";
 import { droppedBefore } from "../../src/harnesses/contract/records.ts";
 import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
@@ -321,8 +320,7 @@ test("a profile whose derivation is inexact rejects a derived request with Inexa
 // The benchmark's bar in miniature: one trajectory file, its model on `agent.model` alone, goes to every shipped
 // harness unchanged (the registry's list less the example, so a new harness joins by itself), and `--model` names
 // the model under test. Every writer keeps the recorded model as its session's history (no `agent.model` path
-// among the dropped), and the derive renders the switch as its harness does; codex refuses the switch by name
-// until its developer item is derived (GAPS codex `model-switch`).
+// among the dropped), and the derive renders the switch as its harness does (each harness's `model-switch` row).
 test("one trajectory naming its model on agent.model alone serves every planted harness profile under --model, the recorded model kept by every writer (the benchmark's bar in miniature)", async () => {
   using cache = cacheScope();
   const recorded = underModel(
@@ -363,14 +361,7 @@ test("one trajectory naming its model on agent.model alone serves every planted 
   expect(shipped.length).toBeGreaterThanOrEqual(4);
   expect(served).toEqual(
     Object.fromEntries(
-      shipped.map((plugin) => [
-        plugin.name,
-        plugin === codexHarness
-          ? expect.stringContaining(
-              "Codex announces the switch in a developer item the derivation has no copy of",
-            )
-          : { model: "probe-model", dropped: [] },
-      ]),
+      shipped.map((plugin) => [plugin.name, { model: "probe-model", dropped: [] }]),
     ),
   );
 });

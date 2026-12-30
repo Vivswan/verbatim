@@ -217,7 +217,7 @@ Claude Code's request follows the model string it is asked for (GAPS `model-stri
 
 One trajectory file serves every harness: `trajectory.agent.model` is the recorded model and `request --model` the model under test. Each writer keeps the recorded model where its store has a line for it: a step naming its own model keeps that, and codex writes it on the turn context each user turn opens (a response's own rides its usage record), refusing it where no turn opens (gone under `--drop-unsupported`).
 
-The switch from the recorded model is each harness's own: antigravity announces it, codex refuses a derived request by name while `--live` resumes as the binary does (their `model-switch` rows in GAPS.md), claude-code and opencode derive under the new string (claude-code's `prompt-snapshot` row).
+The switch from the recorded model is each harness's own: antigravity announces it, codex announces it in a `<model_switch>` developer item on an ordinary window and refuses by name where the announcement is unmeasured (their `model-switch` rows in GAPS.md), claude-code and opencode derive under the new string (claude-code's `prompt-snapshot` row).
 
 GAPS.md records what the builds measured, and each harness's `open` list there holds what stayed open at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
 

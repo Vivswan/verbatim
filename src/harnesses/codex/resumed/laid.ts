@@ -30,6 +30,7 @@ import { injectedKinds, isTurnContextLine, type Plan, type PlannedLine } from ".
 import { extensionOf } from "../store/util.ts";
 import {
   isRetainedDelivery,
+  type PreviousTurnSettings,
   type Reconstruction,
   type ReplayedItem,
   type ReplayItem,
@@ -252,10 +253,26 @@ function keptResume(kept: JsonValue | undefined): ResumeMetadata | undefined {
     attributionTurnId: isJsonObject(kept.turn_attribution)
       ? stringOr(kept.turn_attribution.turn_id)
       : undefined,
-    previousTurnModel: isJsonObject(kept.previous_turn_settings)
-      ? stringOr(kept.previous_turn_settings.model)
+    previousTurnSettings: isJsonObject(kept.previous_turn_settings)
+      ? settingsOf(stringOr(kept.previous_turn_settings.model), kept.previous_turn_settings)
       : undefined,
   };
+}
+
+// The settings a `previous_turn_settings` object names under `model`: the model and the compaction compatibility
+// hash beside it (`PreviousTurnSettings` in codex_history); none where the model is none.
+function settingsOf(
+  model: string | undefined,
+  settings: JsonObject,
+): PreviousTurnSettings | undefined {
+  return model === undefined ? undefined : { model, compHash: stringOr(settings.comp_hash) };
+}
+
+/** The compaction compatibility hash the asked model's turn contexts carry: the profile's turn context exemplar's (`comp_hash`, write.ts copies the exemplar's payload). */
+export function exemplarCompHash(profile: Profile): string | undefined {
+  const payload = exemplarOf(profile, "turn_context").payload;
+
+  return isJsonObject(payload) ? stringOr(payload.comp_hash) : undefined;
 }
 
 // A fresh compaction's resume metadata as the writer settles the compacted exemplar's (write.ts, settleResume):
@@ -273,7 +290,10 @@ function freshResume(
   return {
     lastStartedTurnId: next,
     attributionTurnId: isJsonObject(shape.turn_attribution) ? next : undefined,
-    previousTurnModel: isJsonObject(shape.previous_turn_settings) ? previous : undefined,
+    // The writer settles the model alone; the hash stays the exemplar's (write.ts resumeMetadata).
+    previousTurnSettings: isJsonObject(shape.previous_turn_settings)
+      ? settingsOf(previous, shape.previous_turn_settings)
+      : undefined,
   };
 }
 
@@ -323,12 +343,13 @@ function contextReplayItem(
     };
   }
   if (entry.type === "turn_context") {
-    const { turn_id: turnId, model } = entry.payload;
+    const { turn_id: turnId, model, comp_hash: compHash } = entry.payload;
 
     return {
       kind: "turn_context",
       turnId,
       model: settledTurnModel(model, settling.readModel, line === settling.last, settling.model),
+      compHash: stringOr(compHash ?? undefined),
     };
   }
   if (entry.type === "world_state") return { kind: "world_state", line: entry };
@@ -390,7 +411,12 @@ function replayLine(line: PlannedLine, index: number, laying: Laying): ReplayIte
   if (line.kind === "turn_context") {
     laying.turnModel = laid.model;
 
-    return { kind: "turn_context", turnId: plannedTurnId(line), model: laid.model };
+    return {
+      kind: "turn_context",
+      turnId: plannedTurnId(line),
+      model: laid.model,
+      compHash: exemplarCompHash(laid.profile),
+    };
   }
   if (line.kind === "item") {
     const entry = laying.bound.get(line);

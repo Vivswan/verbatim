@@ -7,7 +7,11 @@ import { v7 } from "uuid";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { SKILLS_INSTRUCTIONS_CLOSE, SKILLS_INSTRUCTIONS_OPEN } from "../harness/blocks.ts";
-import { COMMAND_SESSIONS_KIND, type InjectedKind } from "../harness/records.ts";
+import {
+  COMMAND_SESSIONS_KIND,
+  type InjectedKind,
+  type MODEL_SWITCH_KIND,
+} from "../harness/records.ts";
 import type { Minted, OriginatedItem } from "../request/passthrough.ts";
 import type { ConfiguredSettings } from "../request/settings.ts";
 import { trimWhiteSpace } from "../store/util.ts";
@@ -54,9 +58,13 @@ const CATALOG_PLACEMENTS = {
   namespace_instructions: "mergeable",
 } as const;
 
-/** One block Codex injects at a turn: its text and its kind, a harness block's, the tool catalog's, or the command sessions'. */
+/** One block Codex injects at a turn: its text and its kind, a harness block's, the tool catalog's, the command sessions', or the model switch's. */
 export interface Block {
-  readonly kind: InjectedKind | CatalogBlockKind | typeof COMMAND_SESSIONS_KIND;
+  readonly kind:
+    | InjectedKind
+    | CatalogBlockKind
+    | typeof COMMAND_SESSIONS_KIND
+    | typeof MODEL_SWITCH_KIND;
   readonly text: string;
 }
 
@@ -159,9 +167,10 @@ export function sessionsBlock(
   history: readonly OriginatedItem[],
   profile: Profile,
 ): Block | undefined {
-  if (!retainsDeveloperText(history, (text) => matchesMarked(text, COMMAND_SESSIONS_MARKERS))) {
+  if (
+    !retainsFragment(history, "developer", (text) => matchesMarked(text, COMMAND_SESSIONS_MARKERS))
+  )
     return undefined;
-  }
   if (!exposesWriteStdin(profile)) {
     throw new Error(
       "the history retains a <command_sessions> fragment and the profile's catalog declares neither exec nor write_stdin, so whether Codex notes write_stdin unavailable in the block it renders anew is unmeasured; use --live",
@@ -173,18 +182,21 @@ export function sessionsBlock(
   return { kind: COMMAND_SESSIONS_KIND, text: `${open}none${close}` };
 }
 
-// Whether the history as sent retains a developer fragment whose text `matches`: a developer message's
-// `input_text` part, the one kind Codex's history diff reads (`ContentItem::InputText` in `world_state/mod.rs`).
-function retainsDeveloperText(
+/**
+ * Whether the surviving history keeps a message of `role` with an `input_text` part that `matches`, as Codex
+ * reads its own history for a section's retained fragment (`render_history_diff`, world_state/mod.rs L786-801:
+ * `InputText` parts alone, an output text never); a text a rollback dropped is one the model no longer sees.
+ */
+export function retainsFragment(
   history: readonly OriginatedItem[],
+  role: "user" | "developer",
   matches: (text: string) => boolean,
 ): boolean {
   return history.some(
     (entry) =>
       entry.item.type === "message" &&
-      entry.item.role === "developer" &&
-      Array.isArray(entry.item.content) &&
-      entry.item.content.some(
+      entry.item.role === role &&
+      (Array.isArray(entry.item.content) ? entry.item.content : []).some(
         (part) =>
           isJsonObject(part) &&
           part.type === "input_text" &&
@@ -331,7 +343,7 @@ export function selectedSkillsNotice(
   const snapshot = isJsonObject(stored?.skills) ? stored.skills : undefined;
   const known =
     snapshot === undefined
-      ? retainsDeveloperText(history, isSkillsListing)
+      ? retainsFragment(history, "developer", isSkillsListing)
       : !hiddenAlready(snapshot);
 
   return known ? { kind: "selected_skills", text: HIDDEN_SELECTED_SKILLS } : undefined;

@@ -174,7 +174,7 @@ test("a rollback drops the newest completed user turn whole: its items, its sett
   const replay = reconstructRollout(items, true);
 
   expect(texts(replay.history)).toEqual(["turn 1 user", "turn 1 assistant"]);
-  expect(replay.previousTurnModel).toBe("first-model");
+  expect(replay.previousTurnSettings?.model).toBe("first-model");
   expect(replay.reference).toBe(true);
   expect(replay.world).toEqual({ test: { environment: "first" } });
 });
@@ -191,7 +191,7 @@ test("a rollback drops an incomplete user turn, the completed one before it stan
   const replay = reconstructRollout(items, true);
 
   expect(texts(replay.history)).toEqual(["turn 1 user", "turn 1 assistant"]);
-  expect(replay.previousTurnModel).toBe("first-model");
+  expect(replay.previousTurnSettings?.model).toBe("first-model");
   expect(replay.reference).toBe(true);
 });
 
@@ -215,7 +215,7 @@ test("a rollback counts down user turns alone, a standalone turn after the dropp
   const replay = reconstructRollout(items, true);
 
   expect(texts(replay.history)).toEqual(["turn 1 user", "turn 1 assistant"]);
-  expect(replay.previousTurnModel).toBe("first-model");
+  expect(replay.previousTurnSettings?.model).toBe("first-model");
   expect(replay.reference).toBe(true);
 });
 
@@ -253,7 +253,7 @@ test("a rollback past the user turns empties the history and restores no setting
   const replay = reconstructRollout(items, true);
 
   expect(replay.history).toEqual([]);
-  expect(replay.previousTurnModel).toBeUndefined();
+  expect(replay.previousTurnSettings).toBeUndefined();
   expect(replay.reference).toBe(false);
 });
 
@@ -268,7 +268,7 @@ test("a standalone task turn after a user turn does not consume a rollback", () 
   ];
   const replay = reconstructRollout(items, true);
 
-  expect(replay.previousTurnModel).toBeUndefined();
+  expect(replay.previousTurnSettings).toBeUndefined();
   expect(replay.reference).toBe(false);
 });
 
@@ -284,7 +284,7 @@ test("under a legacy header a compaction without resume metadata bounds no repla
   ];
   const replay = reconstructRollout(items, false);
 
-  expect(replay.previousTurnModel).toBe("first-model");
+  expect(replay.previousTurnSettings?.model).toBe("first-model");
   expect(replay.reference).toBe(true);
 });
 
@@ -304,7 +304,7 @@ test.each([
 test("a turn context before a compaction seeds no reference and no settings", () => {
   const replay = reconstructRollout([turnContext("t1", "model"), compacted([])], true);
 
-  expect(replay.previousTurnModel).toBeUndefined();
+  expect(replay.previousTurnSettings).toBeUndefined();
   expect(replay.reference).toBe(false);
 });
 
@@ -347,11 +347,11 @@ test("a turn context after a compaction re-establishes the reference in a full r
   ];
 
   expect(reconstructRollout(items, false)).toMatchObject({
-    previousTurnModel: "previous-model",
+    previousTurnSettings: { model: "previous-model", compHash: undefined },
     reference: true,
   });
   expect(reconstructRollout(items, true)).toMatchObject({
-    previousTurnModel: undefined,
+    previousTurnSettings: undefined,
     reference: false,
   });
 });
@@ -368,7 +368,7 @@ test("an aborted turn without an id and a compaction after it clear the referenc
   ];
   const replay = reconstructRollout(items, false);
 
-  expect(replay.previousTurnModel).toBe("previous-model");
+  expect(replay.previousTurnSettings?.model).toBe("previous-model");
   expect(replay.reference).toBe(false);
 });
 
@@ -385,7 +385,7 @@ test("an abort naming another turn than the running one is skipped, the running 
   ];
   const replay = reconstructRollout(items, true);
 
-  expect(replay.previousTurnModel).toBe("current-model");
+  expect(replay.previousTurnSettings?.model).toBe("current-model");
   expect(replay.reference).toBe(true);
 });
 
@@ -406,7 +406,7 @@ test.each([
     ];
     const replay = reconstructRollout(items, false);
 
-    expect(replay.previousTurnModel).toBe("previous-model");
+    expect(replay.previousTurnSettings?.model).toBe("previous-model");
     expect(replay.reference).toBe(false);
   },
 );
@@ -418,7 +418,7 @@ test("a trailing incomplete user turn with a turn context restores it", () => {
     true,
   );
 
-  expect(replay.previousTurnModel).toBe("current-model");
+  expect(replay.previousTurnSettings?.model).toBe("current-model");
   expect(replay.reference).toBe(true);
 });
 
@@ -433,7 +433,7 @@ test("a newer baseline without a turn context lets an older segment's turn conte
   const replay = reconstructRollout(items, true);
 
   expect(replay.reference).toBe(true);
-  expect(replay.previousTurnModel).toBe("first-model");
+  expect(replay.previousTurnSettings?.model).toBe("first-model");
   expect(replay.world).toEqual({ seen: 2 });
 });
 
@@ -444,7 +444,7 @@ test("a late completion completes its own turn, not the newer one; an incomplete
   const resume: ResumeMetadata = {
     lastStartedTurnId: "companion",
     attributionTurnId: undefined,
-    previousTurnModel: "compaction-model",
+    previousTurnSettings: { model: "compaction-model", compHash: undefined },
   };
   const incomplete = [
     compacted([], { resume }),
@@ -452,10 +452,10 @@ test("a late completion completes its own turn, not the newer one; an incomplete
     turnContext("companion", "companion-model"),
   ];
 
-  expect(reconstructRollout(incomplete, true).previousTurnModel).toBe("compaction-model");
+  expect(reconstructRollout(incomplete, true).previousTurnSettings?.model).toBe("compaction-model");
   expect(
     reconstructRollout([...incomplete, turnStarted("newer"), turnCompleted("companion")], true)
-      .previousTurnModel,
+      .previousTurnSettings?.model,
   ).toBe("companion-model");
 });
 
@@ -474,13 +474,13 @@ test("a compaction without resume metadata bounds the replay under a paginated h
   ];
 
   expect(reconstructRollout(items, true)).toMatchObject({
-    previousTurnModel: undefined,
+    previousTurnSettings: undefined,
     reference: false,
     world: undefined,
     windowNumber: 1,
   });
   expect(reconstructRollout(items, false)).toMatchObject({
-    previousTurnModel: "before-model",
+    previousTurnSettings: { model: "before-model", compHash: undefined },
     reference: false,
     world: undefined,
     windowNumber: 1,

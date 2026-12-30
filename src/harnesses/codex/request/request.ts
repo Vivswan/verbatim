@@ -92,11 +92,8 @@ import {
   restoredDynamicTools,
 } from "../resumed/home.ts";
 import { replayOf } from "../resumed/laid.ts";
-import {
-  isModelSwitchText,
-  isUserInstructionsText,
-  type Reconstruction,
-} from "../resumed/replay.ts";
+import { isUserInstructionsText, type Reconstruction } from "../resumed/replay.ts";
+import { headerProvenance, switchedBlock } from "../resumed/switch.ts";
 import {
   type Block,
   type ContextUpdate,
@@ -107,6 +104,7 @@ import {
   type Fragment,
   hostSkillsBlock,
   mergeUpdates,
+  retainsFragment,
   selectedSkillsNotice,
   sessionsBlock,
 } from "../resumed/updates.ts";
@@ -911,28 +909,6 @@ function previousAgents(
   };
 }
 
-// Whether the surviving history keeps a message of `role` with an `input_text` part that `matches`, as Codex
-// reads its own history for a section's retained fragment (`render_history_diff`, world_state/mod.rs L786-801:
-// `InputText` parts alone, an output text never); a text a rollback dropped is one the model no longer sees.
-function retainsFragment(
-  history: readonly OriginatedItem[],
-  role: "user" | "developer",
-  matches: (text: string) => boolean,
-): boolean {
-  return history.some(
-    (entry) =>
-      entry.item.type === "message" &&
-      entry.item.role === role &&
-      (Array.isArray(entry.item.content) ? entry.item.content : []).some(
-        (part) =>
-          isJsonObject(part) &&
-          part.type === "input_text" &&
-          typeof part.text === "string" &&
-          matches(part.text),
-      ),
-  );
-}
-
 /** The AGENTS.md section's render for a turn: nothing, the text loaded (first or replaced), or the removal notice. */
 type AgentsDelta =
   | { readonly kind: "none" }
@@ -1172,15 +1148,18 @@ function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
 }
 
 // The items the blocks ride in: the command sessions block first (its section renders before every other), then
-// the tool catalog's updates, then the blocks in their order, each run of blocks under one role an item.
-// Measured: the first context's developer item before its user item; on a session moved to another workspace
-// the removal notice first, the developer item, then the environment in a user item of its own; the catalog's
-// items before them all; the sessions block before the catalog's items.
+// the tool catalog's updates, then the model switch, then the blocks in their order, each run of blocks under one
+// role an item. Measured: the first context's developer item before its user item; on a session moved to another
+// workspace the removal notice first, the developer item, then the environment in a user item of its own; the
+// catalog's items before them all; the sessions block before the catalog's items; the switch an item of its own
+// behind a context reference (`model.rs` renders it standalone) and the head of the first context's developer
+// item (the full render merges it).
 function injectedItems(
   profile: Profile,
   delta: Delta,
   first: boolean,
   minted: Minted,
+  switched: Block | undefined,
 ): OriginatedItem[] {
   const mergeable = (fragment: Fragment): ContextUpdate => ({ placement: "mergeable", fragment });
   // The sessions fragment's section renders before the catalog's, the blocks' sections after.
@@ -1188,10 +1167,33 @@ function injectedItems(
     delta.sessions === undefined ? [] : [mergeable({ role: "developer", block: delta.sessions })];
   const blocks = fragmentsOf(delta, first).map(mergeable);
   const catalog = catalogContext(delta.catalog, minted);
+  const model: ContextUpdate[] =
+    switched === undefined
+      ? []
+      : [
+          {
+            placement: first ? "mergeable" : "standalone",
+            fragment: { role: "developer", block: switched },
+          },
+        ];
 
-  return mergeUpdates([...sessions, ...catalog, ...blocks]).flatMap((run) =>
+  return mergeUpdates([...sessions, ...catalog, ...model, ...blocks]).flatMap((run) =>
     "item" in run ? [run.item] : injectedItem(profile, run.role, run.blocks, minted),
   );
+}
+
+// A compaction that fires before the turn runs before the context updates are recorded (`run_pre_sampling_compact`
+// in `turn.rs`), so its request carries the history and the prompt alone, no world compared and no switch
+// announced (measured: the pre-turn compaction above the limit carried none, the turn after it did).
+function turnInjected(
+  asked: Turn,
+  profile: Profile,
+  minted: Minted,
+  switched: Block | undefined,
+  first: boolean,
+  delta: () => Delta,
+): OriginatedItem[] {
+  return asked.type === "compact" ? [] : injectedItems(profile, delta(), first, minted, switched);
 }
 
 // The passthrough a harness block carries under the built-in provider; a catalog block never reaches here under
@@ -1357,10 +1359,7 @@ function incrementalInstructions(
   trajectory: TrajectoryWithSteps,
   opening: Opening,
 ): string {
-  const provenance = keptExtension(document, trajectory.trajectory_id)?.rollout.meta.payload
-    .base_instructions?.provenance;
-
-  return provenance?.type === "model"
+  return headerProvenance(document, trajectory.trajectory_id)?.type === "model"
     ? (textParts(opening.base)[0] ?? "")
     : inheritedInstructions(trajectory, opening);
 }
@@ -1376,58 +1375,6 @@ function checkStoredBase(
   if (!isDeepStrictEqual(stored?.model, { model, instructions: fragmentHash(instructions) })) {
     throw new Error(
       "the stored world's model and base instructions hash differ from this turn's; Codex re-sends its instructions in an item the derivation has no copy of, so use --live",
-    );
-  }
-}
-
-/** The model the window last ran under, and the reading it comes from, named by the refusal of a switch. */
-interface PreviousModel {
-  readonly model: string;
-  readonly source: typeof STORED_MODEL | typeof SETTINGS_MODEL;
-}
-
-const STORED_MODEL = "the model the stored world names";
-const SETTINGS_MODEL = "the model the previous turn's settings name";
-
-// The model the window last ran under, as the model section reads its state (`render_history_diff`,
-// world_state/mod.rs L767-813; `render_diff`, model.rs L87-119): an incremental window's stored snapshot (the
-// `model` object beside the instructions hash) stands; an ordinary window's (a plain string) counts only beside a
-// retained `<model_switch>` developer input text in the surviving history; else the previous turn's settings,
-// which Codex restores from the newest surviving context baseline (`rollout_reconstruction.rs`).
-function previousModel(
-  stored: JsonObject | undefined,
-  history: readonly OriginatedItem[],
-  carried: boolean,
-  previousTurn: string | undefined,
-): PreviousModel | undefined {
-  const snapshot = stored?.model;
-  const settings: PreviousModel | undefined =
-    previousTurn === undefined ? undefined : { model: previousTurn, source: SETTINGS_MODEL };
-  if (carried) {
-    return isJsonObject(snapshot) && typeof snapshot.model === "string"
-      ? { model: snapshot.model, source: STORED_MODEL }
-      : settings;
-  }
-
-  return typeof snapshot === "string" && retainsFragment(history, "developer", isModelSwitchText)
-    ? { model: snapshot, source: STORED_MODEL }
-    : settings;
-}
-
-// An ordinary window announces a model other than the one its turns ran under in a `<model_switch>` developer
-// item (`model.rs`, `ModelSwitchInstructions`), which the derivation has no copy of, so the switch is refused by
-// name, with the model and where the reading came from.
-function checkStoredModel(
-  stored: JsonObject | undefined,
-  history: readonly OriginatedItem[],
-  carried: boolean,
-  model: string,
-  previousTurn: string | undefined,
-): void {
-  const previous = previousModel(stored, history, carried, previousTurn);
-  if (previous !== undefined && previous.model !== model) {
-    throw new Error(
-      `${previous.source} is ${previous.model} and this turn runs under ${model}; Codex announces the switch in a developer item the derivation has no copy of, so use --live`,
     );
   }
 }
@@ -1546,6 +1493,50 @@ function refuseUnmeasuredResume(
   );
 }
 
+/** What the switch is judged against at a turn: the replay, the window's kind, the live body's opening, the history as sent, and the thread's inherited instructions. */
+interface SwitchTurn {
+  readonly replay: Reconstruction;
+  readonly window: Window;
+  readonly opening: Opening;
+  readonly history: readonly OriginatedItem[];
+  readonly inherited: string;
+}
+
+// The switch block of the turn (switchedBlock) under the mode the model section renders in
+// (`build_world_state_for_step`, `current_window_uses_incremental_tools`): a window opened anew or a stepless
+// thread takes the lite route's incremental tools, an existing one keeps them only while its history holds the
+// declaration (measured: a legacy window under the lite route announces, a window opened anew there reasserts its
+// base); the settings the replay restored are the thread's previous turn's.
+function switchFor(
+  document: SessionDocument,
+  trajectory: TrajectoryWithSteps,
+  profile: Profile,
+  turn: SwitchTurn,
+  model: string,
+  asked: Turn,
+): Block | undefined {
+  const { replay, opening } = turn;
+  const incremental =
+    opening.declaration !== undefined && (turn.window !== "legacy" || !replay.reference);
+
+  return switchedBlock(
+    document,
+    trajectory,
+    profile,
+    {
+      incremental,
+      stored: replay.world,
+      reference: replay.reference,
+      history: turn.history,
+      settings: replay.previousTurnSettings,
+      inherited: turn.inherited,
+      base: textParts(opening.base)[0] ?? "",
+    },
+    model,
+    asked,
+  );
+}
+
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest.
@@ -1603,24 +1594,21 @@ export function deriveRequest(
   const text = instructionsOf(document, trajectory, opening);
   const stored = replay.world;
   refuseUnmeasuredResume(trajectory, kept, profile, config, model);
-  // The model the thread resumes under is checked on every turn, since Codex restores the persisted one and a
-  // `--model` naming another announces the switch.
-  checkStoredModel(stored, history, carried, model, replay.previousTurnModel);
-  // A compaction that fires before the turn runs before the context updates are recorded (`run_pre_sampling_compact`
-  // in `turn.rs`), so its request carries the history and the prompt alone, and no world is compared for it.
-  const injected =
-    asked.type === "compact"
-      ? []
-      : injectedItems(
-          profile,
-          checkedDelta(
-            stored,
-            { document, trajectory, history, profile, placement, configured },
-            { carried, behind: replay, model, opening },
-          ),
-          !replay.reference,
-          minted,
-        );
+  const switched = switchFor(
+    document,
+    trajectory,
+    profile,
+    { replay, window, opening, history, inherited: text.inherited },
+    model,
+    asked,
+  );
+  const injected = turnInjected(asked, profile, minted, switched, !replay.reference, () =>
+    checkedDelta(
+      stored,
+      { document, trajectory, history, profile, placement, configured },
+      { carried, behind: replay, model, opening },
+    ),
+  );
   const prefix = windowPrefix(
     opening,
     { kind: window, anew: !replay.reference, threadId },

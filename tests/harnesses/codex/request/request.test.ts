@@ -1145,65 +1145,6 @@ test("a rollout of tool calls derives its calls and outputs in file order, argum
   });
 });
 
-// Codex resumes a thread under the model its last turn context names (`previous_turn_settings`, restored from the
-// newest surviving context baseline), the stored world naming it too, and announces another model in a
-// `<model_switch>` developer item the derivation has no copy of (`model.rs`); so a slot naming another model is
-// served only over a thread written with no turn, and refused by name over a kept turn context, whether the stored
-// world names the model, lacks the key, or is gone.
-test("the caller's model slot sets the request's model over a thread with no turn; over a kept turn context naming another model the switch is refused by name, with the stored world naming it, lacking its key, or gone", async () => {
-  const document = await readFixtureDocument("text-turn.jsonl");
-  const { path, lines } = keptRollout(document);
-  const unstored = planted(
-    document,
-    [...path, "lines"],
-    lines.filter((line) => line.type !== "world_state"),
-  );
-  const unnamed = without(document, [...worldStatePath(document, true), "model"]);
-  const derive = (turned: SessionDocument, slots: Parameters<typeof deriveRequest>[4]) =>
-    deriveRequest(turned, PROFILE, { type: "user", text: "x" }, PLACEMENT, slots).model;
-  const refusal = "is example-model and this turn runs under slot-model";
-
-  // A response's own model rides on its usage record, never on a turn context, so it moves nothing here.
-  const last = document.trajectory.trajectories[0]?.steps.length ?? 0;
-  const answered = planted(unstored, ["trajectories", 0, "steps", last - 1, "model"], {
-    name: "other-response-model",
-  });
-
-  expect(derive(fresh(), { ...RECORDED, model: "slot-model" })).toBe("slot-model");
-  expect(derive(document, RECORDED)).toBe("example-model");
-  expect(() => derive(document, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
-  expect(() => derive(unnamed, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
-  expect(() => derive(unstored, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
-  expect(() => derive(answered, { ...RECORDED, model: "other-response-model" })).toThrow(
-    "is example-model and this turn runs under other-response-model",
-  );
-  // Held on every turn: a compaction request (the limit below the fixture's count, so the request compacts), and
-  // a window Codex opens anew behind a written compaction.
-  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 128\n" }, (laid) => {
-    const placement = { ...PLACEMENT, home: laid.home };
-    const compacting = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
-    expect(firstText(inputOf(compacting).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
-      true,
-    );
-    expect(() =>
-      deriveRequest(document, PROFILE, { type: "compact" }, placement, {
-        ...RECORDED,
-        model: "slot-model",
-      }),
-    ).toThrow(refusal);
-  });
-  const opened = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => [
-    ...steps,
-    { source: "system", compaction: { summary: "Summary." } },
-  ]);
-  expect(() =>
-    deriveRequest(opened, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, {
-      ...RECORDED,
-      model: "other-model",
-    }),
-  ).toThrow("is example-lite-model and this turn runs under other-model");
-});
-
 test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {
   const raw = await readFixtureDocument("raw-arguments.jsonl");
   const request = deriveRequest(raw, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
@@ -1489,7 +1430,7 @@ test("under a lite profile a stored base hash that differs from this turn's is r
     derive(planted(document, [...state, "model", "instructions"], "f".repeat(40))),
   ).toThrow("base instructions");
   expect(() => derive(planted(document, [...state, "model", "model"], "another-model"))).toThrow(
-    "the model the stored world names is another-model and this turn runs under example-lite-model",
+    "the stored world's model and base instructions hash differ from this turn's",
   );
 
   const unlisted = derive(without(document, [...state, "tools"]));
@@ -2260,83 +2201,6 @@ test("a user output_text carrying the AGENTS.md markers is no block in the histo
 
   expect(notices("input_text")).toBe(1);
   expect(notices("output_text")).toBe(0);
-});
-
-// The model section reads an ordinary window's stored model only beside a retained `<model_switch>` developer
-// text in the surviving history (`render_history_diff`, world_state/mod.rs; `matches_retained_fragment`, model.rs);
-// without one the previous turn's settings stand, so a snapshot naming another model announces no switch.
-test("an ordinary window's stored model counts only beside a retained model switch text, else the previous turn's model stands", async () => {
-  const document = await readFixtureDocument("legacy.jsonl");
-  const { path, lines } = keptRollout(document);
-  const snapshot = planted(
-    document,
-    [...path, "lines"],
-    [
-      ...lines,
-      {
-        timestamp: "2026-03-04T15:01:00.000Z",
-        ordinal: 8,
-        type: "event_msg",
-        payload: { type: "task_started", turn_id: "00000000-0000-4000-8000-0000000000b4" },
-      },
-      {
-        timestamp: "2026-03-04T15:01:00.100Z",
-        ordinal: 9,
-        type: "world_state",
-        payload: { full: true, state: { model: "next-model" } },
-      },
-    ],
-  );
-  const derive = (target: SessionDocument, model: string) =>
-    deriveRequest(target, PROFILE, { type: "user", text: "x" }, PLACEMENT, { ...RECORDED, model });
-
-  expect(() => derive(snapshot, "example-model")).not.toThrow();
-  expect(() => derive(snapshot, "next-model")).toThrow(
-    "the model the previous turn's settings name is example-model and this turn runs under next-model",
-  );
-
-  const switchText = "<model_switch>\nThe model is now next-model.\n</model_switch>";
-  const retained = withSteps(snapshot, (steps) => [
-    ...steps,
-    { source: "system", content: [{ type: "text", text: switchText }] },
-  ]);
-  expect(() => derive(retained, "next-model")).not.toThrow();
-  expect(() => derive(retained, "example-model")).toThrow(
-    "the model the stored world names is next-model and this turn runs under example-model",
-  );
-
-  // A developer output_text carrying the markers is no retained fragment (`render_history_diff` reads `InputText`
-  // alone), so the previous turn's model stands as if no switch text were kept.
-  const spoken = withSteps(snapshot, (steps) => {
-    const user = steps.find((step) => step.source === "user");
-    const kept = user === undefined ? undefined : extensionOf<StepExtension>(user)?.items[0];
-    if (kept === undefined) throw new Error("the user step keeps no item");
-
-    return [
-      ...steps,
-      {
-        source: "system",
-        content: [{ type: "text", text: switchText }],
-        extensions: {
-          [VERBATIM_EXTENSION_NAMESPACE]: {
-            items: [
-              {
-                line: { ...kept.line, timestamp: "2026-03-04T15:01:00.200Z", ordinal: 10 },
-                item: {
-                  type: "message",
-                  role: "developer",
-                  content: [{ type: "output_text", text: switchText }],
-                  id: "msg_dev_1",
-                },
-              },
-            ],
-          } as unknown as JsonObject,
-        },
-      },
-    ];
-  });
-  expect(() => derive(spoken, "example-model")).not.toThrow();
-  expect(() => derive(spoken, "next-model")).toThrow("announces the switch");
 });
 
 // Codex answers a call no output followed with an aborted output of the call's kind when it builds the prompt

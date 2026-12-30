@@ -78,7 +78,8 @@ const CONTEXTUAL_DEVELOPER_PREFIXES: readonly string[] = [
   "<rollout_budget>",
 ];
 // The markers of the model switch announcement (`ModelSwitchInstructions`, context/model_switch_instructions.rs).
-const MODEL_SWITCH_MARKERS = ["<model_switch>", "</model_switch>"] as const;
+/** The markers around the model switch text (`model_switch_instructions.rs`), which the switch module renders and the replay reads a retained one by. */
+export const MODEL_SWITCH_MARKERS = ["<model_switch>", "</model_switch>"] as const;
 // The texts a rollback strips from a developer message of the first turn (`ModelSwitchInstructions` and
 // `PersistentModeState`, read by `drop_last_n_user_turns`).
 const REBUILT_DEVELOPER_MARKERS: readonly (readonly [string, string])[] = [
@@ -166,11 +167,17 @@ export interface ReplayedItem {
   readonly sent: boolean;
 }
 
+/** The settings Codex restores a turn's previous ones from (`PreviousTurnSettings`): the model and its compaction compatibility hash, where the catalog names one. */
+export interface PreviousTurnSettings {
+  readonly model: string;
+  readonly compHash: string | undefined;
+}
+
 /** What a compaction's `resume_metadata` tells the replay (`CompactionResumeMetadata`): the turn that was running, the attribution's turn, and the settings before it. */
 export interface ResumeMetadata {
   readonly lastStartedTurnId: string | undefined;
   readonly attributionTurnId: string | undefined;
-  readonly previousTurnModel: string | undefined;
+  readonly previousTurnSettings: PreviousTurnSettings | undefined;
 }
 
 /**
@@ -188,6 +195,7 @@ export type ReplayItem =
       readonly kind: "turn_context";
       readonly turnId: string | undefined;
       readonly model: string | undefined;
+      readonly compHash?: string | undefined;
     }
   | { readonly kind: "world_state"; readonly line: WorldStateLine }
   | { readonly kind: "response_item"; readonly entry: ReplayedItem }
@@ -203,13 +211,13 @@ export type ReplayItem =
 
 type CompactedItem = Extract<ReplayItem, { kind: "compacted" }>;
 
-/** What the replay leaves for the request: the model-visible history, whether a turn reference stands, the model the thread resumes under, the world the blocks are compared against, and the context window. */
+/** What the replay leaves for the request: the model-visible history, whether a turn reference stands, the previous turn's settings, the world the blocks are compared against, and the context window. */
 export interface Reconstruction {
   readonly history: OriginatedItem[];
   /** The encrypted contents of the reasoning items before the history's last instruction boundary (`get_non_last_reasoning_items_tokens`, history.rs L1358-1382), which Codex's count adds where its last usage did not hold them. */
   readonly retainedReasoning: readonly string[];
   readonly reference: boolean;
-  readonly previousTurnModel: string | undefined;
+  readonly previousTurnSettings: PreviousTurnSettings | undefined;
   readonly world: JsonObject | undefined;
   readonly windowNumber: number;
   readonly windowId: string | undefined;
@@ -229,7 +237,7 @@ interface Segment {
   turnId: string | undefined;
   turnCompleted: boolean;
   countsAsUserTurn: boolean;
-  previousTurnModel: string | undefined;
+  previousTurnSettings: PreviousTurnSettings | undefined;
   reference: Reference;
   readonly worldReplay: ReplayItem[];
   historyCheckpoint: number | undefined;
@@ -239,7 +247,7 @@ interface Segment {
 /** What the reverse scan settles across the segments (L328-334, L546-553). */
 interface Scanned {
   historyCheckpoint: number | undefined;
-  previousTurnModel: string | undefined;
+  previousTurnSettings: PreviousTurnSettings | undefined;
   reference: Reference;
   readonly worldReplay: ReplayItem[];
   window: ContextWindow | undefined;
@@ -533,7 +541,7 @@ function newSegment(): Segment {
     turnId: undefined,
     turnCompleted: false,
     countsAsUserTurn: false,
-    previousTurnModel: undefined,
+    previousTurnSettings: undefined,
     reference: "never",
     worldReplay: [],
     historyCheckpoint: undefined,
@@ -563,7 +571,7 @@ function inputCheckpoint(items: readonly ReplayItem[], paginated: boolean): numb
 class ReverseScan {
   readonly scanned: Scanned = {
     historyCheckpoint: undefined,
-    previousTurnModel: undefined,
+    previousTurnSettings: undefined,
     reference: "never",
     worldReplay: [],
     window: undefined,
@@ -620,8 +628,8 @@ class ReverseScan {
 
     scanned.historyCheckpoint ??= segment.historyCheckpoint;
     scanned.window ??= segment.window;
-    if (scanned.previousTurnModel === undefined && hasBaseline) {
-      scanned.previousTurnModel = segment.previousTurnModel;
+    if (scanned.previousTurnSettings === undefined && hasBaseline) {
+      scanned.previousTurnSettings = segment.previousTurnSettings;
     }
     if (scanned.reference === "never" && (hasBaseline || segment.reference === "cleared")) {
       scanned.reference = segment.reference;
@@ -689,7 +697,8 @@ class ReverseScan {
     segment.turnId ??= item.turnId;
     if (!compatible(segment.turnId, item.turnId)) return;
 
-    segment.previousTurnModel = item.model;
+    segment.previousTurnSettings =
+      item.model === undefined ? undefined : { model: item.model, compHash: item.compHash };
     if (segment.reference === "never") segment.reference = "latest";
   }
 
@@ -719,7 +728,7 @@ class ReverseScan {
 
     const turnId = active.turnId ?? this.#checkpointTurnId;
     active.turnCompleted ||= turnId !== undefined && this.#lateCompleted.has(turnId);
-    if (resume !== undefined && !active.turnCompleted) active.previousTurnModel = undefined;
+    if (resume !== undefined && !active.turnCompleted) active.previousTurnSettings = undefined;
     this.#active = undefined;
     this.#finalize(active);
 
@@ -1102,7 +1111,7 @@ export function reconstructRollout(
     // L658-668: a legacy compaction without a replacement history would clear it; none is written.
     reference: scanned.reference === "latest",
     // L550-553: the compaction's settings where no surviving baseline had any.
-    previousTurnModel: scanned.previousTurnModel ?? resume?.previousTurnModel,
+    previousTurnSettings: scanned.previousTurnSettings ?? resume?.previousTurnSettings,
     world: worldOf(scanned.worldReplay.toReversed()),
     windowNumber: window.number,
     windowId: window.id,
