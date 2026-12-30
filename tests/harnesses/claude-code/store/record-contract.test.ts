@@ -414,7 +414,9 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
     const { back, kept, dropped } = await prunedByPromptEdit(home);
     const main = rootTrajectory(back.trajectory);
     const seen = new Set(
-      composeMessages(main, back.blobs, "system-turns", "all").seen.map(messageHash),
+      composeMessages(main, back.blobs, "system-turns", "all").seen.map(({ role, content }) =>
+        messageHash({ role, content }),
+      ),
     );
     const was = rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "api-request");
 

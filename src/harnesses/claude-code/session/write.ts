@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { pickBy } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
@@ -75,6 +76,7 @@ import {
   type ResultPlan,
   type RowGroup,
   recordedBlocks,
+  recordedBlocksOf,
   recordOf,
   recordOfTrajectory,
   resultPlanOf,
@@ -85,6 +87,7 @@ import {
   tailOf,
   turnRowOf,
 } from "../store/retained.ts";
+import type { Line } from "../store/rows.ts";
 import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
 import { isSidechainOf } from "./identities.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
@@ -953,29 +956,83 @@ function deadLinked(row: StoreRow, renamed: ReadonlyMap<string, string>): StoreR
   };
 }
 
-// A chain row on the chain hangs from the chain row before it; a compaction boundary starts a new chain and names
-// that row as its logical parent, or none when it is first.
-function chainLinked(row: StoreRow, previous: string | null): StoreRow {
+// A chain row on the chain hangs from `parent`: the chain row before it, or for a result row of a parallel call the
+// row holding its call (linked); a compaction boundary starts a new chain and names that row as its logical parent,
+// or none when it is first.
+function chainLinked(row: StoreRow, parent: string | null): StoreRow {
   if (row.type !== "system" || row.subtype !== COMPACT_BOUNDARY) {
-    return { ...row, parentUuid: previous };
+    return { ...row, parentUuid: parent };
   }
 
   const { logicalParentUuid: _stale, ...rest } = row;
 
   return {
-    ...(previous === null ? rest : { ...row, logicalParentUuid: previous }),
+    ...(parent === null ? rest : { ...row, logicalParentUuid: parent }),
     parentUuid: null,
   };
 }
 
-// Every chain row is linked by its place in the file (chainLinked); a chain row off the chain the file was read by
-// (`dead`, GAPS forked-chain) keeps its own links (deadLinked) and is the row before nothing. Computed once over
-// the final order, the links hold whatever rows were kept, rendered, or added, and equal the recorded ones on an
-// unchanged session.
+// The response id a row's message carries, where it carries one.
+function idOf(row: StoreRow): string | undefined {
+  const message = isJsonObject(row.message) ? row.message : {};
+
+  return typeof message.id === "string" ? message.id : undefined;
+}
+
+// The message id of each assistant row, by uuid.
+function messagesOf(rows: readonly StoreRow[]): Map<string, string> {
+  const messages = new Map<string, string>();
+  for (const row of rows) {
+    const id = idOf(row);
+    if (row.type === "assistant" && typeof row.uuid === "string" && id !== undefined) {
+      messages.set(row.uuid, id);
+    }
+  }
+
+  return messages;
+}
+
+/**
+ * The run of live chain rows of one response, fed the live chain rows in file order: a result row hangs from the
+ * row holding its call while nothing but the response's own rows stand between them (the harness's parallel call,
+ * GAPS `store-fields`); a notice between a call and its result breaks the run, an unmeasured shape, and the chain
+ * then keeps going through it.
+ */
+class ResponseRun {
+  readonly #messages: ReadonlyMap<string, string>;
+
+  /** The assistant rows of the response the run is in, by uuid, emptied as a row of another response or of none begins. */
+  readonly #rows = new Set<string>();
+
+  #response: string | undefined;
+
+  constructor(messages: ReadonlyMap<string, string>) {
+    this.#messages = messages;
+  }
+
+  /** The row `row`, the next live chain row, hangs from directly: `holder`, the row holding its first result's call, where that row stands in the run; none otherwise. */
+  directParent(row: StoreRow, holder: string | undefined): string | undefined {
+    const ofResult = holder === undefined ? undefined : this.#messages.get(holder);
+    const response = row.type === "assistant" ? idOf(row) : ofResult;
+    if (response === undefined || response !== this.#response) {
+      this.#response = response;
+      this.#rows.clear();
+    }
+    if (row.type === "assistant" && typeof row.uuid === "string") this.#rows.add(row.uuid);
+
+    return holder !== undefined && this.#rows.has(holder) ? holder : undefined;
+  }
+}
+
+// Every chain row is linked by its place in the file (chainLinked): from the row `directParent` gives it, else from
+// the chain row before it. A chain row off the chain the file was read by (`dead`, GAPS forked-chain) keeps its own
+// links (deadLinked) and is the row before nothing. Computed over the final order, the links hold whatever rows
+// were kept, rendered, or added, and equal the recorded ones on an unchanged session.
 function linked(
   rows: readonly StoreRow[],
   dead: ReadonlySet<string>,
   renamed: ReadonlyMap<string, string>,
+  directParent: (row: StoreRow) => string | undefined,
 ): StoreRow[] {
   let previous: string | null = null;
   const out: StoreRow[] = [];
@@ -991,7 +1048,7 @@ function linked(
       continue;
     }
 
-    out.push(chainLinked(row, previous));
+    out.push(chainLinked(row, directParent(row) ?? previous));
     previous = uuid;
   }
 
@@ -1053,19 +1110,14 @@ function joins(run: MessageRun | undefined, row: StoreRow, content: readonly Blo
   return run.role === "user" && content[0]?.type === "tool_result";
 }
 
-function idOf(row: StoreRow): string | undefined {
-  const message = isJsonObject(row.message) ? row.message : {};
-
-  return typeof message.id === "string" ? message.id : undefined;
-}
-
 // The hashes the written conversation can answer for: each message the composition of the steps sends, which is
-// where a blob's message comes from, and each message row, response, and run of results as the file holds them.
+// where a blob's message comes from, and each message row, response, and run of results as the file holds them,
+// each hashed as sent, its role and content (a stored response row's reply fields never went out).
 function answerableHashes(rows: readonly StoreRow[], composed: ReadonlySet<string>): Set<string> {
   const hashes = new Set<string>(composed);
   let run: MessageRun | undefined;
   const close = (): void => {
-    if (run !== undefined) hashes.add(messageHash(run));
+    if (run !== undefined) hashes.add(messageHash({ role: run.role, content: run.content }));
     run = undefined;
   };
   for (const row of rows) {
@@ -1077,8 +1129,10 @@ function answerableHashes(rows: readonly StoreRow[], composed: ReadonlySet<strin
       continue;
     }
 
-    hashes.add(messageHash(message as unknown as HashedMessage));
     const content = blocksOfMessage(message);
+    hashes.add(
+      messageHash({ role: row.type, content: message.content as HashedMessage["content"] }),
+    );
     if (joins(run, row, content)) {
       run?.content.push(...content);
       continue;
@@ -1145,16 +1199,28 @@ function namesNoCall(row: StoreRow, holders: ReadonlyMap<string, string>): boole
   });
 }
 
-// A result row names the row that holds its call, whichever row that is now.
+// The call a result row's first block answers; none for any other row (a user row opening with a text is no result
+// row, whatever blocks follow).
+function firstResultCall(row: StoreRow): string | undefined {
+  if (row.type !== "user") return undefined;
+
+  const [block] = recordedBlocksOf(row);
+
+  return block?.type === "tool_result" ? String(block[RESULT_CALL_FIELD]) : undefined;
+}
+
+// The row holding the call a result row's first block answers, where `row` is one and a row holds the call.
+function resultHolderOf(row: StoreRow, holders: ReadonlyMap<string, string>): string | undefined {
+  const call = firstResultCall(row);
+
+  return call === undefined ? undefined : holders.get(call);
+}
+
+// A result row names the row that holds its call, whichever row that is now; any other row keeps its fields.
 function sourced(row: StoreRow, holders: ReadonlyMap<string, string>): StoreRow {
-  if (row.type !== "user") return row;
+  const call = firstResultCall(row);
 
-  const [block] = blocksOfMessage(isJsonObject(row.message) ? row.message : {});
-  if (block?.type !== "tool_result") return row;
-
-  const holder = holders.get(String(block[RESULT_CALL_FIELD]));
-
-  return withField(row, RESULT_SOURCE_FIELD, holder);
+  return call === undefined ? row : withField(row, RESULT_SOURCE_FIELD, holders.get(call));
 }
 
 // The reader resumes a file from the row its last `last-prompt` row names, or that row's last descendant
@@ -1184,27 +1250,51 @@ function reselected(
   return typeof leaf === "string" ? rows.with(at, { ...selector, leafUuid: leaf }) : [...rows];
 }
 
-// The one pass that settles every cross-row reference from the final rows: a result's source is the row that holds
-// its call (a carried result row keeps the source it was read with, deadLinked), and a bookkeeping row whose call
-// is gone goes with it.
+// Whether a spelling of the file's rows leaves off the chain the harness reads (store/chain.ts) exactly the rows
+// the document holds off it, `dead`: the rows the reader carried, which the reread must carry again.
+function readsAsIntended(rows: readonly StoreRow[], dead: ReadonlySet<string>): boolean {
+  const lines = rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[];
+  const off = new Set(
+    [...deadLines(lines)].flatMap((line) => {
+      const uuid = rows[line - 1]?.uuid;
+
+      return typeof uuid === "string" ? [uuid] : [];
+    }),
+  );
+
+  return isDeepStrictEqual(off, dead);
+}
+
+// Every cross-row reference settled from the final rows, once: the file's selector (reselected), a result's source
+// as the row that holds its call (a carried result row keeps the source it was read with, deadLinked), a
+// bookkeeping row whose call is gone going with it, and then the chain links. The links are spelled with the direct
+// result links first, and that spelling stands only where it leaves the document's own rows off the chain
+// (readsAsIntended): one that would put a rerun's row off the chain behind its earlier denial, or a last-prompt
+// anchor's continuation off it, would change what the reread selects, so the file-order links stand there.
 function settled(
   rows: readonly StoreRow[],
   renamed: ReadonlyMap<string, string>,
   composed: ReadonlySet<string>,
   dead: ReadonlySet<string>,
 ): StoreRow[] {
-  const linkedRows = linked(rows, dead, renamed);
-  const uuids = new Set(chainUuidsOf(linkedRows));
-  const holders = callHolders(linkedRows);
-  const referenced = reselected(linkedRows, uuids, renamed, dead)
+  const holders = callHolders(rows);
+  const uuids = new Set(chainUuidsOf(rows));
+  const referenced = reselected(rows, uuids, renamed, dead)
     .filter((row) => !namesNoCall(row, holders))
     .map((row) => {
       const settledRow = settledReferences(row, uuids, renamed);
 
       return dead.has(String(row.uuid)) ? settledRow : sourced(settledRow, holders);
     });
+  const run = new ResponseRun(messagesOf(rows));
+  const direct = linked(referenced, dead, renamed, (row) =>
+    run.directParent(row, resultHolderOf(row, holders)),
+  );
+  const chosen = readsAsIntended(direct, dead)
+    ? direct
+    : linked(referenced, dead, renamed, () => undefined);
 
-  return prunedIndex(referenced, composed);
+  return prunedIndex(chosen, composed);
 }
 
 // The rows as the reader takes them back (store/chain.ts): every chain row a step wrote is on the chain the file
@@ -1292,7 +1382,9 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): StoreR
   // results reference at hand: the messages the history composes to under any layout answer its tail.
   const composed = new Set(
     LAYOUTS.flatMap((layout) =>
-      composeMessages(trajectory, context.blobs, layout, "all").seen.map(messageHash),
+      composeMessages(trajectory, context.blobs, layout, "all").seen.map(({ role, content }) =>
+        messageHash({ role, content }),
+      ),
     ),
   );
 

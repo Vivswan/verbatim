@@ -772,8 +772,8 @@ const PARALLEL_DONE = textResponse(
 // its own call's row, so the first result is off the last row's chain, and the harness pulls it in by its call;
 // with two rows off the chain answering one call it pulls the first in the file, a row hanging below a pulled
 // result stays off the chain, and a response's rows go whole, by message id, a text after the calls included.
-// The writer links the chain rows in file order, so such a file reads back as read and the two result rows alone
-// come back with other links.
+// The writer links a result row from its call's row too (store-fields) and a row off the chain as read, so such a
+// file comes back byte for byte.
 test.each([
   {
     name: "each result row hanging from its own call's row",
@@ -786,7 +786,6 @@ test.each([
     outputs: ["one", "two"],
     parts: ["text", "action", "action"],
     carried: [] as number[],
-    links: { 4: 3, 5: 4 } as Record<number, number>,
   },
   {
     name: "two result rows off the chain answering the first call, the first in the file pulled",
@@ -800,7 +799,6 @@ test.each([
     outputs: ["first", "two"],
     parts: ["text", "action", "action"],
     carried: [5],
-    links: { 4: 3, 6: 4 },
   },
   {
     name: "a text row after the calls hanging from the second call's row, read with its response",
@@ -822,7 +820,6 @@ test.each([
     outputs: ["one", "two"],
     parts: ["action", "action", "text"],
     carried: [] as number[],
-    links: { 4: 3, 5: 4 },
   },
   {
     name: "a row opening with a text before a result for the first call, no result row, left off the chain",
@@ -849,7 +846,6 @@ test.each([
     parts: ["text", "action", "action"],
     carried: [4],
     holder: "toolu_pa",
-    links: { 5: 3, 6: 5 },
   },
   {
     name: "a reply hanging below the pulled result, which stays off the chain",
@@ -863,11 +859,10 @@ test.each([
     outputs: ["one", "two"],
     parts: ["text", "action", "action"],
     carried: [5],
-    links: { 4: 3, 6: 4 },
   },
 ])(
-  "a parallel call linked as the harness links it reads both results, $name, and writes back with the chain rows linked in file order",
-  async ({ lines, outputs, parts, carried, holder = "toolu_pb", links }) => {
+  "a parallel call linked as the harness links it reads both results, $name, and writes back byte for byte",
+  async ({ lines, outputs, parts, carried, holder = "toolu_pb" }) => {
     await withSession(lines, async (path) => {
       const document = await readSession(path);
       const steps = document.trajectory.trajectories[0]?.steps ?? [];
@@ -884,18 +879,59 @@ test.each([
       expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
       await withScratch(async (home) => {
         const files = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
-        // The chain rows linked in file order, each from the one before it: the planted parents that change.
-        const parents = links as Record<number, number>;
-        const expected = parsed.map((row, index) =>
-          index in parents ? { ...row, parentUuid: UUIDS[parents[index] ?? 0] } : row,
-        );
-        expect(await rowsOf<StoreRow>(files.paths[0] ?? "")).toEqual(expected);
+        expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(`${lines.join("\n")}\n`);
         const back = await readSession(files.paths[0] ?? "");
         expect(
           back.trajectory.trajectories[0]?.steps.map((step) =>
             step.actions?.map((action) => action.output),
           ),
         ).toEqual(steps.map((step) => step.actions?.map((action) => action.output)));
+      });
+    });
+  },
+);
+
+// A `last-prompt` row naming the first result of a two-call response: the links decide what descends from that
+// result and so where the leaf sits (GAPS forked-chain): in file order the reply descends and is a step; with the
+// result hung from its own call's row the reply is off the chain. The writer keeps whichever the document holds
+// (GAPS store-fields), so each file comes back byte for byte and rereads as read.
+test.each([
+  {
+    name: "linked in file order, the reply a step",
+    firstParent: UUIDS[3],
+    secondParent: UUIDS[4],
+    sources: ["user", "agent", "agent"],
+  },
+  {
+    name: "the first result hung from its call's row, the reply off the chain",
+    firstParent: UUIDS[2],
+    secondParent: UUIDS[3],
+    sources: ["user", "agent"],
+  },
+])(
+  "a two-call response under a last-prompt row naming its first result, $name, writes back byte for byte and rereads as read",
+  async ({ firstParent, secondParent, sources }) => {
+    const linkedTo = (line: string, parentUuid: string): string =>
+      JSON.stringify({ ...(JSON.parse(line) as StoreRow), parentUuid });
+    const lines = [
+      ...PARALLEL_HEAD,
+      linkedTo(
+        resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "one", "2026-03-04T09:00:02.000Z"),
+        firstParent,
+      ),
+      linkedTo(SECOND_RESULT, secondParent),
+      PARALLEL_DONE,
+      lastPrompt(UUIDS[4], "Print one and two."),
+    ];
+    const sourcesOf = (document: SessionDocument) =>
+      document.trajectory.trajectories[0]?.steps.map((step) => step.source);
+    await withSession(lines, async (path) => {
+      const document = await readSession(path);
+      expect(sourcesOf(document)).toEqual([...sources]);
+      await withScratch(async (home) => {
+        const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+        expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(`${lines.join("\n")}\n`);
+        expect(sourcesOf(await readSession(written.paths[0] ?? ""))).toEqual([...sources]);
       });
     });
   },

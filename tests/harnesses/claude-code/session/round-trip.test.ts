@@ -493,7 +493,40 @@ test("a foreign system step with text and no compaction is written as the harnes
   });
 });
 
-test("a synthesized session links every chain row to the one before it, a boundary by its logical parent, under the new session id", async () => {
+// The reader folds a result into its call by the call's id, so a parallel call's result rows read the same hung
+// from their own call's rows (the harness's shape, GAPS store-fields) or each from the chain row before it (the
+// shape this store once wrote); `to` writes the harness's, so the other comes back relinked and otherwise byte for
+// byte.
+test("a parallel call's result rows read the same hung from their call's rows or from the row before each, and both write the harness's links", async () => {
+  const sideSteps = (document: SessionDocument): Step[] =>
+    withoutNamespace([...(document.trajectory.trajectories[1]?.steps ?? [])], ["steps"]);
+  const given = await rowsOf<Row>(FULL_SIDECHAIN);
+  const isResult = (row: Row): boolean =>
+    row.type === "user" &&
+    typeof row.message.content !== "string" &&
+    row.message.content[0]?.type === "tool_result";
+  const linear = given.map((row, index) =>
+    isResult(row) ? { ...row, parentUuid: given[index - 1]?.uuid ?? null } : row,
+  );
+  expect(linear.filter((row, index) => row !== given[index])).toHaveLength(2);
+
+  await withScratch(async (home) => {
+    const read = await readSession(await fullHomeWith(join(home, "linear"), "sidechain", linear));
+    expect(sideSteps(read)).toEqual(sideSteps(await readSession(FULL_SESSION)));
+
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "out"),
+      workspace: WORKSPACE,
+    });
+    expect(readFileSync(sidechainPathOf(written.paths), "utf8")).toBe(
+      readFileSync(FULL_SIDECHAIN, "utf8"),
+    );
+  });
+});
+
+// A synthesized session links as the harness links a file it writes (GAPS store-fields): a result row hangs from
+// the row holding its call, the row its source names, and every other chain row from the chain row before it.
+test("a synthesized session links every chain row to the one before it, a result row to its call's row, a boundary by its logical parent, under the new session id", async () => {
   const foreign = foreignDocument();
   await withScratch(async (home) => {
     const written = await writeChecked(foreign, profile(), { home, workspace: WORKSPACE });
@@ -501,6 +534,7 @@ test("a synthesized session links every chain row to the one before it, a bounda
       uuid: string;
       parentUuid: string | null;
       logicalParentUuid?: string;
+      sourceToolAssistantUUID?: string;
       sessionId: string;
       cwd: string;
       type: string;
@@ -527,10 +561,13 @@ test("a synthesized session links every chain row to the one before it, a bounda
       if (row.type === "system") {
         expect(row.parentUuid).toBeNull();
         expect(row.logicalParentUuid).toBe(rows[index - 1]?.uuid ?? "");
-      } else {
+      } else if (row.sourceToolAssistantUUID === undefined) {
         expect(row.parentUuid).toBe(rows[index - 1]?.uuid ?? "");
+      } else {
+        expect(row.parentUuid).toBe(row.sourceToolAssistantUUID);
       }
     }
+    expect(rows.filter((row) => row.sourceToolAssistantUUID !== undefined)).toHaveLength(2);
   });
 });
 
@@ -1764,24 +1801,14 @@ test("a synthetic row opening with a tool_result block reads as the harness's st
 });
 
 // The forked home's rows off the chain ride on the rerun's record and write back in place with their own links,
-// its last-prompt row after the last chain row; the parallel call's two result rows hang from the chain row before
-// each on write, where the harness hung each from its own call's row (GAPS forked-chain), the one difference. The
-// written file reads back as read.
-test("to(from(s)) of the forked home writes every row back in place, the parallel call's result rows linked to the row before each, and reads back as read", async () => {
+// its last-prompt row after the last chain row, and the parallel call's two result rows hang from their own call's
+// rows as the harness hung them (GAPS forked-chain, store-fields), so the file comes back byte for byte and reads
+// back as read.
+test("to(from(s)) of the forked home writes every row back in place, the parallel call's result rows from their own call's rows, byte for byte, and reads back as read", async () => {
   const read = await readSession(FORKED_SESSION);
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), { home, workspace: WORKSPACE });
-    const given = await rowsOf<Row>(FORKED_SESSION);
-    const relinked = given.map((row, index) => {
-      if (row.type !== "user" || typeof row.message.content === "string") return row;
-
-      const call = row.message.content[0]?.tool_use_id;
-
-      return call === "toolu_701" || call === "toolu_702"
-        ? { ...row, parentUuid: String(given[index - 1]?.uuid) }
-        : row;
-    });
-    expect(await rowsOf<Row>(written.paths[0] ?? "")).toEqual(relinked);
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(FORKED_SESSION, "utf8"));
     const back = await readSession(written.paths[0] ?? "");
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
 
@@ -1822,16 +1849,65 @@ test("to(from(s)) of the forked home writes every row back in place, the paralle
 
 // The trailing-text home's response is three rows, two calls then a text, each result hanging from its call's row
 // as the harness links them (GAPS forked-chain), the text row off the leaf's walk and read with its response. The
-// writer keeps the rows in block order and links each result row to the row before it, the one difference, and
-// the written file reads back as read.
-test("to(from(s)) of the trailing-text home writes the response's rows back in block order, the result rows linked to the row before each, and reads back as read", async () => {
+// writer keeps the rows in block order and links each result row to its call's row too (store-fields), so the file
+// comes back byte for byte and reads back as read.
+test("to(from(s)) of the trailing-text home writes the response's rows back in block order, byte for byte, and reads back as read", async () => {
   const read = await readSession(TRAILING_TEXT_SESSION);
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), { home, workspace: WORKSPACE });
-    expect(await rowsOf<Row>(written.paths[0] ?? "")).toEqual(
-      chained(await rowsOf<Row>(TRAILING_TEXT_SESSION)),
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(
+      readFileSync(TRAILING_TEXT_SESSION, "utf8"),
     );
     const back = await readSession(written.paths[0] ?? "");
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+  });
+});
+
+// A direct result link that would change the chain the harness reads is not written (GAPS store-fields): with a
+// second call added to the forked home's rerun response, the rerun's result would hang from its call's row off the
+// final reply's chain, and the reread would pull the denial, the first result row in the file for the call; the
+// writer keeps the file-order links there, so the reread reads what the document holds.
+test("a call added to the forked home's rerun response keeps the rerun as the call's result on reread, the direct links yielding where they would change the chain", async () => {
+  const read = await readSession(FORKED_SESSION);
+  const added = withStep(read, 2, (step) => ({
+    ...step,
+    content: [...(step.content ?? []), { type: "action" as const, action_id: "toolu_added" }],
+    actions: [
+      ...(step.actions ?? []),
+      {
+        action_id: "toolu_added",
+        name: "Bash",
+        arguments: { command: "true" },
+        output: [{ type: "text" as const, text: "" }],
+      },
+    ],
+  }));
+  const answers = (document: SessionDocument) =>
+    document.trajectory.trajectories[0]?.steps.map((step) => [
+      step.source,
+      ...(step.actions ?? []).map(
+        (action) => `${action.action_id}: ${JSON.stringify(action.output)}`,
+      ),
+    ]);
+  await withScratch(async (home) => {
+    const written = await writeChecked(added, profile(), { home, workspace: WORKSPACE });
+    const back = await readSession(written.paths[0] ?? "");
+    expect(answers(back)).toEqual(answers(added));
+    expect(answers(back)?.[2]).toContain('toolu_703: [{"type":"text","text":"removed build"}]');
+
+    // The rerun's row hangs from the live chain row before it, the added call's row, not from its own call's row,
+    // which the denial's branch hangs from too.
+    const rows = await rowsOf<Row>(written.paths[0] ?? "");
+    const rerun = rows.find(
+      (row) =>
+        row.type === "user" &&
+        typeof row.message.content !== "string" &&
+        row.message.content[0]?.tool_use_id === "toolu_703" &&
+        JSON.stringify(row.message.content[0]?.content).includes("removed build"),
+    );
+    const parent = rows.find((row) => row.uuid === rerun?.parentUuid);
+    expect(parent?.type === "assistant" ? parent.message.content[0]?.id : undefined).toBe(
+      "toolu_added",
+    );
   });
 });

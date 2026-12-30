@@ -333,21 +333,56 @@ export async function writeChecked(
   return written;
 }
 
-/** A row with the fields a chain of rows is linked by. */
+/** A row with the fields a chain of rows is linked by: its identity and link, and for a result row its blocks and the row holding its first result's call. */
 export interface LinkedRow {
   readonly type: string;
   readonly uuid?: string;
   readonly parentUuid?: string | null;
+  readonly sourceToolAssistantUUID?: string;
+  readonly message?: { readonly content?: unknown };
 }
 
-/** `rows` with every chain row's parent set to the chain row before it, as the store links a file. */
+/** A block as the link rule reads it: its kind, a call's id, a result's call. */
+interface LinkedBlock {
+  readonly type?: unknown;
+  readonly id?: unknown;
+  readonly tool_use_id?: unknown;
+}
+
+function blocksOf(row: LinkedRow): readonly LinkedBlock[] {
+  const content = row.message?.content;
+
+  return Array.isArray(content) ? (content as LinkedBlock[]) : [];
+}
+
+/**
+ * `rows` linked as the store links a file (GAPS store-fields): a result row hangs from the row holding its first
+ * result's call, its source naming that row too, and every other chain row from the chain row before it.
+ */
 export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
+  const holders = new Map<unknown, string>();
+  for (const row of rows) {
+    if (row.type !== "assistant" || row.uuid === undefined) continue;
+
+    for (const block of blocksOf(row)) {
+      if (block.type === "tool_use") holders.set(block.id, row.uuid);
+    }
+  }
+
   let previous: string | null = null;
 
   return rows.map((row) => {
     if (!isChainKind(row.type)) return row;
 
-    const linked = { ...row, parentUuid: previous };
+    const [first] = blocksOf(row);
+    const holder =
+      row.type === "user" && first?.type === "tool_result"
+        ? holders.get(first.tool_use_id)
+        : undefined;
+    const linked =
+      holder === undefined
+        ? { ...row, parentUuid: previous }
+        : { ...row, parentUuid: holder, sourceToolAssistantUUID: holder };
     previous = row.uuid ?? null;
 
     return linked;
@@ -400,7 +435,10 @@ export async function withResultRow(
     if (row.message.content[0]?.tool_use_id !== callId) return row;
 
     const own = edit(row);
-    hashes.set(messageHash(row.message), messageHash(own.message));
+    hashes.set(
+      messageHash({ role: row.message.role, content: row.message.content }),
+      messageHash({ role: own.message.role, content: own.message.content }),
+    );
 
     return own;
   });
@@ -421,15 +459,6 @@ export function withTextAfterResult(callId: string, text: string): Promise<Row[]
       content: [...(row.message.content as readonly Block[]), { type: "text", text }],
     },
   }));
-}
-
-// The row among `rows` holding the call a result answers, which the result's source field names.
-function callRowOf(rows: readonly Row[], callId: unknown): Row | undefined {
-  return rows.find(
-    (row) =>
-      row.type === "assistant" &&
-      row.message.content.some((block) => block.type === "tool_use" && block.id === callId),
-  );
 }
 
 // The rows `row` splits into, the uuid suffixed past the first.
@@ -474,37 +503,22 @@ function splitResults(rows: readonly Row[]): Row[] {
   });
 }
 
-// `rows` linked as the store links a file: the chain by parentUuid, every result's source the row holding its call.
-function relinked(rows: readonly Row[]): Row[] {
-  const linked = chained(rows);
-
-  return linked.map((row) => {
-    if (row.type !== "user" || typeof row.message.content === "string") return row;
-
-    const [block] = row.message.content;
-    if (block?.type !== "tool_result") return row;
-
-    return { ...row, sourceToolAssistantUUID: callRowOf(linked, block.tool_use_id)?.uuid };
-  });
-}
-
 /**
  * `rows` in the measured one-block form, the control for a session of several-block rows: each assistant row's
  * blocks one row apiece at their index, each result row's results one row apiece and its other blocks a user row
- * after them, the uuid suffixed past the first, the chain relinked, and every result's source the row that now
- * holds its call.
+ * after them, the uuid suffixed past the first, and the chain linked as the store links it (chained).
  */
 export function oneBlockRows(rows: readonly Row[]): Row[] {
-  return relinked(splitResults(splitResponses(rows)));
+  return chained(splitResults(splitResponses(rows)));
 }
 
 /**
- * `rows` with the responses alone split one row per block, relinked: what `to` writes for a session of
- * several-block rows, since a response renders one row per block (GAPS `several-block-row`) while a result row
- * writes back whole (`several-block-result-row`).
+ * `rows` with the responses alone split one row per block, linked as the store links them: what `to` writes for a
+ * session of several-block rows, since a response renders one row per block (GAPS `several-block-row`) while a
+ * result row writes back whole (`several-block-result-row`).
  */
 export function oneBlockResponses(rows: readonly Row[]): Row[] {
-  return relinked(splitResponses(rows));
+  return chained(splitResponses(rows));
 }
 
 /**

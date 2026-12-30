@@ -317,14 +317,15 @@ export function blockOfPart(part: ContentPart, actions: readonly Action[], blobs
         );
       }
 
-      const block = {
+      // The harness fills a call block's `input` last, from the stream's deltas, so a key beside the four it
+      // builds (`caller` at 2.1.353) sits before it (GAPS store-fields).
+      return {
         type: "tool_use",
         id: action.action_id,
         name: action.name,
+        ...omit(payload.extras ?? {}, BUILT_KEYS.action),
         input: action.arguments ?? {},
-      };
-
-      return { ...payload.extras, ...block } as Block;
+      } as Block;
     }
     case "data":
       return part.data as Block;
