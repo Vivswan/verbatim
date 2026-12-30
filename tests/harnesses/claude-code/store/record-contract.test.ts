@@ -175,7 +175,12 @@ async function roundTrip(
   document: SessionDocument,
   home: string,
 ): Promise<{ readonly back: SessionDocument; readonly rows: StoreRow[]; readonly path: string }> {
-  const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+  const written = await writeChecked(document, profile(), {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
   const path = written.paths[0] ?? "";
 
   return { back: await readSession(path), rows: await rowsOf<StoreRow>(path), path };
@@ -536,7 +541,9 @@ test("pruned-requests: a request naming the system turn as sent once, the batchi
     await writeRows(source, edited);
     const written = await writeChecked(await readSession(source), profile(), {
       home: join(scratch, "written"),
+      osHome: join(scratch, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await rowsOf<StoreRow>(written.paths[0] ?? "");
 

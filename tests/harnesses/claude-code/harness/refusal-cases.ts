@@ -290,14 +290,21 @@ export async function expectRefused({
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
     const fields = await refusedFields(() =>
-      writeUnder(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      writeUnder(given, profile(), {
+        home: join(home, "given"),
+        osHome: join(home, "given"),
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
     );
     expect(byPath(fields), name).toEqual(byPath(refused));
 
     const { reduced } = expectOnePass(walk, given.trajectory, name);
     const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
       home: join(home, "reduced"),
+      osHome: join(home, "reduced"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const read = (await readSession(written.paths[0] ?? "")).trajectory;
     if (same !== undefined) {

@@ -22,6 +22,7 @@ import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
 import {
   admitByWalk,
+  type Placement,
   type ProfilesUnder,
   type RecordedProfiles,
   type SessionDocument,
@@ -1598,7 +1599,7 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 export async function writeSession(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
   profilesUnder: ProfilesUnder,
 ): Promise<SessionFiles> {
   admit(document, profile, target);

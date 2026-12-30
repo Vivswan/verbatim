@@ -833,7 +833,12 @@ test("a document written here and read back still opens with the reminders and t
         })),
       },
     };
-    const written = await writeChecked(here, profile(), { home, workspace });
+    const written = await writeChecked(here, profile(), {
+      home,
+      osHome: home,
+      workspace,
+      tree: workspace,
+    });
     const back = await readSession(written.paths[0] ?? "");
     const request = derive(
       back,
@@ -875,7 +880,7 @@ test("a system step from elsewhere is the meta row the writer gives it, which th
     const placement = { home, osHome: home, workspace, tree: workspace };
 
     const before = derive(noticed, turn, placement, {});
-    const written = await writeChecked(noticed, profile(), { home, workspace });
+    const written = await writeChecked(noticed, profile(), placement);
     const after = derive(await readSession(written.paths[0] ?? ""), turn, placement, {});
 
     expect(after).toEqual(before);
@@ -2891,7 +2896,12 @@ async function writtenEffort(
   profile: Profile,
   home: string,
 ): Promise<string | undefined> {
-  const written = await writeChecked(document, profile, { home, workspace: WORKSPACE });
+  const written = await writeChecked(document, profile, {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
 
   return lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
 }

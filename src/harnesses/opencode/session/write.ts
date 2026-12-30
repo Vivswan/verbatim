@@ -48,6 +48,7 @@ import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
   admitByWalk,
+  type Placement,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
@@ -1267,7 +1268,7 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 export async function write(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
 ): Promise<SessionFiles> {
   admit(document, profile, target);
 

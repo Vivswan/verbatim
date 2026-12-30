@@ -16,6 +16,7 @@ import type { Profile } from "../../../profile/store/records.ts";
 import { fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
   admitByWalk,
+  type Placement,
   refuseField,
   type SessionDocument,
   type SessionFiles,
@@ -23,6 +24,7 @@ import {
   type SessionWalk,
   type UnsupportedField,
 } from "../../contract/records.ts";
+
 import {
   EXAMPLE_NAME,
   SESSION_ID_GRAMMAR,
@@ -155,7 +157,7 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 export async function write(
   document: SessionDocument,
   _profile: Profile,
-  target: SessionTarget,
+  target: Placement,
 ): Promise<SessionFiles> {
   const sessionId = admitted(document, target);
   const path = locate(target.home, sessionId);

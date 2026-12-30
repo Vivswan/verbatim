@@ -24,6 +24,7 @@ import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { framed, type StagedWrite, stageWrite } from "../../../shared/lines.ts";
 import {
+  type Placement,
   refusalOf,
   type SessionDocument,
   type SessionFiles,
@@ -1550,7 +1551,7 @@ function laidFiles(run: LaidRun, segments: readonly Segment[]): Laid[] {
 export async function write(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
 ): Promise<SessionFiles> {
   // One instant for every line with no time of its own, the admission's and the rendering's alike, so what the
   // admission held the document to is what the file reads back.

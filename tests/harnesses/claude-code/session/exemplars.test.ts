@@ -148,10 +148,11 @@ test("the extracted exemplars are enough to write a document from another harnes
   await withScratch(async (home) => {
     const sets = [await exemplars(files), await exemplarsOf(home, syntheticFirst)];
     for (const [index, got] of sets.entries()) {
+      const under = join(home, `written-${index}`);
       const written = await writeChecked(
         document,
         { ...profile(), exemplars: got },
-        { home: join(home, `written-${index}`), workspace: WORKSPACE },
+        { home: under, osHome: under, workspace: WORKSPACE, tree: WORKSPACE },
       );
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
       expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(

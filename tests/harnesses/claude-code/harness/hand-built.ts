@@ -253,7 +253,12 @@ export async function expectWrittenByteEqual(
   original: string,
   home: string,
 ): Promise<void> {
-  const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+  const written = await writeChecked(document, profile(), {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
   expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(original, "utf8"));
 }
 

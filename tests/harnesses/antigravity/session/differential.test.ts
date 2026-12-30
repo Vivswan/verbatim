@@ -684,7 +684,9 @@ async function expectReducedWrites(
   );
   const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
     home,
+    osHome: home,
     workspace: WORKSPACE,
+    tree: WORKSPACE,
   }).catch((thrown: unknown) => {
     throw new Error(
       `${label}: the reduced document (less ${error.paths.join(", ")}) was refused: ${String(thrown)}`,
@@ -714,7 +716,12 @@ async function attempted(
   const edited: Path = ["steps", index, ...mutation.path];
   let written: { readonly paths: readonly string[] };
   try {
-    written = await writeTrajectory(mutated, profile, { home, workspace: WORKSPACE });
+    written = await writeTrajectory(mutated, profile, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
   } catch (thrown) {
     const error = typedRefusal(thrown, label);
     expectRefusedOnBranch(error, mutation, edited, label);
@@ -835,7 +842,9 @@ async function attemptedHeaderEdit(fixture: HeaderFixture, edit: HeaderEdit): Pr
   try {
     written = await writeTrajectory(withHeader(fixture.document, edit.header), fixture.profile, {
       home: join(fixture.dir, label),
+      osHome: join(fixture.dir, label),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
   } catch (thrown) {
     const error = typedRefusal(thrown, label);
@@ -996,7 +1005,12 @@ test.each(CONVERSATIONS)(
       // Written back where it was: the workspace is the conversation's own.
       const workspace =
         document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd ?? WORKSPACE;
-      const written = await writeTrajectory(document, profile, { home: dir, workspace });
+      const written = await writeTrajectory(document, profile, {
+        home: dir,
+        osHome: dir,
+        workspace,
+        tree: workspace,
+      });
       const target = written.paths[0] as string;
 
       for (const table of TABLES) {

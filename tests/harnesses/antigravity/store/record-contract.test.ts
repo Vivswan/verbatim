@@ -101,7 +101,12 @@ async function roundTrip(
   profile: Profile,
   dir: string,
 ): Promise<SessionDocument> {
-  const written = await writeTrajectory(document, profile, { home: dir, workspace: WORKSPACE });
+  const written = await writeTrajectory(document, profile, {
+    home: dir,
+    osHome: dir,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
 
   return readTrajectory(written.paths[0] as string);
 }

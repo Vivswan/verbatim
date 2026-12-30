@@ -1716,7 +1716,12 @@ function expectUnboundColumns(written: AtifTrajectory, back: AtifTrajectory, lab
 async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-edit-"));
   try {
-    const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
 
     return await read(locate(home, files.sessionId));
   } finally {

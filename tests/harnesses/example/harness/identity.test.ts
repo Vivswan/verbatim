@@ -24,7 +24,12 @@ test("mint gives an id the locator accepts, a different one each time", () => {
 
 test("an unwritten session reads as none yet with no files; once written it reads back and names its one file", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-identity-test-"));
-  const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+  const target = {
+    home: join(scratch.path, "home"),
+    osHome: join(scratch.path, "home"),
+    workspace: join(scratch.path, "workspace"),
+    tree: join(scratch.path, "workspace"),
+  };
 
   expect(await readSession(target.home, SESSION_ID)).toBeUndefined();
   expect(files(target.home, SESSION_ID)).toEqual([]);
@@ -52,7 +57,12 @@ test("a file at the session's place that is no session file is refused by name, 
 
 test("pick names the written session's id and refuses an empty home", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-identity-test-"));
-  const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+  const target = {
+    home: join(scratch.path, "home"),
+    osHome: join(scratch.path, "home"),
+    workspace: join(scratch.path, "workspace"),
+    tree: join(scratch.path, "workspace"),
+  };
 
   expect(() => pick(target.home)).toThrow("no example session under");
 

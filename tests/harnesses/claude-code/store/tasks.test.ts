@@ -182,7 +182,12 @@ test("the fixture's calls replay to the list 2.1.353's reminder showed and the s
     const document = await sessionOf(TASKS_ATIF);
     expect(taskList(replayTasks(rootTrajectory(document.trajectory)))).toBe(LIST);
 
-    const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(document, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const dir = join(home, "tasks", TASKS_SESSION_ID);
 
     expect(written.sessionId).toBe(TASKS_SESSION_ID);
@@ -242,7 +247,12 @@ test("the replay applies the update rules 2.1.353 showed: defaults, repaired spe
       ],
     });
 
-    const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(document, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const dir = join(home, "tasks", SHAPES_SESSION_ID);
     expect(written.paths.slice(1)).toEqual(
       [".highwatermark", "1.json", "2.json", "4.json", "5.json"].map((name) => join(dir, name)),
@@ -258,14 +268,18 @@ test("a rewrite of the session into the same home replaces its task folder, gone
   await withScratch(async (home) => {
     await writeChecked(await sessionOf(TASKS_ATIF), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const dir = join(home, "tasks", TASKS_SESSION_ID);
     expect(existsSync(join(dir, "3.json"))).toBe(true);
 
     const written = await writeChecked(noTaskDocument(TASKS_SESSION_ID), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
 
     expect(written.paths).toHaveLength(1);
@@ -342,7 +356,12 @@ test("the replay skips an errored or unanswered create and an update of an unkno
 test("a document with no task calls writes no tasks folder, lists no task file, and appends no list", async () => {
   await withScratch(async (home) => {
     const document = noTaskDocument("no-tasks");
-    const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(document, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
 
     expect(written.paths).toHaveLength(1);
     expect(files(home, written.sessionId)).toEqual(written.paths);

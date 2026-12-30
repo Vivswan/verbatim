@@ -75,7 +75,9 @@ if (RESOLVED === undefined) {
       await withScratch(async (home) => {
         const written = await writeUnder(read, profile(), {
           home,
+          osHome: home,
           workspace: capture.workspace,
+          tree: capture.workspace,
         });
         const files = capture.files.paths.map((path) => relative(capture.home, path));
         expect(written.paths.map((path) => relative(home, path))).toEqual(files);

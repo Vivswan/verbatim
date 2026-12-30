@@ -16,10 +16,12 @@ import type { Profile } from "../../../profile/store/records.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
   admitByWalk,
+  type Placement,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
 } from "../../contract/records.ts";
+
 import type {
   Conversation,
   KeptHeader,
@@ -200,7 +202,7 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 export async function writeTrajectory(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
 ): Promise<SessionFiles> {
   admit(document, profile, target);
 

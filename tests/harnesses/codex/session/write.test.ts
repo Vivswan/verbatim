@@ -459,7 +459,12 @@ test("a thread's provider is its newest file's last decodable settings event's, 
       writeRollout(join(home, "source"), [header, ...lines.slice(1), owned]),
     );
     const target = join(home, "target");
-    const written = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const written = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = linesOf(written.paths[0] ?? "");
     const settings = back.find(
       (line) => line.type === "event_msg" && line.payload.type === "thread_settings_applied",
@@ -933,7 +938,12 @@ test("a trajectory naming no model anywhere is refused before anything is writte
   await withHome(async (home) => {
     // No drop makes such a document writable, so the writer raises the shared unwritable error, not a refusal.
     for (const unwritable of [document, modelless]) {
-      const error = await write(unwritable, PROFILE, { home, workspace: WORKSPACE }).then(
+      const error = await write(unwritable, PROFILE, {
+        home,
+        osHome: home,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }).then(
         () => undefined,
         (thrown: unknown) => thrown,
       );
@@ -1142,7 +1152,12 @@ test("a time finer than a millisecond reads back as the text written", async () 
 test("to(from(a reverted pair)) keeps the lineage: the child byte for byte under its two-id name, the base as its retained prefix, both listed as the session's files", async () => {
   const document = await read(join(REVERTED.dir, REVERTED.child));
   await withHome(async (home) => {
-    const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const [base = "", child = ""] = files.paths;
 
     expect(files.sessionId).toBe(REVERTED.thread);
@@ -1172,7 +1187,12 @@ test("a step appended to a reverted pair lands in the child and leaves the base'
     { source: "user", content: [{ type: "text", text: "Fourth question." }] },
   ]);
   await withHome(async (home) => {
-    const files = await write(appended, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(appended, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const [base, child] = files.paths;
 
     expect(readFileSync(base ?? "")).toEqual(
@@ -1191,7 +1211,12 @@ test("a step appended to a reverted pair lands in the child and leaves the base'
   const other = "00000000-0000-4000-8000-000000000077";
   const renamed = withThreadId(document, other);
   await withHome(async (home) => {
-    const files = await write(renamed, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(renamed, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const [base, child] = files.paths;
 
     // The copy's successor takes a rollout id of its own under the new thread, the thread's id plus its position

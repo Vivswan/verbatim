@@ -9,6 +9,7 @@ import { readTrajectory } from "../../../../src/harnesses/antigravity/session/re
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import type { Recorded, ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { fenceHolds } from "../../../../src/sandbox/fence/control/network.ts";
+import { sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import { openSandbox } from "../../../../src/sandbox/process/run.ts";
 import {
   fixtureDb,
@@ -55,10 +56,7 @@ test("a written conversation resumes and compacts under the installed agy inside
   });
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
-    const written = await writeTrajectory(document, profile, {
-      home: sandbox.home,
-      workspace: sandbox.workspace,
-    });
+    const written = await writeTrajectory(document, profile, sandboxPlacement(sandbox));
 
     const resumed = await sandbox.run({
       turn: { type: "user", text: "Say hello." },

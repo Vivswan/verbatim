@@ -1603,7 +1603,12 @@ test("withoutFields takes an emptied extensions map by its position, and leaves 
 // The one drop runs under two attempts, the store's write (`writeLessRefused`) and its admission (`reduceSession`),
 // through one rule. A writer that refuses a path the document does not hold has a defect, named before any drop or
 // second attempt; otherwise a false drop would be listed and the document written, or derived on, unchanged.
-const TARGET = { home: "/home/user/h", workspace: "/home/user/w" };
+const TARGET = {
+  home: "/home/user/h",
+  osHome: "/home/user/h",
+  workspace: "/home/user/w",
+  tree: "/home/user/w",
+};
 const WHOLE = { trajectory: FRESH.trajectory, blobs: new Map() };
 
 /** The attempt a drop runs under: the store member that answers it, and the shared function that drives it. */

@@ -632,7 +632,12 @@ test("a record whose rows carry another session id is written under the session'
     ),
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const row = entriesOf(recordOf(stepOf(back, [0, 8]) as Step))[0]?.row as JsonObject;
     expect([back.trajectories[0]?.trajectory_id, row.sessionId]).toEqual([SESSION_ID, SESSION_ID]);
@@ -646,7 +651,12 @@ test("a sidechain whose retained rows lack its id is written with it on every ro
     withRows(side, (row) => omit(row, ["agentId"])),
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const ids = (await rowsOf<JsonObject>(sidechainPathOf(written.paths)))
       .filter((row) => (CHAIN_KINDS as readonly string[]).includes(String(row.type)))

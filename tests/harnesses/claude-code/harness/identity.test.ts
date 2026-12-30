@@ -39,7 +39,9 @@ test("an unwritten session reads as none yet with no files; the fixture session 
 
     const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
 
     expect(await readById(home, OTHER)).toBeUndefined();
@@ -62,7 +64,9 @@ test("a .jsonl under a project folder whose name is no UUID is no session: alone
 
     const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
 
     expect(pick(home)).toBe(written.sessionId);
@@ -95,7 +99,9 @@ test("a regular file where the task store directory would be leaves files() with
   await withScratch(async (home) => {
     const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     expect(existsSync(join(home, "tasks"))).toBe(false);
     writeFileSync(join(home, "tasks"), "not a folder");

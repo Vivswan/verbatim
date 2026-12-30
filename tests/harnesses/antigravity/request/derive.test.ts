@@ -1820,7 +1820,9 @@ test("a conversation that switched gateway models renders each user step's setti
     const home = join(dir, "home");
     const written = await writeTrajectory(retypedFirst, fixtureProfile, {
       home,
+      osHome: home,
       workspace: join(dir, "workspace"),
+      tree: join(dir, "workspace"),
     });
     const reread = await readTrajectory(written.paths[0] as string);
     expect(changes("probe-model", retypedFirst)).toEqual([
@@ -2143,7 +2145,9 @@ test("under a profile whose compaction body opens with the first user request no
     expect(() => deriveOf(retypedHeavy)).toThrow("reported 95001 input tokens");
     const written = await writeTrajectory(retypedHeavy, untrimmed, {
       home: join(dir, "retyped-home"),
+      osHome: join(dir, "retyped-home"),
       workspace: join(dir, "workspace"),
+      tree: join(dir, "workspace"),
     });
     const reread = await readTrajectory(written.paths[0] as string);
     expect(() => deriveOf(reread)).toThrow("reported 95001 input tokens");
@@ -2195,7 +2199,9 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
     const rereadOf = async (document: SessionDocument, name: string) => {
       const written = await writeTrajectory(document, fixtureProfile, {
         home: join(dir, name),
+        osHome: join(dir, name),
         workspace: join(dir, "workspace"),
+        tree: join(dir, "workspace"),
       });
 
       return readTrajectory(written.paths[0] as string);

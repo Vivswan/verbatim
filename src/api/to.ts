@@ -96,7 +96,12 @@ export async function to(options: ToOptions): Promise<ToResult> {
   const profile = await profileFor(options.harness, model, fence, notice);
   const under = profilesUnder(options.harness, profile, fence, notice);
   const workspace = workspaceOf(options.workspace, session.trajectory);
-  const placement = { home: options.home, workspace: workspace.path };
+  const placement = {
+    home: options.home,
+    osHome: options.home,
+    workspace: workspace.path,
+    tree: workspace.path,
+  };
   const { written: files, dropped } = await writeSession(
     plugin,
     session,

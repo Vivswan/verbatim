@@ -146,7 +146,12 @@ export function reasonedDocument(before: readonly ContentPart[]): AtifTrajectory
 
 // The error a write throws, or nothing.
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
-  return write(document, PROFILE, { home, workspace: WORKSPACE }).then(
+  return write(document, PROFILE, {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  }).then(
     () => undefined,
     (thrown: unknown) => thrown,
   );

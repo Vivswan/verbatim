@@ -1585,7 +1585,9 @@ async function readBackDocument(
     try {
       const files = await write({ trajectory: bare, blobs }, PROFILE, {
         home,
+        osHome: home,
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = await read(files.paths[0] as string);
 

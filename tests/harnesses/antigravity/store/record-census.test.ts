@@ -239,7 +239,9 @@ async function outcomeOf(given: Case): Promise<Outcome> {
   expect(named, label).toEqual([]);
   const out = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
     home,
+    osHome: home,
     workspace: WORKSPACE,
+    tree: WORKSPACE,
   });
   const back = (await readTrajectory(out.paths[0] as string)).trajectory;
   const backRecord = recordOf(holderAt(back.trajectories[0] as TrajectoryWithSteps, owner));

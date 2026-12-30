@@ -1649,7 +1649,12 @@ test("a kept lineage edited past the reader's shape goes whole, a leaf name not 
       "2026-03-04T11:00:00.000Z",
     );
     await expect(
-      write(early, PROFILE, { home: join(home, "early"), workspace: WORKSPACE }),
+      write(early, PROFILE, {
+        home: join(home, "early"),
+        osHome: join(home, "early"),
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
     ).rejects.toThrow(UnwritableDocumentError);
 
     // The oldest header names no base and every later one names one, across the whole lineage: a middle
@@ -1684,10 +1689,20 @@ test("a lineage copied under another thread id keeps both threads readable in on
     const laid = layThreeSegments(join(home, "source"));
     const document = await read(laid.leaf);
     const target = join(home, "target");
-    const original = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const original = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const other = "00000000-0000-4000-8000-000000000077";
     const renamed = withThreadId(document, other);
-    const copy = await write(renamed, PROFILE, { home: target, workspace: WORKSPACE });
+    const copy = await write(renamed, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
 
     expect(original.paths).toHaveLength(3);
     expect(copy.paths).toHaveLength(3);
@@ -1714,9 +1729,14 @@ test("a lineage copied under another thread id keeps both threads readable in on
       ...step,
       content: [{ type: "text", text: "First question, asked otherwise." }],
     }));
-    await expect(write(attempt, PROFILE, { home: target, workspace: WORKSPACE })).rejects.toThrow(
-      basename(stray),
-    );
+    await expect(
+      write(attempt, PROFILE, {
+        home: target,
+        osHome: target,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
+    ).rejects.toThrow(basename(stray));
     expect(snapshot(target)).toEqual(bytesBefore);
   });
 });
@@ -1729,14 +1749,19 @@ test("a write into a home holding a later rollout of the thread is refused by th
   await withHome(async (home) => {
     const laid = layThreeSegments(join(home, "source"));
     const target = join(home, "target");
-    await write(await read(laid.leaf), PROFILE, { home: target, workspace: WORKSPACE });
+    await write(await read(laid.leaf), PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const pair = await read(join(REVERTED.dir, REVERTED.child));
     const bytesBefore = snapshot(target);
     const third = [...bytesBefore.keys()].find((path) => path.includes("T12-20-00")) ?? "";
 
-    await expect(write(pair, PROFILE, { home: target, workspace: WORKSPACE })).rejects.toThrow(
-      basename(third),
-    );
+    await expect(
+      write(pair, PROFILE, { home: target, osHome: target, workspace: WORKSPACE, tree: WORKSPACE }),
+    ).rejects.toThrow(basename(third));
     expect(snapshot(target)).toEqual(bytesBefore);
     const back = await harness.session.read(target, REVERTED.thread);
     expect(stepsOf(back as SessionDocument).flatMap(textsOf)).toContain("Fifth question.");
@@ -1752,7 +1777,9 @@ test("a later rollout of the thread under archived_sessions does not block a wri
     const target = join(home, "target");
     const written = await write(await read(laid.leaf), PROFILE, {
       home: target,
+      osHome: target,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const [, , third = ""] = written.paths;
     const archived = third.replace(`${sep}sessions${sep}`, `${sep}archived_sessions${sep}`);
@@ -1760,14 +1787,24 @@ test("a later rollout of the thread under archived_sessions does not block a wri
     renameSync(third, archived);
     const pair = await read(join(REVERTED.dir, REVERTED.child));
 
-    const files = await write(pair, PROFILE, { home: target, workspace: WORKSPACE });
+    const files = await write(pair, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     expect(files.paths).toHaveLength(2);
     expect(readFileSync(archived, "utf8")).toContain("Fifth question.");
 
     // The archived file's rollout id still counts: the lineage whole, whose third file carries it, is refused by
     // the archived file's name, since Codex's base lookup by rollout id spans both roots.
     await expect(
-      write(await read(laid.leaf), PROFILE, { home: target, workspace: WORKSPACE }),
+      write(await read(laid.leaf), PROFILE, {
+        home: target,
+        osHome: target,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
     ).rejects.toThrow(basename(archived));
   });
 });
@@ -1779,7 +1816,12 @@ test("a lineage write refused at its child leaves the base as it was", async () 
   await withHome(async (home) => {
     const document = await read(join(REVERTED.dir, REVERTED.child));
     const target = join(home, "target");
-    const first = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const first = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const [base = "", child = ""] = first.paths;
     const baseBefore = readFileSync(base);
     chmodSync(child, 0o444);
@@ -1791,7 +1833,12 @@ test("a lineage write refused at its child leaves the base as it was", async () 
 
     try {
       await expect(
-        write(edited, PROFILE, { home: target, workspace: WORKSPACE }),
+        write(edited, PROFILE, {
+          home: target,
+          osHome: target,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
       ).rejects.toThrow();
       expect(readFileSync(base)).toEqual(baseBefore);
       expect(readdirSync(dirname(base)).filter((name) => name.endsWith(".part"))).toEqual([]);
@@ -1817,7 +1864,9 @@ test("a lineage whose two files share one second copies under another thread id 
 
     const copy = await write(withThreadId(document, other), PROFILE, {
       home: target,
+      osHome: target,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     expect(copy.paths.map((path) => basename(path))).toEqual([
       `rollout-2026-03-04T12-00-00-${other}.jsonl`,

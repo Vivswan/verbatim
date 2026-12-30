@@ -156,7 +156,12 @@ function onePass(document: SessionDocument, label: string) {
 
 // The paths of the typed refusal a write gives, or a failure where it wrote.
 async function refusedPaths(document: SessionDocument, home: string): Promise<string[]> {
-  const thrown = await write(document, PROFILE, { home, workspace: WORKSPACE }).then(
+  const thrown = await write(document, PROFILE, {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  }).then(
     () => undefined,
     (error: unknown) => error,
   );
@@ -198,7 +203,9 @@ test("an inline item off the 2.6.7 part union takes the record whole, and the st
     expect(await refusedPaths(given, join(root, "refused"))).toEqual([`steps[${at}].extensions`]);
     const files = await write({ blobs: given.blobs, trajectory: reduced }, PROFILE, {
       home: join(root, "reduced"),
+      osHome: join(root, "reduced"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await read(locate(join(root, "reduced"), files.sessionId));
     const step = rootSteps(back)[at];
@@ -218,7 +225,9 @@ test("an inline list the step's parts no longer answer to is not reused: the row
     expect(onePass(given, "inline call beside no parts").paths).toEqual([]);
     const files = await write(given, PROFILE, {
       home: join(root, "emptied"),
+      osHome: join(root, "emptied"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const database = files.paths[0] ?? "";
     expect(writtenData(database, "session_message", (row) => row.id === A1).content).toEqual([]);
@@ -258,7 +267,9 @@ test("an inline list the step's parts no longer answer to is not reused: the row
     }));
     const written = await write(edited, PROFILE, {
       home: join(root, "edited"),
+      osHome: join(root, "edited"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const target = written.paths[0] ?? "";
     expect(writtenData(target, "session_message", (row) => row.id === A1).content).toEqual([]);
@@ -302,7 +313,9 @@ test("a failed call's error keeps the status, response body, and retry delay the
     expect(onePass(document, "rate-limited call").paths).toEqual([]);
     const files = await write(document, PROFILE, {
       home: join(root, "target"),
+      osHome: join(root, "target"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const target = files.paths[0] ?? "";
     for (const [table, order] of [
@@ -344,7 +357,9 @@ test("a usage on a user row, or on a running compaction row, is off the reader's
       ]);
       const files = await write({ blobs: given.blobs, trajectory: reduced }, PROFILE, {
         home: join(root, `${at}-reduced`),
+        osHome: join(root, `${at}-reduced`),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       expect(files.paths).toHaveLength(1);
     }
@@ -381,7 +396,9 @@ test("the reader's arguments and data payloads are its own copies: an edit in pl
 
     const files = await write(document, PROFILE, {
       home: join(root, "target"),
+      osHome: join(root, "target"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const written = writtenData(
       files.paths[0] ?? "",
@@ -629,7 +646,9 @@ test.each([
     await inScratch(`empty-payload-${label}`, async (root) => {
       const files = await write({ blobs: given.blobs, trajectory: reduced }, PROFILE, {
         home: root,
+        osHome: root,
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = await read(locate(root, files.sessionId));
       const step = rootSteps(back)[1];
@@ -789,7 +808,9 @@ test("a key inside the header's harness goes by its path, and a harness that is 
   await inScratch("harness-extra", async (root) => {
     const files = await write({ blobs: extra.blobs, trajectory: reduced }, PROFILE, {
       home: root,
+      osHome: root,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await read(locate(root, files.sessionId));
     const payload =
@@ -890,7 +911,9 @@ test.each([["bad"], [null]])(
     await inScratch("reasoning-native", async (root) => {
       const files = await write({ blobs: given.blobs, trajectory: reduced }, PROFILE, {
         home: root,
+        osHome: root,
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = await read(locate(root, files.sessionId));
       const part = rootSteps(back)[at]?.content?.at(-1);
@@ -927,7 +950,12 @@ test("a child trajectory whose id is not well formed goes whole with the session
     "opencode cannot write trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session",
   );
   await inScratch("root-unspelled", async (root) => {
-    const thrown = await write(rootUnspelled, PROFILE, { home: root, workspace: WORKSPACE }).then(
+    const thrown = await write(rootUnspelled, PROFILE, {
+      home: root,
+      osHome: root,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    }).then(
       () => undefined,
       (error: unknown) => error,
     );
@@ -959,7 +987,12 @@ test("a failed compaction given an empty compaction stands, its trigger the stor
   const given = planted(foreign, ["trajectories", 0, "steps", 4, "compaction"], {});
   expect(onePass(given, "empty compaction").paths).toEqual([]);
   await inScratch("empty-compaction", async (root) => {
-    const files = await write(given, PROFILE, { home: root, workspace: WORKSPACE });
+    const files = await write(given, PROFILE, {
+      home: root,
+      osHome: root,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = await read(locate(root, files.sessionId));
     expect(rootSteps(back)[4]?.compaction).toEqual({ trigger: "auto" });
   });
@@ -982,7 +1015,12 @@ test("a trajectory start edited past the session's recorded update moves the upd
     },
   };
   await inScratch("session-times", async (root) => {
-    const files = await write(given, PROFILE, { home: root, workspace: WORKSPACE });
+    const files = await write(given, PROFILE, {
+      home: root,
+      osHome: root,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const row = tableRows(files.paths[0] ?? "", "session_v2", "id").find(
       (candidate) => candidate.id === files.sessionId,
     );
@@ -1078,7 +1116,9 @@ test.each([
       expect(onePass(given, `mixed ${status}`).paths).toEqual([]);
       const files = await write(given, PROFILE, {
         home: join(root, "target"),
+        osHome: join(root, "target"),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const target = files.paths[0] ?? "";
       expect(writtenData(target, "session_message", (row) => row.id === A1).content).toEqual([]);
@@ -1111,7 +1151,12 @@ test("an empty map inside a part record's native data is kept with the record an
   }));
   expect(onePass(given, "empty map in native").paths).toEqual([]);
   await inScratch("native-empty-map", async (root) => {
-    const files = await write(given, PROFILE, { home: root, workspace: WORKSPACE });
+    const files = await write(given, PROFILE, {
+      home: root,
+      osHome: root,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const row = writtenData(
       files.paths[0] ?? "",
       "session_part",
@@ -1137,7 +1182,12 @@ test("an inline call's edited arguments take the parts to rows, the new input wr
       ),
     }));
     expect(onePass(given, "inline arguments edited").paths).toEqual([]);
-    const files = await write(given, PROFILE, { home: join(root, "target"), workspace: WORKSPACE });
+    const files = await write(given, PROFILE, {
+      home: join(root, "target"),
+      osHome: join(root, "target"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const target = files.paths[0] ?? "";
     expect(writtenData(target, "session_message", (row) => row.id === A1).content).toEqual([]);
     const rows = tableRows(target, "session_part", "message_id, ordinal").filter(
@@ -1167,7 +1217,12 @@ test("an unedited step mixing one row part with one inline part reads back lossl
       RESPONSE_BOUND,
     );
     expect(onePass(given, "unedited mix").paths).toEqual([]);
-    const files = await write(given, PROFILE, { home: join(root, "target"), workspace: WORKSPACE });
+    const files = await write(given, PROFILE, {
+      home: join(root, "target"),
+      osHome: join(root, "target"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const target = files.paths[0] ?? "";
     const message = writtenData(target, "session_message", (row) => row.id === A1);
     expect(message.content).toEqual([]);
@@ -1212,7 +1267,9 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
     expect(paths).toEqual([`steps[${text.at}].content[0]`]);
     const files = await write({ blobs: text.given.blobs, trajectory: reduced }, PROFILE, {
       home: join(root, "text"),
+      osHome: join(root, "text"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await read(locate(join(root, "text"), files.sessionId));
     expect(rootSteps(back)[text.at]?.content?.map((part) => part.type)).toEqual(["action"]);
@@ -1242,7 +1299,9 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
       PROFILE,
       {
         home: join(root, "call"),
+        osHome: join(root, "call"),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       },
     );
     const reread = await read(locate(join(root, "call"), written.sessionId));
@@ -1269,7 +1328,9 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
     expect(doomedData.paths).toEqual([`steps[${data.at}].content[1]`]);
     const made = await write({ blobs: data.given.blobs, trajectory: doomedData.reduced }, PROFILE, {
       home: join(root, "data"),
+      osHome: join(root, "data"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const again = await read(locate(join(root, "data"), made.sessionId));
     expect(rootSteps(again)[data.at]?.content?.map((part) => part.type)).toEqual(["text"]);

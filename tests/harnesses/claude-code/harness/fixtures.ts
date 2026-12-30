@@ -30,7 +30,6 @@ import type {
   RecordedProfiles,
   SessionDocument,
   SessionFiles,
-  SessionTarget,
 } from "../../../../src/harnesses/contract/records.ts";
 import {
   fillProfile,
@@ -408,7 +407,7 @@ export async function rowsOf<T>(path: string): Promise<T[]> {
 export function writeUnder(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
 ): Promise<SessionFiles> {
   return writeSession(document, profile, target, underProfile(profile));
 }
@@ -417,7 +416,7 @@ export function writeUnder(
 export async function writeChecked(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
   recorded?: RecordedProfiles,
 ): Promise<SessionFiles> {
   const under = recorded === undefined ? underProfile(profile) : async () => recorded;

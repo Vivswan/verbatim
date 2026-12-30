@@ -137,7 +137,7 @@ async function convert(given: SessionDocument, to: Store, home: string): Promise
       to.plugin,
       given,
       to.profile,
-      { home, workspace },
+      { home, osHome: home, workspace, tree: workspace },
       underProfile(to.profile),
     );
   } catch (error) {
@@ -499,7 +499,8 @@ test.each(STORES.map((store) => [store.plugin.name, store] as const))(
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-reduce-agreement-"));
     const seen = new Set<string>();
     for (const [index, { label, document, workspace, drop }] of agreementsFor(to).entries()) {
-      const target = { home: join(scratch.path, String(index)), workspace };
+      const under = join(scratch.path, String(index));
+      const target = { home: under, osHome: under, workspace, tree: workspace };
 
       const reduced = await outcomeOf(() =>
         reduceSession(to.plugin, document, to.profile, target, drop),

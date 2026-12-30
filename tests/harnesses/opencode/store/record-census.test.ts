@@ -199,7 +199,12 @@ function retainedOf(document: AtifTrajectory): Retained[] {
 // The document as the store gives it back, its records the reader's.
 async function stored(document: SessionDocument): Promise<SessionDocument> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-record-census-"));
-  const files = await write(document, PROFILE, { home: scratch.path, workspace: WORKSPACE });
+  const files = await write(document, PROFILE, {
+    home: scratch.path,
+    osHome: scratch.path,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
 
   return await read(locate(scratch.path, files.sessionId));
 }

@@ -123,7 +123,12 @@ function workspaceOf(document: SessionDocument): string {
 
 /** The paths the writer refuses the document by, sorted; none when it writes. */
 async function refusedBy(store: Store, document: SessionDocument, home: string): Promise<string[]> {
-  const target = { home, workspace: workspaceOf(document) };
+  const target = {
+    home,
+    osHome: home,
+    workspace: workspaceOf(document),
+    tree: workspaceOf(document),
+  };
   try {
     await store.plugin.session.write(document, store.profile, target, underProfile(store.profile));
   } catch (error) {
@@ -140,7 +145,8 @@ async function roundTrip(
   document: SessionDocument,
   home: string,
 ): Promise<{ readonly dropped: string[]; readonly back: SessionDocument }> {
-  const target = { home, workspace: workspaceOf(document) };
+  const workspace = workspaceOf(document);
+  const target = { home, osHome: home, workspace, tree: workspace };
   const outcome = await writeLessRefused(
     store.plugin,
     document,

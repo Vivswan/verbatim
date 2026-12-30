@@ -191,7 +191,7 @@ export async function writeInto(
   workspace = WORKSPACE,
   profile = PROFILE,
 ): Promise<Written> {
-  const files = await write(document, profile, { home, workspace });
+  const files = await write(document, profile, { home, osHome: home, workspace, tree: workspace });
   const path = files.paths.at(-1);
   if (path === undefined) throw new Error("nothing written");
 
@@ -746,7 +746,7 @@ export function uncounted(step: Step): Step {
 /** The typed refusal a write gives, or the error it threw instead. */
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
   try {
-    await write(document, PROFILE, { home, workspace: WORKSPACE });
+    await write(document, PROFILE, { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE });
   } catch (error) {
     return error;
   }

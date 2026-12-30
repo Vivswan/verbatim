@@ -509,15 +509,15 @@ export interface SessionStore {
   admit(document: SessionDocument, profile: Profile, target: SessionTarget): void;
 
   /**
-   * Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's
-   * exemplars; `profilesUnder` reads the profile under each model string the store's records say a request went out
+   * Writes the document as a session under `placement.home` claiming `placement.workspace`, cloning the profile's
+   * exemplars, a writer that inspects the workspace's files reading them under `placement.tree`; `profilesUnder` reads the profile under each model string the store's records say a request went out
    * under, asked once the document is admitted, so a store composing the document's request index composes each
    * request under the string it records.
    */
   write(
     document: SessionDocument,
     profile: Profile,
-    target: SessionTarget,
+    placement: Placement,
     profilesUnder: ProfilesUnder,
   ): Promise<SessionFiles>;
 
@@ -1102,11 +1102,11 @@ export async function writeLessRefused(
   plugin: Pick<Harness, "name" | "session">,
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  placement: Placement,
   profilesUnder: ProfilesUnder,
 ): Promise<DroppedWrite> {
   const { outcome: written, ...reduced } = await lessRefused(plugin, document, (reduced) =>
-    plugin.session.write(reduced, profile, target, profilesUnder),
+    plugin.session.write(reduced, profile, placement, profilesUnder),
   );
 
   return { ...reduced, written };
@@ -1123,13 +1123,13 @@ export async function writeSession(
   plugin: Pick<Harness, "name" | "session">,
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  placement: Placement,
   profilesUnder: ProfilesUnder,
   drop: boolean,
 ): Promise<DroppedWrite> {
-  if (drop) return writeLessRefused(plugin, document, profile, target, profilesUnder);
+  if (drop) return writeLessRefused(plugin, document, profile, placement, profilesUnder);
 
-  const written = await plugin.session.write(document, profile, target, profilesUnder);
+  const written = await plugin.session.write(document, profile, placement, profilesUnder);
 
   return { ...whole(document), written };
 }

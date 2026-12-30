@@ -21,7 +21,12 @@ setDefaultTimeout(STORE_CAP);
 const WORKSPACE = "/home/example/project";
 
 /** The placement a walk is given where nothing is written: the walks read the workspace alone. */
-const PLACEMENT = { home: "/home/example/.harness", workspace: WORKSPACE };
+const PLACEMENT = {
+  home: "/home/example/.harness",
+  osHome: "/home/example/.harness",
+  workspace: WORKSPACE,
+  tree: WORKSPACE,
+};
 
 /** Every plug-in the registry ships, by name, so one added there is measured here or fails here. */
 const SHIPPED = HARNESSES.map((harness) => [harness.name, harness] as const);
@@ -152,7 +157,12 @@ test.each(SHIPPED)(
 
     using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-suite-fields-"));
     for (const [member, pass] of passes) {
-      const target = { home: join(dir.path, member), workspace: WORKSPACE };
+      const target = {
+        home: join(dir.path, member),
+        osHome: join(dir.path, member),
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      };
       await write(
         { trajectory: pass.reduced, blobs: new Map() },
         profile,

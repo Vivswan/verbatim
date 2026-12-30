@@ -94,7 +94,9 @@ test("a session read from several-block rows, and the one `to` writes from it, d
     const control = await readSession(await oneBlockSession(join(home, "control")));
     const written = await writeChecked(several, profile(), {
       home: join(home, "written"),
+      osHome: join(home, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await readSession(written.paths[0] ?? "");
 
@@ -135,7 +137,9 @@ test("a text after a result the boundary preserves derives after the compaction,
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
+      osHome: join(home, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await readSession(written.paths[0] ?? "");
 
@@ -170,7 +174,9 @@ test("a text after a result the boundary does not preserve stays behind with it 
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
+      osHome: join(home, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await readSession(written.paths[0] ?? "");
 
@@ -211,7 +217,9 @@ test("a result whose content the harness left out derives with no parts, as the 
     expect(partsOf(given)).toEqual([undefined]);
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
+      osHome: join(home, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     expect(derive(await readSession(written.paths[0] ?? ""))).toEqual(derive(given));
 
@@ -240,7 +248,12 @@ test("a fresh result with an empty output derives an empty list before writing a
       withAction(step, 0, (action) => ({ ...omit(action, ["extensions"]), output: [] }) as Action),
     );
     expect(partsOf(fresh)).toEqual([[]]);
-    const written = await writeChecked(fresh, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(fresh, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = await readSession(written.paths[0] ?? "");
     expect(partsOf(back)).toEqual([[]]);
     expect(derive(back)).toEqual(derive(fresh));
@@ -331,7 +344,9 @@ test("the derive reads a turn's effort off the harness's own response row as the
     const read = await readSession(given);
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
+      osHome: join(home, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const launcher = lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
     const derive = mainFileRows(read, profile(), {
@@ -630,7 +645,9 @@ test("a response whose text follows its calls derives with the text first, as th
     expect(resultMessages(derive(given))).toEqual([["toolu_901", "toolu_902"]]);
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
+      osHome: join(home, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     expect(derive(await readSession(written.paths[0] ?? ""))).toEqual(derive(given));
 

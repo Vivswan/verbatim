@@ -30,7 +30,12 @@ test("the fetched copy runs on its own, under a CommonJS package.json too: it re
   mkdirSync(workspace, { recursive: true });
   mkdirSync(into, { recursive: true });
   writeFileSync(join(into, "package.json"), '{ "type": "commonjs" }\n');
-  const written = await write(sessionWith([], null), exampleProfile(), { home, workspace });
+  const written = await write(sessionWith([], null), exampleProfile(), {
+    home,
+    osHome: home,
+    workspace,
+    tree: workspace,
+  });
   const session = written.paths[0] ?? "";
 
   const fetched = await launch.fetch("9.9.9", into);

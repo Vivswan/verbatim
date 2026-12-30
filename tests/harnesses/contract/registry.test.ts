@@ -294,7 +294,12 @@ test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
 
 test("the control for none yet: a session the example wrote reads back and names its file, and laid into another home it is the session that home means", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-written-"));
-  const target = { home: join(root.path, "home"), workspace: join(root.path, "workspace") };
+  const target = {
+    home: join(root.path, "home"),
+    osHome: join(root.path, "home"),
+    workspace: join(root.path, "workspace"),
+    tree: join(root.path, "workspace"),
+  };
   const written = await example.session.write(
     sessionWith([]),
     exampleProfile(),
