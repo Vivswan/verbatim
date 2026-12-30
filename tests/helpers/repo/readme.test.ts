@@ -219,7 +219,7 @@ test("a cell passes when its slot agrees with every profile's derived_exact, an 
   expect(requestCellVerdict([profileNamed("beta"), profileNamed("beta", [], "m-1")], PAGE)).toEqual(
     failing(
       "beta",
-      "the cell says derived off, yet every profile built at beta@1 is exact (probe-model, m-1): it must say derived served",
+      'the cell says derived off, yet every profile built at beta@1 is exact ("probe-model", "m-1"): it must say derived served',
     ),
   );
 });

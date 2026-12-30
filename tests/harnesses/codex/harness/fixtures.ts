@@ -19,6 +19,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   PartExtension,
   StepExtension,
@@ -32,13 +33,18 @@ import {
   DERIVED_HEADER,
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
+import { probeDigest } from "../../../../src/profile/build/build.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { brokenInvariants } from "../store/invariants.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 export const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
-export const PROFILE = JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile;
+/** The hand-authored profile, under the current probe digest so it reads as current. */
+export const PROFILE: Profile = {
+  ...(JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile),
+  probe_digest: probeDigest(harness),
+};
 export const WORKSPACE = "/home/example/project";
 /** The agent's mirror of the base text, by its path in a session document. */
 export const MIRROR_PATH = [

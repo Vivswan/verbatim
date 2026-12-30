@@ -10,7 +10,7 @@ import type {
   Turn,
 } from "../../harnesses/contract/records.ts";
 import type { Fence } from "../../profile/store/records.ts";
-import type { ScriptedTurn } from "../../recorder/records.ts";
+import type { Recorded, ScriptedTurn } from "../../recorder/records.ts";
 import type { FenceChoice, NetworkCheck } from "../fence/select/records.ts";
 
 /**
@@ -104,6 +104,9 @@ export interface SandboxRun {
 
   /** The control the fence passed before the harness ran; absent under `none`, which makes no claim. */
   readonly check: NetworkCheck | undefined;
+
+  /** The calls the recorder logged for this run, in arrival order; none where the harness called no model. */
+  readonly calls: readonly Recorded[];
 
   /** The inner program's exit: 0 when the plug-in's resume or compact resolved. */
   readonly exitCode: number;

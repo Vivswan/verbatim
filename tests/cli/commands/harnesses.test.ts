@@ -47,7 +47,7 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
 
     expect(outcome.stdout).toMatch(
       new RegExp(
-        `^${name} .* {2}profile 9\\.9\\.9 \\(claude-sonnet-4-5, probe-model\\) {2}kept 9\\.9\\.8 \\(probe-model\\)$`,
+        `^${name} .* {2}profile 9\\.9\\.9 \\("claude-sonnet-4-5", "probe-model"\\) {2}kept 9\\.9\\.8 \\("probe-model"\\)$`,
         "m",
       ),
     );

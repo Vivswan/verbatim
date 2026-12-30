@@ -116,7 +116,7 @@ export {
   printProfileKey,
   printUnstableRow,
 } from "../profile/store/records.ts";
-export { MissingProfileError } from "../profile/store/store.ts";
+export { MissingProfileError, StaleProfileError } from "../profile/store/store.ts";
 export type {
   DialectName,
   Extras,

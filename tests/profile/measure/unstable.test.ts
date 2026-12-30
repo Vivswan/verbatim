@@ -4,9 +4,11 @@
 import { expect, test } from "bun:test";
 import {
   matchesShape,
+  ownedThroughout,
   spanAround,
   spanNamer,
   stableShape,
+  UUID_PATTERN,
   variations,
 } from "../../../src/profile/measure/unstable.ts";
 import type { Variation } from "../../../src/profile/store/records.ts";
@@ -155,4 +157,27 @@ test("the namer answers nothing for a place no rule owns, the inserted text incl
   const name = spanNamer(RULES);
 
   expect(name(vary(STAMPED, "at 2026-03-04T09:00:07.000Z extra the run"))).toBeUndefined();
+});
+
+// A v7 id's first group is the top 32 bits of its millisecond clock, so two ids minted 65,536 ms apart differ there,
+// and the word diff reads that group with the `msg_` before it as one word, which no bare-id rule holds: a codex
+// build read inexact on such a turn by the clock. The pair is trimmed to the characters that differ, inside the id.
+test("a pair is trimmed to its differing characters, so an id whose first group changed under a prefix is owned by the bare id's rule; the same-window pair is the control, a prefix with no id behind it is not owned", () => {
+  const minted = { unstableSpan: spanNamer([{ pattern: UUID_PATTERN, kind: "id" }]) };
+  const first = "item msg_01a2c41f-0000-7000-8000-000000000001 sent";
+  const across = "item msg_01a2c420-0000-7000-8000-000000000002 sent";
+  const within = "item msg_01a2c41f-0000-7000-8000-000000000002 sent";
+  const bare = ["item msg_x1 sent", "item msg_x2 sent"] as const;
+
+  expect(variations(first, across)).toEqual([
+    { first: { start: 15, end: 17 }, second: { start: 15, end: 17 } },
+    { first: { start: 44, end: 45 }, second: { start: 44, end: 45 } },
+  ]);
+  expect(ownedThroughout(first, across, variations(first, across), minted)).toBe(true);
+  expect(ownedThroughout(first, within, variations(first, within), minted)).toBe(true);
+  expect(ownedThroughout(...bare, variations(...bare), minted)).toBe(false);
+  // By code point: a changed emoji is one place two units wide, never a shared surrogate half and a differing one.
+  expect(variations("a \u{1F600} b", "a \u{1F601} b")).toEqual([
+    { first: { start: 2, end: 4 }, second: { start: 2, end: 4 } },
+  ]);
 });

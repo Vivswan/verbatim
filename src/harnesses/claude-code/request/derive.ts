@@ -20,7 +20,7 @@ import type {
   LiveRequests,
   Profile,
   SlotName,
-  SlotSite,
+  SlotSites,
   SlotValues,
 } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
@@ -608,7 +608,7 @@ function metadataOf(values: Values, sessionId: string): JsonObject {
 }
 
 /** Where the harness prints a slot: the value as it is, and the workspace besides as its projects/ folder slug, which the memory directory the system prompt names carries. */
-export function slotSite(name: SlotName, value: string): readonly SlotSite[] {
+export function slotSite(name: SlotName, value: string): SlotSites {
   const own = { before: "", text: value };
   if (name !== "cwd") return [own];
 

@@ -24,6 +24,7 @@ import type {
   SessionFiles,
   SessionTarget,
 } from "../../../../src/harnesses/contract/records.ts";
+import { probeDigest } from "../../../../src/profile/build/build.ts";
 import {
   fillProfile,
   localDate,
@@ -79,9 +80,11 @@ export function foreignDocument(): SessionDocument {
 /** A hand-authored ATIF document whose model created, updated, and deleted tasks, then read a file past the reminder's count. */
 export const TASKS_ATIF = join(ROOT, "tasks.atif.jsonl");
 
-/** The hand-authored profile for the fixture's store version. */
+/** The hand-authored profile for the fixture's store version, under the current probe digest so it reads as current. */
 export function profile(): Profile {
-  return JSON.parse(readFileSync(join(ROOT, "profile.json"), "utf8")) as Profile;
+  const authored = JSON.parse(readFileSync(join(ROOT, "profile.json"), "utf8")) as Profile;
+
+  return { ...authored, probe_digest: probeDigest(harness) };
 }
 
 /**

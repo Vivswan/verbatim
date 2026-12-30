@@ -1,7 +1,6 @@
-// The queue of scripted turns and the list of side calls. A call that arrives with the queue empty gets the done
-// turn, so a harness that keeps calling after the script ends still finishes its turn, and the probe lists such
-// calls as side calls in the profile.
-import type { Recorded, ScriptedTurn } from "./records.ts";
+// The queue of scripted turns. A call that arrives with the queue empty gets the done turn, so a harness that keeps
+// calling after the script ends still finishes its turn; the probe reads such calls back from the log as side calls.
+import type { ScriptedTurn } from "./records.ts";
 
 /** What an empty queue answers: plain text, an end-turn stop, and one token each way. */
 export const DONE_TURN: ScriptedTurn = {
@@ -26,10 +25,9 @@ export interface NextTurn {
   readonly scripted: boolean;
 }
 
-/** The turns still to answer with, and every call that got no scripted turn. */
+/** The turns still to answer with. */
 export class Script {
   readonly #queue: ScriptedTurn[];
-  readonly #sideCalls: Recorded[] = [];
 
   constructor(turns: readonly ScriptedTurn[]) {
     this.#queue = [...turns];
@@ -46,15 +44,5 @@ export class Script {
   /** The turn the next call would get, left in place: what a token count reports. */
   peek(): ScriptedTurn {
     return this.#queue[0] ?? DONE_TURN;
-  }
-
-  /** Lists a call that got no scripted turn: the done answer, a side route, a refusal, an unknown path, or an unreadable body. */
-  recordSideCall(call: Recorded): void {
-    this.#sideCalls.push(call);
-  }
-
-  /** Every call that arrived when nothing was scripted for it, in arrival order. */
-  get sideCalls(): readonly Recorded[] {
-    return this.#sideCalls;
   }
 }

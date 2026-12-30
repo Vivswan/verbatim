@@ -687,7 +687,7 @@ function unindexed(part: ContentPart): ContentPart {
 }
 
 // The plan's assignments on a step's kept parts and standing calls, read again after each index that goes until
-// they settle (GAPS `plan-assignments`): a part's index is its item's position in the plan, else it goes by its
+// they settle (GAPS `atif-fields`): a part's index is its item's position in the plan, else it goes by its
 // path; a kept item no slot expresses goes by its path, and every index naming a kept item after it goes first
 // (the list shifts), a call's record whole.
 

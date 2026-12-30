@@ -18,6 +18,8 @@ export const harness: Harness = {
   launch,
   session: { mint, pick, read: readSession, files, walk, write: writeTrajectory, exemplars },
   probe: PROBE,
+  // No git state: agy writes none into a request, and two tool descriptions spell the word `false` as prose.
+  slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "token-budget", "timezone"],
   placementPaths,
   slotSite,
   unstableSpan,

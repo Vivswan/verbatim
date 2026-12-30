@@ -27,7 +27,6 @@ import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { recordFault } from "../../../../src/harnesses/opencode/store/record-schema.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import {
   expectCoveredByPosition,
@@ -45,6 +44,7 @@ import {
   buildStore,
   fixture,
   fixtureDocument,
+  PROFILE,
   type RowsFixture,
   type SchemaFixture,
   stripNamespace,
@@ -52,7 +52,6 @@ import {
   withReasoningRow,
 } from "../harness/store.ts";
 
-const PROFILE = fixture<Profile>("profile.json");
 const U1 = "msg_example0000000000000000u1";
 const A1 = "msg_example0000000000000000a1";
 const A3 = "msg_example0000000000000000a3";

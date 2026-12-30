@@ -31,6 +31,7 @@ import {
   leafLists,
   measureProfile,
   namePlaces,
+  probeDigest,
   promptSpans,
   type RunBody,
   variedLeaves,
@@ -80,7 +81,10 @@ const ASKED = [
 ];
 // A plug-in whose one grammar is a clock, built from the production classifier.
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
-const clockNaming = { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]) };
+const clockNaming = {
+  slots: ["cwd", "home"] as const,
+  unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]),
+};
 // Every probe turn, labelled as the build labels it; each of the example's draws a call.
 const PROBE_TURNS = example.probe.flatMap((suite) =>
   suite.steps
@@ -178,15 +182,18 @@ function refusingDerive(): Harness {
   };
 }
 
-// The example with a renderer that stops answering once a derive has run, so the next turn's fill of the profile
-// (whose request body marks `{model}`) fails before the derive is asked. The exact build is its control: until the
-// flip this renderer answers as the example's default one does, and the derive forwards unchanged.
+// The example with a renderer that, once a derive has run, spells every slot under a form the profile never marked,
+// so the next turn's fill of the profile (whose request body marks `{model}`) fails before the derive is asked. The
+// exact build is its control: until the flip this renderer answers as the example's default one does, and the derive
+// forwards unchanged.
 function failingFill(): Harness {
   let derived = false;
 
   return {
     ...example,
-    slotSite: (_name, value) => (derived ? [] : [{ before: "", text: value }]),
+    slotSite: (_name, value) => [
+      derived ? { before: "", text: value, form: "flipped" } : { before: "", text: value },
+    ],
     deriveRequest: (document, profile, turn, placement, slots) => {
       derived = true;
 
@@ -483,7 +490,7 @@ test.concurrent(
   "a profile that cannot be filled fails the build with the fill's own error, never as a derive gap; the exact build, whose renderer answers, is the control",
   async () => {
     await expect(buildProfile(input(failingFill()))).rejects.toThrow(
-      "the prompt marks the model slot, which this harness never prints",
+      "the prompt marks {model}, a spelling of the model slot this harness never prints",
     );
 
     const profile = await exactBuild();
@@ -654,6 +661,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   ).toEqual([]);
 
   const asIs = {
+    slots: ["cwd", "home"] as const,
     unstableSpan: Object.assign(
       ({ first, second }: Variation): NamedSpan => ({
         ...first.span,
@@ -720,7 +728,7 @@ test("the build's two leaf lists: the profile persists the grammar-named leaves,
   });
   const note = (file: string): string =>
     `Note: the file "${file}" was read or changed before this conversation was summarized`;
-  const reminders = { unstableSpan: claudeCodeSpans };
+  const reminders = { slots: [] as const, unstableSpan: claudeCodeSpans };
   const swapped = variedLeaves(
     reminders,
     blocks([note("a.txt"), note("b.txt")]),
@@ -768,3 +776,17 @@ test(
   },
   BUILD_CAP,
 );
+
+// The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
+// declaration, and how it spells a slot; a declaration's order is no fact, so a reordered one keeps every stored
+// profile current.
+test("probeDigest moves with a probe suite, a declared slot, and a slot's spelling, not with the declaration's order", () => {
+  const digest = probeDigest(example);
+
+  expect(probeDigest({ ...example, slots: [...example.slots].reverse() })).toBe(digest);
+  expect(probeDigest({ ...example, slots: example.slots.slice(1) })).not.toBe(digest);
+  expect(probeDigest({ ...example, probe: example.probe.slice(1) })).not.toBe(digest);
+  expect(
+    probeDigest({ ...example, slotSite: (_name, value) => [{ before: "at ", text: value }] }),
+  ).not.toBe(digest);
+});

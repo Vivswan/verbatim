@@ -19,7 +19,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/store/records.ts";
+import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
   callsOrigin,
@@ -253,7 +253,7 @@ function dateText(value: string): string {
  *
  * @throws {Error} the date value is not `YYYY-MM-DD`, or the git value is not `true` or `false`
  */
-export function slotSite(name: SlotName, value: string): readonly SlotSite[] {
+export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "date") return [{ before: DATE_PREFIX, text: dateText(value) }];
   if (name === "os") return [{ before: OS_PREFIX, text: value }];
   if (name === "shell") return [{ before: SHELL_PREFIX, text: value }];

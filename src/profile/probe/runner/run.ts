@@ -2,7 +2,7 @@
 // steps that follow it, a compact step is the harness's own compaction, and what comes back is every call, the
 // session as the plug-in reads it before each turn, and the side calls, which the build reads the profile off.
 // The session is the plug-in's throughout: it mints the id, reads the session back, and names its files.
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { ATIF_SCHEMA_VERSION, type AtifTrajectory } from "../../../atif/document/records.ts";
 import type {
@@ -19,8 +19,8 @@ import type { FenceChoice } from "../../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../sandbox/process/home.ts";
 import type { SandboxRun } from "../../../sandbox/process/records.ts";
 import { openSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
-import { isMissing, isPresent } from "../../../shared/fs.ts";
-import type { JsonObject, JsonValue } from "../../../shared/json.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import { type JsonObject, mapStrings } from "../../../shared/json.ts";
 import type { Fence } from "../../store/records.ts";
 import { laidText, type ModelStep, type ProbeSuite } from "./records.ts";
 import { type Segment, segmentsOf } from "./segments.ts";
@@ -65,7 +65,10 @@ export interface ProbeOptions {
   readonly evidence?: string;
 }
 
-/** One turn of a suite as the probe saw it. */
+/** A call the recorder answered with a scripted turn: what the probe measures a turn by. */
+export type ScriptedCall = Answered & { readonly answer: "scripted" };
+
+/** One turn of a suite as the probe saw it, made by `capturedTurn` so the first call is the list's own. */
 export interface CapturedTurn {
   readonly turn: Turn;
 
@@ -73,10 +76,10 @@ export interface CapturedTurn {
   readonly before: SessionDocument;
 
   /** The call the harness made at the turn, request and bytes; absent for a compaction it made no call for. */
-  readonly first: Answered | undefined;
+  readonly first: ScriptedCall | undefined;
 
-  /** Every scripted call of the run, the turn's own first. */
-  readonly calls: readonly Answered[];
+  /** Every scripted call of the turn's run, the turn's own first. */
+  readonly scriptedCalls: readonly ScriptedCall[];
 }
 
 /** What one suite left: its turns, the calls nothing was scripted for, the session files, and where it ran. */
@@ -89,10 +92,10 @@ export interface ProbeCapture extends Placement {
   readonly fence: Fence;
 }
 
-/** One turn taken in an open sandbox: the run, and its calls split into scripted ones and the rest. */
+/** One turn taken in an open sandbox: the run, and its calls split into the scripted ones and the rest. */
 export interface TurnOutcome {
   readonly run: SandboxRun;
-  readonly calls: readonly Answered[];
+  readonly scriptedCalls: readonly ScriptedCall[];
   readonly sideCalls: readonly Recorded[];
 }
 
@@ -111,18 +114,6 @@ function substitute(text: string, placement: Placement): string {
   return text.replaceAll(WORKSPACE_MARK, placement.workspace).replaceAll(HOME_MARK, placement.home);
 }
 
-function substituteValue(value: JsonValue, placement: Placement): JsonValue {
-  if (typeof value === "string") return substitute(value, placement);
-  if (Array.isArray(value)) return value.map((item) => substituteValue(item, placement));
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, substituteValue(item, placement)]),
-    );
-  }
-
-  return value;
-}
-
 function substituteTurn(turn: Turn, placement: Placement): Turn {
   return turn.type === "user" ? { type: "user", text: substitute(turn.text, placement) } : turn;
 }
@@ -137,7 +128,7 @@ function scriptedTurn(
   const toolCalls = reply.tool_calls.map((call, index) => ({
     id: `${id}_${index + 1}`,
     name: call.name,
-    arguments: substituteValue(call.arguments, placement) as JsonObject,
+    arguments: mapStrings(call.arguments, (text) => substitute(text, placement)) as JsonObject,
   }));
 
   return {
@@ -165,8 +156,17 @@ function scriptedTurns(
   });
 }
 
-function isScripted(record: Recorded): record is Answered {
+function isScripted(record: Recorded): record is ScriptedCall {
   return record.answer === "scripted";
+}
+
+/** One captured turn from the scripted calls of its run: the first is the turn's own, absent for a turn that drew none. */
+export function capturedTurn(
+  turn: Turn,
+  before: SessionDocument,
+  scriptedCalls: readonly ScriptedCall[],
+): CapturedTurn {
+  return { turn, before, first: scriptedCalls[0], scriptedCalls };
 }
 
 // A scripted tool call's result is the tool_result under its id in the call that followed; nothing else counts.
@@ -217,24 +217,6 @@ function checkReplies(
       }
     }
   }
-}
-
-// The recorder writes its log at the first call, so a turn the harness answered with none left no file; a log
-// that is there and cannot be read is raised.
-async function readLog(path: string): Promise<Recorded[]> {
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return [];
-
-    throw error;
-  }
-
-  return text
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as Recorded);
 }
 
 /**
@@ -300,8 +282,8 @@ export class TurnExitError extends Error {
 }
 
 /**
- * Take one turn in an open sandbox and read its log. The recorder writes the log at the first call, so a turn
- * the harness answered with no model call has none, and comes back with no calls.
+ * Take one turn in an open sandbox and split the calls its run logged into the scripted ones and the rest; a turn
+ * the harness answered with no model call comes back with none.
  *
  * @throws {TurnExitError} the run exited non-zero; the last line of its stderr is in the detail
  */
@@ -320,12 +302,10 @@ export async function runTurn(
     );
   }
 
-  const records = await readLog(run.requestsLog);
-
   return {
     run,
-    calls: records.filter(isScripted),
-    sideCalls: records.filter((record) => !isScripted(record)),
+    scriptedCalls: run.calls.filter(isScripted),
+    sideCalls: run.calls.filter((record) => !isScripted(record)),
   };
 }
 
@@ -372,7 +352,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       placement,
     );
     const outcome = await runTurn(sandbox, turn, sessionId, scripted, label);
-    checkReplies(suite.name, index, segment, scripted, outcome.calls);
+    checkReplies(suite.name, index, segment, scripted, outcome.scriptedCalls);
     if (options.evidence !== undefined) {
       await keepEvidence(
         options.evidence,
@@ -382,7 +362,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       );
     }
 
-    turns.push({ turn, before, first: outcome.calls[0], calls: outcome.calls });
+    turns.push(capturedTurn(turn, before, outcome.scriptedCalls));
     sideCalls.push(...outcome.sideCalls);
     last = outcome;
   }

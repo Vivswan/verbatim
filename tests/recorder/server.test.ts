@@ -85,6 +85,8 @@ mock.module("node:fs/promises", () => ({
   },
 }));
 const { startRecorder } = await import("../../src/recorder/server.ts");
+// The server appends through the log module, so it loads the same way, under the mock.
+const { readLog } = await import("../../src/recorder/log.ts");
 
 afterEach(() => {
   hold = undefined;
@@ -216,18 +218,14 @@ function post(
   return fetch(`${recorder.url}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
 }
 
-async function recordedLines(recorder: Recorder): Promise<Recorded[]> {
-  const text = await fs.readFile(recorder.log, "utf8");
-
-  return text
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+// Every call that got no scripted turn, as the log keeps them, which is where the probe reads them from.
+async function sideCalls(recorder: Recorder): Promise<Recorded[]> {
+  return (await readLog(recorder.log)).filter((call) => call.answer !== "scripted");
 }
 
 // The server stamps each call with its serial and arrival time, so the expected answer is built from the recorded line.
 async function stamps(recorder: Recorder): Promise<Stamp[]> {
-  const lines = await recordedLines(recorder);
+  const lines = await readLog(recorder.log);
 
   return lines.map((line) => ({ serial: line.serial, time: new Date(line.time) }));
 }
@@ -263,7 +261,7 @@ test.each(VOICES)(
       expect([first.status, first.headers.get("content-type")]).toEqual([200, "application/json"]);
       expect(await first.json()).toStrictEqual(voice.message(FIRST, request, one as Stamp));
       expect(await second.json()).toStrictEqual(voice.message(SECOND, request, two as Stamp));
-      expect(recorder.script.sideCalls).toEqual([]);
+      expect(await sideCalls(recorder)).toEqual([]);
     });
   },
 );
@@ -294,7 +292,7 @@ test("an empty queue answers the done turn and lists the call as a side call", a
     expect(await response.json()).toStrictEqual(
       anthropicVoice.message(DONE_TURN, anthropic.parse(BUFFERED, HARNESS), stamp as Stamp),
     );
-    expect(recorder.script.sideCalls.map((call) => call.answer)).toEqual(["done"]);
+    expect((await sideCalls(recorder)).map((call) => call.answer)).toEqual(["done"]);
   });
 });
 
@@ -305,7 +303,7 @@ test("count_tokens reports the next turn's prescribed input count and leaves it 
 
     expect([count.status, await count.json()]).toStrictEqual([200, { input_tokens: 120_000 }]);
     expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
-    expect(recorder.script.sideCalls.map((call) => [call.path, call.answer])).toEqual([
+    expect((await sideCalls(recorder)).map((call) => [call.path, call.answer])).toEqual([
       ["/v1/messages/count_tokens", "side"],
     ]);
   });
@@ -319,7 +317,7 @@ test("count_tokens refuses a generation body, whose max_tokens has no place in a
     expect(count.status).toBe(400);
     expect(JSON.stringify(await count.json())).toContain("max_tokens");
     expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
-    expect(recorder.script.sideCalls.map((call) => [call.path, call.answer])).toEqual([
+    expect((await sideCalls(recorder)).map((call) => [call.path, call.answer])).toEqual([
       ["/v1/messages/count_tokens", "rejected"],
     ]);
   });
@@ -328,7 +326,7 @@ test("count_tokens refuses a generation body, whose max_tokens has no place in a
 test("count_tokens records the count body parsed as sent, with no budget the wire lacked", async () => {
   await withRecorder([FIRST], async (recorder) => {
     await post(recorder, "/v1/messages/count_tokens", COUNT_BODY);
-    const [line] = await recordedLines(recorder);
+    const [line] = await readLog(recorder.log);
 
     expect(line?.request).toStrictEqual({
       harness: HARNESS,
@@ -345,7 +343,7 @@ test.each(CREDENTIALS)(
     await withRecorder([FIRST], async (recorder) => {
       const headers = { "content-type": "application/json", [header]: value };
       await post(recorder, "/v1/messages", BUFFERED, headers);
-      const [line] = await recordedLines(recorder);
+      const [line] = await readLog(recorder.log);
       const log = await fs.readFile(recorder.log, "utf8");
 
       expect(line?.authorization).toBe(true);
@@ -370,7 +368,7 @@ test("a client that drops its socket mid-body is recorded as unreadable, and the
     socket.destroy();
     await unreadableLogged.promise;
     const next = await post(recorder, "/v1/messages", BUFFERED);
-    const lines = await recordedLines(recorder);
+    const lines = await readLog(recorder.log);
     const [, second] = await stamps(recorder);
 
     expect(lines.map((line) => [line.answer, line.path])).toEqual([
@@ -420,7 +418,7 @@ test.each(SIDE_CALLS)(
       expect(refused.status).toBe(status);
       expect(((await refused.json()) as JsonObject).error).toMatchObject({ type: errorType });
       expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
-      expect(recorder.script.sideCalls.map((call) => [call.answer, call.request])).toEqual([
+      expect((await sideCalls(recorder)).map((call) => [call.answer, call.request])).toEqual([
         [answer, null],
       ]);
     });
@@ -432,8 +430,9 @@ test("requests.jsonl keeps every call: raw body, kept headers, credential presen
     const { "x-api-key": _key, ...bare } = HEADERS;
     await post(recorder, "/v1/messages", STREAMING);
     await post(recorder, "/v1/messages", BUFFERED, bare);
-    const lines = await recordedLines(recorder);
+    const lines = await readLog(recorder.log);
 
+    expect((await fs.readFile(recorder.log, "utf8")).trimEnd().split("\n")).toHaveLength(2);
     for (const line of lines) expect(new Date(line.time).toISOString()).toBe(line.time);
     expect(lines.map(({ time: _time, ...rest }) => rest)).toStrictEqual([
       {
@@ -485,7 +484,7 @@ test("overlapping calls settle in the order their bodies arrived, so the log ord
     await setImmediate();
     if (!current.overtaken) release();
     const [one, two] = await Promise.all([firstCall, secondCall]);
-    const lines = await recordedLines(recorder);
+    const lines = await readLog(recorder.log);
     const [stampOne, stampTwo] = await stamps(recorder);
 
     expect(lines.map((line) => line.request?.model)).toEqual(["first-model", "second-model"]);
@@ -510,7 +509,7 @@ test("a recorder started past earlier calls numbers from the next, so a later ru
     const response = await post(recorder, "/v1/messages", BUFFERED);
 
     expect(((await response.json()) as { id: string }).id).toBe("msg_000004");
-    expect((await recordedLines(recorder)).map((line) => line.serial)).toEqual([4]);
+    expect((await readLog(recorder.log)).map((line) => line.serial)).toEqual([4]);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

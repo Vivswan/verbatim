@@ -46,14 +46,12 @@ import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, withoutKeys } from "../../../../src/shared/json.ts";
 import { derivedOf } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
-import { fixture, fixtureDocument, stripNamespace } from "../harness/store.ts";
+import { fixtureDocument, PROFILE, stripNamespace } from "../harness/store.ts";
 
-const PROFILE = fixture<Profile>("profile.json");
 const STORE_OWNED = new Set(["type", "action_id", "source", "extensions", "digest", "size_bytes"]);
 // The session columns the store binds to nothing, named here apart from the writer's own list so a column
 // dropped from that list shows as a loss: every session_v2 column but the header's (id, parent, directory,

@@ -207,7 +207,7 @@ Measured by the profile build of codex-cli 0.179.0: the binary from the npm plat
 - `date` today's date in the environment context
 - `shell` the shell the environment context names
 - `timezone` the IANA zone the environment context names
-- `git` not carried: Codex writes no git state into the request at this version (`environment.rs` has no git field), and the plug-in's slot site leaves the word `false` two tool descriptions and the turn metadata spell as prose, so the build marks no git slot; what the turn metadata's `workspaces` map carries inside a git repository, filled by an asynchronous git discovery, is unmeasured
+- `git` not carried: Codex writes no git line into the environment context at this version (`environment.rs` has no git field), and the plug-in declares no git slot, so the word `false` two tool descriptions and the turn metadata spell stays prose and the build marks none; what the turn metadata's `workspaces` map carries inside a git repository, filled by an asynchronous git discovery, is unmeasured
 
 ### unstable
 
@@ -556,7 +556,7 @@ The 1.6.4 build of 2026-12-27 fetched the binary (the manifest named 1.6.4 and i
 - `model` the gateway model id in the request body's `model` field; the first turn's `<USER_SETTINGS_CHANGE>` block was in no measured body, so the derive writes it by the hand-driven rule
 - `os` the platform name in the `OS version` line of the prompt's user information and in the `run_command` tool's description
 - `shell` the login shell's name in the `run_command` tool's description, beside the platform
-- `git` not carried: agy writes no git state into a request (the fenced 1.6.5 build measured none), and the plug-in's slot site leaves the word `false` two of its tool descriptions spell (`Leave false (the default)`, as the build captured them) as prose, so the build marks no git slot (request.test.ts)
+- `git` not carried: agy writes no git state into a request (the fenced 1.6.5 build measured none), and the plug-in declares no git slot, so the word `false` two of its tool descriptions spell (`Leave false (the default)`, as the build captured them) stays prose and the build marks none (request.test.ts)
 - `date` found in no measured field: the day stands only inside the wall-clock stamps, which the finder does not split; the derive fills the day at midnight (`messages` under settled)
 
 ### unstable

@@ -669,7 +669,7 @@ function placeAt(alignment: Alignment, site: WireSite): string | undefined {
  * Compare a filled derived request with the bytes the harness sent, on the wire.
  *
  * @param live - the live request as the recorder parsed it, and the body it parsed
- * @param unstable - the leaves the two runs showed vary, none where one run is all there is, and the grammar settling a difference inside one
+ * @param unstable - the profile's leaves the two runs showed vary, and the grammar settling a difference inside one
  * @param alignment - where the derived request's blocks and messages came from, which heads each leaf of the report
  * @returns empty everywhere when they agree; a derived request the dialect refuses to render or to read back is one
  *   entry and one gap on the key the refusal names, else on the body

@@ -2,7 +2,6 @@
 // the live bodies a probe of it would have kept; a document with one trajectory; the scripted turns the recorder
 // answers with; and the requests a requests.jsonl holds.
 
-import { readFileSync } from "node:fs";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   ATIF_SCHEMA_VERSION,
@@ -10,6 +9,7 @@ import {
   type Step,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { harness } from "../../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,
   EXAMPLE_NAME,
@@ -17,13 +17,15 @@ import {
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
 } from "../../../../src/harnesses/example/harness/records.ts";
+import { probeDigest } from "../../../../src/profile/build/build.ts";
 import {
   type LiveRequests,
   PROBE_MODEL,
   type Profile,
   profileOf,
 } from "../../../../src/profile/store/records.ts";
-import type { Recorded, ScriptedTurn } from "../../../../src/recorder/records.ts";
+import { readLog } from "../../../../src/recorder/log.ts";
+import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import type { Metrics, Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 
@@ -98,7 +100,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       binary: "script.ts",
       os: "linux 6.0",
       built_at: "2026-01-02T00:00:00Z",
-      probe_digest: "sha256:0",
+      probe_digest: probeDigest(harness),
       fence: "none",
       prompt: { text: EXAMPLE_PROMPT, slots: [], unstable: [] },
       tools: EXAMPLE_TOOLS,
@@ -147,21 +149,13 @@ export function sessionWith(steps: readonly Step[], model: string | null = MODEL
   return { trajectory: documentWith(steps, model), blobs: new Map() };
 }
 
-/** Every record a requests.jsonl holds, in arrival order. */
-export function recordedCalls(log: string): Recorded[] {
-  return readFileSync(log, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line));
-}
-
 /**
  * The parsed request of every call in a requests.jsonl, each of which must have got a scripted turn.
  *
  * @throws {Error} a call got anything but a scripted turn
  */
-export function scriptedRequests(log: string): Request[] {
-  return recordedCalls(log).map((call) => {
+export async function scriptedRequests(log: string): Promise<Request[]> {
+  return (await readLog(log)).map((call) => {
     if (call.answer !== "scripted") {
       throw new Error(`a call was answered ${call.answer}, not scripted: ${call.body}`);
     }

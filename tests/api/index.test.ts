@@ -35,6 +35,7 @@ const SURFACE = [
   "MissingModelError",
   "MissingProfileError",
   "PROBE_MODEL",
+  "StaleProfileError",
   "TurnExitError",
   "UnsupportedFieldsError",
   "UnwritableDocumentError",

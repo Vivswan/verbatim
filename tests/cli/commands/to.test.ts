@@ -3,29 +3,31 @@
 // the store cannot carry written away in silence would make a converted session say less than its trajectory
 // without a word, so the refusal names every path and the one flag that drops them lists each.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
+import { parseHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
-import { cacheRoot, type Profile } from "../../../src/profile/store/records.ts";
+import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { PROFILE as CODEX_PROFILE } from "../../harnesses/codex/harness/fixtures.ts";
+import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 import { fixture, nestedRootFile } from "./commands.ts";
 
-// Fixture profiles planted in the launcher's cache so `to codex@0.179.0` and `to opencode@2.6.7` need no binary:
+// Fixture profiles are planted in the launcher's cache so `to codex@0.179.0` and `to opencode@2.6.7` need no binary:
 // codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it must spell.
-const CODEX_PROFILE = resolve(import.meta.dir, "../../fixtures/sessions/codex/profile.json");
-const OPENCODE_PROFILE = resolve(import.meta.dir, "../../fixtures/sessions/opencode/profile.json");
 const OPENCODE = "opencode@2.6.7";
 const CODEX = "codex@0.179.0";
 
@@ -33,10 +35,7 @@ let fx: SuiteFixture;
 
 beforeAll(async () => {
   fx = await fixture();
-  await writeProfile(
-    cacheRoot(process.env),
-    JSON.parse(readFileSync(CODEX_PROFILE, "utf8")) as Profile,
-  );
+  await writeProfile(cacheRoot(process.env), CODEX_PROFILE);
 }, BUILD_CAP);
 
 afterAll(async () => {
@@ -311,10 +310,7 @@ test("a printed path is read in the grammar, a quoted key holding a colon includ
 // An input no drop would make writable is the writer's own error, raised before anything is built: the CLI exits
 // as it does for a refusal, with the writer's message, since the input is at fault and not the invocation.
 test("a document no drop makes writable exits 1 with the writer's message, nothing written", async () => {
-  await writeProfile(
-    cacheRoot(process.env),
-    JSON.parse(readFileSync(OPENCODE_PROFILE, "utf8")) as Profile,
-  );
+  await writeProfile(cacheRoot(process.env), OPENCODE_PROFILE);
   const given = readAtifFile(fx.atif("fresh")).document;
   const [root, ...rest] = given.trajectories;
   if (root === undefined) throw new Error("the fresh fixture has no trajectory");
@@ -396,15 +392,6 @@ test("a document with no trajectory exits 1 before a missing profile is reported
 // A document with no trajectory is unwritable whichever way the CLI reaches it and whichever writer: the workspace
 // default asks the root trajectory before the writer does, every writer asks it first (a session record with no
 // trajectory under it changes nothing), and all raise the one error, so both paths exit 1 with one message.
-const PROFILES: Readonly<Record<string, string>> = {
-  [CODEX]: CODEX_PROFILE,
-  [OPENCODE]: OPENCODE_PROFILE,
-  "claude-code@2.1.353": resolve(
-    import.meta.dir,
-    "../../fixtures/sessions/claude-code/profile.json",
-  ),
-  "antigravity@1.6.5": resolve(import.meta.dir, "../../fixtures/sessions/antigravity/profile.json"),
-};
 const SESSION_ONLY = [{ type: "session", session_id: "sess-only", session: {} }];
 const UNWRITABLE =
   "verbatim to: verbatim cannot write the document: the document holds no trajectory\n";
@@ -412,13 +399,10 @@ const UNWRITABLE =
 test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.5"])(
   "a document with no trajectory, with or without a session record, exits 1 with the same message with and without --workspace: %s",
   async (harness) => {
-    const profile = PROFILES[harness];
-    if (profile !== undefined) {
-      await writeProfile(
-        cacheRoot(process.env),
-        JSON.parse(readFileSync(profile, "utf8")) as Profile,
-      );
-    }
+    // The example's profile is the one the fixture built; each other plug-in's is planted from its fixture.
+    const { name } = parseHarnessRef(harness);
+    if (name !== "example")
+      await writeProfile(cacheRoot(process.env), await fixtureProfile(name)());
     const given = readAtifFile(fx.atif("fresh")).document;
     const tag = harness.replace(/[@.]/g, "-");
     const documents = {

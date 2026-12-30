@@ -35,7 +35,7 @@ import { harness as exampleHarness } from "../../src/harnesses/example/harness/h
 import { walk as exampleWalk } from "../../src/harnesses/example/session/write.ts";
 import { agentStep, document, toolAction, userStep } from "../../src/profile/probe/suite/util.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
-import { hasProfile, readProfile, writeProfile } from "../../src/profile/store/store.ts";
+import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import {
@@ -77,7 +77,7 @@ test(
   async () => {
     const root = cacheRoot(process.env);
     const key = { harness: { name: "example", version: "1.0.0" }, model: "other-model" };
-    expect(await hasProfile(root, key)).toBe(false);
+    expect(await storedProfile(root, key)).toBeUndefined();
 
     const derived = await request({ harness: example, atif: fx.atif("fresh"), turn: TURN });
     const fixed = await request({

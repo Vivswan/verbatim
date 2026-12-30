@@ -26,16 +26,12 @@ import {
 } from "../../../src/harnesses/contract/records.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
-import {
-  profileFixture as antigravityProfile,
-  fixtureDb,
-  withScratch,
-} from "../antigravity/harness/shared.ts";
-import { profile as claudeCodeProfile } from "../claude-code/harness/fixtures.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
 import { fixture as claudeCodeFixture } from "../claude-code/harness/refusal-cases.ts";
-import { PROFILE as CODEX_PROFILE, readFixtureDocument } from "../codex/harness/fixtures.ts";
+import { readFixtureDocument } from "../codex/harness/fixtures.ts";
 import { asWritten } from "../contract/derived.ts";
-import { fixtureDocument, fixture as opencodeFixture } from "../opencode/harness/store.ts";
+import { fixtureDocument } from "../opencode/harness/store.ts";
 import { planted, without } from "./record-contract.ts";
 
 // The workspace a written session claims when the fixture's trajectory names no cwd.
@@ -53,7 +49,7 @@ const PLANTED: Readonly<Record<SessionStoreField, Session[SessionStoreField]>> =
 /** One shipped plug-in: the profile its writer clones, its fixture session, and the record's fields its store has a column for. */
 interface Store {
   readonly plugin: Harness;
-  readonly profile: () => Promise<Profile>;
+  readonly profile: () => Profile | Promise<Profile>;
   readonly fixture: () => Promise<SessionDocument>;
   readonly carried: readonly SessionStoreField[];
 }
@@ -61,25 +57,25 @@ interface Store {
 const STORES: readonly Store[] = [
   {
     plugin: codex,
-    profile: async () => CODEX_PROFILE,
+    profile: fixtureProfile(codex.name),
     fixture: () => readFixtureDocument("tool-calls.jsonl"),
     carried: [],
   },
   {
     plugin: claudeCode,
-    profile: async () => claudeCodeProfile(),
+    profile: fixtureProfile(claudeCode.name),
     fixture: async () => claudeCodeFixture(),
     carried: [],
   },
   {
     plugin: opencode,
-    profile: async () => opencodeFixture<Profile>("profile.json"),
+    profile: fixtureProfile(opencode.name),
     fixture: () => fixtureDocument(),
     carried: ["title"],
   },
   {
     plugin: antigravity,
-    profile: antigravityProfile,
+    profile: fixtureProfile(antigravity.name),
     fixture: () => withScratch((dir) => readAntigravity(fixtureDb(dir))),
     carried: [],
   },

@@ -31,7 +31,7 @@ import {
 import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/store/records.ts";
+import type { Profile, SlotValues } from "../../../profile/store/records.ts";
 import { openaiResponses } from "../../../request/openai-responses.ts";
 import {
   type Origin,
@@ -1367,13 +1367,6 @@ export function deriveRequest(
       ),
     ),
   });
-}
-
-/** Where Codex prints a slot: nowhere for git state and a token budget at this version (`environment.rs` writes neither), so a literal `false` or a count in its prose is never marked as one; every other value wherever it stands. */
-export function slotSite(name: SlotName, value: string): readonly SlotSite[] {
-  if (name === "git" || name === "token-budget") return [];
-
-  return [{ before: "", text: value }];
 }
 
 /**

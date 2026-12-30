@@ -41,6 +41,12 @@ export interface UnstableRule {
   readonly kind: string;
 }
 
+/** The text two or more texts share at their ends: what every one opens with, and what every one closes with. */
+export interface SharedEnds {
+  readonly prefix: string;
+  readonly suffix: string;
+}
+
 /** A prompt with its unstable spans cut out: the pieces every run shares, in order, and whether an end is open. */
 export interface StableShape {
   readonly segments: readonly string[];
@@ -115,11 +121,47 @@ function joined(pairs: readonly SpanPair[]): SpanPair[] {
   return out;
 }
 
+// Texts as code points, so a shared surrogate half is never split off.
+function commonPrefix(texts: readonly string[][]): string[] {
+  const first = texts[0] ?? [];
+  let length = 0;
+  while (length < first.length && texts.every((text) => text[length] === first[length]))
+    length += 1;
+
+  return first.slice(0, length);
+}
+
+/** The prefix and the suffix every text shares, by code point; the two never overlap inside the shortest text, or they would claim its content twice. */
+export function sharedEnds(texts: readonly string[]): SharedEnds {
+  const points = texts.map((text) => [...text]);
+  const prefix = commonPrefix(points);
+  const suffix = commonPrefix(points.map((text) => [...text].reverse())).reverse();
+  const shortest = Math.min(...points.map((text) => text.length));
+  const overlap = Math.max(0, prefix.length + suffix.length - shortest);
+
+  return { prefix: prefix.join(""), suffix: suffix.slice(overlap).join("") };
+}
+
+// The diff reads a word whole, while a grammar owns the token inside it: a pair's shared prefix and suffix go, so
+// its spans start and end where the characters differ (`msg_01a2c41f` against `msg_01a2c420` leaves `1f` and `20`,
+// inside the id).
+function differing(pair: SpanPair, first: string, second: string): SpanPair {
+  const { prefix, suffix } = sharedEnds([
+    first.slice(pair.first.start, pair.first.end),
+    second.slice(pair.second.start, pair.second.end),
+  ]);
+
+  return {
+    first: { start: pair.first.start + prefix.length, end: pair.first.end - suffix.length },
+    second: { start: pair.second.start + prefix.length, end: pair.second.end - suffix.length },
+  };
+}
+
 /**
  * Where `first` and `second` disagree: each place as the span of `first` the second changed or dropped (empty
- * where the second inserted text) with the span of `second` standing there (empty where the second dropped text).
- * The diff is by word, so two ids that share a character by chance are one place, while the punctuation inside a
- * timestamp stays an anchor.
+ * where the second inserted text) with the span of `second` standing there (empty where the second dropped text),
+ * each trimmed to the characters that differ. The diff is by word, so two ids that share a character by chance are
+ * one place, while the punctuation inside a timestamp stays an anchor.
  *
  * @returns the places in text order
  */
@@ -146,7 +188,7 @@ export function variations(first: string, second: string): SpanPair[] {
     other += length;
   }
 
-  return joined(pairs);
+  return joined(pairs).map((pair) => differing(pair, first, second));
 }
 
 // The match of `pattern` in `text` that holds `span` whole, when one does. A rule's pattern is a shared global

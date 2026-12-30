@@ -249,6 +249,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | Package                       | Version | License       |
 | ----------------------------- | ------- | ------------- |
 | `@sec-ant/readable-stream`    | 0.4.1   | MIT           |
+| `@sindresorhus/is`            | 4.6.0   | MIT           |
 | `@sindresorhus/merge-streams` | 4.0.0   | MIT           |
 | `@thi.ng/api`                 | 8.12.29 | Apache-2.0    |
 | `@thi.ng/checks`              | 3.11.4  | Apache-2.0    |
@@ -272,6 +273,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `is-stream`                   | 4.0.1   | MIT           |
 | `is-unicode-supported`        | 2.1.0   | MIT           |
 | `isexe`                       | 4.0.0   | BlueOak-1.0.0 |
+| `js-jsonl`                    | 1.1.1   | MIT           |
 | `json-pointer`                | 0.6.2   | MIT           |
 | `json-schema-traverse`        | 1.0.0   | MIT           |
 | `long`                        | 5.3.2   | Apache-2.0    |
@@ -283,6 +285,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `pretty-ms`                   | 9.3.1   | MIT           |
 | `protobufjs`                  | 8.8.1   | BSD-3-Clause  |
 | `rfc4648`                     | 1.5.4   | MIT           |
+| `shlex`                       | 3.0.1   | MIT           |
 | `signal-exit`                 | 4.1.0   | ISC           |
 | `smol-toml`                   | 1.9.1   | BSD-3-Clause  |
 | `sort-keys`                   | 6.0.1   | MIT           |
@@ -322,6 +325,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### @sindresorhus/is 4.6.0
+
+`license`:
+
+```text
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### @sindresorhus/merge-streams 4.0.0
@@ -2051,6 +2070,22 @@ will be liable to anyone for any damages related to this
 software or this license, under any kind of legal claim.***
 ```
 
+### js-jsonl 1.1.1
+
+`license`:
+
+```text
+MIT License
+
+Copyright (c) Leon Si <contact@leonzalion.com> (https://leonzalion.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### json-pointer 0.6.2
 
 `LICENSE`:
@@ -2483,6 +2518,34 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### shlex 3.0.1
+
+`LICENSE`:
+
+```text
+MIT License
+
+Copyright (c) 2018 Ryan Govostes
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### signal-exit 4.1.0

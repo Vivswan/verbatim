@@ -6,13 +6,14 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { harness as example } from "../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/harness/records.ts";
+import { readLog } from "../src/recorder/log.ts";
 import { makeHome, type SandboxHome } from "../src/sandbox/process/home.ts";
 import type { InsideInput, InsideResult } from "../src/sandbox/process/records.ts";
 import { insideResultOf } from "../src/sandbox/process/run.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
-import { recordedCalls, textTurn } from "../tests/harnesses/example/harness/fixtures.ts";
+import { textTurn } from "../tests/harnesses/example/harness/fixtures.ts";
 
 const USAGE = "usage: bun run driver <dist directory>";
 const MODEL = "example-model";
@@ -53,11 +54,11 @@ function inputFor(home: SandboxHome, dist: string): InsideInput {
 }
 
 /** Why the run is no proof, read from its exit, its result file, and the recorder's log, or nothing when it is. */
-function failureOf(
+async function failureOf(
   input: InsideInput,
   resultPath: string,
   exitCode: number | null,
-): string | undefined {
+): Promise<string | undefined> {
   if (!isPresent(resultPath)) return `the driver wrote no result (exit ${exitCode})`;
 
   let result: InsideResult;
@@ -69,8 +70,7 @@ function failureOf(
   if (result.outcome !== "ran") return `the turn ${result.outcome}: ${result.failure}`;
   if (exitCode !== 0) return `the driver exited ${exitCode} after a turn it called ran`;
 
-  const log = result.recorder.log;
-  const serials = isPresent(log) ? recordedCalls(log).map((call) => call.serial) : [];
+  const serials = (await readLog(result.recorder.log)).map((call) => call.serial);
   const expected = input.callsBefore + 1;
   if (serials.length !== 1 || serials[0] !== expected) {
     return `the recorder numbered the calls ${JSON.stringify(serials)}; one call at ${expected} was expected`;
@@ -93,7 +93,8 @@ async function turn(dist: string): Promise<string | undefined> {
     stdio: ["ignore", "inherit", "inherit"],
   });
 
-  return failureOf(input, resultPath, run.exitCode);
+  // Awaited here: the home goes when this scope ends, and the log is read from under it.
+  return await failureOf(input, resultPath, run.exitCode);
 }
 
 if (import.meta.main) {

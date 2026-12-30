@@ -72,7 +72,7 @@ function line() {
     .optionsGroup("Slots:")
     .option(
       "--model <id>",
-      "the model string the request is for: its profile (built on first use; refused when the version is not installed) and the model slot (default: the trajectory's)",
+      "the model string the request is for: its profile (built on first use and rebuilt when the probe suites or slot rules changed since, with the binary installed; refused without it) and the model slot (default: the trajectory's)",
     )
     .addOption(
       new Option(

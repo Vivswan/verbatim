@@ -1,7 +1,7 @@
 // The plug-in contract a harness folder fills and the registry lists. `launch` runs the binary, `session` converts
 // its store, `probe` is the suites the binary is driven through, `dialect` the wire it speaks, and `deriveRequest`
 // the request it would send.
-// The reference grammar is here too, because the profile file name is a printed reference.
+// The reference grammar is here too, because a printed reference names the directory a profile is cached under.
 
 import { relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -21,7 +21,7 @@ import type {
   Gap,
   Profile,
   SlotName,
-  SlotSite,
+  SlotSites,
   SlotValues,
   UnstableNamer,
 } from "../../profile/store/records.ts";
@@ -438,6 +438,13 @@ export interface Harness {
   readonly probe: readonly ProbeSuite[];
 
   /**
+   * The slots this harness may print in a request: what the finder searches for and a request fills. A slot outside
+   * the list is never searched for, so a word of its prose that spells the value (`false` in a tool's description)
+   * stays a word, and a profile that marks it is refused at fill.
+   */
+  readonly slots: readonly SlotName[];
+
+  /**
    * The paths under the placement's two homes this harness reads for a request, each a file or a directory read
    * whole: what a live run lays into the sandbox from a caller's homes and what `deriveRequest` reads, so nothing
    * else under a home is ever opened. The workspace is the session's cwd and is laid whole.
@@ -445,15 +452,13 @@ export interface Harness {
   placementPaths(placement: Placement): readonly HomePath[];
 
   /**
-   * Where and how this harness prints a slot's canonical value: the text as it spells it (a date as
+   * Where and how this harness prints a declared slot's canonical value: the text as it spells it (a date as
    * `Sun Dec 27 2026`, a git state as `yes`) and what it prints just before it (`Is directory a git repo: `),
    * empty for a path it prints in many places; a second spelling (a workspace as its folder slug) is one more site
-   * under a `form`; none for a slot this harness never prints, which the finder then never searches for, so a word
-   * of its prose that spells the value (`bash` in a tool's description) stays a word. The finder marks each spelling
-   * at its site alone and the derive fills with it; with no `slotSite`, the value itself is searched for and filled
-   * wherever it stands as a whole word.
+   * under a `form`. The finder marks each spelling at its site alone and the derive fills with it; with no
+   * `slotSite`, the value itself is searched for and filled wherever it stands as a whole word.
    */
-  slotSite?(name: SlotName, value: string): readonly SlotSite[];
+  slotSite?(name: SlotName, value: string): SlotSites;
 
   /**
    * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text

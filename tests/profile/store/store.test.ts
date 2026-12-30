@@ -13,10 +13,10 @@ import {
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import {
-  hasProfile,
   keptProfiles,
   MissingProfileError,
   readProfile,
+  storedProfile,
   storedProfiles,
   writeProfile,
 } from "../../../src/profile/store/store.ts";
@@ -187,7 +187,7 @@ test("a written profile reads back equal, and nothing but the one file is left b
 });
 
 test("a missing profile refuses with the prefetch command for that exact version and model", async () => {
-  expect(await hasProfile(root, KEY)).toBe(false);
+  expect(await storedProfile(root, KEY)).toBeUndefined();
   const refusal = await readProfile(root, KEY).catch((error: unknown) => error);
 
   expect(refusal).toBeInstanceOf(MissingProfileError);
@@ -203,9 +203,9 @@ test("a missing profile refuses with the prefetch command for that exact version
 test("a profile for one version or one model string is not served for another", async () => {
   await writeProfile(root, exampleProfile());
 
-  expect(await hasProfile(root, KEY)).toBe(true);
-  expect(await hasProfile(root, OTHER_KEY)).toBe(false);
-  expect(await hasProfile(root, NAMED)).toBe(false);
+  expect(await storedProfile(root, KEY)).toBeDefined();
+  expect(await storedProfile(root, OTHER_KEY)).toBeUndefined();
+  expect(await storedProfile(root, NAMED)).toBeUndefined();
 });
 
 test.each(CORRUPT)("%s is refused, naming the rebuild command", async (_name, text, message) => {
@@ -219,7 +219,7 @@ test.each(CORRUPT)("%s is refused, naming the rebuild command", async (_name, te
   await expect(refusal).rejects.toThrow(
     "verbatim prefetch example@1.0.0 --model probe-model --rebuild",
   );
-  await expect(hasProfile(root, KEY)).rejects.toThrow(message);
+  await expect(storedProfile(root, KEY)).rejects.toThrow(message);
 });
 
 test("a profile that breaks a rule is refused at write and never reaches the disk", async () => {
@@ -229,7 +229,7 @@ test("a profile that breaks a rule is refused at write and never reaches the dis
   await expect(writeProfile(root, broken)).rejects.toThrow(
     /^refusing to write .*example@1\.0\.0\/probe-model\.json: it is not a profile at \/prompt\/slots/,
   );
-  expect(await hasProfile(root, KEY)).toBe(false);
+  expect(await storedProfile(root, KEY)).toBeUndefined();
 });
 
 // A harness may send no system prompt at all (Codex carries its base instructions as the first developer item),

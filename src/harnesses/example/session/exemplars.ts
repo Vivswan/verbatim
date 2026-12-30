@@ -3,6 +3,7 @@
 // kind is its source, since the writer spells a user, an agent, and a system step apart.
 
 import { readFile } from "node:fs/promises";
+import { jsonl } from "js-jsonl";
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
@@ -46,14 +47,6 @@ function kindOf(record: Record<string, unknown>): string | undefined {
   return typeof source === "string" ? `step:${source}` : record.type;
 }
 
-// Each line as the writer spelled it, read as JSON, not as a document: an exemplar is the record on disk.
-function recordsOf(atif: string): unknown[] {
-  return atif
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line));
-}
-
 /**
  * The first record of each kind across the session files, identity blanked.
  *
@@ -63,7 +56,8 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   const found = new Map<string, JsonObject>();
   for (const path of files.paths) {
     const { atif } = splitSessionFile(await readFile(path, "utf8"), path);
-    for (const record of recordsOf(atif)) {
+    // Each line as the writer spelled it, read as JSON, not as a document: an exemplar is the record on disk.
+    for (const record of jsonl.parse(atif)) {
       if (!isJsonObject(record)) continue;
 
       const kind = kindOf(record);

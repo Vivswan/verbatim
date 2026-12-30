@@ -90,7 +90,7 @@ test("a suite's turns come back with the session before each, the first call, an
     `The workspace is ${capture.workspace} and the home is ${capture.home}.`,
   );
   expect(second?.before.trajectory.trajectories[0]?.steps.length).toBe(2);
-  expect(second?.calls.length).toBe(2);
+  expect(second?.scriptedCalls.length).toBe(2);
   expect(compaction?.first?.request.messages?.at(-1)?.parts[0]).toMatchObject({ type: "text" });
   expect(capture.files.paths.length).toBe(1);
 }, 30_000);
@@ -166,8 +166,8 @@ test("a user turn scripted with more replies than the harness draws fails the pr
   await expect(run(suite)).rejects.toThrow("drew 1 model call(s) for 2 scripted replies");
 }, 30_000);
 
-// A sandbox whose one run exited 0 and left `requestsLog` where it says, taken or not.
-function sandboxLeaving(root: string, requestsLog: string): Sandbox {
+// A sandbox whose one run exited 0 with the calls given, its log where it says.
+function sandboxLeaving(root: string, requestsLog: string, calls: readonly Answered[]): Sandbox {
   const paths = {
     root,
     osHome: join(root, "home"),
@@ -187,6 +187,7 @@ function sandboxLeaving(root: string, requestsLog: string): Sandbox {
       os: "linux 6.0",
       recorderUrl: "http://127.0.0.1:1",
       check: undefined,
+      calls,
       exitCode: 0,
       stdout: "",
       stderr: "",
@@ -196,37 +197,28 @@ function sandboxLeaving(root: string, requestsLog: string): Sandbox {
   };
 }
 
-test("a turn the harness answered with no model call left no requests.jsonl and comes back with no calls; the control reads the one call a log holds, and a log that cannot be read is raised, not read as none", async () => {
+test("a turn the harness answered with no model call comes back with no calls; the control splits a run's calls into the scripted ones and the side calls", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-turn-test-"));
   const log = join(scratch.path, "requests.jsonl");
-  writeFileSync(log, `${JSON.stringify(CALL)}\n`);
+  const done: Answered = { ...CALL, serial: 2, answer: "done" };
 
   const silent = await runTurn(
-    sandboxLeaving(scratch.path, join(scratch.path, "never-written.jsonl")),
+    sandboxLeaving(scratch.path, log, []),
     { type: "compact" },
     "ses",
     [],
     "silent",
   );
   const answered = await runTurn(
-    sandboxLeaving(scratch.path, log),
+    sandboxLeaving(scratch.path, log, [CALL, done]),
     { type: "compact" },
     "ses",
     [],
     "answered",
   );
 
-  expect(silent).toMatchObject({ calls: [], sideCalls: [] });
-  expect(answered).toMatchObject({ calls: [CALL], sideCalls: [] });
-  await expect(
-    runTurn(
-      sandboxLeaving(scratch.path, join(log, "under-a-file.jsonl")),
-      { type: "compact" },
-      "ses",
-      [],
-      "broken",
-    ),
-  ).rejects.toThrow();
+  expect(silent).toMatchObject({ scriptedCalls: [], sideCalls: [] });
+  expect(answered).toMatchObject({ scriptedCalls: [CALL], sideCalls: [done] });
 });
 
 test("a suite that starts with a model reply, or a user turn with no reply, is refused before anything runs", async () => {

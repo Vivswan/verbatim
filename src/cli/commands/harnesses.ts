@@ -18,8 +18,8 @@ function listed(label: string, versions: readonly string[], none: string): strin
   return versions.length === 0 ? none : `${label} ${versions.join(" ")}`;
 }
 
-// Each version once, its model strings in parentheses in the listing's order, `2.1.353 (probe-model, claude-sonnet-4-5)`,
-// a string the listing could not tell from two quoted.
+// Each version once, its model strings JSON-spelled in parentheses in the listing's order,
+// `2.1.353 ("probe-model", "claude-sonnet-4-5")`, so one with a comma or a space reads as one entry.
 function versionsOf(entries: readonly ProfileKey[], name: string): string[] {
   const own = entries.filter((entry) => entry.harness.name === name);
   const byVersion = Map.groupBy(own, (entry) => entry.harness.version);

@@ -11,13 +11,14 @@ import {
   printHarnessRef,
 } from "../harnesses/contract/records.ts";
 import { HARNESSES, harnessNamed } from "../harnesses/contract/registry.ts";
-import { buildProfile } from "../profile/build/build.ts";
+import { buildProfile, builtUnder } from "../profile/build/build.ts";
 import { temporaryBinary } from "../profile/build/prefetch.ts";
-import { cacheRoot, type Profile, type ProfileKey } from "../profile/store/records.ts";
+import { cacheRoot, type Profile, type ProfileKey, profilePath } from "../profile/store/records.ts";
 import {
   keptProfiles,
   MissingProfileError,
-  readProfile,
+  StaleProfileError,
+  storedProfile,
   storedProfiles,
   writeProfile,
 } from "../profile/store/store.ts";
@@ -140,9 +141,12 @@ export async function heldBinary(resolved: ResolvedHarness, notice: Notice): Pro
 }
 
 /**
- * The stored profile of the version under `model`, built under that model on first use when the binary is installed.
+ * The stored profile of the version under `model`, built under that model on first use when the binary is installed;
+ * one built under other probe suites or slot rules is unproven and rebuilt the same way.
  *
  * @throws {MissingProfileError} no profile is stored under the model and no binary of that version is installed
+ * @throws {StaleProfileError} the stored profile was built under other probe suites or slot rules and no binary of
+ *   that version is installed
  */
 export async function profileFor(
   resolved: ResolvedHarness,
@@ -153,14 +157,21 @@ export async function profileFor(
   const plugin = pluginOf(resolved);
   const root = cacheRoot(process.env);
   const key: ProfileKey = { harness: harnessId(resolved), model };
-  try {
-    return await readProfile(root, key);
-  } catch (error) {
-    if (!(error instanceof MissingProfileError) || resolved.binary === undefined) throw error;
+  const stored = await storedProfile(root, key);
+  if (stored !== undefined && builtUnder(stored, plugin)) return stored;
+
+  if (resolved.binary === undefined) {
+    const path = profilePath(root, key);
+    throw stored === undefined
+      ? new MissingProfileError(key, path)
+      : new StaleProfileError(key, path);
   }
 
+  const ref = `${printHarnessRef(resolved)} under the model ${model}`;
   notice(
-    `building the profile of ${printHarnessRef(resolved)} under the model ${model} on first use`,
+    stored === undefined
+      ? `building the profile of ${ref} on first use`
+      : `the probe suites or slot rules changed since the profile of ${ref} was built; rebuilding it`,
   );
   const profile = await buildProfile({
     plugin,

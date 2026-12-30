@@ -495,7 +495,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   const outcome = await afterDrop(dropped, () =>
     runTurn(sandbox, settings.turn, written.sessionId, [SUMMARY_TURN], "the live request"),
   );
-  const first = outcome.calls[0];
+  const first = outcome.scriptedCalls[0];
   if (first === undefined) {
     throw withDropped(
       new Error(`the harness made no model call for this ${settings.turn.type} turn`),
@@ -575,7 +575,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {UnwritableDocumentError} the document holds no trajectory, or no drop makes it writable for the store
  * @throws {WriteAfterDropError} the write less the fields the writer refused failed
  * @throws {TurnExitError} the live turn exited non-zero
- * @throws {Error} no plug-in, no profile, no model call in the live turn, or a refusal of a path the document lacks
+ * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {
   const run = await prepare(options, dateOf(options));
@@ -633,8 +633,9 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
 }
 
 /**
- * Both paths in the placement the live turn ran in, and what remains between them. One live run is all there is
- * here, so no message text is known to vary; the build's two runs are what decide that.
+ * Both paths in the placement the live turn ran in, and what remains between them. The one live run measures no
+ * variation of its own: the profile's unstable leaves, which the build's two runs measured, are where the plug-in's
+ * grammar settles a differing message leaf.
  *
  * @throws as `request` with `live`
  */

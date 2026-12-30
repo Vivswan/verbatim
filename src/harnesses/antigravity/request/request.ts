@@ -22,7 +22,7 @@ import {
   type UnstableRule,
   UUID_PATTERN,
 } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/store/records.ts";
+import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
 import { openaiChat } from "../../../request/openai-chat.ts";
 import {
   callsOrigin,
@@ -108,12 +108,9 @@ interface ConversationName {
 
 /**
  * A slot's text as agy prints it, wherever it refers to it. A path slot is resolved: agy prints its cwd and home
- * with no trailing separator, and one would leave a double slash in every path built on it. The git state has no
- * site: agy writes none into a request, and two tool descriptions spell the word `false` as prose.
+ * with no trailing separator, and one would leave a double slash in every path built on it.
  */
-export function slotSite(name: SlotName, value: string): readonly SlotSite[] {
-  if (name === "git") return [];
-
+export function slotSite(name: SlotName, value: string): SlotSites {
   return [{ before: "", text: name === "cwd" || name === "home" ? resolve(value) : value }];
 }
 

@@ -17,6 +17,7 @@ export const harness: Harness = {
   launch,
   session: { mint, pick, read: readSession, files, walk, write, exemplars },
   probe,
+  slots: ["cwd", "home", "model", "date"],
   placementPaths,
   unstableSpan,
   deriveRequest,

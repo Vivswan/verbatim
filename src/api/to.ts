@@ -72,8 +72,7 @@ export function workspaceOf(given: string | undefined, document: AtifTrajectory)
  * @throws {UnwritableDocumentError} no drop would make the document writable for the store; nothing is written
  * @throws {WriteAfterDropError} the fields were dropped and the write still failed
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
- * @throws {Error} the harness names no plug-in, the profile is missing with no binary to build it, or the file does
- * not read
+ * @throws {Error} the harness names no plug-in, the file does not read, or no binary can build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
  */
 export async function to(options: ToOptions): Promise<ToResult> {
   const notice = options.notice ?? SILENT;

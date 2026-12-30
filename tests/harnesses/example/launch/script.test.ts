@@ -91,7 +91,7 @@ test("the prompt folds the workspace's AGENTS.md in, and the tool's result opens
     [readFileTurn("notes.txt"), textTurn("Milk.")],
   );
 
-  const [first, second] = scriptedRequests(log);
+  const [first, second] = await scriptedRequests(log);
   expect(first?.system).toEqual([{ text: `${EXAMPLE_PROMPT}\n\nAnswer in one line.\n` }]);
   expect(second?.messages?.at(-1)).toEqual({
     role: "user",
@@ -108,7 +108,10 @@ test("the environment's model is what every request asks for, over the session's
     textTurn("Milk."),
   ]);
 
-  expect(scriptedRequests(log).map((request) => request.model)).toEqual(["env-model", "env-model"]);
+  expect((await scriptedRequests(log)).map((request) => request.model)).toEqual([
+    "env-model",
+    "env-model",
+  ]);
   expect((await read(session)).trajectory.trajectories[0]?.trajectory.agent.model?.name).toBe(
     MODEL,
   );
@@ -119,7 +122,7 @@ test("a session naming no model takes the environment's and keeps it for the nex
 
   const { session, log } = await takeTurn(scratch.path, {}, [textTurn("Nothing.")], null);
 
-  expect(scriptedRequests(log).map((request) => request.model)).toEqual(["env-model"]);
+  expect((await scriptedRequests(log)).map((request) => request.model)).toEqual(["env-model"]);
   expect((await read(session)).trajectory.trajectories[0]?.trajectory.agent.model?.name).toBe(
     "env-model",
   );
@@ -186,7 +189,7 @@ test.each(ESCAPES)(
 
     const { log } = await takeTurn(scratch.path, {}, [readFileTurn(asked), textTurn("No.")]);
 
-    const [, second] = scriptedRequests(log);
+    const [, second] = await scriptedRequests(log);
     expect(second?.messages?.at(-1)).toMatchObject({
       role: "user",
       parts: [
@@ -208,7 +211,7 @@ test("a path with a NUL byte is refused as not a path, before the filesystem see
     textTurn("No."),
   ]);
 
-  const [, second] = scriptedRequests(log);
+  const [, second] = await scriptedRequests(log);
   expect(second?.messages?.at(-1)).toMatchObject({
     role: "user",
     parts: [
@@ -228,7 +231,7 @@ test("a missing file under a workspace reached through a link is unreadable, not
 
   const { log } = await takeTurn(scratch.path, {}, [readFileTurn("missing.txt"), textTurn("No.")]);
 
-  const [, second] = scriptedRequests(log);
+  const [, second] = await scriptedRequests(log);
   expect(second?.messages?.at(-1)).toMatchObject({
     role: "user",
     parts: [
@@ -249,7 +252,7 @@ test("a file the tool cannot read comes back as an errored result and the turn s
     textTurn("No file."),
   ]);
 
-  const [, second] = scriptedRequests(log);
+  const [, second] = await scriptedRequests(log);
   expect(second?.messages?.at(-1)).toEqual({
     role: "user",
     parts: [

@@ -100,7 +100,7 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 
 A real one carries the whole system prompt and every tool as the harness sends them.
 
-`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else none with a notice). The binary is the installed one, or a version named whose profile the cache already holds, fetched for the run.
+`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else none with a notice). The binary is the installed one, or a version named whose current profile the cache already holds, fetched for the run; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
 
 A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then prefers a fence passing that placement control too.
 
@@ -155,6 +155,9 @@ The Anthropic Messages API (version 2026-10-21) takes no sampling parameters: a 
 verbatim prefetch <harness>    builds the profile once per harness version and model string (--model, else the
                                probe name): from the installed binary, ahead of time or on the first `to` or
                                `request` under that string; from a version named, fetched for the build, here alone
+                               and again on first use with the binary installed, when the probe suites or slot rules
+                               changed since the build; without the binary such a profile is refused until prefetch
+                               rebuilds it
   the harness runs twice in a sandbox, a recorder playing the model
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable
 

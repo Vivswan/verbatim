@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import type { Binary } from "../../harnesses/contract/records.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
+import { readLog } from "../../recorder/log.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isFileSync, isMissing, within } from "../../shared/fs.ts";
 import { isJsonObject } from "../../shared/json.ts";
@@ -211,21 +212,6 @@ async function readResult(path: string, collected: Collected, fence: Fence): Pro
   }
 }
 
-// The recorder writes one line per call it numbers, so a log's lines are what the next run's recorder continues from;
-// a run that drew no call left no file.
-async function callsLogged(log: string): Promise<number> {
-  let text: string;
-  try {
-    text = await readFile(log, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return 0;
-
-    throw error;
-  }
-
-  return text.split("\n").filter((line) => line !== "").length;
-}
-
 // The plan that shows the tree at the workspace the run claims, nothing when the workspace is the tree. The pick
 // held the same plan over a scratch root, so a refusal here is a defect, named.
 function planOf(paths: SandboxPaths, backend: FenceBackend, binary: Binary): RootPlan | undefined {
@@ -298,6 +284,7 @@ async function runOnce(
     os: result.os,
     recorderUrl: result.recorder.url,
     check: result.recorder.check,
+    calls: await readLog(result.recorder.log),
     exitCode: collected.code,
     stdout: collected.stdout,
     stderr: collected.stderr,
@@ -351,7 +338,8 @@ export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
         input,
         calls,
       );
-      calls += await callsLogged(run.requestsLog);
+      // The recorder numbers every call it logs, so the next run's recorder continues from this run's.
+      calls += run.calls.length;
 
       return run;
     },

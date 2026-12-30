@@ -4,6 +4,7 @@
 // named by the printed reference and the model string.
 
 import { isAbsolute, join } from "node:path";
+import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
 import type { HarnessId, TextPart, Tool } from "../../request/records.ts";
 import type { JsonObject } from "../../shared/json.ts";
@@ -59,6 +60,9 @@ export interface SlotSite {
   /** The name of a spelling other than the canonical one (a path as its folder slug), which its marker carries as `{name:form}`; absent on the canonical spelling. */
   readonly form?: string;
 }
+
+/** The sites a harness prints a declared slot at: one at least, so a declared slot is never marked nowhere. */
+export type SlotSites = readonly [SlotSite, ...SlotSite[]];
 
 /** A half-open character range in a text: start inclusive, end exclusive. */
 export interface Span {
@@ -283,18 +287,14 @@ export function profileKeyOf(profile: ProfileKey): ProfileKey {
   return { harness: profile.harness, model: profile.model };
 }
 
-// What a shell takes as one bare word, and a listing reads as one name; anything else is single-quoted, a quote
-// inside closed, escaped, and reopened.
-const BARE_WORD = /^[A-Za-z0-9._/:@%+=-]+$/;
-
-/** A model string as a command line or a listing shows it: bare where a shell and a reader take it as one word, else single-quoted. */
+/** A model string as a listing or a label shows it: JSON-spelled, so one with a comma or a space reads as one entry. */
 export function printModel(model: string): string {
-  return BARE_WORD.test(model) ? model : `'${model.replaceAll("'", "'\\''")}'`;
+  return JSON.stringify(model);
 }
 
-/** The reference and the model string as `prefetch` takes them on a command line. */
+/** The reference and the model string as `prefetch` takes them on a command line, the model quoted for a shell. */
 export function printProfileKey(key: ProfileKey): string {
-  return `${printHarnessRef(key.harness)} --model ${printModel(key.model)}`;
+  return `${printHarnessRef(key.harness)} --model ${quote(key.model)}`;
 }
 
 /** The one file a conversion reads for a harness version under a model string. */

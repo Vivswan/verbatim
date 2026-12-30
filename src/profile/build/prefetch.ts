@@ -22,8 +22,8 @@ import {
   printProfileKey,
   profilePath,
 } from "../store/records.ts";
-import { hasProfile, writeProfile } from "../store/store.ts";
-import { buildProfile } from "./build.ts";
+import { storedProfile, writeProfile } from "../store/store.ts";
+import { buildProfile, builtUnder } from "./build.ts";
 
 const LATEST = "latest";
 const KEPT_BINARY = "binary";
@@ -152,12 +152,19 @@ async function buildAndKeep(
   return kept;
 }
 
-// Whether a model's profile is to be built: asked for, or not stored.
-async function mustBuild(key: ProfileKey, options: PrefetchOptions): Promise<boolean> {
-  return options.rebuild || options.keep || !(await hasProfile(options.root, key));
+// Whether a model's profile is to be built: asked for, not stored, or stored under other probe suites or slot rules.
+async function mustBuild(
+  plugin: Plugin,
+  key: ProfileKey,
+  options: PrefetchOptions,
+): Promise<boolean> {
+  if (options.rebuild || options.keep) return true;
+
+  const stored = await storedProfile(options.root, key);
+  return stored === undefined || !builtUnder(stored, plugin);
 }
 
-// One model's profile: the stored one unless a build is asked for, else built from the source; a build that fails
+// One model's profile: the stored one when current and no build is asked for, else built from the source; a build that fails
 // names the model it was for, the failure itself its cause. Every outcome is reported as it is settled.
 async function outcomeOf(
   plugin: Plugin,
@@ -167,7 +174,7 @@ async function outcomeOf(
 ): Promise<PrefetchOutcome> {
   const path = profilePath(options.root, key);
   let outcome: PrefetchOutcome;
-  if (await mustBuild(key, options)) {
+  if (await mustBuild(plugin, key, options)) {
     const source = await sourceOf();
     let kept: string | undefined;
     try {
@@ -188,7 +195,8 @@ async function outcomeOf(
  * Make the profiles of a reference exist, one per model string. `--keep` means keep: every build runs even when
  * the profile is present, so there is evidence to keep, and the installed binary is left where it is while a fetched
  * one is copied. The models are settled in order, each reported as it is; a version that is not installed is fetched
- * once, at the first build that needs it, and not at all when every wanted profile is already stored.
+ * once, at the first build that needs it, and not at all when every wanted profile is already stored and current
+ * and no build is asked for.
  *
  * @throws {Error} the reference names no version and no binary is installed, `latest` could not be settled, the
  *   fetch failed, or a build failed, which names its model string with the failure as its cause

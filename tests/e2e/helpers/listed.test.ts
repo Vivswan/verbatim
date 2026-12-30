@@ -17,23 +17,23 @@ test("an exact profile passes both verdicts, one reporting the catalog kind fail
   );
 
   expect(listedProfileVerdicts(clean)).toEqual([
-    { label: "the profile under claude-opus-5 is exact", ok: true },
-    { label: "the build under claude-opus-5 reports no published-catalog gap", ok: true },
+    { label: 'the profile under "claude-opus-5" is exact', ok: true },
+    { label: 'the build under "claude-opus-5" reports no published-catalog gap', ok: true },
   ]);
   expect(listedProfileVerdicts(catalog)).toEqual([
-    { label: "the profile under claude-opus-6 is exact", ok: true },
+    { label: 'the profile under "claude-opus-6" is exact', ok: true },
     {
-      label: "the build under claude-opus-6 reports no published-catalog gap",
+      label: 'the build under "claude-opus-6" reports no published-catalog gap',
       ok: false,
       detail: NOTE,
     },
   ]);
   expect(listedProfileVerdicts(exampleProfile({ model: "a/b" }, ["messages", "system"]))).toEqual([
     {
-      label: "the profile under a/b is exact",
+      label: 'the profile under "a/b" is exact',
       ok: false,
-      detail: "derived differs from live under a/b: open kinds messages, system",
+      detail: 'derived differs from live under "a/b": open kinds messages, system',
     },
-    { label: "the build under a/b reports no published-catalog gap", ok: true },
+    { label: 'the build under "a/b" reports no published-catalog gap', ok: true },
   ]);
 });

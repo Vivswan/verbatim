@@ -47,6 +47,7 @@ import {
   type SlotInputs,
   type SlotRenderer,
   type SlotValues,
+  slotIdentity,
   slotMatches,
   slotsMarkedIn,
   slotValues,
@@ -62,7 +63,13 @@ import {
 } from "../measure/unstable.ts";
 import { wrappingOf } from "../measure/wrapping.ts";
 import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
-import { runProbe, runTurn, SUMMARY_TURN, sessionSnapshot } from "../probe/runner/run.ts";
+import {
+  capturedTurn,
+  runProbe,
+  runTurn,
+  SUMMARY_TURN,
+  sessionSnapshot,
+} from "../probe/runner/run.ts";
 import type { SuiteTrajectory } from "../probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
 import { underModel } from "../probe/suite/util.ts";
@@ -389,7 +396,7 @@ function eachSharedLeaf(
  * difference of shape is left to the derivation's own comparison.
  */
 export function variedLeaves(
-  plugin: Pick<Plugin, "unstableSpan" | "slotSite">,
+  plugin: Pick<Plugin, "unstableSpan" | "slots" | "slotSite">,
   first: RunBody,
   second: RunBody,
 ): VariedLeaf[] {
@@ -540,7 +547,7 @@ function markedCompaction(
 }
 
 function allCalls(captures: readonly ProbeCapture[]): Answered[] {
-  return captures.flatMap((capture) => capture.turns.flatMap((turn) => [...turn.calls]));
+  return captures.flatMap((capture) => capture.turns.flatMap((turn) => [...turn.scriptedCalls]));
 }
 
 function sideCallsOf(captures: readonly ProbeCapture[]): SideCall[] {
@@ -579,16 +586,29 @@ async function unverifiedOfRun(input: BuildInput, run: Run): Promise<Gap[]> {
   return once;
 }
 
-function digestOf(plugin: Plugin): string {
+/**
+ * The digest a profile is built under: the plug-in's probe suites with their files laid at a fixed placement, the
+ * suite trajectories, and the slot rules' identity. A stored profile under another digest is unproven and is rebuilt
+ * on first use.
+ */
+export function probeDigest(plugin: Pick<Plugin, "probe" | "slots" | "slotSite">): string {
   const hash = createHash("sha256");
   const probe = plugin.probe.map((suite) => ({
     name: suite.name,
     steps: suite.steps,
     files: suite.files(DIGEST_PLACEMENT),
   }));
-  hash.update(JSON.stringify({ probe, suite: SUITE_TRAJECTORIES }));
+  hash.update(JSON.stringify({ probe, suite: SUITE_TRAJECTORIES, slots: slotIdentity(plugin) }));
 
   return `sha256:${hash.digest("hex")}`;
+}
+
+/** Whether a stored profile is current: built under the plug-in's probe digest as it is now. */
+export function builtUnder(
+  profile: Profile,
+  plugin: Pick<Plugin, "probe" | "slots" | "slotSite">,
+): boolean {
+  return profile.probe_digest === probeDigest(plugin);
 }
 
 function compactionGaps(captures: readonly ProbeCapture[]): Gap[] {
@@ -816,14 +836,20 @@ async function writerGaps(
       break;
     }
 
-    const first = outcome.calls[0];
+    const first = outcome.scriptedCalls[0];
     if (first === undefined) {
       open.push({ kind: SESSION_KIND, note: `${label}: the harness made no model call` });
       break;
     }
 
     open.push(
-      ...turnGaps(input, draft, placement, { turn, before, first, calls: outcome.calls }, label),
+      ...turnGaps(
+        input,
+        draft,
+        placement,
+        capturedTurn(turn, before, outcome.scriptedCalls),
+        label,
+      ),
     );
   }
 
@@ -876,7 +902,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     binary: input.binary.path,
     os: first.base.os,
     built_at: new Date().toISOString(),
-    probe_digest: digestOf(input.plugin),
+    probe_digest: probeDigest(input.plugin),
     fence: first.base.fence,
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],

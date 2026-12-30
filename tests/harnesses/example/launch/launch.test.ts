@@ -49,9 +49,9 @@ test("the fetched copy runs on its own, under a CommonJS package.json too: it re
 
   expect(outcome.stderr).toBe("");
   expect(outcome.code).toBe(0);
-  expect(scriptedRequests(join(log, "requests.jsonl")).map((request) => request.model)).toEqual([
-    "env-model",
-  ]);
+  expect(
+    (await scriptedRequests(join(log, "requests.jsonl"))).map((request) => request.model),
+  ).toEqual(["env-model"]);
   expect((await read(session)).trajectory.trajectories[0]?.steps).toHaveLength(2);
 });
 

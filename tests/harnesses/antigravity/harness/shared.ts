@@ -9,6 +9,7 @@ import type { AtifTrajectory, Extensible } from "../../../../src/atif/document/r
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { probeDigest } from "../../../../src/profile/build/build.ts";
 import {
   fillProfile,
   localDate,
@@ -40,9 +41,11 @@ export function fixtureDb(dir: string): string {
   return path;
 }
 
-/** The hand-authored profile fixture, its prompt, tools, and compaction instruction text written by hand. */
+/** The hand-authored profile fixture, its prompt, tools, and compaction instruction text written by hand, under the current probe digest so it reads as current. */
 export async function profileFixture(): Promise<Profile> {
-  return (await Bun.file(PROFILE).json()) as Profile;
+  const authored = (await Bun.file(PROFILE).json()) as Profile;
+
+  return { ...authored, probe_digest: probeDigest(harness) };
 }
 
 /** A profile filled for one request, and the slot values it was filled by, which the derive is handed as well. */

@@ -1,4 +1,4 @@
-// prefetch owns the only path that writes a profile and the only path that fetches a binary: a profile not written,
+// prefetch writes a profile ahead of its first use and owns the only path that fetches a binary: a profile not written,
 // a fetched binary left on disk, a kept binary or kept evidence missing, or a rebuild that reused the old profile
 // would each go unseen by the commands that read the cache.
 import { expect, test } from "bun:test";
@@ -9,6 +9,7 @@ import { basename, join, relative } from "node:path";
 import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
+import { probeDigest } from "../../../src/profile/build/build.ts";
 import {
   type PrefetchOptions,
   type PrefetchOutcome,
@@ -42,7 +43,7 @@ function options(root: CacheRoot, overrides: Partial<PrefetchOptions> = {}): Pre
 }
 
 test.concurrent(
-  "a stored profile stands until --rebuild, which replaces it with a fresh build",
+  "a current stored profile stands until --rebuild, which replaces it with a fresh build",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
@@ -67,6 +68,30 @@ test.concurrent(
     expect(stillSeeded.prompt.text).toBe(seeded.prompt.text);
     expect(rebuilt.built).toBe(true);
     expect(fresh.prompt.text).toBe(EXAMPLE_PROMPT);
+  },
+  BUILD_CAP,
+);
+
+// A stored profile under another probe digest is unproven under the current rules, so a plain prefetch builds it
+// afresh, where one under the current digest stands; nothing else in the unit tier drives prefetch's own reading.
+test.concurrent(
+  "a stored profile built under another probe digest is replaced by a plain prefetch, and the replacement then stands",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const installed = await example.launch.binary();
+    if (installed === undefined) throw new Error("the example binary is not installed");
+    const harness = { name: "example", version: installed.version };
+    const key = { harness, model: PROBE_MODEL };
+    await writeProfile(root, exampleProfile({ harness, probe_digest: "sha256:0" }));
+
+    const [replaced] = await prefetch(example, { name: "example" }, options(root));
+    const fresh = await readProfile(root, key);
+    const [kept] = await prefetch(example, { name: "example" }, options(root));
+
+    expect(replaced).toMatchObject({ key, built: true, fetched: false });
+    expect(fresh.probe_digest).toBe(probeDigest(example));
+    expect(kept).toMatchObject({ key, built: false, fetched: false });
   },
   BUILD_CAP,
 );

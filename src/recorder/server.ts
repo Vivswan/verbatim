@@ -5,7 +5,7 @@
 // logged like any call; a log that cannot be written is reported when the server stops, never by a crash.
 // Loopback only; the server opens no connection.
 import { once } from "node:events";
-import { appendFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import {
   createServer,
   type IncomingHttpHeaders,
@@ -20,13 +20,13 @@ import type { DialectName, HarnessId, Request } from "../request/records.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
 import { anthropicVoice, countTokens } from "./anthropic.ts";
+import { appendRecord, LOG_FILE } from "./log.ts";
 import { openaiChatVoice } from "./openai-chat.ts";
 import { openaiResponsesVoice } from "./openai-responses.ts";
 import type { Recorded, RecorderOptions, ScriptedTurn, SseEvent, Stamp, Voice } from "./records.ts";
 import { Script } from "./script.ts";
 
 const HOST = "127.0.0.1";
-const LOG_FILE = "requests.jsonl";
 const KEPT_HEADERS = ["content-type", "anthropic-version", "anthropic-beta", "openai-beta"];
 const CREDENTIAL_HEADERS = ["authorization", "x-api-key"];
 const JSON_TYPE = "application/json";
@@ -95,9 +95,6 @@ interface Outcome {
 export interface Recorder extends AsyncDisposable {
   /** The origin the harness is pointed at. */
   readonly url: string;
-
-  /** The queue of turns and the side calls so far. */
-  readonly script: Script;
 
   /** The path of requests.jsonl. */
   readonly log: string;
@@ -277,10 +274,9 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
     serial += 1;
     const call = { ...arrival, serial, time };
     const { recorded, reply } = outcome(call, script, options.harness);
-    if (recorded.answer !== "scripted") script.recordSideCall(recorded);
 
     try {
-      await appendFile(log, `${JSON.stringify(recorded)}\n`);
+      await appendRecord(log, recorded);
     } catch (error) {
       failure ??= asError(error);
     }
@@ -325,7 +321,6 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
 
   return {
     url: `http://${HOST}:${address.port}`,
-    script,
     log,
     stop,
     [Symbol.asyncDispose]: stop,

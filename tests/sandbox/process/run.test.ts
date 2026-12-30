@@ -14,7 +14,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
-  readFileSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
@@ -46,6 +45,7 @@ import { locate } from "../../../src/harnesses/example/session/locate.ts";
 import { laidText } from "../../../src/profile/probe/runner/records.ts";
 import type { Fence } from "../../../src/profile/store/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
+import { readLog } from "../../../src/recorder/log.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../../src/sandbox/fence/backends/none.ts";
 import type { FenceChoice } from "../../../src/sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../src/sandbox/process/home.ts";
@@ -117,7 +117,7 @@ test("a user turn, its text opening with a dash: one scripted request in request
   expect(run.fence).toBe("none");
   expect(run.check).toBeUndefined();
   expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-  const [request] = scriptedRequests(run.requestsLog);
+  const [request] = await scriptedRequests(run.requestsLog);
   expect(request).toEqual(
     withoutOrigins(deriveRequest(sessionWith([]), PROFILE, HELLO, sandboxPlacement(sandbox), {})),
   );
@@ -168,7 +168,7 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
     tools: EXAMPLE_TOOLS,
     compactionPrompt: EXAMPLE_COMPACTION_PROMPT,
   };
-  expect(scriptedRequests(run.requestsLog)).toEqual([
+  expect(await scriptedRequests(run.requestsLog)).toEqual([
     withoutOrigins(
       deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, sandboxPlacement(sandbox), {}),
     ),
@@ -177,11 +177,8 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
 });
 
 // The serials the run's recorder gave its calls, off the log's lines.
-function serialsLogged(log: string): number[] {
-  return readFileSync(log, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => (JSON.parse(line) as { serial: number }).serial);
+async function serialsLogged(log: string): Promise<number[]> {
+  return (await readLog(log)).map((call) => call.serial);
 }
 
 test("a second run in one sandbox numbers its calls past the first's, so no answer id repeats within a session", async () => {
@@ -195,8 +192,8 @@ test("a second run in one sandbox numbers its calls past the first's, so no answ
   });
   const second = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
 
-  expect(serialsLogged(first.requestsLog)).toEqual([1, 2]);
-  expect(serialsLogged(second.requestsLog)).toEqual([3]);
+  expect(await serialsLogged(first.requestsLog)).toEqual([1, 2]);
+  expect(await serialsLogged(second.requestsLog)).toEqual([3]);
 });
 
 test("a compaction turn: the request ends in the compaction prompt and the reply becomes a compaction step", async () => {
@@ -207,7 +204,7 @@ test("a compaction turn: the request ends in the compaction prompt and the reply
 
   expect(run.stderr).toBe("");
   expect(run.exitCode).toBe(0);
-  const [request] = scriptedRequests(run.requestsLog);
+  const [request] = await scriptedRequests(run.requestsLog);
   expect(request).toEqual(
     withoutOrigins(deriveRequest(sessionWith([]), PROFILE, COMPACT, sandboxPlacement(sandbox), {})),
   );
@@ -235,7 +232,7 @@ test("through the fence auto picks here, the recorder answers from inside and th
   expect(run.exitCode).toBe(0);
   expect(run.fence).toBe(sandbox.fence);
   expect(run.os).not.toBe("");
-  expect(scriptedRequests(run.requestsLog)).toHaveLength(1);
+  expect(await scriptedRequests(run.requestsLog)).toHaveLength(1);
   if (sandbox.fence !== "none") {
     expect(run.check).toMatchObject({ loopback: true, outbound: { reading: "unreachable" } });
   }
@@ -249,7 +246,7 @@ test("a resume of a session the home holds none of starts one under that id, fro
 
   expect(run.stderr).toBe("");
   expect(run.exitCode).toBe(0);
-  const [request] = scriptedRequests(run.requestsLog);
+  const [request] = await scriptedRequests(run.requestsLog);
   expect(request?.model).toBe(MODEL);
   expect(request?.messages).toEqual([
     { role: "user", parts: [{ type: "text", text: HELLO.text }] },
@@ -271,6 +268,7 @@ test("a plug-in that fails inside ends the run with exit 1 and the reason on std
   expect(run.stderr).toContain("the example script exited 1");
   expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   expect(existsSync(run.requestsLog)).toBe(false);
+  expect(run.calls).toEqual([]);
 });
 
 const SEED_REFUSES: Harness = {
@@ -486,7 +484,7 @@ test("under none, a claimed workspace stays in the sandbox's own tree: the outco
   const sessionId = await seeded(sandbox);
   const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
   expect(run.exitCode).toBe(0);
-  const [request] = scriptedRequests(run.requestsLog);
+  const [request] = await scriptedRequests(run.requestsLog);
   expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
 });
 
@@ -514,7 +512,7 @@ test.skipIf(!PLACED)(`${SHOWN_AT_CLAIM}${CLAIMING.skipped}`, async () => {
   });
   expect(run.stderr).toBe("");
   expect(run.exitCode).toBe(0);
-  const [request] = scriptedRequests(run.requestsLog);
+  const [request] = await scriptedRequests(run.requestsLog);
   expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
   expect(request).toEqual(
     withoutOrigins(
@@ -547,6 +545,6 @@ test.skipIf(PLACED || CLAIMING.fence === "none")(`${KEPT_IN_TREE}${SKIP_KEPT}`, 
   const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
   expect(run.stderr).toBe("");
   expect(run.exitCode).toBe(0);
-  const [request] = scriptedRequests(run.requestsLog);
+  const [request] = await scriptedRequests(run.requestsLog);
   expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
 });

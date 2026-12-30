@@ -3,37 +3,22 @@
 // file `to` reads it (hydrated); the end-to-end tier drops these paths and round-trips the rest, and the member
 // less them must write. The table is a snapshot against the writers' tables: a change to either moves it.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
+import { profileSlots } from "../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
-import type { Profile } from "../../../src/profile/store/records.ts";
-import { profileFixture as antigravityProfile } from "../antigravity/harness/shared.ts";
-import { profile as claudeCodeProfile } from "../claude-code/harness/fixtures.ts";
-import { exampleProfile } from "../example/harness/fixtures.ts";
-import { fixture as opencodeFixture } from "../opencode/harness/store.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { asWritten } from "./derived.ts";
 import { expectOnePass } from "./one-pass.ts";
 
 const WORKSPACE = "/home/example/project";
-const CODEX_PROFILE = JSON.parse(
-  readFileSync(join(import.meta.dir, "../../fixtures/sessions/codex/profile.json"), "utf8"),
-) as Profile;
 
 /** The placement a walk is given where nothing is written: the walks read the workspace alone. */
 const PLACEMENT = { home: "/home/example/.harness", workspace: WORKSPACE };
-
-/** Each plug-in's fixture profile for the write that follows its walk, by the plug-in's name. */
-const PROFILES: Readonly<Record<string, () => Profile | Promise<Profile>>> = {
-  example: () => exampleProfile(),
-  codex: () => CODEX_PROFILE,
-  "claude-code": () => claudeCodeProfile(),
-  antigravity: () => antigravityProfile(),
-  opencode: () => opencodeFixture<Profile>("profile.json"),
-};
 
 /** Every plug-in the registry ships, by name, so one added there is measured here or fails here. */
 const SHIPPED = HARNESSES.map((harness) => [harness.name, harness] as const);
@@ -227,10 +212,9 @@ test.each(SHIPPED)(
   "%s: each suite member refuses exactly the pinned paths and writes once they are dropped",
   async (name, harness) => {
     const dropped = DROPPED[name];
-    const profile = PROFILES[name];
+    const profile = fixtureProfile(name);
     expect(dropped, `${name}: no DROPPED table; pin what its walk names`).toBeDefined();
-    expect(profile, `${name}: no fixture profile to write with`).toBeDefined();
-    if (dropped === undefined || profile === undefined) return;
+    if (dropped === undefined) return;
 
     const { walk, write } = harness.session;
     // One pass of the slot, folded and reduced as the writer's refusal is (expectOnePass), per member.
@@ -272,3 +256,11 @@ test.each(SHIPPED)(
     else expect(refused.some((path) => path.includes(V1_EXTENSION_NAMESPACE))).toBe(true);
   },
 );
+
+// The declaration is what the measurement searches for and the digest covers: a slot the fixture profile marks that
+// the plug-in does not declare would be refused at fill.
+test.each(SHIPPED)("%s declares every slot its fixture profile marks", async (name, plugin) => {
+  const profile = await fixtureProfile(name)();
+
+  expect(profileSlots(profile).filter((slot) => !plugin.slots.includes(slot))).toEqual([]);
+});

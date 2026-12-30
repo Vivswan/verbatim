@@ -34,7 +34,6 @@ import {
   RECORD_SCHEMA,
   type RecordKind,
 } from "../../../../src/harnesses/opencode/store/record-schema.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
@@ -44,6 +43,7 @@ import {
   buildStore,
   fixture,
   fixtureDocument,
+  PROFILE,
   type RowsFixture,
   type SchemaFixture,
   switchedRow,
@@ -51,7 +51,6 @@ import {
   withReasoningRow,
 } from "../harness/store.ts";
 
-const PROFILE = fixture<Profile>("profile.json");
 const EXTRA = "an extra key";
 const EMPTY = "an empty map in place of the object";
 const ANOTHER = "a value of another type in place of the object";

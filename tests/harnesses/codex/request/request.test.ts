@@ -8,15 +8,7 @@
 // that does not follow the placement's files the way Codex reads them.
 
 import { expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
@@ -30,6 +22,7 @@ import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
+import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
@@ -38,11 +31,17 @@ import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
-import { baseStep, inserting, MIRROR_PATH, replacing, withSteps } from "../harness/fixtures.ts";
+import {
+  baseStep,
+  inserting,
+  MIRROR_PATH,
+  PROFILE,
+  replacing,
+  withSteps,
+} from "../harness/fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
-const PROFILE = JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile;
 const PLACEMENT = {
   home: "/home/example/.codex",
   osHome: "/home/example",
@@ -1327,4 +1326,13 @@ test("a repository skill root and the project document are read under the tree a
       expect(all).not.toContain(placement.tree);
     },
   );
+});
+
+// A v7 id's first group is the top 32 bits of its clock, so two ids minted 65,536 ms apart differ there, under the
+// `msg_` the word diff keeps with the group; a build read inexact on such a turn by the clock.
+test("a minted id whose first group moved under its prefix is the grammar's own, the pair trimmed to the id", () => {
+  const first = "item msg_01a2c41f-0000-7000-8000-000000000001 sent";
+  const across = "item msg_01a2c420-0000-7000-8000-000000000002 sent";
+
+  expect(ownedThroughout(first, across, variations(first, across), { unstableSpan })).toBe(true);
 });

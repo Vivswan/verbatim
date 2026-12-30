@@ -26,6 +26,7 @@ import { harness as opencode } from "../../../src/harnesses/opencode/harness/har
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { conversionDefects } from "../../helpers/atif/read_back.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import {
   crossBullet,
   crossHarnessLines,
@@ -34,15 +35,10 @@ import {
   SPAN_MARK,
   summarizeDropped,
 } from "../../helpers/repo/gaps_rows.ts";
-import {
-  profileFixture as antigravityProfile,
-  fixtureDb,
-  withScratch,
-} from "../antigravity/harness/shared.ts";
-import { profile as claudeCodeProfile } from "../claude-code/harness/fixtures.ts";
+import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
 import { fixture as claudeCodeFixture } from "../claude-code/harness/refusal-cases.ts";
-import { PROFILE as CODEX_PROFILE, readFixtureDocument } from "../codex/harness/fixtures.ts";
-import { fixtureDocument, fixture as opencodeFixture } from "../opencode/harness/store.ts";
+import { readFixtureDocument } from "../codex/harness/fixtures.ts";
+import { fixtureDocument } from "../opencode/harness/store.ts";
 import { asWritten } from "./derived.ts";
 
 // The workspace a written session claims when the fixture's trajectory names no cwd.
@@ -54,29 +50,29 @@ const WORD_CAP = 70;
 /** One shipped plug-in with the profile its writer clones and its fixture session, read by its own reader. */
 interface Store {
   readonly plugin: Harness;
-  readonly profile: () => Promise<Profile>;
+  readonly profile: () => Profile | Promise<Profile>;
   readonly fixture: () => Promise<SessionDocument>;
 }
 
 const STORES: readonly Store[] = [
   {
     plugin: codex,
-    profile: async () => CODEX_PROFILE,
+    profile: fixtureProfile(codex.name),
     fixture: () => readFixtureDocument("tool-calls.jsonl"),
   },
   {
     plugin: claudeCode,
-    profile: async () => claudeCodeProfile(),
+    profile: fixtureProfile(claudeCode.name),
     fixture: async () => claudeCodeFixture(),
   },
   {
     plugin: opencode,
-    profile: async () => opencodeFixture<Profile>("profile.json"),
+    profile: fixtureProfile(opencode.name),
     fixture: () => fixtureDocument(),
   },
   {
     plugin: antigravity,
-    profile: antigravityProfile,
+    profile: fixtureProfile(antigravity.name),
     fixture: () => withScratch((dir) => readAntigravity(fixtureDb(dir))),
   },
 ];

@@ -4,9 +4,9 @@
 // two-run diff to show it.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempDisposableSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   fillProfile,
   fillPrompt,
@@ -21,8 +21,9 @@ import {
   slotsMarkedIn,
   slotValues,
 } from "../../../src/profile/measure/slots.ts";
-import type { Profile, SlotName, SlotSite } from "../../../src/profile/store/records.ts";
+import type { SlotName, SlotSite } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 
 const INPUTS: SlotInputs = {
   workspace: "/tmp/probe/work",
@@ -47,11 +48,7 @@ const VALUES: SlotValues = {
 };
 // The specimen: the opencode profile fixture's prompt, whose git line the harness prints as `no`, and a sentence of
 // its edit tool's description, where `no` is a word.
-const OPENCODE_PROMPT = (
-  JSON.parse(
-    readFileSync(resolve(import.meta.dir, "../../fixtures/sessions/opencode/profile.json"), "utf8"),
-  ) as Profile
-).prompt;
+const OPENCODE_PROMPT = OPENCODE_PROFILE.prompt;
 const OPENCODE_PROSE = "If there is no exact match, the edit fails.";
 const OPENCODE_VALUES: SlotValues = {
   cwd: "/tmp/probe/work",

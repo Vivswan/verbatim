@@ -43,9 +43,14 @@ import type { JsonObject } from "../../../../src/shared/json.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
-import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
+import {
+  buildStore,
+  fixture,
+  PROFILE,
+  type RowsFixture,
+  type SchemaFixture,
+} from "../harness/store.ts";
 
-const PROFILE = fixture<Profile>("profile.json");
 const MEMORY = "# Example memory\n\nKeep answers short.\n";
 const PLACEMENT = "# Example placement\n\nRun the tests first.\n";
 const SKILL =

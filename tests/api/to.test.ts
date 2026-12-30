@@ -4,9 +4,9 @@
 // fails after the drop still names it. The command tests pin the printed lines; this pins the records a caller gets
 // and the errors it catches.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import {
   type ResolvedHarness,
@@ -18,15 +18,15 @@ import {
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../src/atif/v2/write.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
-import { cacheRoot, type Profile } from "../../src/profile/store/records.ts";
+import { cacheRoot } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
+import { PROFILE as CODEX_PROFILE } from "../harnesses/codex/harness/fixtures.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 
 // The codex fixture profile, planted in the launcher's cache so codex@0.179.0 needs no binary: the one plug-in among
 // the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for FRESH.
-const CODEX_PROFILE = resolve(import.meta.dir, "../fixtures/sessions/codex/profile.json");
 const CODEX_ID = { name: "codex", version: "0.179.0" };
 const CODEX: ResolvedHarness = { ...CODEX_ID, binary: undefined };
 const CODEX_REFUSES = ["status", "steps[1].stop_reason"];
@@ -78,10 +78,7 @@ test("the result names the settled version, the session's files, and the workspa
 });
 
 test("a store that cannot carry a field refuses by type with every path and writes nothing; dropUnsupported drops exactly those and lists them", async () => {
-  await writeProfile(
-    cacheRoot(process.env),
-    JSON.parse(readFileSync(CODEX_PROFILE, "utf8")) as Profile,
-  );
+  await writeProfile(cacheRoot(process.env), CODEX_PROFILE);
   const home = join(fx.work, "home-codex");
   const options = { harness: CODEX, atif: fx.atif("fresh"), home };
 

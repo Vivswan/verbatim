@@ -1,7 +1,8 @@
 // The fixed text a harness puts around what the user and the tools said, read off the probe's requests: the blocks
 // beside the user's first text, the framing every tool result shares, and the prompt a compaction turn ends with.
 import type { Message, Request, TextPart, ToolResultPart } from "../../request/records.ts";
-import type { Gap, ToolResultFraming, Wrapping } from "../store/records.ts";
+import type { Gap, Wrapping } from "../store/records.ts";
+import { sharedEnds } from "./unstable.ts";
 
 const UNVERIFIED_KIND = "wrapping";
 
@@ -55,27 +56,6 @@ function toolResultTexts(requests: readonly Request[]): string[] {
   return [...new Set(byCall.values())];
 }
 
-// Texts as code points, so a shared surrogate half is never split off as framing.
-function commonPrefix(texts: readonly string[][]): string[] {
-  const first = texts[0] ?? [];
-  let length = 0;
-  while (length < first.length && texts.every((text) => text[length] === first[length]))
-    length += 1;
-
-  return first.slice(0, length);
-}
-
-// A prefix and a suffix may not overlap inside the shortest result, or they would claim its content twice.
-function framingOf(texts: readonly string[]): ToolResultFraming {
-  const points = texts.map((text) => [...text]);
-  const prefix = commonPrefix(points);
-  const suffix = commonPrefix(points.map((text) => [...text].reverse())).reverse();
-  const shortest = Math.min(...points.map((text) => text.length));
-  const overlap = Math.max(0, prefix.length + suffix.length - shortest);
-
-  return { prefix: prefix.join(""), suffix: suffix.slice(overlap).join("") };
-}
-
 // The message that holds the user's text as a block of its own, wherever the harness put it, and the text blocks
 // around it in that message.
 function firstTurnBlocks(request: Request, userText: string): [TextPart[], TextPart[]] | undefined {
@@ -121,7 +101,7 @@ export function wrappingOf(evidence: WrappingEvidence): WrappingReading {
     wrapping: {
       first_turn_prefix: around?.[0] ?? [],
       first_turn_suffix: around?.[1] ?? [],
-      tool_result: results.length < 2 ? { prefix: "", suffix: "" } : framingOf(results),
+      tool_result: results.length < 2 ? { prefix: "", suffix: "" } : sharedEnds(results),
       compaction_prompt: compactionPrompt,
     },
     unverified,

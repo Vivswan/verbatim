@@ -1,12 +1,12 @@
 // How codex-cli is found, fetched, pointed at the recorder, and driven. `binary` reads the version the codex on
 // PATH prints.
 //
-// `fetch` unpacks the platform package from the npm registry (the @openai/codex package itself is a launcher; the
-// binary lives in the -<os>-<arch> package beside it, whole, since the binary reads ripgrep and its resources
-// beside itself, and a link at the folder's top names it for `binary`), never on win32, where the sandbox has no
-// fence.
+// `fetch` unpacks the platform build of @openai/codex from the npm registry: the tarball published under the
+// package's own name at `<version>-<os>-<arch>`, kept whole since the binary reads ripgrep and its resources beside
+// itself under its target triple's vendor directory, with a link at the folder's top naming it for `binary`; never
+// on win32, where the sandbox has no fence.
 //
-// `latest` is the launcher package's `latest` tag, which the platform package follows. `env` writes the config.toml
+// `latest` is the package's `latest` tag, which names the platform build's version. `env` writes the config.toml
 // a private CODEX_HOME reads: the endpoint, the model, analytics and web search off, a low auto-compact limit; it
 // names HOME too, which the binary's host roots come from.
 //

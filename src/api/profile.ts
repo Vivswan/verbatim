@@ -74,7 +74,8 @@ export function modelsOf(models: readonly string[] | undefined): readonly [strin
 /**
  * Make the profiles of a reference exist, one per model string, each reported through `each` as it is settled.
  * With no version, the installed binary's. Another version is fetched at the first profile that is to be built and
- * the fetched binary removed once every profile exists; with every wanted profile stored, nothing is fetched.
+ * the fetched binary removed once every profile exists; with every wanted profile stored and current (built under
+ * the plug-in's probe digest as it is now), nothing is fetched unless `rebuild` or `keep` asks for a build.
  * `latest` means the newest release, which always asks the registry.
  *
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or a

@@ -3,7 +3,6 @@
 // the written history, the `/compact` turn must send agy's summary instruction, and a fresh id must start a
 // conversation. Without agy on PATH this skips and says so; a fence that cannot be raised fails loudly.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import { launch } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
@@ -31,12 +30,7 @@ function reply(text: string): ScriptedTurn {
 }
 
 // The last request's messages, each as its parts' types or the first 60 characters of their text.
-function lastRequest(log: string): string[][] {
-  const calls = readFileSync(log, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as Recorded);
-
+function lastRequest(calls: readonly Recorded[]): string[][] {
   return (calls.at(-1)?.request?.messages ?? []).map((message) =>
     message.parts.map((part) => (part.type === "text" ? part.text.slice(0, 60) : part.type)),
   );
@@ -73,7 +67,7 @@ test("a written conversation resumes and compacts under the installed agy inside
     });
     expect(resumed.exitCode, resumed.stderr).toBe(0);
     expect(resumed.check !== undefined && fenceHolds(resumed.check)).toBe(true);
-    const messages = lastRequest(resumed.requestsLog);
+    const messages = lastRequest(resumed.calls);
     expect(messages[0]?.[0]).toStartWith("<USER_REQUEST>\nRead notes.txt, then the missing one.");
     expect(messages[1]).toEqual(["Reading it.", "tool_call"]);
     expect(messages[2]).toEqual(["tool_result"]);
@@ -86,7 +80,7 @@ test("a written conversation resumes and compacts under the installed agy inside
       turns: [reply("<summary>Read notes.txt; the missing file was missing.</summary>")],
     });
     expect(compacted.exitCode, compacted.stderr).toBe(0);
-    const compaction = lastRequest(compacted.requestsLog);
+    const compaction = lastRequest(compacted.calls);
     expect(compaction.at(-3)?.[0]).toStartWith("<USER_REQUEST>\n/compact");
     expect(compaction.at(-1)?.[0]).toStartWith("You have been working on the task described above");
 
@@ -102,6 +96,6 @@ test("a written conversation resumes and compacts under the installed agy inside
       turns: [reply("Started.")],
     });
     expect(started.exitCode, started.stderr).toBe(0);
-    expect(lastRequest(started.requestsLog)[0]?.[0]).toStartWith("<USER_REQUEST>\nStart here.");
+    expect(lastRequest(started.calls)[0]?.[0]).toStartWith("<USER_REQUEST>\nStart here.");
   });
 }, 300_000);

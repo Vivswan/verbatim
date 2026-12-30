@@ -27,11 +27,9 @@ import {
 } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { WORKSPACE } from "../harness/foreign.ts";
-import { fixture, fixtureDocument, type RowsFixture } from "../harness/store.ts";
+import { fixture, fixtureDocument, PROFILE, type RowsFixture } from "../harness/store.ts";
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
-
-const PROFILE = fixture<Profile>("profile.json");
 
 // The profile with its tool exemplar marked executed, which the fixture's rows are not, so an edited call's flag
 // shows where it came from.

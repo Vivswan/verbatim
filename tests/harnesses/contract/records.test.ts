@@ -1,6 +1,10 @@
-// A printed reference is the file name a profile is cached under. A parse that let a path separator or a second "@"
-// through, or a print that spelled a ref differently from the input, would scatter the cache under names no later
-// lookup finds. The grammar's accepted and refused forms, as one case table each.
+// The contract's shared grammars and walks, each as case tables. A printed reference names the directory a profile
+// is cached under, so a parse that let a path separator or a second "@" through, or a print that spelled a ref
+// differently from the input, would scatter the cache where no later lookup finds it. A token count before a
+// compaction is one number a plug-in states beside its limit. A field path is spelled by the writers and read by the
+// CLI's --drop-unsupported, which must agree on every key kind. The refusal walk names each unsupported field once,
+// drops exactly the named paths, folds a container's reasons over its children's, and judges a derived field on the
+// document the other drops leave.
 import { expect, mock, test } from "bun:test";
 import { join } from "node:path";
 import type {

@@ -4,9 +4,24 @@
 // request time, so the derived-vs-live diff is taken after the rule has spoken.
 import { platform, release, type, version } from "node:os";
 import { basename } from "node:path";
+import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
 import { runCollectedSync } from "../../sandbox/process/util.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import type { ProfileFields, Prompt, SlotName, SlotSite, Span } from "../store/records.ts";
+import {
+  type JsonKeys,
+  type JsonObject,
+  type JsonValue,
+  mapStrings,
+  stringLeaves,
+} from "../../shared/json.ts";
+import type {
+  ProfileFields,
+  Prompt,
+  SlotName,
+  SlotSite,
+  SlotSites,
+  Span,
+} from "../store/records.ts";
+import { pathOf } from "./diff.ts";
 import { occurrences } from "./unstable.ts";
 
 /** The rule of every slot; the record's key type holds it complete, and its key order is the slots' order. */
@@ -80,9 +95,25 @@ const FIELD_KINDS = {
 const MEASURED_KEYS = Object.keys(FIELD_KINDS).filter(
   (key) => FIELD_KINDS[key as keyof ProfileFields] === "measured",
 ) as MeasuredKey[];
-const sameText: SlotRenderer = (_name, value) => [{ before: "", text: value }];
+const sameText = (_name: SlotName, value: string): SlotSites => [{ before: "", text: value }];
 // A marker: the slot's name in braces, with the spelling's form after a colon where the site has one.
 const MARKER = new RegExp(`\\{(${SLOT_NAMES.join("|")})(?::([a-z][a-z-]*))?\\}`, "g");
+// Where the digest's path samples sit: a root already resolved on this platform, so a plug-in that resolves a path
+// spells the same site from any directory (a POSIX root takes the current drive on Windows; a UNC root has none).
+const DIGEST_ROOT = platform() === "win32" ? "\\\\digest\\share\\" : "/digest/";
+// The value each declared slot's sites are spelled for in the digest: fixed, and valid under every plug-in's parser.
+const DIGEST_VALUES: Readonly<Record<SlotName, string>> = {
+  cwd: `${DIGEST_ROOT}workspace`,
+  home: `${DIGEST_ROOT}home`,
+  model: "digest-model",
+  date: "2000-01-01",
+  os: "linux",
+  "os-version": "Linux 1.0.0",
+  shell: "sh",
+  git: "true",
+  "token-budget": "1",
+  timezone: "UTC",
+};
 
 /** What the rules read: the workspace the session claims and the tree holding its files, the harness home, the model, the day, the budget the harness reports, and the environment. */
 export interface SlotInputs {
@@ -114,6 +145,24 @@ export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
  * `slotSite`, or the value itself anywhere.
  */
 export type SlotRenderer = (name: SlotName, value: string) => readonly SlotSite[];
+
+/** What a plug-in says of the slots: the ones its requests carry, and how it spells each; the renderer and the digest read it. */
+export type SlotDeclaration = Pick<Plugin, "slots" | "slotSite">;
+
+/** The slot rules as a profile's probe digest covers them: every rule's name and note in order, and each declared slot's sites for a fixed value. */
+export interface SlotIdentity {
+  readonly rules: readonly { readonly name: SlotName; readonly note: string }[];
+  readonly declared: readonly { readonly name: SlotName; readonly sites: SlotSites }[];
+}
+
+/** How a plug-in spells a declared slot: its `slotSite`, or the value itself anywhere. */
+type Spelling = (name: SlotName, value: string) => SlotSites;
+
+/** A declaration read once: the declared names as a set, and the spelling of a declared slot. */
+interface Declaration {
+  readonly declared: ReadonlySet<SlotName>;
+  readonly spell: Spelling;
+}
 
 /** A prompt with its slot values marked: what the probe records before the two-run diff adds the unstable spans. */
 export type MarkedPrompt = Pick<Prompt, "text" | "slots">;
@@ -149,14 +198,31 @@ function literalMarker(text: string): string | undefined {
   return text.match(MARKER)?.[0];
 }
 
-/** The renderer of a plug-in: its `slotSite` when it has one, else the value itself anywhere. */
-export function rendererOf(plugin: {
-  slotSite?(name: SlotName, value: string): readonly SlotSite[];
-}): SlotRenderer {
-  const { slotSite } = plugin;
-  if (slotSite === undefined) return sameText;
+function declarationOf(plugin: SlotDeclaration): Declaration {
+  return { declared: new Set<SlotName>(plugin.slots), spell: plugin.slotSite ?? sameText };
+}
 
-  return (name, value) => slotSite(name, value);
+/** The renderer of a plug-in: nothing for a slot it does not declare, else its `slotSite`, or the value itself anywhere. */
+export function rendererOf(plugin: SlotDeclaration): SlotRenderer {
+  const { declared, spell } = declarationOf(plugin);
+
+  return (name, value) => (declared.has(name) ? spell(name, value) : []);
+}
+
+/**
+ * The slot rules' identity for `plugin`, which its profiles' probe digest covers, so a changed rule, declaration, or
+ * spelling rebuilds a stored profile on first use; a declaration's order is no part of it.
+ */
+export function slotIdentity(plugin: SlotDeclaration): SlotIdentity {
+  const { declared, spell } = declarationOf(plugin);
+
+  return {
+    rules: SLOT_NAMES.map((name) => ({ name, note: SLOT_RULES[name].note })),
+    declared: SLOT_NAMES.filter((name) => declared.has(name)).map((name) => ({
+      name,
+      sites: spell(name, DIGEST_VALUES[name]),
+    })),
+  };
 }
 
 // The markers of the slots a prompt lists, in any form, as one pattern; a literal brace word for any other name is text.
@@ -255,19 +321,19 @@ export function slotMatches(
  * Mark every slot value that occurs in a live prompt where the harness prints it, in one pass over the text.
  *
  * @param render - where and how the harness writes a value; the prompt is searched for that spelling at that site
+ * @param where - what the refusal names when the text already spells a marker: the prompt, or a measured field's path
  * @returns the prompt with each occurrence replaced by its `{name}` marker, and the slots found, in rule order
- * @throws {Error} a value is empty, or the prompt already contains a marker, which a filled prompt could not
- *   tell from the slot
+ * @throws {Error} a value is empty, or the text already contains a marker, which a filled prompt could not tell
+ *   from the slot
  */
 export function findSlots(
   text: string,
   values: SlotValues,
   render: SlotRenderer = sameText,
+  where = "the prompt",
 ): MarkedPrompt {
   const present = literalMarker(text);
-  if (present !== undefined) {
-    throw new Error(`the prompt contains the literal marker ${present}`);
-  }
+  if (present !== undefined) throw new Error(`${where} contains the literal marker ${present}`);
 
   const matches = slotMatches(text, values, render);
   let marked = "";
@@ -327,25 +393,6 @@ export function fillSlots(
   });
 }
 
-function fillLeaf(
-  value: unknown,
-  prompt: MarkedPrompt,
-  values: SlotValues,
-  render: SlotRenderer,
-): unknown {
-  if (typeof value === "string") return fillSlots({ ...prompt, text: value }, values, render);
-
-  if (Array.isArray(value)) return value.map((item) => fillLeaf(item, prompt, values, render));
-
-  if (isJsonObject(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, fillLeaf(item, prompt, values, render)]),
-    );
-  }
-
-  return value;
-}
-
 // A span that cuts a marker has no filled counterpart: the two runs mark their slots alike, so such a span means
 // the probe is not comparing like with like.
 function straddled(prompt: Prompt): string | undefined {
@@ -364,34 +411,18 @@ function straddled(prompt: Prompt): string | undefined {
   return undefined;
 }
 
-// A string that already spells a marker cannot be marked without ambiguity; the refusal names where it sits.
-function markLeaf(
+// Every string leaf marked, a refusal naming the leaf's path under the keys the caller's root names.
+function markStrings(
   value: JsonValue,
   values: SlotValues,
   render: SlotRenderer,
-  path: string,
+  root: JsonKeys,
 ): JsonValue {
-  if (typeof value === "string") {
-    const present = literalMarker(value);
-    if (present !== undefined) throw new Error(`${path} contains the literal marker ${present}`);
-
-    return findSlots(value, values, render).text;
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item, index) => markLeaf(item, values, render, `${path}[${index}]`));
-  }
-
-  if (isJsonObject(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
-        key,
-        markLeaf(item as JsonValue, values, render, path === "" ? key : `${path}.${key}`),
-      ]),
-    );
-  }
-
-  return value;
+  return mapStrings(
+    value,
+    (text, keys) => findSlots(text, values, render, pathOf(keys)).text,
+    root,
+  );
 }
 
 /**
@@ -426,15 +457,11 @@ export function fillPrompt(
   return { text, unstable };
 }
 
-function markersIn(value: JsonValue, out: Set<SlotName>): Set<SlotName> {
-  if (typeof value === "string") {
-    for (const match of value.matchAll(MARKER)) out.add(match[1] as SlotName);
-  }
-  if (Array.isArray(value)) for (const item of value) markersIn(item, out);
-  if (isJsonObject(value))
-    for (const item of Object.values(value)) markersIn(item as JsonValue, out);
+/** The slots whose markers a text carries, in rule order. */
+export function slotsMarkedIn(text: string): SlotName[] {
+  const found = new Set([...text.matchAll(MARKER)].map((match) => match[1] as SlotName));
 
-  return out;
+  return SLOT_NAMES.filter((name) => found.has(name));
 }
 
 // The measured fields of a profile as one JSON-shaped record, by the classification; the records are JSON-shaped by
@@ -450,9 +477,7 @@ function measured(profile: MeasuredFields): JsonObject {
  * filled for.
  */
 export function profileSlots(profile: MeasuredFields): SlotName[] {
-  const found = markersIn(measured(profile), new Set<SlotName>());
-
-  return SLOT_NAMES.filter((name) => found.has(name));
+  return slotsMarkedIn(stringLeaves(measured(profile)).join("\n"));
 }
 
 /**
@@ -465,7 +490,7 @@ export function markMeasured<T extends MeasuredFields>(
   values: SlotValues,
   render: SlotRenderer = sameText,
 ): T {
-  return { ...fields, ...(markLeaf(measured(fields), values, render, "") as object) };
+  return { ...fields, ...(markStrings(measured(fields), values, render, []) as object) };
 }
 
 /**
@@ -480,14 +505,7 @@ export function markBody(
   render: SlotRenderer,
   where: string,
 ): JsonObject {
-  return markLeaf(body, values, render, where) as JsonObject;
-}
-
-/** The slots whose markers a text carries, in rule order. */
-export function slotsMarkedIn(text: string): SlotName[] {
-  const found = new Set([...text.matchAll(MARKER)].map((match) => match[1] as SlotName));
-
-  return SLOT_NAMES.filter((name) => found.has(name));
+  return markStrings(body, values, render, [where]) as JsonObject;
 }
 
 /**
@@ -503,7 +521,8 @@ export function fillProfile<T extends MeasuredFields>(
   render: SlotRenderer = sameText,
 ): T {
   const slots = profileSlots(profile);
-  const filled = fillLeaf(measured(profile), { text: "", slots }, values, render) as object;
+  const fill = (text: string): string => fillSlots({ text, slots }, values, render);
+  const filled = mapStrings(measured(profile), fill) as object;
   const prompt = fillPrompt({ ...profile.prompt, slots }, values, render);
 
   return { ...profile, ...filled, prompt: { ...prompt, slots: [] } };

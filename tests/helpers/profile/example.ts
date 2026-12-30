@@ -10,7 +10,7 @@ import { prefetch } from "../../../src/api/index.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import type { BuildInput } from "../../../src/profile/build/build.ts";
+import { type BuildInput, probeDigest } from "../../../src/profile/build/build.ts";
 import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import type {
@@ -40,7 +40,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   binary: "/opt/example/bin/example",
   os: "linux",
   built_at: "2026-01-02T10:00:00.000Z",
-  probe_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  probe_digest: probeDigest(example),
   fence: "none",
   prompt: {
     text: "You are example, working in {cwd} on {date}.\nModel: {model}.",

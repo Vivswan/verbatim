@@ -4,7 +4,7 @@
 // rejects, a flag it renamed, or a route it moved shows here and nowhere in the unit tier.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
@@ -12,19 +12,19 @@ import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
+import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import {
   buildStore,
   fixture,
+  PROFILE,
   type RowsFixture,
   type SchemaFixture,
   tableRows,
 } from "../../../harnesses/opencode/harness/store.ts";
 
 const BINARY = "opencode";
-const PROFILE = fixture<Profile>("profile.json");
 const SUMMARY = [
   "## Objective",
   "- Fix the typo.",
@@ -140,10 +140,9 @@ test.skipIf(installed() === undefined)(
         text: "One more.",
       });
       await launch.compact({ binary, home, osHome: home, workspace, sessionId: files.sessionId });
-      const calls = readFileSync(recorder.log, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(JSON.parse(line).body) as { messages: { role: string }[] });
+      const calls = (await readLog(recorder.log)).map(
+        (call) => JSON.parse(call.body) as { messages: { role: string }[] },
+      );
       expect(calls).toHaveLength(2);
       expect(calls[0]?.messages.map((message) => message.role)).toEqual(EXPECTED_ROLES);
       const compaction = tableRows(files.paths[0] ?? "", "session_message", "seq").find(

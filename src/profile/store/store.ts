@@ -54,6 +54,21 @@ export class MissingProfileError extends Error {
   }
 }
 
+/** A stored profile built under other probe suites or slot rules than the current ones, so unproven under them; the message names the cause and the command that rebuilds it. */
+export class StaleProfileError extends Error {
+  readonly key: ProfileKey;
+  readonly path: string;
+
+  constructor(key: ProfileKey, path: string) {
+    super(
+      `the probe suites or slot rules changed since the profile for ${printHarnessRef(key.harness)} under the model ${key.model} at ${path} was built; run \`${prefetchCommand(key, true)}\``,
+    );
+    this.name = "StaleProfileError";
+    this.key = key;
+    this.path = path;
+  }
+}
+
 function refusal(path: string, key: ProfileKey, why: string): Error {
   return new Error(`${path} ${why}; run \`${prefetchCommand(key, true)}\``);
 }
@@ -127,13 +142,19 @@ export async function readProfile(root: CacheRoot, key: ProfileKey): Promise<Pro
   return parsed as Profile;
 }
 
-/** Whether the cache holds a profile file for a harness version under a model string. */
-export async function hasProfile(root: CacheRoot, key: ProfileKey): Promise<boolean> {
+/**
+ * The stored profile of a harness version under a model string, or nothing when the cache holds none.
+ *
+ * @throws {Error} the file is not a profile of that harness version and model
+ */
+export async function storedProfile(
+  root: CacheRoot,
+  key: ProfileKey,
+): Promise<Profile | undefined> {
   try {
-    await readProfile(root, key);
-    return true;
+    return await readProfile(root, key);
   } catch (error) {
-    if (error instanceof MissingProfileError) return false;
+    if (error instanceof MissingProfileError) return undefined;
     throw error;
   }
 }
