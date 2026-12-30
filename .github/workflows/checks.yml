@@ -45,7 +45,7 @@ jobs:
       matrix:
         group: [core, antigravity, claude-code, codex, opencode]
     runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       GROUP: ${{ matrix.group }}
     steps:
