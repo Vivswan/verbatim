@@ -42,9 +42,11 @@ const READ_ONLY = 0o555;
 const PIDFILE = join(tmpdir(), "grandchild.pid");
 const PREFIX = "verbatim-temp-test-";
 const OWN_EXIT_CODE = 7;
-const SYNC_SECTION_MS = 1000;
-const SETTLED_MS = 50;
-const LIFE_MS = 10_000;
+// The launcher's resolved VERBATIM_TEST_CAP_SCALE, as the test process has it (tests/helpers/host/constants.ts), read
+// directly with the helper's floor of one whole millisecond: the helper's import would load effect into every child.
+const SCALE = Number(process.env.VERBATIM_TEST_CAP_SCALE || 1);
+const SYNC_SECTION_MS = Math.max(1, Math.round(1000 * SCALE));
+const LIFE_MS = Math.max(1, Math.round(10_000 * SCALE));
 const WATCHED = ["SIGINT", "SIGTERM", "SIGHUP", "exit"] as const;
 // Writes under ROOT every millisecond, says so after the first write that landed, survives a missing parent, and
 // ends on its own after LIFE_MS, so only a stop ends it sooner.
@@ -77,6 +79,13 @@ function counts(): string {
 
 function idle(): void {
   setTimeout(() => {}, LIFE_MS);
+}
+
+// Runs `probe` once a teardown begun in this turn has settled. The module takes the handlers off two loop turns on
+// (settle in src/shared/temp.ts); under node and bun, immediates ran first in, first out and a nested one on the next
+// turn, so this pair, queued after the module's, runs behind it. A timer ran ahead of the second turn under load.
+function settled(probe: () => void): void {
+  setImmediate(() => setImmediate(probe));
 }
 
 const before = counts();
@@ -137,7 +146,7 @@ function withRoot(): void {
     writer.stdout?.once("data", () => say(String(writer.pid)));
     idle();
   } else if (mode === SYNC_SECTION) {
-    // A second of synchronous work with the root live, inside an I/O callback, the root disposed before the loop
+    // A stretch of synchronous work with the root live, inside an I/O callback, the root disposed before the loop
     // turns, and nothing after: the test's signal lands in the work.
     readFile(script, () => {
       say(root.path);
@@ -188,15 +197,15 @@ function withRoot(): void {
     const during = counts();
     root[Symbol.dispose]();
     say(root.path);
-    setTimeout(() => {
+    settled(() => {
       const afterRoot = counts();
       const writer = rootWriter({ kill() {} });
       const withWriter = counts();
       writer[Symbol.dispose]();
-      setTimeout(() => {
+      settled(() => {
         for (const line of [before, during, afterRoot, withWriter, counts()]) say(line);
-      }, SETTLED_MS);
-    }, SETTLED_MS);
+      });
+    });
   } else {
     say(root.path);
     idle();
