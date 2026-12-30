@@ -2,6 +2,7 @@
 // refusal in and `withoutFields` reads back, the keys a path names on the document, the prefix tests over named
 // paths, and the drop that takes the named fields off.
 
+import { isEmptyObject, uniqBy } from "es-toolkit";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
@@ -170,16 +171,6 @@ export function schemaAt(keys: readonly FieldKey[]): SchemaKind {
   return place === undefined ? typedAt(DOCUMENT, keys) : typedAt(TRAJECTORY_RECORD, place[1]);
 }
 
-/** A map with no keys; a list with no elements is not one (the document's `extensions` stays, emptied). */
-export function isEmptyRecord(value: unknown): boolean {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.keys(value).length === 0
-  );
-}
-
 // A deeper path before its ancestor, and a later index before an earlier one, so no drop moves a path still to
 // come; siblings of different names take any fixed order.
 function laterFirst(a: readonly FieldKey[], b: readonly FieldKey[]): number {
@@ -298,22 +289,17 @@ function dropped(document: AtifTrajectory, keys: readonly FieldKey[]): AtifTraje
 
   const parent = keys.slice(0, -1);
   const out = updated(document, parent, (holder) => without(holder, key)) as AtifTrajectory;
-  const emptied = schemaAt(parent) === "namespaces" && isEmptyRecord(valueAt(out, parent));
+  const emptied = schemaAt(parent) === "namespaces" && isEmptyObject(valueAt(out, parent));
 
   return emptied ? dropped(out, parent) : out;
 }
 
 // Each path's keys, one entry per field however the path spells it (bare or under the root's `trajectories[k]`).
 function keysOfPaths(document: AtifTrajectory, paths: readonly string[]): FieldKey[][] {
-  const byKeys = new Map(
-    paths.map((path) => {
-      const keys = documentKeys(document, path);
-
-      return [JSON.stringify(keys), keys];
-    }),
+  return uniqBy(
+    paths.map((path) => documentKeys(document, path)),
+    (keys) => JSON.stringify(keys),
   );
-
-  return [...byKeys.values()];
 }
 
 /**

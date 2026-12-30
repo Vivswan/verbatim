@@ -4,7 +4,7 @@
 // imports this module and never the other way.
 
 import { isDeepStrictEqual } from "node:util";
-import { difference, omit, pick } from "es-toolkit";
+import { difference, isEmptyObject, omit, pick, remove, uniq } from "es-toolkit";
 import { rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -30,7 +30,6 @@ import {
   goneIds,
   HEADER,
   holds,
-  isEmptyRecord,
   keysBeforeRemoval,
   META,
   pathOfKeys,
@@ -240,14 +239,10 @@ function sessionFieldsOf<K extends "file" | "store">(kind: K): readonly SessionF
 // One entry per path: a path a writer names twice (two rules meeting at one part) carries both reasons, so a
 // list that drops by path drops each once.
 function byPath(fields: readonly UnsupportedField[]): UnsupportedField[] {
-  const reasons = new Map<string, string[]>();
-  for (const { path, why } of fields) {
-    const own = reasons.get(path) ?? [];
-    if (!own.includes(why)) own.push(why);
-    reasons.set(path, own);
-  }
-
-  return [...reasons].map(([path, why]) => ({ path, why: why.join("; ") }));
+  return [...Map.groupBy(fields, (field) => field.path)].map(([path, group]) => ({
+    path,
+    why: uniq(group.map((field) => field.why)).join("; "),
+  }));
 }
 
 /**
@@ -481,8 +476,7 @@ function derivedAlike(declared: unknown, derived: unknown): boolean {
 
 /** Name the field at `keys` whole for `why`, taking out of `out` whatever was named at or beneath it: one judgment per holder. */
 export function refuseWhole(out: UnsupportedField[], keys: readonly FieldKey[], why: string): void {
-  const kept = out.filter((field) => !pathUnder(field.path, keys));
-  out.splice(0, out.length, ...kept);
+  remove(out, (field) => pathUnder(field.path, keys));
   refuseField(out, keys, why);
 }
 
@@ -496,10 +490,7 @@ function refuseAbove(
   why: string,
 ): void {
   const wanted = documentKeys(document, fieldPath(...ancestor));
-  for (let i = out.length - 1; i >= 0; i--) {
-    if (strictlyUnder(documentKeys(document, (out[i] as UnsupportedField).path), wanted))
-      out.splice(i, 1);
-  }
+  remove(out, (field) => strictlyUnder(documentKeys(document, field.path), wanted));
   refuseField(out, ancestor, why);
 }
 
@@ -623,7 +614,7 @@ function refuseSessionRecords(
     for (const key of SESSION_STORE_FIELDS) {
       const value = record.session[key];
       if (value === undefined || carried.includes(key)) continue;
-      const empty = key === EXTENSIONS && isEmptyRecord(value);
+      const empty = key === EXTENSIONS && isEmptyObject(value);
       refuseField(out, [SESSIONS, index, SESSION, key], empty ? EMPTY_EXTENSIONS : SESSION_FIELD);
     }
   }
@@ -654,7 +645,7 @@ export function refuseDocumentRecords(
   document: AtifTrajectory,
   kept: DocumentRecordsKept = {},
 ): void {
-  if (isEmptyRecord(document.meta.extensions))
+  if (isEmptyObject(document.meta.extensions))
     refuseField(out, [META, EXTENSIONS], EMPTY_EXTENSIONS);
   for (const namespace of Object.keys(document.meta.extensions ?? {})) {
     refuseField(out, [META, EXTENSIONS, namespace], HEADER_EXTENSION);
@@ -747,7 +738,7 @@ function ownHeaderAt(keys: readonly FieldKey[]): boolean {
 function namespaceFault(payload: unknown): string | undefined {
   if (!isJsonObject(payload)) return NON_RECORD_NAMESPACE;
 
-  return isEmptyRecord(payload) ? EMPTY_NAMESPACE : undefined;
+  return isEmptyObject(payload) ? EMPTY_NAMESPACE : undefined;
 }
 
 // The entries of a list or a record, each walked on its own through `refuseLeaves` below; under an extensions
@@ -795,7 +786,7 @@ export function refuseLeaves(
   const timed = kind === "timestamp" && !ownHeaderAt(keys);
   if (!spelledKey(keys.at(-1), limits)) {
     out.push({ path: spell(keys), why: ENCODED_TEXT });
-  } else if (extensions && isEmptyRecord(value)) {
+  } else if (extensions && isEmptyObject(value)) {
     out.push({ path: spell(keys), why: EMPTY_EXTENSIONS });
   } else if (Array.isArray(value) || isJsonObject(value)) {
     refuseEntries(out, value, keys, walk, extensions);

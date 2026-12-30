@@ -5,6 +5,7 @@
 // cwd) with the required keys (`atifFields`, the paths a census classifies), so a harness's table of what it carries,
 // refuses, or answers for itself is held to the schema both ways and a field ATIF gains fails every harness until
 // it is classified.
+import { difference } from "es-toolkit";
 import {
   branches,
   definition,
@@ -371,7 +372,7 @@ export function censusOf(
     if (allowed === undefined) return [field.path, own];
     if (own.length === 0) return [field.path, [inherited]];
 
-    const beside = own.filter((kind) => !allowed.includes(kind));
+    const beside = difference(own, allowed);
 
     return [field.path, beside.length === 0 ? own : [inherited, ...beside]];
   });

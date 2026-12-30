@@ -2,6 +2,7 @@
 // point: the walk names no path under a record it refuses whole, and names nothing on the document less what it
 // named, so the refusal a writer gives is the walk's first pass and the CLI's one drop writes.
 import { expect } from "bun:test";
+import { uniq } from "es-toolkit";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import {
   documentKeys,
@@ -20,7 +21,7 @@ export function expectOnePass(
   document: AtifTrajectory,
   label: string,
 ): { readonly paths: string[]; readonly reduced: AtifTrajectory } {
-  const paths = [...new Set(foldEmptied(document, walk(document)).map((field) => field.path))];
+  const paths = uniq(foldEmptied(document, walk(document)).map((field) => field.path));
   const keyed = paths.map((path) => documentKeys(document, path));
   const under = paths.filter((_path, index) =>
     keyed.some((other) => strictlyUnder(keyed[index] as FieldKey[], other)),

@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
+import { differenceBy } from "es-toolkit";
 import { atifFields, atifPaths, censusOf, placementFaults, REQUIRED_KEYS } from "./atif-schema.ts";
 
 test("the census fields are the editable paths, the required keys, and every leaf under an opened object or list, once each", () => {
   const fields = atifFields();
   const paths = fields.map((field) => field.path);
   expect(new Set(paths).size).toBe(paths.length);
-  expect(atifPaths().filter((editable) => !paths.includes(editable.path))).toEqual([]);
+  expect(differenceBy(atifPaths(), fields, (field) => field.path)).toEqual([]);
   for (const [shape, keys] of Object.entries(REQUIRED_KEYS)) {
     for (const key of keys) expect(paths).toContain(`${shape}.${key}`);
   }

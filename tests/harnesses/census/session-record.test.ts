@@ -6,10 +6,12 @@
 // those paths,
 // and the read-back carries none of them. opencode's title column is the one carried field, both of its shapes
 // pinned below. The example carries the record whole (tests/harnesses/example/session/write.test.ts).
+
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { difference } from "es-toolkit";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { Session, SessionRecord } from "../../../src/atif/document/records.ts";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
@@ -206,7 +208,7 @@ test.each(CASES)(
   async (_name, store) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-record-"));
     const given = await hydratedFixture(store);
-    const uncarried = SESSION_STORE_FIELDS.filter((key) => !store.carried.includes(key));
+    const uncarried = difference(SESSION_STORE_FIELDS, store.carried);
     const planted: Session = {
       ...first(given).session,
       ...Object.fromEntries(uncarried.map((key) => [key, PLANTED[key]])),

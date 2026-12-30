@@ -2,10 +2,12 @@
 // What each plug-in the registry ships refuses per member is pinned here through the store's walk slot, as the
 // file `to` reads it (hydrated); the end-to-end tier drops these paths and round-trips the rest, and the member
 // less them must write. The table is a snapshot against the writers' tables: a change to either moves it.
+
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { difference } from "es-toolkit";
 import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
@@ -197,7 +199,7 @@ test.each(SHIPPED)(
   (_name, plugin) => {
     const profile = fixtureProfile(plugin);
 
-    expect(profileSlots(profile).filter((slot) => !plugin.slots.includes(slot))).toEqual([]);
+    expect(difference(profileSlots(profile), plugin.slots)).toEqual([]);
     expect(() => rendererOf(plugin)).not.toThrow();
   },
 );
