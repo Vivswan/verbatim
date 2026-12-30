@@ -7,18 +7,24 @@ import { basename, join } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import type {
+  ApiRequestBlobRow,
   ApiRequestRow,
   StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { composeMessages, sentForms } from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import {
+  type HashedMessage,
+  messageHash,
+} from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { sideRowsOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import {
   at,
   edited,
@@ -34,6 +40,8 @@ import {
   FULL_SESSION,
   filledProfile,
   foreignDocument,
+  PER_TURN_CONTROL_SESSION,
+  PER_TURN_CONTROL_SESSION_ID,
   profile,
   rowsOf,
   SESSION_ID,
@@ -414,9 +422,9 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
     const { back, kept, dropped } = await prunedByPromptEdit(home);
     const main = rootTrajectory(back.trajectory);
     const seen = new Set(
-      composeMessages(main, back.blobs, "system-turns", "all").seen.map(({ role, content }) =>
-        messageHash({ role, content }),
-      ),
+      composeMessages(main, back.blobs, "system-turns", "all")
+        .seen.flatMap(sentForms)
+        .map(messageHash),
     );
     const was = rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "api-request");
 
@@ -465,6 +473,46 @@ test("pruned-request-ref: a response row referencing a pruned request loses the 
     expect(new Map(responses.map((row) => [row.uuid, row.requestRef]))).toEqual(
       new Map([...originals].map(([uuid, ref]) => [uuid, uuid === plantedUuid ? undefined : ref])),
     );
+  });
+});
+// The writer keeps a request whose tail names the system turn as sent once (the budget's text, then the batching
+// reminder's) once its base is answerable: the per-turn-control home with its opening blob's control taken off,
+// so the opening request answers by content alone (the control's own form is `per-turn-control`'s).
+test("pruned-requests: a request naming the system turn as sent once, the batching reminder appended, is kept with its base and every response's requestRef", async () => {
+  const rows = await rowsOf<StoreRow>(PER_TURN_CONTROL_SESSION);
+  const opening = rows.find(
+    (row) =>
+      row.type === "api-request-blob" &&
+      isJsonObject(row.message) &&
+      "output_config" in row.message,
+  ) as ApiRequestBlobRow | undefined;
+  if (opening === undefined) throw new Error("the fixture lost its control blob");
+  const { output_config: _control, ...bare } = opening.message as JsonObject;
+  const rehashed = messageHash(bare as HashedMessage);
+  const edited = rows.map((row): StoreRow => {
+    if (row === opening) return { ...row, hash: rehashed, message: bare };
+    if (row.type !== "api-request") return row;
+
+    const { tail } = row as ApiRequestRow;
+
+    return { ...row, tail: tail.map((hash) => (hash === opening.hash ? rehashed : hash)) };
+  });
+  const ids = (list: readonly StoreRow[]) => rowsOfKind(list, "api-request").map((row) => row.id);
+  const refs = (list: readonly StoreRow[]) =>
+    rowsOfKind(list, "assistant").map((row) => row.requestRef);
+  expect(ids(edited)).toHaveLength(4);
+
+  await withScratch(async (scratch) => {
+    const source = sessionPath(join(scratch, "source"), WORKSPACE, PER_TURN_CONTROL_SESSION_ID);
+    await writeRows(source, edited);
+    const written = await writeChecked(await readSession(source), profile(), {
+      home: join(scratch, "written"),
+      workspace: WORKSPACE,
+    });
+    const back = await rowsOf<StoreRow>(written.paths[0] ?? "");
+
+    expect(ids(back)).toEqual(ids(edited));
+    expect(refs(back)).toEqual(refs(edited));
   });
 });
 // A call-started row names its call, and goes once no written row holds that call.

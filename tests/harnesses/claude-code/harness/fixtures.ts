@@ -206,6 +206,26 @@ export const TRAILING_TEXT_SESSION = join(
   `${TRAILING_TEXT_SESSION_ID}.jsonl`,
 );
 
+/** The example session id the per-turn-control home uses. */
+export const PER_TURN_CONTROL_SESSION_ID = "88888888-8888-4888-8888-888888888888";
+
+/**
+ * The hand-authored home of a session under a string with the per-turn control and the batching reminder (GAPS
+ * `per-turn-control`, `batching-reminder`): a parallel call and a single call, each answered and followed by the
+ * budget row (the opening budget less the response's own token counts) and a `batching_reminder_sent` row in the
+ * harness's fixed wording, then a second turn; every hash in its request index is the hash of the hand-authored
+ * message it names.
+ */
+export const PER_TURN_CONTROL_HOME = join(ROOT, "per-turn-control", "home");
+
+/** The session file inside the per-turn-control home. */
+export const PER_TURN_CONTROL_SESSION = join(
+  PER_TURN_CONTROL_HOME,
+  "projects",
+  "-home-example-project",
+  `${PER_TURN_CONTROL_SESSION_ID}.jsonl`,
+);
+
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
   return { trajectory: parseAtifV2(readFileSync(FOREIGN_ATIF, "utf8")).document, blobs: new Map() };
