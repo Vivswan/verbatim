@@ -240,7 +240,13 @@ export async function keepEvidence(
 }
 
 /** A document with one empty trajectory and no blobs: the session before its first turn. */
-export function freshDocument(sessionId: string, agent: string, model: string): SessionDocument {
+export function freshDocument(
+  sessionId: string,
+  agent: string,
+  model: string,
+  provider: string | undefined,
+): SessionDocument {
+  const named = provider === undefined ? { name: model } : { name: model, provider };
   const trajectory: AtifTrajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
     sessions: [],
@@ -248,7 +254,7 @@ export function freshDocument(sessionId: string, agent: string, model: string): 
       {
         type: "trajectory",
         trajectory_id: sessionId,
-        trajectory: { status: "running", agent: { name: agent, model: { name: model } } },
+        trajectory: { status: "running", agent: { name: agent, model: named } },
         steps: [],
       },
     ],
@@ -346,7 +352,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
   );
   const placement = sandboxPlacement(sandbox);
   const sessionId = options.plugin.session.mint();
-  const fresh = freshDocument(sessionId, options.plugin.name, options.model);
+  const fresh = freshDocument(sessionId, options.plugin.name, options.model, options.provider);
   const beforeCompact: Metrics = {
     ...BASE_USAGE,
     input_tokens: options.plugin.launch.tokensBeforeCompact,

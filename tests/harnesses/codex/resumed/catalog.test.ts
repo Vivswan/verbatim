@@ -14,10 +14,12 @@ import {
   namespacesListing,
 } from "../../../../src/harnesses/codex/resumed/catalog.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import { PROFILE, readFixtureDocument } from "../harness/fixtures.ts";
 import {
+  FRESH_THREAD,
   fresh,
   inputOf,
   isUuid,
@@ -410,6 +412,26 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
       RECORDED,
     ),
   ).toThrow("a Codex built-in the launcher does not point at the recorder");
+});
+
+// The probe runner's document before a build's first turn names the build's provider, as the session Codex writes
+// after that turn does (`session_meta.model_provider`), so the home laid for the provider passes the check above.
+test("the probe runner's fresh document names the build's provider, so an openai build's first turn passes its laid home; one naming none is held to the launcher's", async () => {
+  const LAID_OPENAI = 'model_provider = "openai"\nopenai_base_url = "http://127.0.0.1:43121/v1"\n';
+  await withPlacement({ "home/config.toml": LAID_OPENAI }, (placement) => {
+    const under = (provider: string | undefined) => () =>
+      deriveRequest(
+        freshDocument(FRESH_THREAD, "codex", PROFILE.model, provider),
+        PROFILE,
+        { type: "user", text: "x" },
+        placement,
+        RECORDED,
+      );
+    expect(under("openai")).not.toThrow();
+    expect(under(undefined)).toThrow(
+      "sets model_provider away from the launcher's fenced configuration",
+    );
+  });
 });
 
 // `exposes_tool` in Codex's router reads the default `functions` namespace (its Code Mode tool names, which the
