@@ -4,12 +4,17 @@
 // The unit tier's PATH is pinned by what crosses it: a harness on the caller's PATH stays out, bun and git get in.
 // A group is pinned by the files that run under it, and the workflow's matrix by the launcher's groups: a group the
 // matrix lacks would run nowhere in CI and stay unnoticed.
-import { expect, test } from "bun:test";
+// The sweep is pinned on the two ways it crashed a run before any test: a dead home holding a directory without
+// its owner's write or execute bit, and two launchers sweeping one dead home at once.
+import { expect, spyOn, test } from "bun:test";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempDisposableSync,
+  readdirSync,
   readFileSync,
   symlinkSync,
   writeFileSync,
@@ -17,8 +22,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { FOLDER_GROUPS, GROUPS, HARNESS_GROUPS } from "../../scripts/run_tests.ts";
-import { pathsUnder } from "../helpers/host/fs.ts";
+import { FOLDER_GROUPS, GROUPS, HARNESS_GROUPS, sweepStaleHomes } from "../../scripts/run_tests.ts";
+import { byteNamesTaken, pathsUnder, spelledDirectory } from "../helpers/host/fs.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const LAUNCHER = join("scripts", "run_tests.ts");
@@ -35,6 +40,32 @@ const FOLDER_REPORT = join("tests", FOLDER_GROUP, "deep", "report.test.ts");
 const HARNESS_REPORT = join("tests", "harnesses", HARNESS_GROUP, "report.test.ts");
 const EXAMPLE_REPORT = join("tests", "harnesses", "example", "report.test.ts");
 const FAKE_HARNESS = "fake-harness";
+
+// The sweep's cases: what a dead home holds, and the modes that directory or the home's parent may carry.
+
+// The locked subdirectory's name under a dead home.
+const LOCKED = "locked";
+
+// Enough files that two launchers' removals of one dead home overlap.
+const RACE_FILES = 2000;
+
+// The owner permissions a directory under a dead home may lack, one case each; rmSync refuses every one.
+const LOCKED_MODES = [
+  ["no bits", 0o000],
+  ["no write bit", 0o500],
+  ["no execute bit", 0o600],
+] as const;
+
+// The parent's mode and whether the home stays: no write bit refuses the removal, no search bit the home's lookup.
+const PARENT_MODES = [
+  ["with every owner bit", 0o700, false],
+  ["without the owner's write bit", 0o500, true],
+  ["without the owner's search bit", 0o400, true],
+] as const;
+
+// Whether the file system takes a name outside UTF-8; the byte-name case is skipped where it does not.
+const BYTE_NAMES = byteNamesTaken();
+
 const TIERS = [
   ["unit", [`./${UNIT_REPORT}`], UNIT_REPORT],
   ["e2e", ["--e2e", "report"], E2E_REPORT],
@@ -75,6 +106,12 @@ type Launch = {
 };
 type Workflow = {
   jobs: { unit: { strategy: { matrix: { group: string[] } } } };
+};
+type LaunchOptions = {
+  cwd: string;
+  env: Record<string, string | undefined>;
+  stdout: "pipe";
+  stderr: "pipe";
 };
 
 // A test that appends what it sees of the launcher's environment, and which file it is, as one line of the file
@@ -129,11 +166,56 @@ function scratchCheckout(root: string): string {
   return `${hostbin}${delimiter}${process.env.PATH}`;
 }
 
+// The pid of a process that has ended, so a home named by it is a dead launcher's.
+function deadPid(): number {
+  return Bun.spawnSync([process.execPath, "--version"]).pid;
+}
+
+// A dead launcher's home under root, with `files` files in its LOCKED subdirectory; returns the home.
+function staleHome(root: string, files: number): string {
+  const home = join(root, `verbatim-test-home-${deadPid()}-abcdef`);
+  mkdirSync(join(home, LOCKED), { recursive: true });
+  for (let n = 0; n < files; n += 1) writeFileSync(join(home, LOCKED, `file-${n}`), "");
+
+  return home;
+}
+
+// Sets `mode` on path, and gives u+rwx back when the test ends, however it ends, so the scratch directory can go:
+// its disposal refuses a directory without the owner's write or execute bit and leaves the whole scratch behind.
+function modeSet(path: string | Buffer, mode: number): Disposable {
+  chmodSync(path, mode);
+
+  return {
+    [Symbol.dispose]() {
+      if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) chmodSync(path, 0o700);
+    },
+  };
+}
+
+// What a launcher runs under: the scratch checkout as its cwd, the PATH scratchCheckout gave, the checkout's tmp
+// as the OS temp directory, and the marks cleared on the way in, so the report proves the launcher supplied them,
+// not this run's own.
+function launcherOptions(root: string, path: string, report: string): LaunchOptions {
+  return {
+    cwd: root,
+    env: {
+      ...process.env,
+      PATH: path,
+      TMPDIR: join(root, "tmp"),
+      LAUNCHER_REPORT: report,
+      VERBATIM_TEST_LAUNCHER: undefined,
+      VERBATIM_TEST_TIER: undefined,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  };
+}
+
 // What the sweep must judge: the home of a run that is gone, which goes, and beside it what stays: a live run's
 // home (this process), the shape with no pid, another prefix with a dead pid, a name running past the shape, and
 // a file of the exact name. Returns the name that goes.
 function layHomes(tmp: string): string {
-  const dead = Bun.spawnSync([process.execPath, "--version"]).pid;
+  const dead = deadPid();
   const swept = `verbatim-test-home-${dead}-abcdef`;
   for (const name of [
     swept,
@@ -166,21 +248,10 @@ function launch(root: string, args: readonly string[]): Launch {
   const before = pathsUnder(tmp, () => true);
   const kept = before.filter((entry) => entry.split("/")[0] !== swept);
   const report = join(root, "report.json");
-
-  // The marks are cleared on the way in, so the report proves the launcher supplied them, not this run's own.
-  const run = Bun.spawnSync([process.execPath, join(root, LAUNCHER), ...args], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PATH: path,
-      TMPDIR: tmp,
-      LAUNCHER_REPORT: report,
-      VERBATIM_TEST_LAUNCHER: undefined,
-      VERBATIM_TEST_TIER: undefined,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const run = Bun.spawnSync(
+    [process.execPath, join(root, LAUNCHER), ...args],
+    launcherOptions(root, path, report),
+  );
 
   return {
     code: run.exitCode ?? -1,
@@ -275,6 +346,100 @@ test.each(REFUSED_GROUPS)(
     expect(run.stderr).toContain(`--group takes one of ${GROUPS.join(", ")}`);
     expect(run.reports).toEqual([]);
     expect(run.left).toEqual(run.before);
+  },
+);
+
+// Root removes what no mode refuses, so it cannot see either sweep case.
+test.skipIf(process.getuid?.() === 0).each(LOCKED_MODES)(
+  "the sweep removes a dead launcher's home whose subdirectory has %s, which rmSync alone refuses, and says nothing",
+  (_what, mode) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const home = staleHome(scratch.path, 1);
+    using _locked = modeSet(join(home, LOCKED), mode);
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    sweepStaleHomes(scratch.path);
+
+    expect(existsSync(home)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+// Read as text, a name outside UTF-8 is another name, so a walk in text names a path that is not there.
+test.skipIf(process.getuid?.() === 0 || !BYTE_NAMES)(
+  "the sweep removes a dead launcher's home whose locked directory is named outside UTF-8, which read as text is a path that is not there",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const home = staleHome(scratch.path, 1);
+    const bytes = Buffer.from(spelledDirectory(home, "bytes through a link").physical);
+    writeFileSync(Buffer.concat([bytes, Buffer.from("/file")]), "");
+    using _locked = modeSet(bytes, 0o000);
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    sweepStaleHomes(scratch.path);
+
+    expect(existsSync(home)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+test.skipIf(process.getuid?.() === 0).each(PARENT_MODES)(
+  "a dead launcher's home under a parent %s goes, or stays named on stderr with the error, and the sweep returns for the run to go on",
+  (_what, mode, stays) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const home = staleHome(scratch.path, 1);
+    using _parent = modeSet(scratch.path, mode);
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    sweepStaleHomes(scratch.path);
+
+    expect(readdirSync(scratch.path)).toEqual(stays ? [basename(home)] : []);
+    expect(write.mock.calls.map(([line]) => String(line))).toEqual(
+      stays
+        ? [
+            expect.stringMatching(
+              new RegExp(`^stale home ${RegExp.escape(home)} left behind: .*EACCES.*\\n$`),
+            ),
+          ]
+        : [],
+    );
+  },
+);
+
+// Two launchers started together sweep the same dead home: whatever the first one's removal takes from under the
+// second's never leaves the second's sweep, and neither names the home, which went.
+test.skipIf(process.getuid?.() === 0)(
+  "two launchers sweeping one dead home at once both run their tests and leave tmp empty",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const path = scratchCheckout(scratch.path);
+    const tmp = join(scratch.path, "tmp");
+    const home = staleHome(tmp, RACE_FILES);
+    using _locked = modeSet(join(home, LOCKED), 0o000);
+    const reports = ["first", "second"].map((name) => join(scratch.path, `${name}.json`));
+    const runs = reports.map((report) =>
+      Bun.spawn(
+        [process.execPath, join(scratch.path, LAUNCHER), `./${UNIT_REPORT}`],
+        launcherOptions(scratch.path, path, report),
+      ),
+    );
+    const outputs = await Promise.all(
+      runs.map(async (run) => ({
+        code: await run.exited,
+        stderr: await new Response(run.stderr).text(),
+        stdout: await new Response(run.stdout).text(),
+      })),
+    );
+
+    expect(outputs.map((output) => output.code)).toEqual([0, 0]);
+    expect(outputs.map((output) => output.stderr + output.stdout)).not.toContainEqual(
+      expect.stringContaining("stale home"),
+    );
+    expect(reports.map((report) => reportsIn(report).map((entry) => entry.file))).toEqual([
+      [UNIT_REPORT],
+      [UNIT_REPORT],
+    ]);
+    expect(pathsUnder(tmp, () => true)).toEqual([]);
   },
 );
 

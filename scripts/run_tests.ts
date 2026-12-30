@@ -7,6 +7,8 @@
 // runs in exactly one group.
 
 import {
+  chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempDisposableSync,
   readdirSync,
@@ -15,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { Subprocess } from "bun";
 import which from "which";
 import { HARNESSES } from "../src/harnesses/contract/registry.ts";
@@ -47,6 +49,7 @@ const UNIT_TOOLS = [
 ];
 const HOME_PREFIX = "verbatim-test-home-";
 const HOME_NAME = new RegExp(`^${HOME_PREFIX}([1-9]\\d*)-[A-Za-z0-9]{6}$`);
+const SEPARATOR = Buffer.from(sep);
 const GROUP_FLAG = "--group";
 const TESTS_FOLDER = "tests";
 const E2E_FOLDER = "tests/e2e/";
@@ -154,12 +157,57 @@ function isGone(pid: number): boolean {
 // A home's name carries the pid of the launcher that owns it, in the exact shape mkdtemp makes of HOME_PREFIX:
 // the pid, a dash, and six random characters. A pid reused by an unrelated process keeps that one home until the
 // run after it.
-function sweepStaleHomes(root: string): void {
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const owner = HOME_NAME.exec(entry.name)?.[1];
-    if (owner === undefined || !entry.isDirectory() || !isGone(Number(owner))) continue;
-    rmSync(join(root, entry.name), { recursive: true, force: true });
+function staleHomes(root: string): string[] {
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => {
+      const owner = HOME_NAME.exec(entry.name)?.[1];
+
+      return owner !== undefined && entry.isDirectory() && isGone(Number(owner));
+    })
+    .map((entry) => join(root, entry.name));
+}
+
+// rmSync refuses a directory that lost its owner's write or execute bit (a read-only-sandbox test that died
+// mid-run leaves one), so every directory under a stale home gets u+rwx on the way down, each before it is read.
+// Names stay the bytes the kernel has: one outside UTF-8 read as text is another name, of a path that is not there.
+// Not rimraf, whose POSIX removal changes no mode, nor chmodr, which reads a directory before it changes its mode:
+// each throws EACCES on a mode-000 subdirectory.
+function makeRemovable(dir: Buffer): void {
+  chmodSync(dir, 0o700);
+  for (const name of readdirSync(dir, { encoding: "buffer" })) {
+    const path = Buffer.concat([dir, SEPARATOR, name]);
+    if (lstatSync(path).isDirectory()) makeRemovable(path);
   }
+}
+
+// Whether a home is still there once its removal failed: ENOENT alone says it went. A lookup refused for another
+// reason (a parent without the owner's search bit) says nothing, and the home's own error stands; existsSync would
+// answer false to both.
+function stillThere(home: string): boolean {
+  try {
+    return lstatSync(home, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+// A home that will not go is named on stderr and left, and the run goes on. ENOENT under a home this launcher
+// listed, or a home gone by the time its error is read, is another launcher sweeping the same home at once: that
+// one names what it leaves.
+function removeStaleHome(home: string): void {
+  try {
+    makeRemovable(Buffer.from(home));
+    rmSync(home, { recursive: true, force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || !stillThere(home)) return;
+
+    process.stderr.write(`stale home ${home} left behind: ${String(error)}\n`);
+  }
+}
+
+/** Removes every home under `root` whose launcher is gone; one that stays is named on stderr with its error. */
+export function sweepStaleHomes(root: string): void {
+  for (const home of staleHomes(root)) removeStaleHome(home);
 }
 
 /** The unit tier's whole PATH: one scratch bin holding the running bun and the UNIT_TOOLS found on the host. */
