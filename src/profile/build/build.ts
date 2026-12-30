@@ -678,18 +678,6 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   return Object.fromEntries(merged);
 }
 
-// What the plug-in reads off the first run's session files that the build cannot settle, each noticed once.
-async function unverifiedOfRun(input: BuildInput, run: Run): Promise<Gap[]> {
-  const gaps: Gap[] = [];
-  for (const capture of run.captures) {
-    gaps.push(...((await input.plugin.session.unverified?.(capture.files)) ?? []));
-  }
-  const once = unique(gaps);
-  for (const gap of once) input.notice(`${gap.kind}: ${gap.note}`);
-
-  return once;
-}
-
 /** What the digest reads of a plug-in: its suites, its slot declaration, and its declared providers. */
 export type Digested = Pick<Plugin, "probe" | "slots" | "slotSite" | "providers">;
 
@@ -1136,7 +1124,6 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
         input.plugin.probe,
         compactsRemotely(input.plugin, input.provider),
       ),
-      ...(await unverifiedOfRun(input, first)),
     ],
     settled: [],
   };

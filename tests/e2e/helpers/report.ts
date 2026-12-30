@@ -5,7 +5,7 @@
 import { appendFileSync } from "node:fs";
 import { fenced } from "../../../scripts/markdown.ts";
 import type { Drift } from "../../../src/profile/build/check.ts";
-import { type Profile, printProfileKey } from "../../../src/profile/store/records.ts";
+import { type Profile, printModel, printProfileKey } from "../../../src/profile/store/records.ts";
 import { kinds, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 
 // The timing table's rows, in its order, every one shown even at 0 runs.
@@ -72,6 +72,17 @@ export function profileCheckVerdict(ref: string, checked: Checked): Verdict {
   process.stderr.write(`${label}\n`);
 
   return verdict(label, outcome.detail);
+}
+
+/** The verdict on a listed string's profile (a model string the pin lists beyond the probe name, which must build exact): exact, its open kinds named otherwise. */
+export function listedProfileVerdict(profile: Profile): Verdict {
+  const model = printModel(profile.model);
+  const open = kinds(profile.gaps.open);
+
+  return verdict(
+    `the profile under ${model} is exact`,
+    profile.derived_exact ? undefined : `the profile under ${model} is inexact: open kinds ${open}`,
+  );
 }
 
 // What one build measured, one line: the profile's key, its fence and os, and whether derived is exact.

@@ -14,7 +14,7 @@ import {
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
-import { catalogGaps, exemplars } from "../session/exemplars.ts";
+import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
@@ -47,7 +47,6 @@ export const harness: Harness = {
     admit,
     write: writeSession,
     exemplars,
-    unverified: catalogGaps,
   },
   probe,
   slots: [

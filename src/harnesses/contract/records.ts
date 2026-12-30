@@ -22,7 +22,6 @@ import { hydrate } from "../../atif/v2/hydrate.ts";
 import type { ProbeSuite } from "../../profile/probe/runner/records.ts";
 import type {
   Exemplars,
-  Gap,
   Profile,
   SlotName,
   SlotSites,
@@ -481,13 +480,6 @@ export interface SessionStore {
    * blanked. The build stores the result under `Profile.exemplars`.
    */
   exemplars(files: SessionFiles): Promise<Exemplars>;
-
-  /**
-   * What the probe's session files show that the build cannot settle: a gap per fact, which the build lists under
-   * the profile's unverified kinds and notices (a model the harness carries no row for, whose shape a catalog it
-   * fetches outside the fence could change). Absent where a store records nothing of the kind.
-   */
-  unverified?(files: SessionFiles): Promise<readonly Gap[]>;
 }
 
 /**

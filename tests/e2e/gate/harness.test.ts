@@ -80,9 +80,9 @@ import {
   pinnedOutcome,
   sessionTexts,
 } from "../helpers/cross.ts";
-import { listedProfileVerdicts } from "../helpers/listed.ts";
 import {
   type Checked,
+  listedProfileVerdict,
   profileCheckVerdict,
   publishOutput,
   publishSummary,
@@ -707,7 +707,7 @@ interface ListedRun {
   readonly profile: Profile | undefined;
 }
 
-// One model string the pin lists beyond the probe name: the fenced build, the profile's two verdicts, the one check,
+// One model string the pin lists beyond the probe name: the fenced build, the profile's exact verdict, the one check,
 // and the two GAPS.md checks on that profile, each labelled under the string since the probe name's share the words.
 // A build that fails ends the string at its verdict.
 async function listedModelRun(
@@ -730,7 +730,7 @@ async function listedModelRun(
     ...entry,
     label: `under ${printModel(model)}: ${entry.label}`,
   });
-  verdicts.push(...listedProfileVerdicts(profile));
+  verdicts.push(listedProfileVerdict(profile));
   verdicts.push(await listedCheck(cli, printHarnessRef(key.harness), profile, member, work));
   verdicts.push(...gapsVerdicts(profile).map(under));
 

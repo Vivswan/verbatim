@@ -2,12 +2,10 @@
 // and enough kinds that a document from another harness writes under them. An identity left in would leak the
 // probe's own ids into every written session; a kind missing would make the writer refuse a foreign document.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
-import { catalogGaps, exemplars } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
+import { exemplars } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type { Exemplars } from "../../../../src/profile/store/records.ts";
@@ -161,39 +159,4 @@ test("the extracted exemplars are enough to write a document from another harnes
       );
     }
   });
-});
-
-// The fixture session ran under a model the binary knows no row for (its model attachment names no marketing name);
-// a copy whose row names one is the control.
-test("the catalog gap: a session whose model row names no marketing name yields the published-catalog gap naming the model, one that names it yields none", async () => {
-  expect(await catalogGaps(files)).toEqual([
-    {
-      kind: "published-catalog",
-      note: expect.stringContaining("no row for the model example-model"),
-    },
-  ]);
-
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-catalog-"));
-  const known = join(scratch.path, `${SESSION_ID}.jsonl`);
-  writeFileSync(
-    known,
-    readFileSync(FULL_SESSION, "utf8").replace(
-      '"marketingName":null',
-      '"marketingName":"Example 1"',
-    ),
-  );
-  expect(await catalogGaps({ sessionId: SESSION_ID, paths: [known] })).toEqual([]);
-
-  // No model row at all: nothing observed, said so rather than passed as a match.
-  const rowless = join(scratch.path, "rowless.jsonl");
-  writeFileSync(
-    rowless,
-    readFileSync(FULL_SESSION, "utf8")
-      .split("\n")
-      .filter((line) => !line.includes('"attachment":{"type":"model"'))
-      .join("\n"),
-  );
-  expect(await catalogGaps({ sessionId: SESSION_ID, paths: [rowless] })).toEqual([
-    { kind: "published-catalog", note: expect.stringContaining("unmeasured") },
-  ]);
 });
