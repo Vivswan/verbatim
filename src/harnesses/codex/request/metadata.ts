@@ -17,7 +17,8 @@ import { fileText } from "./files.ts";
 
 export const INSTALLATION_FILE = "installation_id";
 
-const TURN_METADATA = "x-codex-turn-metadata";
+/** The client metadata key whose string carries the turn's own ids, model, and start; the model slot's site inside it is declared by that key. */
+export const TURN_METADATA = "x-codex-turn-metadata";
 
 const ORIGINATOR_KEY = "originator";
 

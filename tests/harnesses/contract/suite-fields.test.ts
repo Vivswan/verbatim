@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
-import { profileSlots } from "../../../src/profile/measure/slots.ts";
+import { profileSlots, rendererOf } from "../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -175,9 +175,14 @@ test.each(SHIPPED)(
 );
 
 // The declaration is what the measurement searches for and the digest covers: a slot the fixture profile marks that
-// the plug-in does not declare would be refused at fill.
-test.each(SHIPPED)("%s declares every slot its fixture profile marks", (_name, plugin) => {
-  const profile = fixtureProfile(plugin);
+// the plug-in does not declare would be refused at fill, and a name or word slot declared with a bare site would
+// mark a literal its value equals, which the renderer refuses by slot.
+test.each(SHIPPED)(
+  "%s declares every slot its fixture profile marks, each name and word slot at a labelled or wire-leaf site",
+  (_name, plugin) => {
+    const profile = fixtureProfile(plugin);
 
-  expect(profileSlots(profile).filter((slot) => !plugin.slots.includes(slot))).toEqual([]);
-});
+    expect(profileSlots(profile).filter((slot) => !plugin.slots.includes(slot))).toEqual([]);
+    expect(() => rendererOf(plugin)).not.toThrow();
+  },
+);

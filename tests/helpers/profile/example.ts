@@ -40,7 +40,7 @@ export interface SuiteFixture extends AsyncDisposable {
   atif(name: string): string;
 }
 
-/** The fields of a profile for `example@1.0.0` whose probe found the cwd, model, and date slots. */
+/** The fields of a hand-authored profile for `example@1.0.0`: its prompt marks the cwd and the model, which the example's own build never prints there, so a prompt with two slots is filled; a fill-only shape, not the example's measured one. */
 export const EXAMPLE_FIELDS: ProfileFields = {
   harness: { name: "example", version: "1.0.0" },
   model: "probe-model",
@@ -50,8 +50,8 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   probe_digest: probeDigest(example),
   fence: "none",
   prompt: {
-    text: "You are example, working in {cwd} on {date}.\nModel: {model}.",
-    slots: ["cwd", "model", "date"],
+    text: "You are example, working in {cwd}.\nModel: {model}.",
+    slots: ["cwd", "model"],
     unstable: [],
   },
   tools: [
@@ -74,7 +74,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   request: {
     turn: {
       model: "{model}",
-      system: "You are example, working in {cwd} on {date}.",
+      system: "You are example, working in {cwd}.",
       messages: [],
     },
     compact: null,

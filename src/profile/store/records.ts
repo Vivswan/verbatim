@@ -51,16 +51,20 @@ export type SlotName =
 export type SlotValues = Partial<Record<SlotName, string>>;
 
 /**
- * Where a harness prints a slot: `text` is the value as the harness spells it, and `before` the text the harness
- * prints just before it, so the finder marks the value there and nowhere a word happens to spell the same; empty
- * for a value the harness prints wherever it refers to it, a path.
+ * Where a harness prints a slot: `text` is the value as the harness spells it, `before` the text the harness prints
+ * just before it, and `at` the wire leaf it fills with it, so the finder marks the value there and nowhere a word
+ * happens to spell the same; `before` empty and `at` absent for a path, which the harness prints wherever it refers
+ * to it.
  */
 export interface SlotSite {
-  /** What the harness prints just before the value; empty where it prints the value on its own. */
+  /** What the harness prints just before the value; empty where the value opens the leaf, or is a path printed wherever it is referred to. */
   readonly before: string;
 
   /** The value as the harness spells it here. */
   readonly text: string;
+
+  /** The wire leaf of a live body the harness fills with the value, spelled as `unstable_leaves` spell a path (an index as `*`); absent where it prints the value in any text. */
+  readonly at?: string;
 
   /** The name of a spelling other than the canonical one (a path as its folder slug), which its marker carries as `{name:form}`; absent on the canonical spelling. */
   readonly form?: string;

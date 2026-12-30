@@ -48,6 +48,7 @@ import {
   fillPrompt,
   findSlots,
   localDate,
+  type MarkingValues,
   markBody,
   markMeasured,
   markStrings,
@@ -61,6 +62,9 @@ import {
   slotMatches,
   slotsMarkedIn,
   slotValues,
+  undeclaredSiteGap,
+  undeclaredSites,
+  type Varying,
 } from "../measure/slots.ts";
 import {
   leafPattern,
@@ -219,8 +223,8 @@ export interface LeafLists {
   readonly varied: readonly string[];
 }
 
-/** The places two strings, one of each run, disagree once each run's placements are masked. */
-type PairsOf = (mine: string, theirs: string) => SpanPair[];
+/** The places two strings, one of each run, disagree once each run's placements are masked; `leaf` is the strings' wire path where the caller has it. */
+type PairsOf = (mine: string, theirs: string, leaf?: string) => SpanPair[];
 
 /** What the plug-in makes of the places two texts disagree: the tokens its grammar owns, and the places it does not. */
 export interface NamedPlaces {
@@ -414,8 +418,13 @@ function spanRows(text: string, named: readonly NamedSpan[], where: string): Uns
 
 // The placement values a live text spells, in text order and disjoint: the slot values where the harness prints
 // them, and the run's session id wherever it stands; an id inside a slot value is the slot's.
-function placementPieces(text: string, run: RunBody, render: SlotRenderer): PlacementPiece[] {
-  const pieces: PlacementPiece[] = slotMatches(text, run.values, render).map((match) => ({
+function placementPieces(
+  text: string,
+  run: RunBody,
+  render: SlotRenderer,
+  leaf: string | undefined,
+): PlacementPiece[] {
+  const pieces: PlacementPiece[] = slotMatches(text, run.values, render, leaf).map((match) => ({
     label: match.name,
     start: match.start,
     end: match.end,
@@ -475,17 +484,19 @@ export function withinReordered(
 
 // The masked comparison of the two runs' strings, prepared once per turn pair.
 function placedPairs(first: RunBody, second: RunBody, render: SlotRenderer): PairsOf {
-  return (mine, theirs) =>
+  return (mine, theirs, leaf) =>
     placedVariations(
       mine,
       theirs,
-      placementPieces(mine, first, render),
-      placementPieces(theirs, second, render),
+      placementPieces(mine, first, render, leaf),
+      placementPieces(theirs, second, render, leaf),
     );
 }
 
 // Whether two values of the two runs read the same once each run's placements are masked: every leaf the
-// structural diff finds apart is a pair of strings with no variation left after the masking.
+// structural diff finds apart is a pair of strings with no variation left after the masking. The values are a
+// message's blocks, whose wire path the diff does not carry, so a site at a wire leaf is not masked here: such a
+// site holds a value the two runs share (the model string), never a per-run placement.
 function sameUpToPlacements(mine: unknown, theirs: unknown, pairsOf: PairsOf): boolean {
   return structuralDiff(mine, theirs).every(
     (entry) =>
@@ -518,7 +529,7 @@ export function variedLeaves(
     const theirs = leafText(after);
     if (mine === undefined || theirs === undefined) continue;
 
-    const pairs = pairsOf(mine, theirs);
+    const pairs = pairsOf(mine, theirs, pathOf(keys));
     if (pairs.length === 0) continue;
 
     const { named, unnamed } = namePlaces(plugin, mine, theirs, pairs);
@@ -748,20 +759,15 @@ function lastUserTurn(base: ProbeCapture): AnsweredTurn {
   return lastUser;
 }
 
-// The live compaction body, marked with the slot values of the placement its own suite ran in: another sandbox
-// than the base suite's, whose values would leave its paths unmarked.
+// The live compaction body marked under its own placement's values; none where no suite compacted.
 function markedCompaction(
   compaction: CapturedCompaction | undefined,
-  input: BuildInput,
+  values: SlotValues,
   render: SlotRenderer,
 ): JsonObject | null {
   if (compaction === undefined) return null;
 
-  const values = slotValues(
-    inputsOf(compaction.capture, input.model, input.env, compaction.turn.first),
-  );
-
-  return markBody(parsedBody(compaction.turn.first), values, render, "request.compact");
+  return markBody(parsedBody(compaction.turn.first), values, render, "compact");
 }
 
 function allCalls(captures: readonly ProbeCapture[]): Answered[] {
@@ -1098,6 +1104,31 @@ async function suiteGaps(
   };
 }
 
+// A name slot's value spelled outside the declared sites: a site the plug-in lacks, or a literal the value equals,
+// left as text and stored as a row; noticed with the text around it, since the derive serves that text to every
+// request. The text the two runs varied in (the prompt's spans, the leaves of both lists) and each body's session
+// are not read: a spelling there stands for one run alone.
+function undeclaredGaps(
+  fields: ProfileFields,
+  values: MarkingValues,
+  render: SlotRenderer,
+  lists: LeafLists,
+  notice: BuildInput["notice"],
+): Gap[] {
+  const varying: Varying = {
+    prompt: fields.prompt.unstable,
+    leaves: [...lists.unstable, ...lists.varied],
+    sessions: fields.sessions,
+  };
+
+  return undeclaredSites(fields, values, render, varying).map((site) => {
+    const gap = undeclaredSiteGap(site);
+    notice(`${gap.kind}: ${gap.note}: ${JSON.stringify(site.excerpt)}`);
+
+    return gap;
+  });
+}
+
 /**
  * What a fenced run needs fetched before the fence besides the binary: the container image when the fence is the
  * container, which the fence never pulls itself, once per process, the builds starting at once sharing the one
@@ -1124,11 +1155,13 @@ interface Measurement {
   readonly render: SlotRenderer;
 }
 
-// A draft's measured fields marked, with the prompt's named spans and what the two runs' first-turn framings varied in.
+// A draft's measured fields marked, with the prompt's named spans, what the two runs' first-turn framings varied
+// in, and the values each field was marked with.
 interface DraftFields {
   readonly fields: ProfileFields;
   readonly promptNamed: readonly NamedSpan[];
   readonly framing: FramingVariation;
+  readonly values: MarkingValues;
 }
 
 // The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
@@ -1158,18 +1191,17 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
       compact: compaction === undefined ? null : compaction.capture.files.sessionId,
     },
   };
-  const marked = markMeasured(
-    unmarked,
-    slotValues(inputsOf(first.base, input.model, input.env, firstCall(first.base))),
-    render,
-  );
   const lastUser = lastUserTurn(first.base);
-  const turnBody = markBody(
-    parsedBody(lastUser.first),
-    slotValues(inputsOf(first.base, input.model, input.env, lastUser.first)),
-    render,
-    "request.turn",
-  );
+  const values: MarkingValues = {
+    prompt: slotValues(inputsOf(first.base, input.model, input.env, firstCall(first.base))),
+    turn: slotValues(inputsOf(first.base, input.model, input.env, lastUser.first)),
+    compact:
+      compaction === undefined
+        ? {}
+        : slotValues(inputsOf(compaction.capture, input.model, input.env, compaction.turn.first)),
+  };
+  const marked = markMeasured(unmarked, values.prompt, render);
+  const turnBody = markBody(parsedBody(lastUser.first), values.turn, render, "turn");
   // The second run's prompt and first-turn framing, marked with that run's values, against the first run's marked
   // ones: the prompt's variation must be named, since the prompt is cloned; the framing's is recorded named or not,
   // the first run's framing the profile's marked one where its reading found one, else that reading.
@@ -1195,10 +1227,11 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     fields: {
       ...marked,
       prompt,
-      request: { turn: turnBody, compact: markedCompaction(compaction, input, render) },
+      request: { turn: turnBody, compact: markedCompaction(compaction, values.compact, render) },
     },
     promptNamed,
     framing,
+    values,
   };
 }
 
@@ -1229,7 +1262,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   });
   const paired = pairedTurns(input, first, second);
   const lists = leafLists(paired.flatMap((turn) => turn.leaves));
-  const { fields, promptNamed, framing } = await draftFields({
+  const { fields, promptNamed, framing, values } = await draftFields({
     input,
     first,
     second,
@@ -1239,6 +1272,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     render,
   });
   const prompt = fields.prompt;
+  const undeclared = undeclaredGaps(fields, values, render, lists, input.notice);
   const known: Gaps = {
     slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),
     unstable: [
@@ -1255,6 +1289,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
         input.plugin.probe,
         compactsRemotely(input.plugin, input.provider),
       ),
+      ...undeclared,
     ],
     settled: [],
   };

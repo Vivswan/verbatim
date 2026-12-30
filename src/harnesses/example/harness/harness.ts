@@ -3,7 +3,7 @@
 import type { Harness } from "../../contract/records.ts";
 import { launch } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
-import { deriveRequest, placementPaths, unstableSpan } from "../request/request.ts";
+import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
@@ -23,6 +23,7 @@ export const harness: Harness = {
   providers: [{ id: "example-provider", compaction: "local" }],
   slots: ["cwd", "home", "model", "date"],
   placementPaths,
+  slotSite,
   unstableSpan,
   deriveRequest,
 };

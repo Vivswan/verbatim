@@ -382,6 +382,8 @@ export function ownedVariation(
 }
 
 /** Every offset at which `needle` occurs in `text`, overlapping ones included; none for an empty needle. */
+// Hand-written over @slnknrr/str-ez indexOfAll: it refuses the empty needle this answers with no offsets, and it is
+// one author's package carrying a second of theirs.
 export function occurrences(text: string, needle: string): number[] {
   if (needle === "") return [];
 

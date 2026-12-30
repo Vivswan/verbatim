@@ -15,7 +15,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import { textOf } from "../../../atif/document/util.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotValues } from "../../../profile/store/records.ts";
+import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
   callsOrigin,
@@ -32,6 +32,7 @@ import type { JsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import {
   AGENTS_FILE,
+  EXAMPLE_DAY_LABEL,
   EXAMPLE_MAX_TOKENS,
   type Framing,
   LOCAL_COMMAND_PREFIX,
@@ -40,6 +41,14 @@ import {
 /** The example reads nothing under either home: its prompt takes the workspace's AGENTS.md alone. */
 export function placementPaths(): readonly HomePath[] {
   return [];
+}
+
+/** Where the example prints a slot: the model in the request body's `model` field alone, the day after its label on the dated prompt's last line, a path wherever it refers to it. */
+export function slotSite(name: SlotName, value: string): SlotSites {
+  if (name === "model") return [{ at: "model", before: "", text: value }];
+  if (name === "date") return [{ before: EXAMPLE_DAY_LABEL, text: value }];
+
+  return [{ before: "", text: value }];
 }
 
 /** The prompt for a workspace: the base, then the workspace's AGENTS.md after a blank line when it has one. */

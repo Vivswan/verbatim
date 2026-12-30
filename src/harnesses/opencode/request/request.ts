@@ -187,6 +187,8 @@ const UTC_DATE = /^(\w{3}), (\d{2}) (\w{3}) (\d{4,}) /;
 const GIT_PREFIX = "Is directory a git repo: ";
 const OS_PREFIX = "Platform: ";
 const SHELL_PREFIX = "Commands run on Linux using ";
+const MODEL_NAME_PREFIX = "- Name: ";
+const MODEL_ID_PREFIX = "- Model ID: ";
 const GIT_TEXT: ReadonlyMap<string, string> = new Map([
   ["true", "yes"],
   ["false", "no"],
@@ -305,14 +307,22 @@ function dateText(value: string): string {
 }
 
 /**
- * Where and how the harness prints a slot, as the probe measured it: the date in `Date.toDateString()` form on the
- * `Today's date:` line, the git state as `yes` or `no` on the `Is directory a git repo:` line, the platform on the
- * `Platform:` line, the login shell's name after `Commands run on Linux using` in the shell tool's description, and any
- * other slot's value as it is wherever the harness refers to it (the paths, the model block).
+ * Where and how the harness prints a slot, as the probe measured it: the model in the body's `model` and on the
+ * model block's `Name:` and `Model ID:` lines, the date in `Date.toDateString()` form on the `Today's date:` line,
+ * the git state as `yes` or `no` on the `Is directory a git repo:` line, the platform on the `Platform:` line, the
+ * login shell's name after `Commands run on Linux using` in the shell tool's description, and a path as it is
+ * wherever the harness refers to it.
  *
  * @throws {Error} the date value is not `YYYY-MM-DD`, or the git value is not `true` or `false`
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
+  if (name === "model") {
+    return [
+      { at: "model", before: "", text: value },
+      { before: MODEL_NAME_PREFIX, text: value },
+      { before: MODEL_ID_PREFIX, text: value },
+    ];
+  }
   if (name === "date") return [{ before: DATE_PREFIX, text: dateText(value) }];
   if (name === "os") return [{ before: OS_PREFIX, text: value }];
   if (name === "shell") return [{ before: SHELL_PREFIX, text: value }];

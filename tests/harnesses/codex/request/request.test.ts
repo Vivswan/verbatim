@@ -36,7 +36,12 @@ import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
-import { fillSlots, findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
+import {
+  fillSlots,
+  findSlots,
+  markBody,
+  rendererOf,
+} from "../../../../src/profile/measure/slots.ts";
 import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
@@ -1354,6 +1359,31 @@ test("a rollout of tool calls derives its calls and outputs in file order, argum
       },
     ],
   });
+});
+
+// Codex writes the turn metadata as ASCII JSON (`utils/string/src/json.rs` at rust-v0.179.0), so a model id with a
+// character outside ASCII stands escaped there and as itself in the body's `model`: the site spells it that way
+// under its own form, or the metadata's spelling would go unmarked and the finder would list it.
+test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON, marked under the json form and filled back escaped; the ASCII control marks the same two sites", () => {
+  const render = rendererOf({ slots: ["model"], slotSite });
+  const body = (model: string, spelled: string): JsonObject => ({
+    model,
+    client_metadata: { "x-codex-turn-metadata": `{"model":"${spelled}","turn_id":"t1"}` },
+  });
+  const accented = "probe-\u00e9";
+
+  expect(markBody(body(accented, "probe-\\u00e9"), { model: accented }, render, "turn")).toEqual(
+    body("{model}", "{model:json}"),
+  );
+  expect(markBody(body("probe-e", "probe-e"), { model: "probe-e" }, render, "turn")).toEqual(
+    body("{model}", "{model:json}"),
+  );
+  expect(
+    fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: accented }, render),
+  ).toBe('{"model":"probe-\\u00e9"}');
+  expect(
+    fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: 'a"b\\c' }, render),
+  ).toBe('{"model":"a\\"b\\\\c"}');
 });
 
 test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {

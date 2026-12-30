@@ -43,6 +43,7 @@ import {
   variedLeaves,
   withinReordered,
 } from "../../../src/profile/build/build.ts";
+import { UNDECLARED_SITE_KIND } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
 import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
@@ -95,6 +96,7 @@ const OVERLAP_HOLD_MS = 120_000;
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = {
   slots: ["cwd", "home"] as const,
+  slotSite: example.slotSite,
   unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]),
 };
 // Every probe turn, labelled as the build labels it; each of the example's draws a call.
@@ -194,18 +196,24 @@ function refusingDerive(): Harness {
   };
 }
 
-// The example with a renderer that, once a derive has run, spells every slot under a form the profile never marked,
+// The example with a renderer that, once a derive has run, spells the model under a form the profile never marked,
 // so the next turn's fill of the profile (whose request body marks `{model}`) fails before the derive is asked. The
-// exact build is its control: until the flip this renderer answers as the example's default one does, and the derive
+// exact build is its control: until the flip this renderer answers as the example's own does, and the derive
 // forwards unchanged.
 function failingFill(): Harness {
   let derived = false;
 
   return {
     ...example,
-    slotSite: (_name, value) => [
-      derived ? { before: "", text: value, form: "flipped" } : { before: "", text: value },
-    ],
+    slotSite: (name, value) => {
+      if (name !== "model") return example.slotSite(name, value);
+
+      return [
+        derived
+          ? { at: "model", before: "", text: value, form: "flipped" }
+          : { at: "model", before: "", text: value },
+      ];
+    },
     deriveRequest: (document, profile, turn, placement, slots) => {
       derived = true;
 
@@ -866,6 +874,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
 
   const asIs = {
     slots: ["cwd", "home"] as const,
+    slotSite: example.slotSite,
     unstableSpan: Object.assign(
       ({ first, second }: Variation): NamedSpan => ({
         ...first.span,
@@ -949,6 +958,7 @@ test("a message's blocks in another order are judged by an assignment, not a gre
 test("a number leaf the two runs disagree in is a varied leaf by its decimal spelling, named by the grammar; a string against a number is none", () => {
   const seconds = {
     slots: [] as const,
+    slotSite: example.slotSite,
     unstableSpan: spanNamer([{ pattern: /^\d+(?:\.\d+)?$/g, kind: "seconds" }]),
   };
   const stamped = (createTime: number | string): RunBody => ({
@@ -983,7 +993,11 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
   });
   const note = (file: string): string =>
     `Note: the file "${file}" was read or changed before this conversation was summarized`;
-  const reminders = { slots: [] as const, unstableSpan: claudeCodeSpans };
+  const reminders = {
+    slots: [] as const,
+    slotSite: example.slotSite,
+    unstableSpan: claudeCodeSpans,
+  };
   const pattern = "messages[*].content[*].text";
   const swapped = variedLeaves(
     reminders,
@@ -1095,9 +1109,36 @@ test(
   BUILD_CAP,
 );
 
+// The example's prompt spells its own name, so a build under that string is the planted case of a value equal to a
+// literal: the word stays text where the plug-in declares no site, the body's model is marked, and the profile says
+// where the spelling stood. The exact build is the control: nothing of the probe name stands outside the sites.
+test(
+  "a build under a model string the example's prompt spells leaves the word as text, marks the body's model, lists each spelling under unverified as an undeclared site by leaf, and stays exact; the probe name lists none",
+  async () => {
+    const profile = await buildProfile(input(example, "example"));
+    const control = await exactBuild();
+    const undeclared = (built: Profile): string[] =>
+      built.gaps.unverified
+        .filter((gap) => gap.kind === UNDECLARED_SITE_KIND)
+        .map((gap) => gap.note);
+
+    expect(profile.derived_exact).toBe(true);
+    expect(profile.prompt.text).toContain("the example harness");
+    expect(profile.prompt.slots).toEqual([]);
+    expect(profile.request.turn).toMatchObject({ model: "{model}" });
+    expect(undeclared(profile)).toEqual([
+      'model "example" at prompt.text',
+      'model "example" at request.compact.system',
+      'model "example" at request.turn.system',
+    ]);
+    expect(undeclared(control)).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
 // The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
-// declaration, and how it spells a slot; a declaration's order is no fact, so a reordered one keeps every stored
-// profile current.
+// declaration, and how it spells a slot, and of the rules their kinds, which decide what a build lists; a
+// declaration's order is no fact, so a reordered one keeps every stored profile current.
 test("probeDigest moves with a probe suite, a declared slot, and a slot's spelling, not with the declaration's order", () => {
   const digest = probeDigest(example);
 

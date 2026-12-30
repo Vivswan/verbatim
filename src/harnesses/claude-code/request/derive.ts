@@ -166,6 +166,23 @@ const PIECE_OPENINGS = {
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const PIECE_KINDS = Object.keys(PIECE_OPENINGS) as PieceKind[];
 const PIECE_SEPARATOR = "\n\n";
+// The text before each slot where the model piece, the environment piece, the date piece, and the budget piece
+// print it, so a word of the prose that spells a value (the Bash tool's description names bash) stays a word. The
+// model piece has two sentences: `You are powered by the model named <name>. The exact model ID is <id>.` for a
+// model the harness has a name for, `You are powered by the model <id>.` for any other (measured under the probe
+// name); the second is read with its period, so the word `named` of the first is never an id.
+const MODEL_NAME_LABEL = `${PIECE_OPENINGS.model[0]} named `;
+const MODEL_ID_LABEL = "The exact model ID is ";
+const MODEL_SENTENCE_LABEL = `${PIECE_OPENINGS.model[0]} `;
+const SENTENCE_FORM = "sentence";
+const SLOT_LABELS: Partial<Record<SlotName, string>> = {
+  date: `${PIECE_OPENINGS.date[0]} `,
+  os: "Platform: ",
+  "os-version": "OS Version: ",
+  shell: "Shell: ",
+  git: "Is a git repository: ",
+  "token-budget": PIECE_OPENINGS.budget[0],
+};
 
 // The snapshot row's `systemPrompt` sections join as the prompt block's blank lines (measured on fifteen sections).
 const SECTION_SEPARATOR = "\n\n";
@@ -1756,12 +1773,29 @@ function metadataOf(values: Values, sessionId: string, deviceId: string): JsonOb
   };
 }
 
-/** Where the harness prints a slot: the value as it is, and the workspace besides as its projects/ folder slug, which the memory directory the system prompt names carries. */
+/**
+ * Where the harness prints a slot: a path as it is wherever it refers to it, the workspace besides as its projects/
+ * folder slug, which the memory directory the system prompt names carries; the model in the body's `model` and in
+ * the model piece, by name and id or as the one sentence of an unnamed model; every other slot after its label in
+ * the environment, date, or budget piece.
+ */
 export function slotSite(name: SlotName, value: string): SlotSites {
   const own = { before: "", text: value };
-  if (name !== "cwd") return [own];
+  if (name === "cwd") {
+    return [own, { before: `${PROJECTS_DIR}/`, text: projectSlug(resolve(value)), form: "slug" }];
+  }
+  if (name === "model") {
+    return [
+      { at: "model", before: "", text: value },
+      { before: MODEL_NAME_LABEL, text: value },
+      { before: MODEL_ID_LABEL, text: value },
+      { before: MODEL_SENTENCE_LABEL, text: `${value}.`, form: SENTENCE_FORM },
+    ];
+  }
 
-  return [own, { before: `${PROJECTS_DIR}/`, text: projectSlug(resolve(value)), form: "slug" }];
+  const label = SLOT_LABELS[name];
+
+  return label === undefined ? [own] : [{ before: label, text: value }];
 }
 
 /**

@@ -1,16 +1,18 @@
 // `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so a body
 // leaf either build measured as varying past its grammar is not drift, one the grammar owned throughout is held to
 // the grammar, a message's blocks in another order are the harness's own, each body's own session is a placement,
-// a body that carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, and the first
-// turn's framing is held to the grammar. The build time, the binary path, and the sessions are each build's own
-// and expected; every other difference is drift.
+// a body that carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, the first
+// turn's framing is held to the grammar, and an undeclared-site row one build alone lists at a leaf either measured
+// as varying is that build's own reading of it. The build time, the binary path, and the sessions are each build's
+// own and expected; every other difference is drift.
 
-import { difference } from "es-toolkit";
+import { difference, differenceBy } from "es-toolkit";
 import { atOrUnder } from "../../harnesses/contract/paths.ts";
 import type { Binary, Harness as Plugin } from "../../harnesses/contract/records.ts";
 import { BLOCK_SEPARATOR } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
+import { undeclaredSiteLeaf } from "../measure/slots.ts";
 import {
   grammarOwned,
   leafMatcher,
@@ -27,6 +29,7 @@ import {
 import {
   type BodySessions,
   FIRST_TURN_KEYS,
+  type Gap,
   type Profile,
   type Prompt,
   type UnstableRow,
@@ -41,6 +44,7 @@ const SET_ASIDE: readonly (readonly string[])[] = [
   ["unstable_leaves"],
   ["owned_leaves"],
   ["gaps", "unstable"],
+  ["gaps", "unverified"],
 ];
 const OPTIONS = { labels: { before: "stored", after: "rebuilt" } } as const;
 
@@ -158,6 +162,16 @@ function bodyPaths(leaves: readonly string[]): string[] {
   return BODIES.flatMap((body) => leaves.map((leaf) => `request.${body}.${leaf}`));
 }
 
+// The wire leaves either profile names and the rebuild's two runs varied in, owned by the grammar or not, as the
+// census left them unread at each build: one build's two runs may agree where another's did not.
+function measuredLeaves(sides: Sides): Set<string> {
+  return new Set([
+    ...sides.stored.unstable_leaves,
+    ...sides.rebuilt.unstable_leaves,
+    ...sides.varied,
+  ]);
+}
+
 // How a body leaf was measured, by the builds' lists: one build's two runs may agree where another's did not, so a
 // leaf either side measured is measured, and one side's unowned reading sets the leaf aside whatever the other owned.
 function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
@@ -210,14 +224,35 @@ function rowKey(row: UnstableRow): string {
   return `${row.kind}\n${row.where}`;
 }
 
-function rowEntry(
-  index: number,
-  before: UnstableRow | undefined,
-  after: UnstableRow | undefined,
-): DiffEntry {
-  const keys = ["gaps", "unstable", index];
+function gapKey(gap: Gap): string {
+  return `${gap.kind}\n${gap.note}`;
+}
 
-  return { keys, path: pathOf(keys), before, after };
+// The rows of one list that one side alone holds, by key, each at its own index, the rows `own` says are the
+// harness's left out: as drift entries under the list's path, the stored side's first.
+function oneSided<Row>(
+  list: readonly string[],
+  stored: readonly Row[],
+  rebuilt: readonly Row[],
+  key: (row: Row) => string,
+  own: (row: Row) => boolean,
+): DiffEntry[] {
+  const indexed = (rows: readonly Row[]): { row: Row; index: number }[] =>
+    rows.map((row, index) => ({ row, index }));
+  const grown = (mine: readonly Row[], theirs: readonly Row[]): { row: Row; index: number }[] =>
+    differenceBy(indexed(mine), indexed(theirs), (entry) => key(entry.row)).filter(
+      (entry) => !own(entry.row),
+    );
+  const entry = (index: number, before: Row | undefined, after: Row | undefined): DiffEntry => {
+    const keys = [...list, index];
+
+    return { keys, path: pathOf(keys), before, after };
+  };
+
+  return [
+    ...grown(stored, rebuilt).map(({ row, index }) => entry(index, row, undefined)),
+    ...grown(rebuilt, stored).map(({ row, index }) => entry(index, undefined, row)),
+  ];
 }
 
 // The unstable rows one side alone measured whose kind the plug-in's grammar does not name: a variation the
@@ -228,17 +263,33 @@ function rowDrift(
   rebuilt: readonly UnstableRow[],
   kinds: ReadonlySet<string>,
 ): DiffEntry[] {
-  const mine = new Set(stored.map(rowKey));
-  const theirs = new Set(rebuilt.map(rowKey));
-  const grown = (row: UnstableRow, other: ReadonlySet<string>): boolean =>
-    !other.has(rowKey(row)) && !kinds.has(row.kind);
+  return oneSided(["gaps", "unstable"], stored, rebuilt, rowKey, (row) => kinds.has(row.kind));
+}
 
-  return [
-    ...stored.flatMap((row, index) =>
-      grown(row, theirs) ? [rowEntry(index, row, undefined)] : [],
-    ),
-    ...rebuilt.flatMap((row, index) => (grown(row, mine) ? [rowEntry(index, undefined, row)] : [])),
-  ];
+// Whether an undeclared-site row one side alone holds names a body leaf either build measured as varying: that
+// build's two runs agreed on text the other's did not, so the row is its reading of the harness's own variation.
+function atMeasuredLeaf(gap: Gap, leaves: ReadonlySet<string>): boolean {
+  const leaf = undeclaredSiteLeaf(gap);
+  if (leaf === undefined) return false;
+
+  return BODIES.some(
+    (body) =>
+      leaf.startsWith(`request.${body}.`) && leaves.has(leaf.slice(`request.${body}.`.length)),
+  );
+}
+
+// The unverified rows one side alone holds, a row that moved quiet; an undeclared-site row at a leaf either build
+// measured as varying is that build's own and no drift either.
+function unverifiedDrift(sides: Sides): DiffEntry[] {
+  const leaves = measuredLeaves(sides);
+
+  return oneSided(
+    ["gaps", "unverified"],
+    sides.stored.gaps.unverified,
+    sides.rebuilt.gaps.unverified,
+    gapKey,
+    (gap) => atMeasuredLeaf(gap, leaves),
+  );
 }
 
 /**
@@ -255,10 +306,12 @@ export function profileDrift(
   namer: SpanNamer,
   varied: readonly string[] = [],
 ): Drift {
-  const measured = measuredBy({ stored, rebuilt, namer, varied });
+  const sides: Sides = { stored, rebuilt, namer, varied };
+  const measured = measuredBy(sides);
   const entries = [
     ...structuralDiff(stored, rebuilt, SET_ASIDE).filter((entry) => !measured(entry)),
     ...rowDrift(stored.gaps.unstable, rebuilt.gaps.unstable, new Set(namer.unstableSpan.kinds)),
+    ...unverifiedDrift(sides),
   ];
 
   return { entries, report: renderDiff(entries, OPTIONS) };

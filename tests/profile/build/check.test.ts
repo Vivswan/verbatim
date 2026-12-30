@@ -7,8 +7,15 @@ import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
+import { UNDECLARED_SITE_KIND } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
-import type { Profile, Prompt, UnstableRow } from "../../../src/profile/store/records.ts";
+import {
+  type Gap,
+  type Profile,
+  type Prompt,
+  profileOf,
+  type UnstableRow,
+} from "../../../src/profile/store/records.ts";
 import type { Tool } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
@@ -461,6 +468,46 @@ test("a row and a leaf one build alone measured are no drift either way where th
     "request.turn.messages[0].content",
     "gaps.unstable[0]",
   ]);
+});
+
+// A profile with its unverified rows replaced, its shape decided again by its open list.
+function withUnverified(profile: Profile, unverified: readonly Gap[]): Profile {
+  return profileOf(profile, { ...profile.gaps, unverified });
+}
+
+// A profile whose census listed a model string spelled in a reminder (`reminded`'s body), beside a wrapping row
+// every build lists; `leaf` is the wire leaf its two runs varied in, where one build's did.
+function censused(
+  row: boolean,
+  leaf: boolean,
+  note = 'model "notes" at request.turn.messages[*].content',
+): Profile {
+  const wrapping: Gap = {
+    kind: "wrapping",
+    note: "fewer than two distinct tool results to read a framing from",
+  };
+  const listed: Gap[] = row ? [wrapping, { kind: UNDECLARED_SITE_KIND, note }] : [wrapping];
+
+  return withUnverified(reminded("notes.txt", leaf), listed);
+}
+
+test("an undeclared-site row one build alone lists at a leaf the other measured as varying is no drift either way; one at a leaf neither measured, or an unverified row of another kind on one side, is drift at its place; the rows' order is none", () => {
+  const reminders = { unstableSpan: claudeCodeSpans };
+  const paths = (stored: Profile, rebuilt: Profile): string[] =>
+    profileDrift(stored, rebuilt, reminders).entries.map((entry) => entry.path);
+
+  expect(paths(censused(true, false), censused(false, true))).toEqual([]);
+  expect(paths(censused(false, true), censused(true, false))).toEqual([]);
+  expect(paths(censused(true, false), censused(false, false))).toEqual(["gaps.unverified[1]"]);
+  expect(paths(censused(false, false), censused(true, false))).toEqual(["gaps.unverified[1]"]);
+  expect(
+    paths(censused(true, false, 'model "notes" at prompt.text'), censused(false, true)),
+  ).toEqual(["gaps.unverified[1]"]);
+  const other: Gap = { kind: "compaction", note: "fresh: the suite has no compact step" };
+  const listed = censused(true, false);
+  const rows = listed.gaps.unverified;
+  expect(paths(listed, withUnverified(listed, [...rows].reverse()))).toEqual([]);
+  expect(paths(listed, withUnverified(listed, [...rows, other]))).toEqual(["gaps.unverified[2]"]);
 });
 
 // A message's blocks in another order: the probe's two-call turn lands its two results as they finish, so two

@@ -511,9 +511,10 @@ export interface Harness {
   readonly providers?: readonly HarnessProvider[];
 
   /**
-   * The slots this harness may print in a request: what the finder searches for and a request fills. A slot outside
-   * the list is never searched for, so a word of its prose that spells the value (`false` in a tool's description)
-   * stays a word, and a profile that marks it is refused at fill.
+   * The slots this harness prints in a request: what the finder marks at the sites `slotSite` declares and a request
+   * fills. A slot outside the list is marked nowhere, so a word of its prose that spells the value (`false` in a
+   * tool's description) stays a word, and a profile that marks it is refused at fill; a name slot's value the build
+   * finds outside the declared sites, listed or not, is reported as an `undeclared-site` row.
    */
   readonly slots: readonly SlotName[];
 
@@ -530,12 +531,14 @@ export interface Harness {
 
   /**
    * Where and how this harness prints a declared slot's canonical value: the text as it spells it (a date as
-   * `Sun Dec 27 2026`, a git state as `yes`) and what it prints just before it (`Is directory a git repo: `),
-   * empty for a path it prints in many places; a second spelling (a workspace as its folder slug) is one more site
-   * under a `form`. The finder marks each spelling at its site alone and the derive fills with it; with no
-   * `slotSite`, the value itself is searched for and filled wherever it stands as a whole word.
+   * `Sun Dec 27 2026`, a git state as `yes`), what it prints just before it (`Is directory a git repo: `), or the
+   * wire leaf it fills with it (`model`); a second spelling (a workspace as its folder slug) is one more site under
+   * a `form`. The finder marks each spelling at its sites alone and the derive fills with it. A path slot's site may
+   * be bare (empty `before`, no `at`), since a path is printed wherever it is referred to and the build's paths are
+   * the sandbox's own; a name or word slot's bare site is refused, since a value equal to a literal the request
+   * carries (a model string spelling a tag name or an item type) would mark the literal away.
    */
-  slotSite?(name: SlotName, value: string): SlotSites;
+  slotSite(name: SlotName, value: string): SlotSites;
 
   /**
    * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text

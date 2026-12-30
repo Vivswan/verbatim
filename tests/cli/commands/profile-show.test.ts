@@ -48,10 +48,8 @@ test("every section carries its data: header, prompt with slots, the two leaf li
 
   expect(text).toStartWith("example@1.0.0\n");
   expect(text).toMatch(/derived_exact\s+false/);
-  expect(section("prompt")).toContain("slots: cwd, model, date");
-  expect(section("prompt")).toContain(
-    "You are example, working in {cwd} on {date}.\nModel: {model}.",
-  );
+  expect(section("prompt")).toContain("slots: cwd, model");
+  expect(section("prompt")).toContain("You are example, working in {cwd}.\nModel: {model}.");
   expect(section("unstable_leaves")).toBe(" (2)\n  metadata.user_id\n  input[*].id");
   expect(section("owned_leaves")).toBe(" (1)\n  metadata.user_id");
   expect(section("tools")).toMatch(/read_file\s+Read a file\./);

@@ -22,11 +22,11 @@ export const harness: Harness = {
   // The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`), so a profile is built under
   // it; it compacts through the provider's route (`compact_remote_v2`), which the recorder cannot answer.
   providers: [{ id: OPENAI_PROVIDER, compaction: "remote" }],
-  // No git line in the environment context and no token budget at this version (`environment.rs` writes neither),
-  // so a literal `false` or a count in its prose is never marked as one.
-  slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "timezone"],
-  slotSite,
+  // No git line, platform, or token budget in the environment context at this version (`environment.rs` writes
+  // none), so a literal `false`, `linux`, or a count in its prose is never marked as one.
+  slots: ["cwd", "home", "model", "date", "shell", "timezone"],
   placementPaths,
+  slotSite,
   unstableSpan,
   deriveRequest,
 };

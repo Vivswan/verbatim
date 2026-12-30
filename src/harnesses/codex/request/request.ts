@@ -122,6 +122,7 @@ import { checkListing, type ListingBudget } from "./listing.ts";
 import {
   clientMetadata,
   INSTALLATION_FILE,
+  TURN_METADATA,
   type TurnIds,
   type TurnMetadata,
   threadOriginator,
@@ -233,6 +234,17 @@ const ROOTS_HEADING = "### Skill roots";
 const LIST_HEADING = "### Available skills";
 const SKILL_ENTRY = /^- (?<name>.+?): \(file: (?<root>r\d+)\/(?<directory>.+)\/SKILL\.md\)$/;
 const SKILL_ROOT = /^- `(?<alias>r\d+)` = `(?<path>.*)`$/;
+
+// The tag the environment context opens each of these slots with; the cwd's is a path, marked wherever it stands.
+const ENVIRONMENT_TAGS = {
+  shell: "<shell>",
+  date: "<current_date>",
+  timezone: "<timezone>",
+} as const;
+// The form the turn metadata spells the model under: the string as Codex's ASCII JSON writes it.
+const JSON_FORM = "json";
+// A UTF-16 code unit outside ASCII, which that JSON escapes.
+const NON_ASCII = /[\u0080-\uffff]/g;
 
 // The tags Codex XML-escapes the workspace path inside (`push_xml_escaped_text` in `environment.rs` and
 // `environment_context.rs`): the cwd line, and each root of the filesystem line; everywhere else the path is raw.
@@ -1692,13 +1704,37 @@ function originated(parsed: Request, input: readonly OriginatedItem[]): Request 
   });
 }
 
+// A string as Codex's ASCII JSON spells it inside the turn metadata (`utils/string/src/json.rs` at rust-v0.179.0):
+// serde_json's escapes, which JSON.stringify shares, and every non-ASCII UTF-16 code unit as a lowercase `\uXXXX`;
+// measured on the binary for an accented, an astral, and a DEL character, the last kept raw.
+function asciiJsonText(value: string): string {
+  return JSON.stringify(value)
+    .slice(1, -1)
+    .replace(NON_ASCII, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /**
- * Where Codex prints a slot: nowhere for git state and a token budget at this version (`environment.rs` writes
- * neither), so a literal `false` or a count in its prose is never marked as one; the workspace path XML-escaped
- * inside the `<cwd>` and `<root>` tags (the escaped sites first, so a plain path marks those sites by their form
- * too); every other value wherever it stands.
+ * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
+ * the shell, the date, and the zone after their environment context tags; the workspace path XML-escaped inside
+ * the `<cwd>` and `<root>` tags (the escaped sites first, so a plain path marks those sites by their form too) and
+ * as it is wherever else it refers to it; the home as it is wherever it stands.
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
+  if (name === "model") {
+    return [
+      { at: "model", before: "", text: value },
+      {
+        at: `client_metadata.${TURN_METADATA}`,
+        before: '"model":"',
+        text: asciiJsonText(value),
+        form: JSON_FORM,
+      },
+    ];
+  }
+  if (name === "shell" || name === "date" || name === "timezone") {
+    return [{ before: ENVIRONMENT_TAGS[name], text: value }];
+  }
+
   const raw: SlotSite = { before: "", text: value };
   if (name !== "cwd") return [raw];
 

@@ -42,6 +42,9 @@ export const AGENTS_FILE = "AGENTS.md";
 export const EXAMPLE_PROMPT =
   "You are the example harness. Answer in one short sentence; read a file with read_file when asked about one.";
 
+/** The label of the day line a dated example prints under its prompt (the unit tier's dated script); the shipped script prints no day, so the label is the site the declaration names. */
+export const EXAMPLE_DAY_LABEL = "Today: ";
+
 /** The user message a compaction turn ends with. */
 export const EXAMPLE_COMPACTION_PROMPT =
   "Summarize the conversation so far in one paragraph. The summary replaces it.";

@@ -26,7 +26,12 @@ import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/w
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { fillSlots, findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
+import {
+  fillSlots,
+  findSlots,
+  markBody,
+  rendererOf,
+} from "../../../../src/profile/measure/slots.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
@@ -70,6 +75,13 @@ const LINE_ENDS = ["\n", "\r\n"];
 /** The two time slots, as the expectation masks them. */
 const LOCAL_TIME = /The current local time is: [^.]+\./g;
 const UTC_TIME = /timestamp=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g;
+// The instant the fixture profile's bodies stamp their `/compact` turn and restart notice with, which no derived
+// text may carry: the derive stamps both with local midnight of the request's date, the turn in local time and the
+// notice in UTC, so the expected UTC instant is read from the same local midnight under the test's own zone.
+const FIXTURE_STAMP = "2026-12-27T10:00:00";
+const REQUEST_DATE = "2026-02-03";
+const REQUEST_MIDNIGHT_LOCAL = `${REQUEST_DATE}T00:00:00`;
+const REQUEST_MIDNIGHT_UTC = `${new Date(2026, 1, 3).toISOString().slice(0, 19)}Z`;
 
 /** The turn most tests take. */
 const SAY_HELLO = { type: "user", text: "Say hello." } as const;
@@ -522,9 +534,13 @@ test("the model's display name is marked at the settings change as {model:displa
     `The user changed setting \`Model Selection\` from None to ${name}. No need to comment`;
   const render = rendererOf(harness);
 
+  // The id spelled bare in prose is no site: the body's `model` leaf is, which markBody reads by its path.
   expect(
     findSlots(`${sentence("probe-model")} model probe-model`, { model: "probe-model" }, render),
-  ).toEqual({ text: `${sentence("{model:display}")} model {model}`, slots: ["model"] });
+  ).toEqual({ text: `${sentence("{model:display}")} model probe-model`, slots: ["model"] });
+  expect(markBody({ model: "probe-model" }, { model: "probe-model" }, render, "turn")).toEqual({
+    model: "{model}",
+  });
   expect(findSlots(sentence("Gemini 4 Neon (High)"), { model: "gemini-4-neon" }, render)).toEqual({
     text: sentence("{model:display}"),
     slots: ["model"],
@@ -795,7 +811,9 @@ test("a compaction turn under the context bound sends the whole history, the /co
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const { profile, values } = filledFor(profileFixture(), document, placement);
+    const { profile, values } = filledFor(profileFixture(), document, placement, {
+      date: REQUEST_DATE,
+    });
 
     const request = deriveRequest(document, profile, { type: "compact" }, placement, values);
     const texts = (request.messages ?? []).map((message) => message.parts[0]);
@@ -819,7 +837,17 @@ test("a compaction turn under the context bound sends the whole history, the /co
       type: "text",
       text: expect.stringContaining("ON-DEMAND COMPACTION:"),
     });
-    expect(texts.at(-1)).not.toMatchObject({ text: expect.stringContaining("{date}") });
+    // The `/compact` turn and the notice are the derive's own, stamped with the request's date, never the fixture
+    // body's, whose stamps would be stale.
+    expect(texts.slice(-3, -1)).not.toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining(FIXTURE_STAMP) }),
+    );
+    expect(texts.at(-3)).toMatchObject({
+      text: expect.stringContaining(`The current local time is: ${REQUEST_MIDNIGHT_LOCAL}`),
+    });
+    expect(texts.at(-2)).toMatchObject({
+      text: expect.stringContaining(`timestamp=${REQUEST_MIDNIGHT_UTC} `),
+    });
     // Under the bound the history's first message is the first user step's own; the notice and the instruction
     // close the turn, each naming its kind.
     const origins = (request.messages ?? []).map((message) => message.origin);
