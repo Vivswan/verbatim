@@ -45,7 +45,7 @@ import {
   type VersionReading,
   verifiedVersion,
 } from "../../helpers/repo/gaps_rows.ts";
-import { type ModelsReading, type Pin, pinsOf } from "../../helpers/repo/pins.ts";
+import { type ModelsReading, type Pin, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
 import { harnessTable, listedModels, listedVersion } from "../../helpers/repo/readme.ts";
 import { exampleProfile, sessionWith } from "../example/harness/fixtures.ts";
 
@@ -146,10 +146,11 @@ function disagreement(
   read: ModelsReading,
 ): string | undefined {
   const name = pin.plugin.name;
+  const pinned = pinnedModels(pin);
   if (read.failure !== undefined) return `${name}: ${read.failure}`;
-  if (isDeepStrictEqual(read.models, pin.models)) return undefined;
+  if (isDeepStrictEqual(read.models, pinned)) return undefined;
 
-  return `${name}: ${page}'s ${place} lists ${listed(read.models)}; the pins list ${listed(pin.models)}`;
+  return `${name}: ${page}'s ${place} lists ${listed(read.models)}; the pins list ${listed(pinned)}`;
 }
 
 /** Where README's models cell or GAPS.md's gated-models row of a pinned harness differs from its pin, one line each, in the pins' order. */
@@ -405,7 +406,7 @@ test("the controls: each omission is named, and a mention outside the three plac
         ["## claude-code", "", "### codex", "", "- `model` the model id", ""].join("\n"),
       ],
     ]),
-    pins: '{ "opencode": { "version": "1.0.0", "models": [] }, "claude-code": { "version": "2.0.0", "models": [] } }',
+    pins: '{ "opencode": { "version": "1.0.0", "models": {} }, "claude-code": { "version": "2.0.0", "models": {} } }',
   };
 
   expect(unlisted(["opencode", "claude-code", "codex"], documents)).toEqual([
@@ -446,10 +447,13 @@ test("the controls: a missing, an extra, a misspelled, and an absent list are ea
       settledPage("antigravity", "- `billing` no gated-models row"),
     ]),
     pins: JSON.stringify({
-      "claude-code": { version: "2.0.0", models: ["claude-sonnet-4-5", "claude-opus-5"] },
-      codex: { version: "1.0.0", models: [] },
-      opencode: { version: "1.0.0", models: ["gpt-5-mini"] },
-      antigravity: { version: "1.0.0", models: [] },
+      "claude-code": {
+        version: "2.0.0",
+        models: { claude: { release: "claude-sonnet-4-5", nightly: ["claude-opus-5"] } },
+      },
+      codex: { version: "1.0.0", models: {} },
+      opencode: { version: "1.0.0", models: { gpt: { release: "gpt-5-mini", nightly: [] } } },
+      antigravity: { version: "1.0.0", models: {} },
     }),
   };
 
@@ -501,10 +505,10 @@ test("the controls: a pin, a cell, or a row at another version, a cell or a row 
       settledPage("antigravity", "- `store-version` no verified-version row"),
     ]),
     pins: JSON.stringify({
-      "claude-code": { version: other("claude-code"), models: [] },
-      codex: { version: verified("codex"), models: [] },
-      opencode: { version: verified("opencode"), models: [] },
-      antigravity: { version: verified("antigravity"), models: [] },
+      "claude-code": { version: other("claude-code"), models: {} },
+      codex: { version: verified("codex"), models: {} },
+      opencode: { version: verified("opencode"), models: {} },
+      antigravity: { version: verified("antigravity"), models: {} },
     }),
   };
 
@@ -531,8 +535,8 @@ test("the controls: a stem at another version is named by its path, a file that 
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-fixtures-"));
   const pins = pinsOf(
     JSON.stringify({
-      codex: { version: "1.0.0", models: [] },
-      opencode: { version: "1.0.0", models: [] },
+      codex: { version: "1.0.0", models: {} },
+      opencode: { version: "1.0.0", models: {} },
     }),
   );
   const verified = harnessNamed("codex").verifiedVersion;

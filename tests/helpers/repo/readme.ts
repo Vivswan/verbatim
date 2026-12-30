@@ -186,10 +186,12 @@ function requestSlot(cell: TableCell | undefined): { slot: string; target: strin
   return slot === undefined ? undefined : { slot, target: link.url };
 }
 
-// The failure, or nothing when the harness's cell is in the grammar, links its page, and agrees with the profiles.
+// The failure, or nothing when the harness's cell is in the grammar, links its page, and agrees with the profiles:
+// every profile built at the pin agrees both ways; a part of them can show a served claim false and nothing else.
 function cellFailure(
   profiles: readonly [Profile, ...Profile[]],
   table: HarnessTable | undefined,
+  every: boolean,
 ): string | undefined {
   const { name } = profiles[0].harness;
   const found = cellOf(table, name, REQUEST_COLUMN);
@@ -208,20 +210,30 @@ function cellFailure(
 
   const must = expected(profiles);
   if (read.slot === must.slot) return undefined;
+  if (!every && must.slot === SERVED) return undefined;
 
   return `the cell says derived ${read.slot}, yet ${must.because}: it must say derived ${must.slot}`;
 }
 
-/** One verdict: ok when the harness's `request` cell, in the grammar and linking its gaps page, says derived served exactly when every one of `profiles` (the ones built at the pin, one per model string) is exact. */
+/**
+ * One verdict: ok when the harness's `request` cell, in the grammar and linking its gaps page, agrees with
+ * `profiles`: with `every` they are every profile built at the pin, one per model string, and the cell says derived
+ * served exactly when all are exact; without, they are a part of them, and the cell may not say served while one is
+ * inexact, an off cell saying nothing a part can judge.
+ */
 export function requestCellVerdict(
   profiles: readonly [Profile, ...Profile[]],
   readme: string,
+  every: boolean,
 ): Verdict {
   const { name } = profiles[0].harness;
+  const claim = every
+    ? "says derived served exactly when every profile built at the pin is exact"
+    : "says derived served only if the profiles built here are exact";
 
   return verdict(
-    `README.md ${name}: the request cell says derived served exactly when every profile built at the pin is exact`,
-    cellFailure(profiles, harnessTable(readme)),
+    `README.md ${name}: the request cell ${claim}`,
+    cellFailure(profiles, harnessTable(readme), every),
   );
 }
 

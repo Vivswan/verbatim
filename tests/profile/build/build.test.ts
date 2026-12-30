@@ -103,7 +103,7 @@ import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { freshPool } from "../../helpers/profile/pool.ts";
 import { settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
-import { gapRows, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
+import { gapRows, gapsPage, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
 import {
   MINTED_KIND,
   MINTED_LEAF,
@@ -309,7 +309,7 @@ test.concurrent(
     expect(
       profile.gaps.settled.filter((gap) => !gapRows("example", "settled").has(gap.kind)),
     ).toEqual([]);
-    expect(settledFieldVerdicts(profile, refusedBullets("example"))).toEqual([
+    expect(settledFieldVerdicts(profile, refusedBullets(gapsPage("example"), "example"))).toEqual([
       {
         label: "GAPS.md example atif-fields: the row lists what settled for after-compaction",
         ok: true,
@@ -533,10 +533,11 @@ test.concurrent(
     expect(profile.derived_exact).toBe(true);
     expect(profile.gaps.open).toEqual([]);
     expect(profile.gaps.settled).toEqual([SETTLED, OWN_SETTLED]);
-    expect(settledFieldVerdicts(profile, refusedBullets("example")).map((row) => row.ok)).toEqual([
-      true,
-      true,
-    ]);
+    expect(
+      settledFieldVerdicts(profile, refusedBullets(gapsPage("example"), "example")).map(
+        (row) => row.ok,
+      ),
+    ).toEqual([true, true]);
     expect(Object.keys(profile.request.members)).toEqual(["echo"]);
     expect(profile.request.members.echo?.body).toMatchObject({ model: "{model}" });
     expect(Object.keys(profile.sessions.members)).toEqual(["echo"]);

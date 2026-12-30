@@ -1,9 +1,11 @@
-// The release tier's environment, read once for every file of the tier: the five variables of a run, each with its
+// The release tier's environment, read once for every file of the tier: the six variables of a run, each with its
 // default, the pins, and the fence the tier's runs open. The fence choice is read as the CLI's own --fence reads it,
 // so a wrong name is refused when the first file loads, before any binary is found or fetched, where the CLI's own
 // refusal would come after both.
 //   CI                      "true" on a hosted runner, as GitHub sets it; an offline binary then fails, never skips
 //   VERBATIM_E2E_HARNESS    the one pinned harness a run is the subject of; absent, every pin
+//   VERBATIM_E2E_MODEL      the one run of the subject: the probe name for the harness's own, a string its pin lists
+//                           for that string's; absent, the harness's own run and every string's
 //   VERBATIM_E2E_FENCE      the fence choice; auto when absent, container on a hosted runner
 //   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
@@ -20,14 +22,15 @@ import {
   printHarnessRef,
 } from "../../../src/harnesses/contract/records.ts";
 import { fetchForFence } from "../../../src/profile/build/build.ts";
-import type { Fence } from "../../../src/profile/store/records.ts";
+import { type Fence, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
-import { type Pin, pinsOf } from "../../helpers/repo/pins.ts";
+import { type Pin, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
 import { disposition, resolveBinary, unfetchedTest } from "./binary.ts";
 
 const HOME = process.env.HOME ?? "";
 const PINS_FILE = join(import.meta.dir, "..", "release", "pins.json");
-// An empty variable is an absent one, as the other four are read.
+const PINS_PATH = "tests/e2e/release/pins.json";
+// An empty variable is an absent one, as the other five are read.
 const FENCE_GIVEN = process.env.VERBATIM_E2E_FENCE;
 
 /** What a proof outside the harness test runs with: the tier's fence, the harness's pin, and its binary at that pin. */
@@ -48,12 +51,36 @@ function givenDir(variable: string): string | undefined {
 function subjectOf(name: string | undefined, pins: readonly Pin[]): string | undefined {
   if (name === undefined || name === "") return undefined;
   if (!pins.some((pin) => pin.plugin.name === name)) {
-    throw new Error(
-      `VERBATIM_E2E_HARNESS names ${name}, which tests/e2e/release/pins.json does not pin`,
-    );
+    throw new Error(`VERBATIM_E2E_HARNESS names ${name}, which ${PINS_PATH} does not pin`);
   }
 
   return name;
+}
+
+// The run is held to the subject's pin the same way: a string is one harness's, so it names the subject, and the
+// pin lists it; the probe name is every harness's own run.
+function modelOf(
+  model: string | undefined,
+  subject: string | undefined,
+  pins: readonly Pin[],
+): string | undefined {
+  if (model === undefined || model === "" || model === PROBE_MODEL) {
+    return model === "" ? undefined : model;
+  }
+  if (subject === undefined) {
+    throw new Error(
+      `VERBATIM_E2E_MODEL names ${model} with no VERBATIM_E2E_HARNESS; a string's run is one harness's`,
+    );
+  }
+
+  const pin = pins.find((entry) => entry.plugin.name === subject);
+  if (pin === undefined || !pinnedModels(pin).includes(model)) {
+    throw new Error(
+      `VERBATIM_E2E_MODEL names ${model}, which ${subject}'s pin in ${PINS_PATH} does not list`,
+    );
+  }
+
+  return model;
 }
 
 /** The fence choice the tier's runs open: VERBATIM_E2E_FENCE as the CLI's --fence reads it, auto when absent or empty. */
@@ -74,6 +101,9 @@ export const PINS: readonly Pin[] = pinsOf(readFileSync(PINS_FILE, "utf8"));
 /** The one pinned harness the run is the subject of, or every pin when the variable is absent or empty. */
 export const SUBJECT = subjectOf(process.env.VERBATIM_E2E_HARNESS, PINS);
 
+/** The one run of the subject: the probe name, or a string the subject's pin lists; every run when the variable is absent or empty. */
+export const MODEL = modelOf(process.env.VERBATIM_E2E_MODEL, SUBJECT, PINS);
+
 /** Where a run's scratch lives, under the launcher's HOME. */
 export const SCRATCH = join(HOME, "e2e");
 
@@ -82,6 +112,18 @@ export const BINARIES = givenDir("VERBATIM_E2E_BINARIES") ?? join(SCRATCH, "bina
 
 /** The XDG_CACHE_HOME the profiles are built into: the variable's, else the launcher HOME's. */
 export const CACHE = givenDir("VERBATIM_E2E_CACHE") ?? join(HOME, ".cache");
+
+/**
+ * The model strings this process runs a pin under: every one when no variable names a run; the probe name alone
+ * when it is named; a listed string for the subject alone, since a string's run is one harness's, so no other pin
+ * is run under it.
+ */
+export function modelRuns(pin: Pin): string[] {
+  if (MODEL === undefined) return [PROBE_MODEL, ...pinnedModels(pin)];
+  if (MODEL === PROBE_MODEL || pin.plugin.name === SUBJECT) return [MODEL];
+
+  return [];
+}
 
 /**
  * The named fence the tier's runs open, settled once per process: the choice as given, or under auto the first
@@ -104,11 +146,11 @@ export const tierFence: () => Promise<Exclude<Fence, "none">> = once(async () =>
 
 /**
  * One proof of a harness outside the harness test, registered once under `name`, its disposition decided here
- * before any test registers. A proof of another harness than the run's subject registers as skipped. The fence
- * settles and the binary at the harness's pin resolves (installed, or fetched into the tier's binary folder) before
- * anything registers, so no acquisition runs inside a test's clock and no real executable runs where the tier
- * refuses the fence. A binary the tier cannot have registers as skipped or failed by the tier's rule; otherwise
- * `body` registers under `timeoutMs`.
+ * before any test registers. A proof of another harness than the run's subject, or of a run under a string, which
+ * proves the string alone, registers as skipped. The fence settles and the binary at the harness's pin resolves
+ * (installed, or fetched into the tier's binary folder) before anything registers, so no acquisition runs inside a
+ * test's clock and no real executable runs where the tier refuses the fence. A binary the tier cannot have
+ * registers as skipped or failed by the tier's rule; otherwise `body` registers under `timeoutMs`.
  *
  * @throws {Error} the harness has no pin, or the fence or the fetch failed in a way the tier's rule does not judge
  */
@@ -123,10 +165,14 @@ export async function tierProof(
 
     return;
   }
+  if (MODEL !== undefined && MODEL !== PROBE_MODEL) {
+    test.skip(`${name}: skipped, this run is under ${MODEL}`, () => {});
+
+    return;
+  }
 
   const pin = PINS.find((entry) => entry.plugin.name === plugin.name);
-  if (pin === undefined)
-    throw new Error(`${plugin.name} has no pin in tests/e2e/release/pins.json`);
+  if (pin === undefined) throw new Error(`${plugin.name} has no pin in ${PINS_PATH}`);
 
   const fence = await tierFence();
   const ref = printHarnessRef({ name: plugin.name, version: pin.version });

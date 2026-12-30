@@ -447,13 +447,13 @@ function atifFieldsRow(harness: string): readonly Bullet[] {
 }
 
 /**
- * The text of each bullet of the harness's `atif-fields` row that says what the store refuses, in the page's
- * order: every one but those naming what it carries as its own, where a refused field's name would stand for a
- * carried one.
+ * The text of each bullet of the harness's `atif-fields` row in `markdown` that says what the store refuses, in the
+ * page's order: every one but those naming what it carries as its own, where a refused field's name would stand for
+ * a carried one.
  */
-export function refusedBullets(harness: string): string[] {
-  return atifFieldsRow(harness)
-    .map((bullet) => bullet.text)
+export function refusedBullets(markdown: string, harness: string): string[] {
+  return settledRowOf(markdown, harness, ATIF_FIELDS_KIND)
+    .bullets.map((bullet) => bullet.text)
     .filter((text) => !text.startsWith(OWN_BULLET) && !text.startsWith(FILLED_BULLET));
 }
 

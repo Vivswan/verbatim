@@ -9,8 +9,9 @@
 // sandbox, is converted into this one (`from` it, `to --drop-unsupported`, `from` again, the reading held to the
 // same law) and resumed by `request --live`, the cross member; every gap kind the profile reports must have a row
 // under that harness in GAPS.md, and every path it settled must be a field that harness's `atif-fields` row says
-// the store refuses. Each model string the pin lists beyond the probe name gets the listed-string run CONTRIBUTING's
-// table names. What ran, what differed, and the seconds each step took go to the job summary, one headline per
+// the store refuses. Each model string the pin lists beyond the probe name gets the listed string's run
+// (tests/e2e/helpers/listed.ts), a test of its own here and a job of its own in CI; VERBATIM_E2E_MODEL names one
+// run or every one. What ran, what differed, and the seconds each step took go to the job summary, one headline per
 // profile. A binary the tier cannot have is judged by the helper's one rule (`disposition`), the subject's and a
 // source's alike. The reason goes to the summary, and to the log: a source's and a skip's on stderr, a failing
 // subject's through bun's own failure output.
@@ -28,7 +29,6 @@ import { difference } from "es-toolkit";
 import { sessionOf } from "../../../src/api/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { EXIT_USAGE } from "../../../src/cli/app/records.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
@@ -41,14 +41,12 @@ import { checkProfile } from "../../../src/profile/build/check.ts";
 import { renderDiff } from "../../../src/profile/measure/diff.ts";
 import { type ProbeCapture, runProbe } from "../../../src/profile/probe/runner/run.ts";
 import { LONG } from "../../../src/profile/probe/suite/long.ts";
-import { underModel } from "../../../src/profile/probe/suite/util.ts";
 import {
   modelFileName,
   PROBE_MODEL,
   type Profile,
   type ProfileKey,
   printModel,
-  printProfileKey,
 } from "../../../src/profile/store/records.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
@@ -68,8 +66,7 @@ import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
 import { NORMALIZED_ORIGIN, rewrittenRepository } from "../../helpers/host/git.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
-import { gapKindVerdicts, settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
-import { gapsPage, ownFieldsOf, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
+import { ownFieldsOf } from "../../helpers/repo/gaps_rows.ts";
 import type { Pin } from "../../helpers/repo/pins.ts";
 import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, type Unfetched, unfetchedTest } from "../helpers/binary.ts";
@@ -80,9 +77,9 @@ import {
   pinnedOutcome,
   sessionTexts,
 } from "../helpers/cross.ts";
+import { gapsVerdicts, listedModelRun } from "../helpers/listed.ts";
 import {
   type Checked,
-  listedProfileVerdict,
   profileCheckVerdict,
   publishOutput,
   publishSummary,
@@ -101,7 +98,16 @@ import {
   undroppedSuite,
   verbatimIn,
 } from "../helpers/request.ts";
-import { BINARIES, CACHE, CI, PINS, SCRATCH, SUBJECT, tierFence } from "../helpers/tier.ts";
+import {
+  BINARIES,
+  CACHE,
+  CI,
+  modelRuns,
+  PINS,
+  SCRATCH,
+  SUBJECT,
+  tierFence,
+} from "../helpers/tier.ts";
 
 const FENCE = await tierFence();
 const HARNESS_TIMEOUT_MS = scaled(30 * 60 * 1000);
@@ -385,15 +391,6 @@ function requestCheck(
   fence: Profile["fence"],
 ): Promise<Collected> {
   return cli("request", ...requestArgs(ref, atif, turn), "--fence", fence, "--check");
-}
-
-// The two GAPS.md checks on a profile: every kind it reports has a row under its harness, and every path it settled
-// is a field that harness's `atif-fields` row says the store refuses.
-function gapsVerdicts(profile: Profile): Verdict[] {
-  return [
-    ...gapKindVerdicts(profile, gapsPage(profile.harness.name)),
-    ...settledFieldVerdicts(profile, refusedBullets(profile.harness.name)),
-  ];
 }
 
 // The derived request is made only from an exact profile, since the CLI refuses it otherwise, and needs no fence;
@@ -738,77 +735,12 @@ async function crossSessions(
   return verdicts;
 }
 
-// The long member written under the string, so the model is read from the trajectory as the build reads it, and
-// `request --check` on its user turn, held to the paths `to` dropped of the member as given under the probe name
-// (the same member through the same store) and judged by the profile's own exactness, which the verdict before it
-// already requires.
-async function listedCheck(
-  cli: Run,
-  ref: string,
-  profile: Profile,
-  member: Carried,
-  work: string,
-): Promise<Verdict> {
-  const model = printModel(profile.model);
-  mkdirSync(work, { recursive: true });
-  const path = join(work, `${member.file.entry.name}.atif.jsonl`);
-  await writeAtifFile(path, underModel(member.file.entry.trajectory, profile.model));
-  const turn = ["--turn", member.file.entry.turn.text];
-  const check = await requestCheck(cli, ref, path, turn, profile.fence);
-
-  return checkVerdict(
-    `${member.file.entry.name} --turn under ${model}`,
-    member.dropped,
-    check,
-    profile.derived_exact,
-  );
-}
-
 // The member the listed strings' checks run on, the long one, as the probe round trips carried it.
 function checkedMember(carried: readonly Carried[]): Carried {
   const member = carried.find((entry) => entry.file.entry.name === LONG.name);
   if (member === undefined) throw new Error(`the suite has no member named ${LONG.name}`);
 
   return member;
-}
-
-/** What a listed string's run came to: its verdicts, and the profile where the build produced one. */
-interface ListedRun {
-  readonly verdicts: Verdict[];
-  readonly profile: Profile | undefined;
-}
-
-// One model string the pin lists beyond the probe name: the fenced build, the profile's exact verdict, the one check,
-// and the two GAPS.md checks on that profile, each labelled under the string since the probe name's share the words.
-// A build that fails ends the string at its verdict.
-async function listedModelRun(
-  subject: Ready,
-  model: string,
-  cli: Run,
-  cache: string,
-  member: Carried,
-  work: string,
-): Promise<ListedRun> {
-  const key = { harness: { name: subject.plugin.name, version: subject.binary.version }, model };
-  const build = await built(key, cli, cache);
-  const verdicts = [
-    verdict(
-      `profile build ${printProfileKey(key)} builds the profile inside a fence`,
-      build.failure,
-    ),
-  ];
-  const profile = build.profile;
-  if (profile === undefined) return { verdicts, profile };
-
-  const under = (entry: Verdict): Verdict => ({
-    ...entry,
-    label: `under ${printModel(model)}: ${entry.label}`,
-  });
-  verdicts.push(listedProfileVerdict(profile));
-  verdicts.push(await listedCheck(cli, printHarnessRef(key.harness), profile, member, work));
-  verdicts.push(...gapsVerdicts(profile).map(under));
-
-  return { verdicts, profile };
 }
 
 // What a run may leave on the host: an entry of the host's temp directory, the one every `verbatim` call here
@@ -853,6 +785,101 @@ if (RUNS.length === 0) {
   );
 }
 
+// The verdict on the host after a run: no entry the build and the turns added, against the listing taken before.
+function hostVerdict(before: readonly string[]): Verdict {
+  return verdict(
+    "the host's temp and runtime directories hold no entry the build and the turns added",
+    hostAdded(before),
+  );
+}
+
+// The harness's own run under the probe name: the fenced build and a second build that agrees, the round trips,
+// request in its three modes on each member, the placement runs, the cross member from each source, its rows on its
+// gaps page, and the host left as it was, the summary under the title.
+async function harnessRun(
+  subject: Ready,
+  title: string,
+  sources: readonly Subject[],
+): Promise<void> {
+  const timings: Timing[] = [];
+  const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
+  const cli = timedCli(env, timings);
+  const cross = timedCli(env, timings, "cross");
+  const work = join(SCRATCH, "work", title);
+  const verdicts: Verdict[] = [];
+  const profiles: Profile[] = [];
+  const host = hostEntries();
+  try {
+    const harness = { name: subject.plugin.name, version: subject.binary.version };
+    const build = await built({ harness, model: PROBE_MODEL }, cli, CACHE);
+    const ref = printHarnessRef(harness);
+    verdicts.push(verdict(`profile build ${ref} builds the profile inside a fence`, build.failure));
+    const profile = build.profile;
+    if (profile !== undefined) {
+      profiles.push(profile);
+      verdicts.push(profileCheckVerdict(ref, await rebuilt(subject, profile, timings)));
+      const files = await suiteFiles(join(work, "atif"));
+      const own = ownFieldsOf(subject.plugin.name);
+      const probe = await probeRoundTrips(cli, ref, own, files, join(work, "probe"));
+      verdicts.push(...probe.verdicts);
+      verdicts.push(await sessionRoundTrip(subject, profile, cli, ref, own, join(work, "session")));
+      verdicts.push(...(await requestRuns(cli, ref, profile, probe.carried)));
+      verdicts.push(
+        ...(await placementRuns(
+          cli,
+          ref,
+          profile,
+          checkedMember(probe.carried),
+          join(work, "placement"),
+        )),
+      );
+      verdicts.push(
+        ...(await crossSessions(
+          { subject, profile, cli: cross, ref, own, timings },
+          sources,
+          join(work, "cross"),
+        )),
+      );
+      verdicts.push(...gapsVerdicts(profile));
+    }
+    verdicts.push(hostVerdict(host));
+  } finally {
+    publishSummary(renderSummary(title, profiles, verdicts, timings));
+  }
+
+  expect(failed(verdicts).map((entry) => entry.label)).toEqual([]);
+  publishOutput(subject.plugin.name, subject.binary.version);
+}
+
+// One string the pin lists, its run alone, under a work directory and a summary of its own, the host held the same.
+async function modelRun(subject: Ready, title: string, model: string): Promise<void> {
+  const timings: Timing[] = [];
+  const cli = timedCli({ PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE }, timings);
+  const work = join(SCRATCH, "work", title, "models", modelFileName(model));
+  const heading = `${title} under ${printModel(model)}`;
+  const verdicts: Verdict[] = [];
+  const profiles: Profile[] = [];
+  const host = hostEntries();
+  try {
+    const listed = await listedModelRun({
+      harness: { name: subject.plugin.name, version: subject.binary.version },
+      model,
+      cli,
+      build: (key) => built(key, cli, CACHE),
+      member: LONG,
+      work,
+    });
+    verdicts.push(...listed.verdicts);
+    if (listed.profile !== undefined) profiles.push(listed.profile);
+    verdicts.push(hostVerdict(host));
+  } finally {
+    publishSummary(renderSummary(heading, profiles, verdicts, timings));
+  }
+
+  expect(failed(verdicts).map((entry) => entry.label)).toEqual([]);
+  publishOutput(subject.plugin.name, subject.binary.version);
+}
+
 for (const subject of RUNS) {
   const title = printHarnessRef({ name: subject.plugin.name, version: subject.version });
   if ("cause" in subject) {
@@ -860,82 +887,26 @@ for (const subject of RUNS) {
     continue;
   }
 
-  test(
-    `${title}: profile build under a fence and a second build that agrees, the round trips, request in its three modes on each member, the cross member, its rows in GAPS.md, an exact build with one check under each listed model, the host left as it was`,
-    async () => {
-      const timings: Timing[] = [];
-      const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
-      const cli = timedCli(env, timings);
-      const cross = timedCli(env, timings, "cross");
-      const work = join(SCRATCH, "work", title);
-      const verdicts: Verdict[] = [];
-      const profiles: Profile[] = [];
-      const host = hostEntries();
-      try {
-        const harness = { name: subject.plugin.name, version: subject.binary.version };
-        const build = await built({ harness, model: PROBE_MODEL }, cli, CACHE);
-        const ref = printHarnessRef(harness);
-        verdicts.push(
-          verdict(`profile build ${ref} builds the profile inside a fence`, build.failure),
-        );
-        const profile = build.profile;
-        if (profile !== undefined) {
-          profiles.push(profile);
-          verdicts.push(profileCheckVerdict(ref, await rebuilt(subject, profile, timings)));
-          const files = await suiteFiles(join(work, "atif"));
-          const own = ownFieldsOf(subject.plugin.name);
-          const probe = await probeRoundTrips(cli, ref, own, files, join(work, "probe"));
-          verdicts.push(...probe.verdicts);
-          verdicts.push(
-            await sessionRoundTrip(subject, profile, cli, ref, own, join(work, "session")),
-          );
-          verdicts.push(...(await requestRuns(cli, ref, profile, probe.carried)));
-          verdicts.push(
-            ...(await placementRuns(
-              cli,
-              ref,
-              profile,
-              checkedMember(probe.carried),
-              join(work, "placement"),
-            )),
-          );
-          verdicts.push(
-            ...(await crossSessions(
-              { subject, profile, cli: cross, ref, own, timings },
-              SUBJECTS.filter((other) => other !== subject),
-              join(work, "cross"),
-            )),
-          );
-          verdicts.push(...gapsVerdicts(profile));
-          if (subject.models.length > 0) {
-            const member = checkedMember(probe.carried);
-            for (const model of subject.models) {
-              const listed = await listedModelRun(
-                subject,
-                model,
-                cli,
-                CACHE,
-                member,
-                join(work, "models", modelFileName(model)),
-              );
-              verdicts.push(...listed.verdicts);
-              if (listed.profile !== undefined) profiles.push(listed.profile);
-            }
-          }
-        }
-        verdicts.push(
-          verdict(
-            "the host's temp and runtime directories hold no entry the build and the turns added",
-            hostAdded(host),
+  // One test per run the process is under: the harness's own under the probe name, and one per listed string.
+  for (const model of modelRuns(subject)) {
+    if (model === PROBE_MODEL) {
+      test(
+        `${title}: profile build under a fence and a second build that agrees, the round trips, request in its three modes on each member, the placement runs, the cross member, its rows on its gaps page, and the host left as it was`,
+        () =>
+          harnessRun(
+            subject,
+            title,
+            SUBJECTS.filter((other) => other !== subject),
           ),
-        );
-      } finally {
-        publishSummary(renderSummary(title, profiles, verdicts, timings));
-      }
+        HARNESS_TIMEOUT_MS,
+      );
+      continue;
+    }
 
-      expect(failed(verdicts).map((entry) => entry.label)).toEqual([]);
-      publishOutput(subject.plugin.name, subject.binary.version);
-    },
-    HARNESS_TIMEOUT_MS,
-  );
+    test(
+      `${title} under ${printModel(model)}: an exact build inside a fence, the long member's write and check under the string, its rows on its gaps page, and the host left as it was`,
+      () => modelRun(subject, title, model),
+      HARNESS_TIMEOUT_MS,
+    );
+  }
 }

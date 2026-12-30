@@ -117,26 +117,26 @@ test("the first table under ## Harnesses is read whole, each row by the name its
 test("a cell passes when its slot agrees with every profile's derived_exact, an inexact one among exact ones turning it off, and fails naming what the profiles measured when it does not", () => {
   const inexact = ["messages", "system"];
 
-  expect(requestCellVerdict([profileNamed("alpha")], PAGE)).toEqual({
+  expect(requestCellVerdict([profileNamed("alpha")], PAGE, true)).toEqual({
     label: labelOf("alpha"),
     ok: true,
   });
-  expect(requestCellVerdict([profileNamed("beta", inexact)], PAGE)).toEqual({
+  expect(requestCellVerdict([profileNamed("beta", inexact)], PAGE, true)).toEqual({
     label: labelOf("beta"),
     ok: true,
   });
   expect(
-    requestCellVerdict([profileNamed("beta"), profileNamed("beta", inexact, "m-1")], PAGE),
+    requestCellVerdict([profileNamed("beta"), profileNamed("beta", inexact, "m-1")], PAGE, true),
   ).toEqual({
     label: labelOf("beta"),
     ok: true,
   });
-  expect(requestCellVerdict([profileNamed("nu")], PAGE)).toEqual({
+  expect(requestCellVerdict([profileNamed("nu")], PAGE, true)).toEqual({
     label: labelOf("nu"),
     ok: true,
   });
 
-  expect(requestCellVerdict([profileNamed("alpha", inexact)], PAGE)).toEqual(
+  expect(requestCellVerdict([profileNamed("alpha", inexact)], PAGE, true)).toEqual(
     failing(
       "alpha",
       "the cell says derived served, yet the profile built at alpha@1 --model probe-model has open kinds messages, system: it must say derived off",
@@ -150,6 +150,7 @@ test("a cell passes when its slot agrees with every profile's derived_exact, an 
         profileNamed("alpha", ["tools"], "m-2"),
       ],
       PAGE,
+      true,
     ),
   ).toEqual(
     failing(
@@ -157,12 +158,32 @@ test("a cell passes when its slot agrees with every profile's derived_exact, an 
       "the cell says derived served, yet the profile built at alpha@1 --model m-1 has open kinds system and the profile built at alpha@1 --model m-2 has open kinds tools: it must say derived off",
     ),
   );
-  expect(requestCellVerdict([profileNamed("beta"), profileNamed("beta", [], "m-1")], PAGE)).toEqual(
+  expect(
+    requestCellVerdict([profileNamed("beta"), profileNamed("beta", [], "m-1")], PAGE, true),
+  ).toEqual(
     failing(
       "beta",
       'the cell says derived off, yet every profile built at beta@1 is exact ("probe-model", "m-1"): it must say derived served',
     ),
   );
+});
+
+// A part of the profiles, as one job of the release gate builds them: an off cell over exact ones is not judged,
+// since another job's profile may be the inexact one; a served cell over an inexact one is false whatever the rest.
+test("a part of the profiles leaves an off cell alone when all of them are exact, and fails a served cell on an inexact one", () => {
+  const part = (name: string, open: string[] = []): Verdict =>
+    requestCellVerdict([profileNamed(name, open, "m-1")], PAGE, false);
+  const label = (name: string): string =>
+    `README.md ${name}: the request cell says derived served only if the profiles built here are exact`;
+
+  expect(part("beta")).toEqual({ label: label("beta"), ok: true });
+  expect(part("alpha")).toEqual({ label: label("alpha"), ok: true });
+  expect(part("alpha", ["system"])).toEqual({
+    label: label("alpha"),
+    ok: false,
+    detail:
+      "the cell says derived served, yet the profile built at alpha@1 --model m-1 has open kinds system: it must say derived off",
+  });
 });
 
 test.each([
@@ -179,7 +200,7 @@ test.each([
   ],
   ["xi", 'reads "[`--live`; derived off](gaps/xi.md \\"derived served\\")"', "a link with a title"],
 ])("%s is off the grammar: %s (%s)", (name, reads) => {
-  expect(requestCellVerdict([profileNamed(name)], PAGE)).toEqual(
+  expect(requestCellVerdict([profileNamed(name)], PAGE, true)).toEqual(
     failing(name, `the request cell for ${name} ${reads}; ${GRAMMAR}`),
   );
 });
@@ -198,16 +219,16 @@ test.each([
     "a name between backticks the page spells as text",
   ],
 ])("%s fails: %s (%s)", (name, detail) => {
-  expect(requestCellVerdict([profileNamed(name)], PAGE)).toEqual(failing(name, detail));
+  expect(requestCellVerdict([profileNamed(name)], PAGE, true)).toEqual(failing(name, detail));
 });
 
 test("a table without the request column, and a page without the table, fail by name", () => {
   const columnless = PAGE.replace("`request` (next turn)", "next turn");
 
-  expect(requestCellVerdict([profileNamed("alpha")], columnless)).toEqual(
+  expect(requestCellVerdict([profileNamed("alpha")], columnless, true)).toEqual(
     failing("alpha", "README.md's harness table has no `request` column"),
   );
-  expect(requestCellVerdict([profileNamed("alpha")], "# A tool\n\nNo harnesses.\n")).toEqual(
+  expect(requestCellVerdict([profileNamed("alpha")], "# A tool\n\nNo harnesses.\n", true)).toEqual(
     failing("alpha", "README.md has no table under ## Harnesses"),
   );
 });

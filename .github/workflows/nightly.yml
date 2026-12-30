@@ -2,10 +2,10 @@
 # later sync.
 #
 # The checks job runs the release tier at each harness's newest release with the provider check, the release-gate
-# job runs it at the pinned versions (docs/all-green.md, "The release-gate hook"), and the pins job moves the pins, each
-# plug-in's verified version with its own, every harness was green at into one pull request. The report job files one
-# label-deduplicated tracking issue on a
-# red night and closes it on a green one (docs/modules/nightly.md).
+# job runs it at the pinned versions (docs/all-green.md, "The release-gate hook"), both under every model string the
+# pins list, one job per harness and string; the pins job moves the pins, each plug-in's verified version with its
+# own, of every harness whose every job was green at the newest release into one pull request. The report job files
+# one label-deduplicated tracking issue on a red night and closes it on a green one (docs/modules/nightly.md).
 name: Nightly
 
 on:
@@ -22,30 +22,35 @@ permissions:
   contents: read
 
 jobs:
-  # The release gate's own job definition at latest: what the next pin bump would test, and whether the provider still
-  # accepts what verbatim renders.
+  # The release gate's own job definition at latest, every string the pins list: what the next pin bump would test,
+  # and whether the provider still accepts what verbatim renders.
   checks:
     uses: ./.github/workflows/release-gate.yml
     with:
       latest: true
       provider: true
+      catalog: true
     # The called workflow is this repository's own, so it inherits the repository's secrets by design.
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
-  # The same hook ci.yml calls on the release PR, so a tier the release blocks on is also judged every night.
+  # The same hook ci.yml calls on the release PR, under every string rather than each family's release string, so
+  # the tier the release blocks on, and every string the README claims, is judged every night.
   release-gate:
     uses: ./.github/workflows/release-gate.yml
+    with:
+      catalog: true
     # The called workflow is this repository's own, so it inherits the repository's secrets by design.
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
-  # Every harness green at its newest release moves its pin in tests/e2e/release/pins.json, and with it the version its
-  # plug-in is verified at, its README.md version cell, its verified-version row in gaps/<name>.md, and its authored fixture
-  # profiles (scripts/bump_pins.ts moves the five places together). One red
-  # matrix member must not hold the green harnesses' pins where they are, so the job runs once the checks job has
-  # finished, green or red, and skips only behind one cancelled at its timeout. A green harness alone publishes a pin
-  # artifact, so the bump leaves every other pin as it is.
+  # Every harness whose every job was green at its newest release moves its pin in tests/e2e/release/pins.json, and
+  # with it the version its plug-in is verified at, its README.md version cell, its verified-version row in
+  # gaps/<name>.md, and its authored fixture profiles (scripts/bump_pins.ts moves the five places together). One red
+  # harness must not hold the green harnesses' pins where they are, so the job runs once the checks job has finished,
+  # green or red, and skips only behind one cancelled at its timeout. Every job publishes its verdict as one artifact,
+  # a red one empty, and the bump reads them folder by folder, so one red string job holds its own harness's pin
+  # alone.
   pins:
     needs: [checks]
     if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'failure') }}
@@ -59,7 +64,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: pin-*
-          merge-multiple: true
           path: ${{ runner.temp }}/pins
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -67,8 +71,8 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
 
-      # The script merges the artifacts into the five places under the checkout and prints the pins that moved,
-      # `name@version` each. The assignment stands alone, so the script's exit is the step's.
+      # The script merges the artifacts, one folder per job, into the five places under the checkout and prints the
+      # pins that moved, `name@version` each. The assignment stands alone, so the script's exit is the step's.
       - name: Move the pins
         id: bump
         env:
@@ -91,7 +95,7 @@ jobs:
           commit-message: "feat(harnesses): verified at ${{ steps.bump.outputs.moved }}"
           title: "feat(harnesses): verified at ${{ steps.bump.outputs.moved }}"
           body: |
-            The nightly's release tier was green for each harness below at this version, so its five places move: ${{ steps.bump.outputs.moved }}.
+            The nightly's release tier was green for each harness below at this version, under the probe name and every string the pins list, so its five places move: ${{ steps.bump.outputs.moved }}.
 
             - its pin in tests/e2e/release/pins.json
             - the version its plug-in is verified at (verified-version.json)

@@ -1,97 +1,144 @@
 {
   "antigravity": {
     "version": "1.6.6",
-    "models": [
-      "claude-sonnet-5-5",
-      "gemini-3.1-pro-high",
-      "gemini-4-neon",
-      "gemini-4-carbon",
-      "gemini-4-hydrogen"
-    ]
+    "models": {
+      "claude": {
+        "release": "claude-sonnet-5-5",
+        "nightly": []
+      },
+      "gemini-labeled": {
+        "release": "gemini-3.1-pro-high",
+        "nightly": []
+      },
+      "gemini": {
+        "release": "gemini-4-neon",
+        "nightly": ["gemini-4-carbon", "gemini-4-hydrogen"]
+      }
+    }
   },
   "claude-code": {
     "version": "2.1.358",
-    "models": [
-      "claude-fable-5-1",
-      "claude-fable-5-2",
-      "claude-sonnet-5-6",
-      "claude-opus-5-6",
-      "claude-sonnet-5-5",
-      "claude-haiku-5-5",
-      "claude-opus-5-5",
-      "claude-sonnet-5",
-      "claude-haiku-4-5",
-      "claude-opus-4-6"
-    ]
+    "models": {
+      "system-turns-control-budget-auto-mode": {
+        "release": "claude-fable-5-1",
+        "nightly": []
+      },
+      "system-turns-control": {
+        "release": "claude-fable-5-2",
+        "nightly": ["claude-sonnet-5-5"]
+      },
+      "system-turns-control-model-row": {
+        "release": "claude-sonnet-5-6",
+        "nightly": ["claude-opus-5-6"]
+      },
+      "system-turns-control-budget": {
+        "release": "claude-haiku-5-5",
+        "nightly": []
+      },
+      "system-turns-control-auto-mode": {
+        "release": "claude-opus-5-5",
+        "nightly": []
+      },
+      "wrapped-system-turn-budget": {
+        "release": "claude-sonnet-5",
+        "nightly": []
+      },
+      "reminders-budget": {
+        "release": "claude-haiku-4-5",
+        "nightly": ["claude-opus-4-6"]
+      }
+    }
   },
   "codex": {
     "version": "0.180.0",
-    "models": [
-      "gpt-6.3-astra",
-      "gpt-6.2-sol",
-      "gpt-6.2-astra",
-      "gpt-6.1-terra",
-      "gpt-6.1-sol",
-      "gpt-6-astra",
-      "gpt-6-sol",
-      "gpt-6-luna",
-      "gpt-5.6-sol",
-      "gpt-5.6-luna",
-      "gpt-5.6-sol-fast",
-      "gpt-5.6-luna-utility",
-      "gpt-5.3-codex",
-      "gpt-5.4-nano"
-    ]
+    "models": {
+      "gpt-lite": {
+        "release": "gpt-6.3-astra",
+        "nightly": [
+          "gpt-6.2-sol",
+          "gpt-6.2-astra",
+          "gpt-6.1-terra",
+          "gpt-6.1-sol",
+          "gpt-6-astra",
+          "gpt-6-sol",
+          "gpt-6-luna",
+          "gpt-5.6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.6-sol-fast",
+          "gpt-5.6-luna-utility"
+        ]
+      },
+      "gpt-plain": {
+        "release": "gpt-5.3-codex",
+        "nightly": ["gpt-5.4-nano"]
+      }
+    }
   },
   "opencode": {
     "version": "2.7.0",
-    "models": [
-      "claude-fable-5.1",
-      "claude-fable-5.2",
-      "claude-haiku-4.5",
-      "claude-haiku-5.5",
-      "claude-opus-4.6",
-      "claude-opus-5.5",
-      "claude-opus-5.6",
-      "claude-sonnet-5",
-      "claude-sonnet-5.5",
-      "claude-sonnet-5.6",
-      "gpt-5.3-codex",
-      "gpt-5.4-nano",
-      "gpt-5.6-luna",
-      "gpt-5.6-luna-utility",
-      "gpt-5.6-sol",
-      "gpt-5.6-sol-fast",
-      "gpt-6-astra",
-      "gpt-6-luna",
-      "gpt-6-sol",
-      "gpt-6.1-sol",
-      "gpt-6.1-terra",
-      "gpt-6.2-astra",
-      "gpt-6.2-sol",
-      "gpt-6.3-astra",
-      "grok-4.7",
-      "mai-code-2",
-      "mai-code-2-flash",
-      "mai-code-2.1",
-      "mai-experimental-internal",
-      "gemini-4-carbon",
-      "gemini-4-hydrogen",
-      "gemini-4-neon",
-      "gpt-3.5-turbo",
-      "gpt-3.5-turbo-0613",
-      "gpt-4",
-      "gpt-4-0613",
-      "gpt-4-0125-preview",
-      "gpt-4-o-preview",
-      "gpt-4.1",
-      "gpt-4.1-2025-04-14",
-      "gpt-4o",
-      "gpt-4o-2024-05-13",
-      "gpt-4o-2024-08-06",
-      "gpt-4o-2024-11-20",
-      "gpt-4o-mini",
-      "gpt-4o-mini-2024-07-18"
-    ]
+    "models": {
+      "claude": {
+        "release": "claude-fable-5.1",
+        "nightly": [
+          "claude-fable-5.2",
+          "claude-haiku-4.5",
+          "claude-haiku-5.5",
+          "claude-opus-4.6",
+          "claude-opus-5.5",
+          "claude-opus-5.6",
+          "claude-sonnet-5",
+          "claude-sonnet-5.5",
+          "claude-sonnet-5.6"
+        ]
+      },
+      "gpt": {
+        "release": "gpt-6.3-astra",
+        "nightly": [
+          "gpt-5.3-codex",
+          "gpt-5.4-nano",
+          "gpt-5.6-luna",
+          "gpt-5.6-luna-utility",
+          "gpt-5.6-sol",
+          "gpt-5.6-sol-fast",
+          "gpt-6-astra",
+          "gpt-6-luna",
+          "gpt-6-sol",
+          "gpt-6.1-sol",
+          "gpt-6.1-terra",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol"
+        ]
+      },
+      "grok": {
+        "release": "grok-4.7",
+        "nightly": []
+      },
+      "mai": {
+        "release": "mai-code-2",
+        "nightly": ["mai-code-2-flash", "mai-code-2.1", "mai-experimental-internal"]
+      },
+      "gemini": {
+        "release": "gemini-4-neon",
+        "nightly": ["gemini-4-carbon", "gemini-4-hydrogen"]
+      },
+      "gpt-chat": {
+        "release": "gpt-4o",
+        "nightly": [
+          "gpt-3.5-turbo",
+          "gpt-3.5-turbo-0613",
+          "gpt-4",
+          "gpt-4-0613",
+          "gpt-4-0125-preview",
+          "gpt-4-o-preview",
+          "gpt-4.1",
+          "gpt-4.1-2025-04-14",
+          "gpt-4o-2024-05-13",
+          "gpt-4o-2024-08-06",
+          "gpt-4o-2024-11-20",
+          "gpt-4o-mini",
+          "gpt-4o-mini-2024-07-18"
+        ]
+      }
+    }
   }
 }

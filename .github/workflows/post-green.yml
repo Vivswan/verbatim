@@ -6,9 +6,6 @@
 # Every green push to main gets its own run of this hook, and the runs of neighbouring commits overlap, so a job
 # here may finish after a newer commit's did.
 #
-# Replace the no-op job with this repository's work, since it costs a runner allocation on every green push until
-# you do.
-#
 # A job acts on the repository's current state, idempotently, never on "what this commit changed" or "the newest
 # commit".
 #
@@ -25,11 +22,60 @@ on:
         required: true
         type: string
 
+# The caller grants contents write for a hook that pushes; nothing here pushes, so every job reads alone.
+permissions:
+  contents: read
+
 jobs:
-  noop:
+  # The release tier at the pins under every string they list, once per content of the pins file: the release gate
+  # itself runs each family's release string, so a string added to a family is proved here before the next nightly.
+  # The state is the pins file's hash, not the commit's diff: a cache entry under that exact key (no restore-keys),
+  # saved below once the build was green, says the content was proved, and a push whose pins file hashes to a saved
+  # key runs nothing. An entry the cache evicted means one build more, never one fewer.
+  pins:
+    runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      proved: ${{ steps.proved.outputs.cache-hit }}
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - id: key
+        env:
+          PINS: ${{ hashFiles('tests/e2e/release/pins.json') }}
+        run: echo "key=catalog-proved-$PINS" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: proved
+        with:
+          path: ${{ runner.temp }}/catalog-proved
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+  catalog:
+    needs: [pins]
+    if: needs.pins.outputs.proved != 'true'
+    uses: ./.github/workflows/release-gate.yml
+    with:
+      catalog: true
+    # The called workflow is this repository's own, so it inherits the repository's secrets by design.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit # zizmor: ignore[secrets-inherit]
+
+  # The entry is saved after a green build alone, so a red catalog is built again on the next green push.
+  proved:
+    needs: [pins, catalog]
+    if: needs.catalog.result == 'success'
     runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - env:
-          SHA: ${{ inputs.sha }}
-        run: echo "post-green hook for $SHA - nothing configured"
+          KEY: ${{ needs.pins.outputs.key }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/catalog-proved"
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/catalog-proved/key"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/catalog-proved
+          key: ${{ needs.pins.outputs.key }}

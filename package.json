@@ -44,6 +44,7 @@
     "knip": "bun node_modules/.bin/knip --treat-config-hints-as-errors",
     "conformance": "bun scripts/fetch_atif_conformance.ts",
     "pins:bump": "bun scripts/bump_pins.ts",
+    "pins:matrix": "bun scripts/pins_matrix.ts",
     "notices": "bun scripts/third_party_notices.ts",
     "descriptor:antigravity": "bun scripts/build_antigravity_descriptor.ts"
   },

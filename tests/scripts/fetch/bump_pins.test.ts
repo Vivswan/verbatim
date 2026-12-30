@@ -1,7 +1,9 @@
-// The nightly's pin bump joins the artifacts the release gate uploads at latest (one file per green harness, named
-// for it, holding the version) with the five places under the repository root that name a harness's version: the
-// pins file, the plug-in's verified-version.json, its README.md version cell, its GAPS.md verified-version row, and
-// its authored fixture profiles. Every edit is computed before one is written, so a place without its line leaves
+// The nightly's pin bump joins the artifacts the release gate uploads at latest (one folder per job, holding one
+// file named for the job's harness with the version it was green at, empty where it was not) with the five places
+// under the repository root that name a harness's version: the pins file, the plug-in's verified-version.json, its
+// README.md version cell, its GAPS.md verified-version row, and its authored fixture profiles. A harness moves when
+// every job its pin names (its own and one per string) reported green at one version; a missing job, a red one, two
+// versions, or no pin at all hold it, named on stderr, and the green harnesses beside it move all the same. Every edit is computed before one is written, so a place without its line leaves
 // every file as laid, byte for byte. Each GAPS page laid here carries the row's spans in a prose item and inside a
 // fence, neither a row to the census, each README a second table and a cell spelling the version in prose, neither
 // the cell, and each fixture folder a file that is no authored profile; all must move nothing. The last test runs
@@ -23,7 +25,7 @@ import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { authoredProfilePaths, FIXTURES_PATH } from "../../helpers/profile/fixtures.ts";
 import { gapsPagePath, verifiedVersion } from "../../helpers/repo/gaps_rows.ts";
-import { pinsOf } from "../../helpers/repo/pins.ts";
+import { pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
 import { listedVersion } from "../../helpers/repo/readme.ts";
 
 // Every case runs the bump as a child, which formats each written file through biome, one process per file.
@@ -33,70 +35,157 @@ const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "bump_pins.ts");
 const PINS_PATH = "tests/e2e/release/pins.json";
 const README_PATH = "README.md";
-// The plug-ins the cases pin or append, each laid into the scratch root with its data file and its section.
-const LAID = ["opencode", "example", "codex"].map(harnessNamed);
+// The plug-ins the cases pin, each laid into the scratch root with its data file and its section.
+const LAID = ["opencode", "example"].map(harnessNamed);
 const OPENCODE = harnessNamed("opencode");
 // The version a control moves a plug-in to, derived from its own, so a real bump never lands on it.
 const movedFrom = (version: string): string => `${version}-moved`;
+// A family short enough that a pin's line stays under the formatter's width; the wide case below breaks one.
+const FAMILY = '"claude": { "release": "opus", "nightly": [] }';
 const PINNED = [
   "{",
-  '  "opencode": { "version": "2.6.7", "models": ["claude-opus-5"] },',
-  '  "example": { "version": "1.0.0", "models": [] }',
+  `  "opencode": { "version": "2.6.7", "models": { ${FAMILY} } },`,
+  '  "example": { "version": "1.0.0", "models": {} }',
   "}",
   "",
 ].join("\n");
-const SHORT = '{\n  "example": { "version": "1.0.0", "models": [] }\n}\n';
+const SHORT = '{\n  "example": { "version": "1.0.0", "models": {} }\n}\n';
 const WIDE_MODELS =
-  '["claude-sonnet-4-5", "claude-opus-5", "claude-haiku-4-5", "claude-opus-4-5-20251101"]';
+  '{ "claude": { "release": "claude-sonnet-4-5", "nightly": ["claude-opus-5", "claude-haiku-4-5"] } }';
+// Every job green, as the artifacts arrive: a folder per job, a file per harness in it; opencode's pin names two
+// jobs (its own and its one string), the example's one.
+const GREEN = {
+  "pin-opencode-0": { opencode: "2.6.8\n" },
+  "pin-opencode-1": { opencode: "2.6.8\n" },
+  "pin-example-2": { example: "1.0.0\n" },
+};
+// The line a pinned harness with no verdict at all gets, by its jobs under PINNED.
+const UNREPORTED = {
+  example: "bump_pins: example stays at its pin: 0 of 1 jobs reported\n",
+  opencode: "bump_pins: opencode stays at its pin: 0 of 2 jobs reported\n",
+};
+
+/** The artifacts as the download lays them: a folder per job, each holding a file per harness with the version text. */
+type Artifacts = Readonly<Record<string, Readonly<Record<string, string>>>>;
+
+/** What a bump prints: the moved pins on stdout, and the harnesses it held on stderr. */
+interface Printed {
+  readonly moved: string;
+  readonly stderr: string;
+}
+
 const CASES: readonly [
   name: string,
   pinned: string,
-  artifacts: Readonly<Record<string, string>>,
-  moved: string,
+  artifacts: Artifacts,
+  printed: Printed,
   written: string,
   versions: Readonly<Record<string, string>>,
 ][] = [
   [
-    "a pin that moved is written to the five places with its models kept and reported, and one that did not is neither",
+    "a pin that moved is written to the five places with its families kept and reported, and one that did not is neither",
     PINNED,
-    { opencode: "2.6.8\n", example: "1.0.0\n" },
-    "opencode@2.6.8",
+    GREEN,
+    { moved: "opencode@2.6.8", stderr: "" },
     [
       "{",
-      '  "opencode": { "version": "2.6.8", "models": ["claude-opus-5"] },',
-      '  "example": { "version": "1.0.0", "models": [] }',
+      `  "opencode": { "version": "2.6.8", "models": { ${FAMILY} } },`,
+      '  "example": { "version": "1.0.0", "models": {} }',
       "}",
       "",
     ].join("\n"),
     { opencode: "2.6.8" },
   ],
-  ["an empty artifact directory moves nothing", PINNED, {}, "", PINNED, {}],
-  ["an empty version file moves nothing", PINNED, { opencode: "\n" }, "", PINNED, {}],
   [
-    "a harness not yet pinned is appended after the pinned ones, with no models, its four other places moved too",
+    "an empty artifact directory moves nothing, every pinned harness named as unreported",
     PINNED,
-    { codex: "0.180.0" },
-    "codex@0.180.0",
+    {},
+    { moved: "", stderr: `${UNREPORTED.example}${UNREPORTED.opencode}` },
+    PINNED,
+    {},
+  ],
+  [
+    "a harness whose jobs were all red moves nothing, named on stderr",
+    PINNED,
+    { "pin-opencode-0": { opencode: "\n" }, "pin-opencode-1": { opencode: "\n" } },
+    {
+      moved: "",
+      stderr: `${UNREPORTED.example}bump_pins: opencode stays at its pin: 0 of 2 jobs green at the newest release\n`,
+    },
+    PINNED,
+    {},
+  ],
+  [
+    "a harness with fewer jobs reported than its pin names (one never uploaded) stays, named on stderr",
+    PINNED,
+    { "pin-opencode-0": { opencode: "2.6.8\n" } },
+    {
+      moved: "",
+      stderr: `${UNREPORTED.example}bump_pins: opencode stays at its pin: 1 of 2 jobs reported\n`,
+    },
+    PINNED,
+    {},
+  ],
+  [
+    "a harness no pin names moves nothing, named on stderr",
+    PINNED,
+    { "pin-codex-0": { codex: "0.180.0" }, "pin-nope-1": { nope: "1.0.0" } },
+    {
+      moved: "",
+      stderr: `bump_pins: codex stays at its pin: no pin names its jobs\n${UNREPORTED.example}bump_pins: nope stays at its pin: no pin names its jobs\n${UNREPORTED.opencode}`,
+    },
+    PINNED,
+    {},
+  ],
+  [
+    "a harness with one red job among green ones stays, named on stderr, while a harness whose jobs were all green moves",
+    PINNED,
+    {
+      "pin-opencode-0": { opencode: "2.6.8\n" },
+      "pin-opencode-1": { opencode: "\n" },
+      "pin-example-2": { example: "1.1.0\n" },
+    },
+    {
+      moved: "example@1.1.0",
+      stderr: "bump_pins: opencode stays at its pin: 1 of 2 jobs green at the newest release\n",
+    },
     [
       "{",
-      '  "opencode": { "version": "2.6.7", "models": ["claude-opus-5"] },',
-      '  "example": { "version": "1.0.0", "models": [] },',
-      '  "codex": { "version": "0.180.0", "models": [] }',
+      `  "opencode": { "version": "2.6.7", "models": { ${FAMILY} } },`,
+      '  "example": { "version": "1.1.0", "models": {} }',
       "}",
       "",
     ].join("\n"),
-    { codex: "0.180.0" },
+    { example: "1.1.0" },
+  ],
+  [
+    "a harness whose jobs were green at two versions stays, both named on stderr",
+    PINNED,
+    { "pin-opencode-0": { opencode: "2.6.8\n" }, "pin-opencode-1": { opencode: "2.6.9\n" } },
+    {
+      moved: "",
+      stderr: `${UNREPORTED.example}bump_pins: opencode stays at its pin: its jobs green at 2.6.8 and 2.6.9\n`,
+    },
+    PINNED,
+    {},
   ],
   [
     "a harness whose line runs past the formatter's width is written broken as biome ci wants it",
     `{\n  "opencode": { "version": "2.6.7", "models": ${WIDE_MODELS} }\n}\n`,
-    { opencode: "2.6.8" },
-    "opencode@2.6.8",
+    {
+      "pin-opencode-0": { opencode: "2.6.8" },
+      "pin-opencode-1": { opencode: "2.6.8" },
+      "pin-opencode-2": { opencode: "2.6.8" },
+      "pin-opencode-3": { opencode: "2.6.8" },
+    },
+    { moved: "opencode@2.6.8", stderr: "" },
     [
       "{",
       '  "opencode": {',
       '    "version": "2.6.8",',
-      `    "models": ${WIDE_MODELS}`,
+      '    "models": {',
+      '      "claude": { "release": "claude-sonnet-4-5", "nightly": ["claude-opus-5", "claude-haiku-4-5"] }',
+      "    }",
       "  }",
       "}",
       "",
@@ -106,9 +195,9 @@ const CASES: readonly [
   [
     "a file of one short pin stays one line per harness, since the printer's newline after the brace keeps it expanded where biome folds a one-line file that fits",
     SHORT,
-    { example: "1.1.0" },
-    "example@1.1.0",
-    '{\n  "example": { "version": "1.1.0", "models": [] }\n}\n',
+    { "pin-example-0": { example: "1.1.0" } },
+    { moved: "example@1.1.0", stderr: "" },
+    '{\n  "example": { "version": "1.1.0", "models": {} }\n}\n',
     { example: "1.1.0" },
   ],
 ];
@@ -215,18 +304,21 @@ function writeUnder(file: string, text: string): void {
   writeFileSync(file, text);
 }
 
-// The scratch tree: the artifacts, one file per harness, and a repository root holding the five places for every
-// laid plug-in. Returns the two paths the bump takes.
+// The scratch tree: the artifacts, a folder per job with a file per harness, and a repository root holding the five
+// places for every laid plug-in. Returns the two paths the bump takes.
 function laid(
   scratch: string,
-  artifacts: Readonly<Record<string, string>>,
+  artifacts: Artifacts,
   pinned: string = PINNED,
 ): [directory: string, root: string] {
   const directory = join(scratch, "artifacts");
   const root = join(scratch, "repo");
   mkdirSync(directory);
-  for (const [name, version] of Object.entries(artifacts)) {
-    writeFileSync(join(directory, name), version);
+  for (const [folder, files] of Object.entries(artifacts)) {
+    mkdirSync(join(directory, folder));
+    for (const [name, version] of Object.entries(files)) {
+      writeFileSync(join(directory, folder, name), version);
+    }
   }
   writeUnder(join(root, PINS_PATH), pinned);
   writeUnder(join(root, README_PATH), readmeOf(LAID));
@@ -323,13 +415,13 @@ function expectNamed(root: string, versions: Readonly<Record<string, string>>): 
   }
 }
 
-test.each(CASES)("%s", (_name, pinned, artifacts, moved, written, versions) => {
+test.each(CASES)("%s", (_name, pinned, artifacts, printed, written, versions) => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bump-pins-"));
   const [directory, root] = laid(scratch.path, artifacts, pinned);
 
   const outcome = bump(directory, root);
 
-  expect(outcome).toEqual({ code: 0, stdout: `${moved}\n`, stderr: "" });
+  expect(outcome).toEqual({ code: 0, stdout: `${printed.moved}\n`, stderr: printed.stderr });
   expect(readFileSync(join(root, PINS_PATH), "utf8")).toBe(written);
   expectNamed(root, versions);
 });
@@ -342,31 +434,38 @@ test("an artifact directory that is not there moves nothing, and a path that is 
   const absent = bump(join(scratch.path, "absent"), root);
   const notDirectory = bump(join(root, PINS_PATH), root);
 
-  expect(absent).toEqual({ code: 0, stdout: "\n", stderr: "" });
+  expect(absent).toEqual({
+    code: 0,
+    stdout: "\n",
+    stderr: `${UNREPORTED.example}${UNREPORTED.opencode}`,
+  });
   expect(notDirectory.code).not.toBe(0);
   expect(notDirectory.stdout).toBe("");
   expect(laidTexts(root, OPENCODE)).toEqual(before);
 });
 
-// Refusals on the way in, each by name, every file left as laid: a version outside the reference grammar, an
-// artifact naming no plug-in, and a pins file naming none, refused under its path by the tiers' own parser.
+// Refusals on the way in, each by name, every file left as laid: a version outside the reference grammar, and a
+// pins file naming no plug-in, refused under its path by the tiers' own parser.
 const REFUSED: readonly [
   name: string,
-  artifacts: Readonly<Record<string, string>>,
+  artifacts: Artifacts,
   pinned: string,
   stderr: (root: string) => RegExp | string,
 ][] = [
   [
     "a version outside the reference grammar",
-    { opencode: "2.6 beta" },
+    {
+      "pin-opencode-0": { opencode: "2.6 beta" },
+      "pin-opencode-1": { opencode: "2.6 beta" },
+      "pin-example-2": { example: "1.0.0" },
+    },
     PINNED,
     () => /malformed harness reference "opencode@2.6 beta"/,
   ],
-  ["an artifact naming no plug-in", { nope: "1.0.0" }, PINNED, () => /unknown harness "nope"/],
   [
     "a pins file naming no plug-in",
-    { opencode: "2.6.8" },
-    '{\n  "nope": { "version": "1.0.0", "models": [] }\n}\n',
+    { "pin-opencode-0": { opencode: "2.6.8" } },
+    '{\n  "nope": { "version": "1.0.0", "models": {} }\n}\n',
     (root) =>
       `bump_pins: ${join(root, PINS_PATH)}: unknown harness "nope"; \`verbatim harnesses\` lists them\n`,
   ],
@@ -521,7 +620,11 @@ test.each(BROKEN)(
   "%s fails by name, and every file is left as laid",
   (_name, data, profile, readme, gaps, message) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bump-pins-"));
-    const [directory, root] = laid(scratch.path, { opencode: movedFrom(OPENCODE.verifiedVersion) });
+    const [directory, root] = laid(scratch.path, {
+      "pin-opencode-0": { opencode: movedFrom(OPENCODE.verifiedVersion) },
+      "pin-opencode-1": { opencode: movedFrom(OPENCODE.verifiedVersion) },
+      "pin-example-2": { example: "1.0.0" },
+    });
     const page = join(root, gapsPagePath(OPENCODE.name));
     const table = join(root, README_PATH);
     const stem = join(fixtureFolder(root, OPENCODE), "profile-lite.json");
@@ -547,8 +650,15 @@ test("the bump reaches the repository's own five places: a scratch copy of them,
   const root = join(scratch.path, "repo");
   const pins = pinsOf(readFileSync(join(REPO_ROOT, PINS_PATH), "utf8"));
   mkdirSync(directory);
-  for (const { plugin, version } of pins) {
-    writeFileSync(join(directory, plugin.name), `${movedFrom(version)}\n`);
+  for (const pin of pins) {
+    const { plugin, version } = pin;
+    for (const index of Array.from({ length: 1 + pinnedModels(pin).length }, (_, i) => i)) {
+      mkdirSync(join(directory, `pin-${plugin.name}-${index}`));
+      writeFileSync(
+        join(directory, `pin-${plugin.name}-${index}`, plugin.name),
+        `${movedFrom(version)}\n`,
+      );
+    }
     mkdirSync(dirname(dataPath(root, plugin)), { recursive: true });
     copyFileSync(dataPath(REPO_ROOT, plugin), dataPath(root, plugin));
     mkdirSync(fixtureFolder(root, plugin), { recursive: true });

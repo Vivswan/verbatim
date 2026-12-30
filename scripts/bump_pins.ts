@@ -1,12 +1,14 @@
-// The nightly's pin bump. The artifacts under the first argument are one file per harness green at its newest
-// release, named for the harness and holding the version; under the repository root, the second argument, each
-// resolved version moves the harness's pin, its plug-in's verified-version.json, its README.md version cell, its
-// GAPS.md verified-version row, and its authored fixture profiles together. Every edit is computed before one file
-// is written, so a place without its line fails the bump whole, and each file is written as biome's formatter has
-// it, since `biome ci` judges the bump's pull request. The moved pins go to stdout as `name@version`, comma
-// separated, for the step's output.
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+// The nightly's pin bump. The artifacts under the first argument are one folder per job of the release tier at the
+// newest release, each holding one file named for the job's harness with the version the job was green at, empty
+// where it was not; a harness resolves when every job its pin names (its own and one per string) reported, and
+// every one was green at one version. Under the repository root, the second argument, each resolved version moves
+// the harness's pin, its plug-in's verified-version.json, its README.md version cell, its GAPS.md verified-version
+// row, and its authored fixture profiles together. Every edit is computed before one file is written, so a place
+// without its line fails the bump whole, and each file is written as biome's formatter has it, since `biome ci`
+// judges the bump's pull request. The moved pins go to stdout as `name@version`, comma separated, for the step's
+// output.
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import { applyEdits, modify } from "jsonc-parser";
 import type { InlineCode, List, ListItem } from "mdast";
@@ -18,7 +20,14 @@ import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
 import { authoredProfilePaths } from "../tests/helpers/profile/fixtures.ts";
 import { gapsPagePath, verifiedVersion } from "../tests/helpers/repo/gaps_rows.ts";
-import { type Pin, pinOf, pinsOf, printPins } from "../tests/helpers/repo/pins.ts";
+import {
+  type Family,
+  type Pin,
+  pinnedModels,
+  pinOf,
+  pinsOf,
+  printPins,
+} from "../tests/helpers/repo/pins.ts";
 import { listedVersion } from "../tests/helpers/repo/readme.ts";
 import { biomeFormatted } from "./biome.ts";
 
@@ -47,7 +56,10 @@ interface VerifiedFile {
   readonly version: string;
 }
 
-/** The pins after the bump, and those that moved or were appended, in the pins' order. */
+/** What the jobs' artifacts say of one harness: the version each job was green at, an empty string where it was not. */
+type Readings = Map<string, string[]>;
+
+/** The pins after the bump, and those that moved, in the pins' order. */
 interface Merged {
   readonly pins: Pin[];
   readonly moved: Pin[];
@@ -89,52 +101,85 @@ function pinned(path: string): Pin[] {
   }
 }
 
-// The versions the artifacts carry: a file per harness, its content the version, in name order so the pins file and
-// the moved list read the same on every runner. An empty file carries none, and a directory that is not there (no
-// harness was green) carries none either; a path that is there and is no directory fails as the read of it does.
-function resolvedIn(directory: string): [string, string][] {
-  if (!isPresent(directory)) return [];
+// Each harness's readings across the job folders, `<folder>/<harness>` each: the version or nothing. A directory
+// that is not there (no job ran at latest) holds none; a path that is there and is no directory fails by name.
+function readingsIn(directory: string): Readings {
+  const readings: Readings = new Map();
+  if (!isPresent(directory)) return readings;
+  if (!statSync(directory).isDirectory()) fail(`${directory} is not a directory`);
 
-  return readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((entry): [string, string] => [
-      entry.name,
-      readFileSync(join(directory, entry.name), "utf8").trim(),
-    ])
-    .filter(([, version]) => version !== "");
+  for (const path of new Bun.Glob("*/*").scanSync({ cwd: directory, onlyFiles: true })) {
+    readings
+      .getOrInsert(basename(path), [])
+      .push(readFileSync(join(directory, path), "utf8").trim());
+  }
+
+  return readings;
+}
+
+// Why a harness stays at its pin: a job that never reported, a red one, or two versions among the green; nothing
+// when every job the pin names was green at one version.
+function held(expected: number, versions: readonly string[]): string | undefined {
+  const green = versions.filter((version) => version !== "");
+  const distinct = [...new Set(green)].sort((a, b) => a.localeCompare(b));
+  if (versions.length !== expected) return `${versions.length} of ${expected} jobs reported`;
+  if (green.length < versions.length) {
+    return `${green.length} of ${versions.length} jobs green at the newest release`;
+  }
+  if (distinct.length !== 1) return `its jobs green at ${distinct.join(" and ")}`;
+
+  return undefined;
+}
+
+// The versions the artifacts resolve, in name order so the pins file and the moved list read the same on every
+// runner: a pinned harness whose every job (its own and one per string) was green at one version. A harness no pin
+// names has no jobs to compare with, a pinned one with no verdict at all reported none, and a red, missing, or
+// disagreeing job holds the pin, each named on stderr, since a green job alone must not move a pin another job of
+// the same harness holds.
+function resolvedIn(directory: string, pins: readonly Pin[]): [string, string][] {
+  const expected = new Map(pins.map((pin) => [pin.plugin.name, 1 + pinnedModels(pin).length]));
+  const readings = readingsIn(directory);
+  const names = [...new Set([...expected.keys(), ...readings.keys()])].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const resolved: [string, string][] = [];
+  for (const name of names) {
+    const jobs = expected.get(name);
+    const versions = readings.get(name) ?? [];
+    const why = jobs === undefined ? "no pin names its jobs" : held(jobs, versions);
+    if (why === undefined) {
+      resolved.push([name, versions[0] ?? ""]);
+      continue;
+    }
+
+    process.stderr.write(`bump_pins: ${name} stays at its pin: ${why}\n`);
+  }
+
+  return resolved;
 }
 
 // A moved pin held to the pins file's own rule before it is written: the reference grammar, and a plug-in's name.
-function checked(name: string, version: string, models: readonly string[]): Pin {
+function checked(name: string, version: string, families: readonly Family[]): Pin {
   try {
-    return pinOf(name, version, models);
+    return pinOf(name, version, families);
   } catch (error) {
     fail(messageOf(error));
   }
 }
 
-// The pins with each resolved version in place, its models kept, and a harness not yet pinned appended with none.
+// The pins with each resolved version in place, its families kept.
 function merged(before: readonly Pin[], resolved: readonly [string, string][]): Merged {
   const versions = new Map(resolved);
-  const known = new Set(before.map((pin) => pin.plugin.name));
   const moved: Pin[] = [];
   const pins = before.map((pin) => {
     const version = versions.get(pin.plugin.name);
     if (version === undefined || version === pin.version) return pin;
 
-    const after = checked(pin.plugin.name, version, pin.models);
+    const after = checked(pin.plugin.name, version, pin.families);
     moved.push(after);
 
     return after;
   });
-  for (const [name, version] of resolved) {
-    if (known.has(name)) continue;
-
-    const after = checked(name, version, []);
-    moved.push(after);
-    pins.push(after);
-  }
 
   return { pins, moved };
 }
@@ -364,7 +409,8 @@ function writes(root: string, pins: readonly Pin[], moved: readonly Pin[]): Writ
 const [directory, root, ...extra] = process.argv.slice(2);
 if (directory === undefined || root === undefined || extra.length > 0) fail(USAGE);
 
-const { pins, moved } = merged(pinned(join(root, PINS_PATH)), resolvedIn(directory));
+const before = pinned(join(root, PINS_PATH));
+const { pins, moved } = merged(before, resolvedIn(directory, before));
 if (moved.length > 0) {
   for (const { file, text } of writes(root, pins, moved)) writeFileSync(file, text);
 }

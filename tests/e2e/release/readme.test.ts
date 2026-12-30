@@ -4,10 +4,13 @@
 // through `profile build` without `--rebuild`, which builds it where this file runs first; a build that ran with no fence
 // is refused, as there.
 //
+// The cell is judged against the profiles this process built. A run under the probe name, one job of the release
+// gate, holds the probe name's profile alone, which can show a served claim false and nothing else; a whole run holds
+// every profile, and the cell must agree both ways. A run under a string registers nothing: the harness test's own
+// verdict already requires that profile exact, and a served cell says nothing more of it.
+//
 // A binary the tier cannot have is judged by the helper's one rule, as harness.test.ts judges its subject, the line
-// in the test's name either way. Five variables shape a run, read as harness.test.ts reads them: CI,
-// VERBATIM_E2E_HARNESS (the one pinned harness this run is the subject of; absent, every pin), VERBATIM_E2E_FENCE,
-// VERBATIM_E2E_BINARIES, VERBATIM_E2E_CACHE.
+// in the test's name either way. The six variables that shape a run are read once in tests/e2e/helpers/tier.ts.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -27,15 +30,30 @@ import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, unfetchedTest } from "../helpers/binary.ts";
 import { publishSummary } from "../helpers/report.ts";
 import { builtProfile, verbatimIn } from "../helpers/request.ts";
-import { BINARIES, CACHE, CI, PINS, SUBJECT, tierFence } from "../helpers/tier.ts";
+import {
+  BINARIES,
+  CACHE,
+  CI,
+  MODEL,
+  modelRuns,
+  PINS,
+  SUBJECT,
+  tierFence,
+} from "../helpers/tier.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const README = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
 const FENCE = await tierFence();
 const BUILD_TIMEOUT_MS = scaled(30 * 60 * 1000);
+// A whole run holds every profile built at the pin and judges the cell both ways; a job of the gate holds a part
+// and judges the served claim alone.
+const EVERY = MODEL === undefined;
 
-// The pins this run is about: the one VERBATIM_E2E_HARNESS names (tier.ts refused a name the pins file does not pin), else every pin.
+// The pins this run is about: the one VERBATIM_E2E_HARNESS names (tier.ts refused a name the pins file does not
+// pin), else every pin; none under a string.
 function subjects(): readonly Pin[] {
+  if (MODEL !== undefined && MODEL !== PROBE_MODEL) return [];
+
   return SUBJECT === undefined ? PINS : PINS.filter((pin) => pin.plugin.name === SUBJECT);
 }
 
@@ -63,7 +81,7 @@ async function cellVerdicts(
   const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
   const verdicts: Verdict[] = [];
   const profiles: Profile[] = [];
-  for (const model of [PROBE_MODEL, ...models]) {
+  for (const model of models) {
     const key = { harness, model };
     const built = await builtProfile(verbatimIn(env), key, CACHE, FENCE, false);
     if (built.profile === undefined) {
@@ -77,15 +95,16 @@ async function cellVerdicts(
 
   const [first, ...rest] = profiles;
   if (verdicts.length === 0 && first !== undefined) {
-    verdicts.push(requestCellVerdict([first, ...rest], README));
+    verdicts.push(requestCellVerdict([first, ...rest], README, EVERY));
   }
 
   return verdicts;
 }
 
-for (const { plugin, version: pin, models } of subjects()) {
-  const title = printHarnessRef({ name: plugin.name, version: pin });
-  const resolution = await resolveBinary(plugin, pin, join(BINARIES, title));
+for (const pin of subjects()) {
+  const { plugin, version } = pin;
+  const title = printHarnessRef({ name: plugin.name, version });
+  const resolution = await resolveBinary(plugin, version, join(BINARIES, title));
   if ("cause" in resolution) {
     unfetchedTest(
       `${title}: README.md's request cell`,
@@ -97,9 +116,9 @@ for (const { plugin, version: pin, models } of subjects()) {
 
   const harness = { name: plugin.name, version: resolution.binary.version };
   test(
-    `${title}: README.md's request cell follows every profile built at the pin`,
+    `${title}: README.md's request cell follows ${EVERY ? "every profile built at the pin" : "the profile built under the probe name"}`,
     async () => {
-      const results = await cellVerdicts(title, harness, models);
+      const results = await cellVerdicts(title, harness, modelRuns(pin));
       publishSummary({ markdown: summaryOf(title, results), measurements: [] });
 
       expect(

@@ -96,6 +96,22 @@ export async function builtProfile(
   return { profile };
 }
 
+/** The arguments every `request` mode shares: the document, the turn, and the drop on the way in of what the store refuses, as `to` did. */
+export function requestArgs(ref: string, atif: string, turn: readonly string[]): string[] {
+  return [ref, "--atif", atif, ...turn, "--drop-unsupported"];
+}
+
+/** `request --check` on a document for a turn, inside `fence`. */
+export function requestCheck(
+  cli: Run,
+  ref: string,
+  atif: string,
+  turn: readonly string[],
+  fence: Fence,
+): Promise<Collected> {
+  return cli("request", ...requestArgs(ref, atif, turn), "--fence", fence, "--check");
+}
+
 function listed(paths: readonly string[]): string {
   return paths.length === 0 ? "nothing" : paths.join(", ");
 }
