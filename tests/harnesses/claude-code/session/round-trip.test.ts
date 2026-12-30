@@ -54,6 +54,7 @@ import {
   SEVERAL_BLOCK_SESSION,
   SEVERAL_BLOCK_SIDECHAIN,
   sidechainPathOf,
+  TRAILING_TEXT_SESSION,
   WORKSPACE,
   withResultRow,
   withScratch,
@@ -1816,5 +1817,21 @@ test("to(from(s)) of the forked home writes every row back in place, the paralle
       isChainKind(row.type),
     );
     expect(moved.map((row) => row.cwd)).toEqual(moved.map(() => "/home/example/other"));
+  });
+});
+
+// The trailing-text home's response is three rows, two calls then a text, each result hanging from its call's row
+// as the harness links them (GAPS forked-chain), the text row off the leaf's walk and read with its response. The
+// writer keeps the rows in block order and links each result row to the row before it, the one difference, and
+// the written file reads back as read.
+test("to(from(s)) of the trailing-text home writes the response's rows back in block order, the result rows linked to the row before each, and reads back as read", async () => {
+  const read = await readSession(TRAILING_TEXT_SESSION);
+  await withScratch(async (home) => {
+    const written = await writeChecked(read, profile(), { home, workspace: WORKSPACE });
+    expect(await rowsOf<Row>(written.paths[0] ?? "")).toEqual(
+      chained(await rowsOf<Row>(TRAILING_TEXT_SESSION)),
+    );
+    const back = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
   });
 });

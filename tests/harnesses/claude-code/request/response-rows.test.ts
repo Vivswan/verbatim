@@ -34,6 +34,8 @@ import {
   profile,
   rowsOf,
   SEVERAL_BLOCK_SESSION,
+  TRAILING_TEXT_HOME,
+  TRAILING_TEXT_SESSION,
   WORKSPACE,
   withResultRow,
   withScratch,
@@ -537,5 +539,57 @@ test("a carried row answering alike derives; a carried row whose content is omit
       ["toolu_pb", "no"],
     ]);
     expect(resultMessages(derive(after))).toEqual([["toolu_pa", "toolu_pb"]]);
+  });
+});
+
+// The three response rows of the trailing-text home with the text row first: the control of the reorder, the
+// shape the harness renders as stored.
+function leadingText(rows: readonly Row[]): Row[] {
+  const [prompt, callA, callB, text, ...rest] = rows;
+  if (prompt === undefined || callA === undefined || callB === undefined || text === undefined) {
+    throw new Error("the trailing-text home opens with a prompt and three response rows");
+  }
+
+  return [
+    prompt,
+    { ...text, parentUuid: prompt.uuid, apiBlockIndex: 0 } as Row,
+    { ...callA, parentUuid: text.uuid, apiBlockIndex: 1 } as Row,
+    { ...callB, apiBlockIndex: 2 } as Row,
+    ...rest,
+  ];
+}
+
+// On resume the harness renders a response's tool_use blocks after its text blocks, each group in block order, from
+// one row or one per row (GAPS response-block-order).
+test("a response whose text follows its calls derives with the text first, as the harness renders it on resume, from the home and from the rows written; the same response with its text first derives as read", async () => {
+  await withScratch(async (home) => {
+    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const derive = (document: SessionDocument) =>
+      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+    // Each assistant message's parts: a call as its id, any other part as its kind.
+    const responseParts = (request: Request) =>
+      (request.messages ?? [])
+        .filter((message) => message.role === "assistant")
+        .map((message) =>
+          message.parts.map((part) => (part.type === "tool_call" ? part.id : part.type)),
+        );
+    const partKinds = (document: SessionDocument) =>
+      document.trajectory.trajectories[0]?.steps[1]?.content?.map((part) => part.type);
+
+    const given = await readSession(TRAILING_TEXT_SESSION);
+    expect(partKinds(given)).toEqual(["action", "action", "text"]);
+    expect(responseParts(derive(given))).toEqual([["text", "toolu_901", "toolu_902"], ["text"]]);
+    expect(resultMessages(derive(given))).toEqual([["toolu_901", "toolu_902"]]);
+    const written = await writeChecked(given, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    expect(derive(await readSession(written.paths[0] ?? ""))).toEqual(derive(given));
+
+    const controlPath = join(home, "control", relative(TRAILING_TEXT_HOME, TRAILING_TEXT_SESSION));
+    await writeRows(controlPath, leadingText(await rowsOf<Row>(TRAILING_TEXT_SESSION)));
+    const control = await readSession(controlPath);
+    expect(partKinds(control)).toEqual(["text", "action", "action"]);
+    expect(responseParts(derive(control))).toEqual([["text", "toolu_901", "toolu_902"], ["text"]]);
   });
 });

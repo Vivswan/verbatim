@@ -255,6 +255,12 @@ function hoisted(blocks: readonly Originated[]): Originated[] {
   return partition(blocks, (entry) => entry.block.type === TOOL_RESULT).flat();
 }
 
+// A response's tool_use blocks go after its other blocks, each group in block order, as the harness renders a
+// stored response on resume, from one row or one per row (GAPS response-block-order); the file keeps block order.
+function callsLast(blocks: readonly Block[]): Block[] {
+  return partition(blocks, (block) => block.type !== TOOL_USE).flat();
+}
+
 // The message `b` merged onto `a`, as the harness merges two adjacent user messages: the first row of the two
 // names the message, the other's blocks name their own origin, the tool results go first, and with `seam` a
 // newline joins two texts where they touch. The harness adds that newline only where a row's text, or the turn's,
@@ -754,7 +760,7 @@ class Composer {
   #addAgent(step: Step, stepId: number): void {
     const plan = resultPlanOf(step);
     const answered = inRowOrder(plan);
-    const blocks = responseBlocks(step, this.#blobs);
+    const blocks = callsLast(responseBlocks(step, this.#blobs));
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
       origin: responseOrigin(stepId, blocks),

@@ -158,6 +158,20 @@ export const FORKED_SESSION = join(
   `${FORKED_SESSION_ID}.jsonl`,
 );
 
+/** The example session id the trailing-text home uses. */
+export const TRAILING_TEXT_SESSION_ID = "66666666-6666-4666-8666-666666666666";
+
+/** The hand-authored home whose response is two calls then a text, one row each (GAPS `response-block-order`). */
+export const TRAILING_TEXT_HOME = join(ROOT, "trailing-text", "home");
+
+/** The session file inside the trailing-text home. */
+export const TRAILING_TEXT_SESSION = join(
+  TRAILING_TEXT_HOME,
+  "projects",
+  "-home-example-project",
+  `${TRAILING_TEXT_SESSION_ID}.jsonl`,
+);
+
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
   return { trajectory: parseAtifV2(readFileSync(FOREIGN_ATIF, "utf8")).document, blobs: new Map() };
