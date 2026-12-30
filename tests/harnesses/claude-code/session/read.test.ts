@@ -72,7 +72,7 @@ test("the document is valid ATIF v2 with one session, the main trajectory, and t
 test("the trajectory header carries the harness, the model, the prompt and tools of the last shape, and the environment", () => {
   expect(main?.trajectory.agent).toMatchObject({
     name: "claude-code",
-    version: "2.1.353",
+    version: "2.1.358",
     model: { name: "example-model" },
   });
   expect(main?.trajectory.agent.system_instructions).toStartWith(
@@ -84,7 +84,7 @@ test("the trajectory header carries the harness, the model, the prompt and tools
   ]);
   expect(
     verbatimExtension("trajectory", main?.trajectory ?? { agent: { name: "" } })?.harness,
-  ).toEqual({ name: "claude-code", version: "2.1.353" });
+  ).toEqual({ name: "claude-code", version: "2.1.358" });
 });
 
 test("a user text row is a user step with its text as one bare part", () => {

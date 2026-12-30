@@ -435,7 +435,7 @@ test("the first result row in the written file answers its call: a carried row's
         entrypoint: "cli",
         cwd: WORKSPACE,
         sessionId: "88888888-8888-4888-8888-888888888888",
-        version: "2.1.353",
+        version: "2.1.358",
         gitBranch: "main",
         ...over,
       }) as Row;

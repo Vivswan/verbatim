@@ -1,7 +1,7 @@
 {
   "harness": {
     "name": "claude-code",
-    "version": "2.1.353"
+    "version": "2.1.358"
   },
   "model": "probe-model",
   "binary": "/home/example/.local/bin/claude",
@@ -11,7 +11,7 @@
   "fence": "unshare",
   "derived_exact": true,
   "prompt": {
-    "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;\n\nYou are a Claude agent, built on Anthropic's Claude Agent SDK.\n\n\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
+    "text": "x-anthropic-billing-header: cc_version=2.1.358.e1f; cc_entrypoint=sdk-cli;\n\nYou are a Claude agent, built on Anthropic's Claude Agent SDK.\n\n\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
     "slots": [],
     "unstable": []
   },
@@ -96,7 +96,7 @@
         "system": [
           {
             "type": "text",
-            "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
+            "text": "x-anthropic-billing-header: cc_version=2.1.358.e1f; cc_entrypoint=sdk-cli;"
           },
           {
             "type": "text",
@@ -237,7 +237,7 @@
         "system": [
           {
             "type": "text",
-            "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
+            "text": "x-anthropic-billing-header: cc_version=2.1.358.e1f; cc_entrypoint=sdk-cli;"
           },
           {
             "type": "text",
@@ -359,7 +359,7 @@
       "entrypoint": "sdk-cli",
       "cwd": "",
       "sessionId": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "gitBranch": ""
     },
     "tool_result": {
@@ -390,7 +390,7 @@
       "entrypoint": "sdk-cli",
       "cwd": "",
       "sessionId": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "gitBranch": ""
     },
     "assistant": {
@@ -427,7 +427,7 @@
       "entrypoint": "sdk-cli",
       "cwd": "",
       "sessionId": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "gitBranch": ""
     },
     "system": {
@@ -450,7 +450,7 @@
       "entrypoint": "sdk-cli",
       "cwd": "",
       "sessionId": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "gitBranch": "",
       "slug": ""
     },
@@ -477,7 +477,7 @@
       "entrypoint": "sdk-cli",
       "cwd": "",
       "sessionId": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "gitBranch": "",
       "slug": ""
     },
@@ -507,7 +507,7 @@
       "entrypoint": "sdk-cli",
       "cwd": "",
       "sessionId": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "gitBranch": ""
     },
     "api-request-shape": {
@@ -515,7 +515,7 @@
       "sessionId": "",
       "shapeHash": "",
       "timestamp": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "shape": {
         "system": [],
         "tools": []
@@ -538,7 +538,7 @@
       "entrypoint": "sdk-cli",
       "cwd": "",
       "sessionId": "",
-      "version": "2.1.353",
+      "version": "2.1.358",
       "gitBranch": "",
       "slug": ""
     }

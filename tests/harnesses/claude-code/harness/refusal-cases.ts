@@ -38,7 +38,7 @@ import {
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 /** The version the fixture session's chain rows are stamped with, the rows the reader consults for the version it hands back as the harness's. */
-export const FIXTURE_VERSION = "2.1.353";
+export const FIXTURE_VERSION = "2.1.358";
 
 /** One field a typed refusal names. */
 export interface Refusal {

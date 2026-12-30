@@ -94,7 +94,7 @@ function asThisStoreKeepsIt(document: AtifTrajectory): AtifTrajectory {
   return updateIn(document, ["trajectories", 0, "trajectory", "agent"], (agent) => ({
     ...agent,
     name: "claude-code",
-    version: "2.1.353",
+    version: "2.1.358",
   }));
 }
 

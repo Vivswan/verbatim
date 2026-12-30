@@ -115,9 +115,16 @@ function derive(
   return deriveRequest(document, filledProfile(placement, values), turn, placement, values);
 }
 
+const RECORD_PATHS = keysTo(RECORD_KEYS);
+
+// The probe's own first text, whose live billing suffix the fixture's header carries.
+const PROBE_FIRST_TEXT = "Read notes.txt, run hello.sh, then fix the greeting in it.";
+
+// The version the billing header spells, which the suffix hashes with the first message.
+const BILLING_VERSION = /cc_version=\d+\.\d+\.\d+\./;
+
 // The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
 // without the sentence on the summarization request itself, which the harness adds at two user turns or more.
-const RECORD_PATHS = keysTo(RECORD_KEYS);
 const COMPACTION_PROMPT =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
 const COMPACTION_PROMPT_ONE_TURN =
@@ -1436,38 +1443,78 @@ function openingWith(document: SessionDocument, text: string, count = 4): Sessio
   );
 }
 
+// The suffix hashes the version with the first message's characters, and the fixture's header is 2.1.358's, so a
+// pair measured at 2.1.353 derives under the header respelled at that version.
+function headerAt(profile: Profile, version: string): Profile {
+  const respelled = (text: unknown): unknown =>
+    typeof text === "string" ? text.replace(BILLING_VERSION, `cc_version=${version}.`) : text;
+  const turned = updateInUnsafe(
+    profile,
+    ["request", "turn", "body", "system", 0, "text"],
+    respelled,
+  );
+
+  return updateInUnsafe(
+    turned,
+    ["request", "compact", "body", "system", 0, "text"],
+    respelled,
+  ) as Profile;
+}
+
 // Measured on 2.1.353 over four fenced rounds, 18 first texts: the suffix holds for every call of a session and for
-// sessions opening with one text, and changes after a compaction, whose summary is then the first message.
-test("the billing header's version suffix follows the conversation's first message: the measured values for texts, a short text, an empty history, and a compaction summary", async () => {
+// sessions opening with one text, and changes after a compaction, whose summary is then the first message. The
+// probe's own first text and its compaction summary gave `fcc` and `6d5` at 2.1.353 and `e1f` and `67c` at 2.1.358
+// (thirteen fenced builds at each version, every derived body exact), and the long member's first text `580` at
+// 2.1.358 (its fenced `request --check`), so the version hashes with the text.
+test("the billing header's version suffix follows the conversation's first message and the version: the measured values for texts, a short text, an empty history, and a compaction summary", async () => {
   const foreign = foreignDocument();
-  const measured: [string, string][] = [
-    ["Say hello.", "741"],
-    ["Continue.", "6a5"],
-    ["Hi.", "05d"],
-    ["Look at the notes and tidy them.", "d63"],
+  const measured: [string, string, string][] = [
+    ["2.1.353", "Say hello.", "741"],
+    ["2.1.353", "Continue.", "6a5"],
+    ["2.1.353", "Hi.", "05d"],
+    ["2.1.353", "Look at the notes and tidy them.", "d63"],
+    ["2.1.353", PROBE_FIRST_TEXT, "fcc"],
+    ["2.1.358", PROBE_FIRST_TEXT, "e1f"],
+    ["2.1.358", "Look at the notes and tidy them.", "580"],
+  ];
+  const summaries: [string, string][] = [
+    ["2.1.353", "6d5"],
+    ["2.1.358", "67c"],
   ];
   const header = (request: Request): string => request.system?.[0]?.text ?? "";
   await withScratch(async (scratch) => {
     const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
-    for (const [text, suffix] of measured) {
+    for (const [version, text, suffix] of measured) {
       const opened = openingWith(foreign, text);
-      const next = derive(opened, { type: "user", text: "Next." }, placement, {});
-      const compact = derive(opened, { type: "compact" }, placement, {});
-      expect(header(next)).toContain(`cc_version=2.1.353.${suffix}; cc_entrypoint=`);
-      expect(header(compact)).toContain(`cc_version=2.1.353.${suffix}; cc_entrypoint=`);
+      const profile = headerAt(filledProfile(placement), version);
+      const next = deriveRequest(opened, profile, { type: "user", text: "Next." }, placement, {});
+      const compact = deriveRequest(opened, profile, { type: "compact" }, placement, {});
+      expect(header(next)).toContain(`cc_version=${version}.${suffix}; cc_entrypoint=`);
+      expect(header(compact)).toContain(`cc_version=${version}.${suffix}; cc_entrypoint=`);
     }
 
     const empty = openingWith(foreign, "", 0);
-    const fresh = derive(empty, { type: "user", text: "Say hello." }, placement, {});
-    expect(header(fresh)).toContain("cc_version=2.1.353.741;");
-
-    const compacted = derive(
-      await readSession(FULL_SESSION),
-      { type: "user", text: "And now?" },
-      { ...placement, workspace: WORKSPACE, tree: FULL_TREE },
+    const fresh = deriveRequest(
+      empty,
+      headerAt(filledProfile(placement), "2.1.353"),
+      { type: "user", text: "Say hello." },
+      placement,
       {},
     );
-    expect(header(compacted)).toContain("cc_version=2.1.353.6d5;");
+    expect(header(fresh)).toContain("cc_version=2.1.353.741;");
+
+    const full = { ...placement, workspace: WORKSPACE, tree: FULL_TREE };
+    const session = await readSession(FULL_SESSION);
+    for (const [version, suffix] of summaries) {
+      const compacted = deriveRequest(
+        session,
+        headerAt(filledProfile(full), version),
+        { type: "user", text: "And now?" },
+        full,
+        {},
+      );
+      expect(header(compacted)).toContain(`cc_version=${version}.${suffix};`);
+    }
   });
 });
 
@@ -1491,7 +1538,7 @@ function withActionRows(
       timestamp: "2026-01-02T10:00:02.000Z",
       sessionId: SESSION_ID,
       cwd: WORKSPACE,
-      version: "2.1.353",
+      version: "2.1.358",
       gitBranch: "",
       userType: "external",
       entrypoint: "sdk-cli",
