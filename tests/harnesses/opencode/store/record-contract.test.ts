@@ -1,7 +1,7 @@
 // The retained-record contract of this plug-in over the hand-authored store: the leaves the writer owns on read
 // back, two keys bound to a state (carried while the call or the steps' usage stands as read, replaced or moved
 // otherwise), and the GAPS rows this file settles, each test named after its row.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/session/un
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   at,
   edited,
@@ -28,6 +29,9 @@ import {
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { WORKSPACE } from "../harness/foreign.ts";
 import { fixture, fixtureDocument, PROFILE, type RowsFixture } from "../harness/store.ts";
+
+// Every case builds a fixture database, and most round-trip a document through it, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 

@@ -6,7 +6,7 @@
 // those paths,
 // and the read-back carries none of them. opencode's title column is the one carried field, both of its shapes
 // pinned below. The example carries the record whole (tests/harnesses/example/session/write.test.ts).
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +27,7 @@ import {
 } from "../../../src/harnesses/contract/records.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
 import { fixture as claudeCodeFixture } from "../claude-code/harness/refusal-cases.ts";
@@ -34,6 +35,9 @@ import { readFixtureDocument } from "../codex/harness/fixtures.ts";
 import { asWritten } from "../contract/derived.ts";
 import { fixtureDocument } from "../opencode/harness/store.ts";
 import { planted, without } from "./record-contract.ts";
+
+// Every case writes the fixture session to its store and reads it back, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 // The workspace a written session claims when the fixture's trajectory names no cwd.
 const WORKSPACE = "/home/example/project";

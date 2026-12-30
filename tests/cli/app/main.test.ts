@@ -153,4 +153,5 @@ test.each(RUNNERS)(
     expect(probed.stderr).not.toMatch(ISOLATE_REFUSED);
     expect(existsSync(marker)).toBe(true);
   },
+  CLI_CAP,
 );

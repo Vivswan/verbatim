@@ -11,6 +11,7 @@ import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { profileSlots } from "../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { asWritten } from "./derived.ts";
 import { expectOnePass } from "./one-pass.ts";
@@ -239,6 +240,7 @@ test.each(SHIPPED)(
       await write({ trajectory: pass.reduced, blobs: new Map() }, profile, target);
     }
   },
+  STORE_CAP,
 );
 
 // The example's file keeps every namespace, the v1 one included, so it alone takes the control whole too.

@@ -1,15 +1,19 @@
 // `harnesses` is how a user learns what to type after `prefetch`: a plug-in missing from the table, a profile on
 // disk reported absent, or a kept binary not listed would each send them to the wrong command.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { cacheRoot, keptDir } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
 import { nonsenseClaude } from "../app/nonsense-claude.ts";
 import { verbatimWith } from "../app/run.ts";
+
+// Every case launches the CLI and most have it probe every harness, so the file runs under the CLI cap.
+setDefaultTimeout(CLI_CAP);
 
 let cache: string;
 
