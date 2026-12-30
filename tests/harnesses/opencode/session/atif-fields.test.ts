@@ -6,6 +6,7 @@
 // document the differential edits. The fallback bullet names the carried fields the store fills where the
 // document names none, and only those.
 import { expect, test } from "bun:test";
+import { omit } from "es-toolkit";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { KNOWN } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import {
@@ -386,7 +387,7 @@ test("every ATIF field is in the census once, and GAPS atif-fields and the walk'
 // The negative control: a field in no list and one in two go red through the shared count, and a page that lists
 // a refused field nowhere or a carried one under two bullets through the bullet check, each fault naming the field.
 test("a field in no list and a field in two lists each fail the census and the placement check", () => {
-  const { "step.citations": _unlisted, ...less } = ATIF_FIELDS;
+  const less = omit(ATIF_FIELDS, ["step.citations"]);
   const classify = (path: string): readonly string[] => {
     if (path === "action.arguments") return ["carried", "own"];
 

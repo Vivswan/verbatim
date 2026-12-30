@@ -3,6 +3,8 @@
 // field of a typed record is, at every depth, a modification keyed like an opaque or an identity field included;
 // and the comparison built on it sees a field added as much as one dropped.
 import { expect, test } from "bun:test";
+import { setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../src/atif/document/blobs.ts";
 import {
   ATIF_SCHEMA_VERSION,
@@ -343,7 +345,7 @@ test("a reading contains the given document: an addition passes under an own key
   ).toEqual([["trajectories[0].trajectory.title", undefined, "added by the store"]]);
   // Controls: an own key lets its own addition through and nothing else; an addition under an own key already
   // present, one inside an opaque payload, and a changed value are defects, however the own set spells them.
-  const { environments: _covering, ...bare } = entry.trajectory;
+  const bare = omit(entry.trajectory, ["environments"]);
   const withHeader = (header: Record<string, unknown>): AtifTrajectory => ({
     ...DOCUMENT,
     trajectories: [{ ...entry, trajectory: { ...bare, ...header } }],
@@ -443,7 +445,7 @@ test("a reading contains the given document: an addition passes under an own key
   ).toEqual(["trajectories[0].trajectory.modified_fields.title"]);
   // A usage the store adds on a response that named none moves the rollup the layer derives: the own addition is
   // taken into the given before both are derived, so the rollup agrees.
-  const { final_metrics: _rollup, status: _status, ...plain } = bare;
+  const plain = omit(bare, ["final_metrics", "status"]);
   const uncounted: AtifTrajectory = {
     ...DOCUMENT,
     trajectories: [
@@ -479,22 +481,8 @@ test("a reading contains the given document: an addition passes under an own key
   expect(paths(uncounted, hydrate(counted), [])).toContain("trajectories[0].steps[1].metrics");
   const first = (document: AtifTrajectory) =>
     document.trajectories[0] as (typeof document.trajectories)[number];
-  const withRollup = (
-    document: AtifTrajectory,
-    rollup: Record<string, unknown>,
-  ): AtifTrajectory => ({
-    ...document,
-    trajectories: [
-      {
-        ...first(document),
-        trajectory: {
-          ...first(document).trajectory,
-          final_metrics: rollup,
-        } as (typeof document.trajectories)[number]["trajectory"],
-      },
-      ...document.trajectories.slice(1),
-    ],
-  });
+  const withRollup = (document: AtifTrajectory, rollup: Record<string, unknown>): AtifTrajectory =>
+    setInUnsafe(document, ["trajectories", 0, "trajectory", "final_metrics"], rollup);
   // A reading that keeps the producer's cost-only rollup beside an own usage is contained: no total the producer
   // never declared is expected. One that drops it and derives its own lost the cost and the extension and added
   // totals of its own; one that declares totals the given's steps never derived is held to the producer's.
@@ -537,10 +525,8 @@ test("a reading contains the given document: an addition passes under an own key
     content: [{ type: "text", text: "done" }],
     stop_reason: "completed",
   };
-  const withSteps = (document: AtifTrajectory, steps: Step[]): AtifTrajectory => ({
-    ...document,
-    trajectories: [{ ...first(document), steps }, ...document.trajectories.slice(1)],
-  });
+  const withSteps = (document: AtifTrajectory, steps: Step[]): AtifTrajectory =>
+    setInUnsafe(document, ["trajectories", 0, "steps"], steps);
   const partly = withSteps(uncounted, [metered, unmetered]);
   const fully = withSteps(uncounted, [
     metered,
@@ -554,8 +540,8 @@ test("a reading contains the given document: an addition passes under an own key
     { ...unmetered, metrics: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 3 } },
   ]);
   expect(paths(hydrate(partly), hydrate(cached), ["step.metrics"])).toEqual([]);
-  const { total_duration_ms: _duration, ...timeless } =
-    first(hydrate(partly)).trajectory.final_metrics ?? {};
+  const rollup = first(hydrate(partly)).trajectory.final_metrics;
+  const timeless = rollup === undefined ? {} : omit(rollup, ["total_duration_ms"]);
   expect(paths(withRollup(hydrate(partly), timeless), hydrate(fully), ["step.metrics"])).toEqual(
     [],
   );
@@ -751,7 +737,7 @@ test("a reading keeps the links by position, a link the given lacks filled only 
   // Two steps, the covering one then a plain reply; the covering header names a parent step of its own, which a
   // child without one leaves out.
   const second: Step = { source: "agent", content: [{ type: "text", text: "reply" }] };
-  const { parent_step_id: _covering, ...header } = entry.trajectory;
+  const header = omit(entry.trajectory, ["parent_step_id"]);
   const root = (first: number, bounds: readonly [number, number]) => ({
     ...entry,
     trajectory: { ...entry.trajectory, first_step_id: first },
@@ -920,21 +906,7 @@ test("conversionDefects reports a changed text, a swallowed namespace payload, a
         ...naming.meta,
         extensions: { ...naming.meta.extensions, [VERBATIM_EXTENSION_NAMESPACE]: { store: "y" } },
       },
-      trajectories: [
-        {
-          ...entry,
-          steps: entry.steps.map((step, index) =>
-            index === 1
-              ? {
-                  ...step,
-                  content: step.content?.map((part, at) =>
-                    at === 0 && part.type === "text" ? { ...part, text: "u" } : part,
-                  ),
-                }
-              : step,
-          ),
-        },
-      ],
+      trajectories: [{ ...entry, steps: setInUnsafe(entry.steps, [1, "content", 0, "text"], "u") }],
     },
     blobs: new Map(),
   };

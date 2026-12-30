@@ -1,6 +1,7 @@
 // The one way every CLI test runs the tool: the entry under bun as a child, so each test sees exactly what a user's
 // shell sees, with the environment the test chooses on top of the launcher's.
 import { resolve } from "node:path";
+import { omit } from "es-toolkit";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
 
 const ENTRY = resolve(import.meta.dir, "..", "..", "..", "src", "cli", "app", "main.ts");
@@ -15,7 +16,7 @@ interface Launch {
 // Colors are the terminal's; a test reads plain text whatever the launcher's shell set, and bun warns when both
 // variables stand, so the forcing one goes.
 function launch(env: Readonly<Record<string, string>>, args: readonly string[]): Launch {
-  const { FORCE_COLOR: _forced, ...inherited } = process.env;
+  const inherited = omit(process.env, ["FORCE_COLOR"]);
 
   return {
     command: ["bun", ENTRY, ...args],

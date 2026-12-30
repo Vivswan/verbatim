@@ -8,6 +8,8 @@
 import { expect, test } from "bun:test";
 
 import { join } from "node:path";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
@@ -74,7 +76,7 @@ function keeping(
   const line = extensionOf<StepExtension>(stepsOf(document)[from] as Step)?.items[0]?.line;
   if (line === undefined) throw new Error(`no kept line on step ${from}`);
 
-  const { retained_source: _source, ...metadata } = line.metadata ?? {};
+  const metadata = line.metadata === undefined ? {} : omit(line.metadata, ["retained_source"]);
 
   return {
     source,
@@ -212,15 +214,7 @@ test("an output whose every part goes is no output on the first pass: the respon
   const withOutput = (
     output: readonly OutputContentPart[],
     edit: (step: Step) => Step = (step) => step,
-  ) =>
-    replacing(document, at, (step) =>
-      edit({
-        ...step,
-        actions: (step.actions ?? []).map((action, j) =>
-          j === 0 ? { ...action, output } : action,
-        ),
-      }),
-    );
+  ) => replacing(document, at, (step) => edit(setInUnsafe(step, ["actions", 0, "output"], output)));
   const data: OutputContentPart[] = [{ type: "data", data: { ok: true } }];
   const text: OutputContentPart[] = [{ type: "text", text: UNSPELLED }];
   const action = `steps[${at}].actions[0]`;
@@ -228,7 +222,7 @@ test("an output whose every part goes is no output on the first pass: the respon
   await withHome(async (home) => {
     await runCase(
       join(home, "apart"),
-      withOutput(data, ({ metrics: _metrics, ...step }) => step),
+      withOutput(data, (step) => omit(step, ["metrics"])),
       [`steps[${at}]`],
     );
     // The retained output item rides on the output line, so with no line to carry it the record's output goes too.
@@ -487,7 +481,7 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
     ...step,
     content: (step.content ?? []).filter((part) => part.type !== "action"),
   });
-  const withoutRecord = ({ extensions: _extensions, ...step }: Step): Step => step;
+  const withoutRecord = (step: Step): Step => omit(step, ["extensions"]);
   // text-turn: a fresh reasoning part before the kept message; the line at the message's ordinal.
   const prefixed = replacing(textTurn, response, (step) => ({
     ...step,
@@ -501,7 +495,7 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
   );
   // tool-calls, the calling response alone: the call item kept but no action to express it, the turn context between the
   // message and the call.
-  const { actions: _actions, ...unanswered } = uncounted(textOnly(calling));
+  const unanswered = omit(uncounted(textOnly(calling)), ["actions"]);
   const omitted = withLineMoved(
     withSteps(toolCalls, () => [withOrdinals(unanswered, { 1: callAt + 1 })]),
     Number(turn.ordinal),
@@ -834,7 +828,7 @@ test("line times are judged after the encoding and start drops: an unspelled or 
   const unspelled = replacing(textTurn, user, (step) => ({ ...step, start_time: UNSPELLED }));
   const [root, ...rest] = textTurn.trajectory.trajectories;
   if (root === undefined) throw new Error("no trajectory");
-  const { start_time: _start, ...header } = root.trajectory;
+  const header = omit(root.trajectory, ["start_time"]);
   const unnameable = replacing(
     {
       ...textTurn,
@@ -847,12 +841,9 @@ test("line times are judged after the encoding and start drops: an unspelled or 
     (step) => ({ ...step, start_time: "not-a-date" }),
   );
   const marker = stepsOf(toolCalls).findIndex((step) => step.content?.[0]?.type === "action");
-  const callStart = replacing(toolCalls, marker, (step) => ({
-    ...step,
-    actions: (step.actions ?? []).map((action, j) =>
-      j === 0 ? { ...action, start_time: UNSPELLED } : action,
-    ),
-  }));
+  const callStart = replacing(toolCalls, marker, (step) =>
+    setInUnsafe(step, ["actions", 0, "start_time"], UNSPELLED),
+  );
   await withHome(async (home) => {
     await runCase(join(home, "unspelled"), unspelled, [`steps[${user}].start_time`]);
     await runCase(join(home, "unnameable"), unnameable, ["steps[0].start_time"]);
@@ -936,19 +927,11 @@ test("a base mark the writer cannot write as the base goes by the mark's path, i
   const markerAt = (stepsOf(toolCalls)[called]?.content ?? []).findIndex(
     (part) => part.type === "action",
   );
-  const markedMarker = replacing(toolCalls, called, (step) => ({
-    ...step,
-    content: (step.content ?? []).map((part, m) =>
-      m === markerAt
-        ? {
-            ...part,
-            extensions: {
-              [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } },
-            },
-          }
-        : part,
-    ),
-  }));
+  const markedMarker = replacing(toolCalls, called, (step) =>
+    setInUnsafe(step, ["content", markerAt, "extensions"], {
+      [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } },
+    }),
+  );
   await withHome(async (home) => {
     // The mark goes by its path: the record held one key under the one namespace, so the fold names `extensions`.
     await runCase(join(home, "before-doomed"), beforeDoomed, [
@@ -1389,10 +1372,8 @@ test("an unknown key among the retained usage record's counts: the record is not
 test("a retained usage record on a response that writes no usage line is refused by its path", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
-  const edited = replacing(
-    document,
-    response,
-    ({ metrics: _m, model: _mo, end_time: _e, ...step }) => step,
+  const edited = replacing(document, response, (step) =>
+    omit(step, ["metrics", "model", "end_time"]),
   );
   await withHome(async (home) => {
     await runCase(home, edited, [
@@ -1454,26 +1435,16 @@ test("a retained output record of no shape is refused whole and read as none: th
     (step.actions ?? []).some((action) => action.output !== undefined),
   );
   const alone = withSteps(document, () => [uncounted(steps[response] as Step)]);
-  const moved = replacing(alone, 0, (step) => ({
-    ...step,
-    actions: (step.actions ?? []).map((action, j) => {
-      if (j !== 0) return action;
-
-      const record = extensionOf<ActionExtension>(action);
-      const output = {
-        line: { ...record?.output?.line, ordinal: 2 },
+  const moved = replacing(alone, 0, (step) =>
+    updateInUnsafe(
+      step,
+      ["actions", 0, "extensions", VERBATIM_EXTENSION_NAMESPACE, "output"],
+      (output: { readonly line?: JsonObject } | undefined) => ({
+        line: { ...output?.line, ordinal: 2 },
         item: { type: "message", role: "user", id: "msg_moved", content: [] },
-      };
-
-      return {
-        ...action,
-        extensions: {
-          ...action.extensions,
-          [VERBATIM_EXTENSION_NAMESPACE]: { ...record, output } as unknown as JsonObject,
-        },
-      };
-    }),
-  }));
+      }),
+    ),
+  );
   const paths = unsupportedFields(moved.trajectory, moved.blobs).map((field) => field.path);
 
   expect(paths.filter((path) => path.startsWith("steps[0].actions[0].extensions"))).toHaveLength(1);
@@ -1595,9 +1566,7 @@ test("a cloned text naming the first message again: the misplaced index goes, th
       extensions: {
         [VERBATIM_EXTENSION_NAMESPACE]: {
           ...record,
-          items: record.items.map((kept, k) =>
-            k === 2 ? { ...kept, item: { ...kept.item, note: "kept" } } : kept,
-          ),
+          items: setInUnsafe(record.items, [2, "item", "note"], "kept"),
         } as unknown as JsonObject,
       },
     };
@@ -1636,7 +1605,7 @@ test("a response whose one part goes keeps its message's keys: the content alone
     ...step,
     content: [{ type: "data", data: {} }],
   }));
-  const emptied = replacing(withNote, response, ({ content: _content, ...step }) => step);
+  const emptied = replacing(withNote, response, (step) => omit(step, ["content"]));
   await withHome(async (home) => {
     await runCase(join(home, "data"), dataOnly, [`steps[${response}].content`]);
     await runCase(join(home, "emptied"), emptied, []);
@@ -1665,9 +1634,7 @@ test("a kept message no part names goes by its path", async () => {
       extensions: {
         [VERBATIM_EXTENSION_NAMESPACE]: {
           ...record,
-          items: record.items.map((kept, k) =>
-            k === 2 ? { ...kept, item: { ...kept.item, extra: 1 } } : kept,
-          ),
+          items: setInUnsafe(record.items, [2, "item", "extra"], 1),
         } as unknown as JsonObject,
       },
     };
@@ -1927,11 +1894,8 @@ test("a shifted custom call keeps its arguments: the custom rules are judged aft
 
   const shifted = (args: JsonObject) =>
     replacing(document, response, (step) => ({
-      ...step,
+      ...setInUnsafe(step, ["actions", 0, "arguments"], args),
       content: (step.content ?? []).filter((part) => part.type !== "reasoning"),
-      actions: (step.actions ?? []).map((action, j) =>
-        j === 0 ? { ...action, arguments: args } : action,
-      ),
     }));
   const expected = [
     `steps[${response}].actions[0].extensions`,
@@ -1954,15 +1918,12 @@ test("an uncounted response whose retained custom call the shift restores stands
   const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
   const restored = replacing(document, response, (step) => ({
-    ...uncounted(step),
+    ...setInUnsafe(uncounted(step), ["actions", 0, "arguments"], { extra: 1 }),
     content: (step.content ?? []).filter((part) => part.type !== "reasoning"),
-    actions: (step.actions ?? []).map((action, j) =>
-      j === 0 ? { ...action, arguments: { extra: 1 } } : action,
-    ),
   }));
   const unanswered = replacing(restored, response, (step) => ({
     ...step,
-    actions: (step.actions ?? []).map(({ output: _output, end_time: _end, ...action }) => action),
+    actions: (step.actions ?? []).map((action) => omit(action, ["output", "end_time"])),
   }));
   await withHome(async (home) => {
     await runCase(join(home, "restored"), restored, [
@@ -2012,7 +1973,7 @@ test("a response whose answered custom call shifts on the second reading stands:
       call_id: "call_c",
     },
   };
-  const { output: _output, end_time: _end, ...unanswered } = callA;
+  const unanswered = omit(callA, ["output", "end_time"]);
   const call = (
     action_id: string,
     name: string,
@@ -2224,7 +2185,7 @@ test("a later retained call behind a custom call the custom rules took shifts on
       throw new Error("no retained call");
 
     const { arguments: recorded, ...item } = first.item as unknown as JsonObject;
-    const { id: _id, ...outputItem } = own.output.item as unknown as JsonObject;
+    const outputItem = omit(own.output.item as unknown as JsonObject, ["id"]);
 
     return {
       ...step,
