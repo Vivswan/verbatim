@@ -1,29 +1,40 @@
 // The codex derive's settings module through the derive: the compaction Codex runs before any turn once the count it
 // seeds from the rollout reaches the configured thresholds, and the request settings the thread's last owned record
-// and the home's config.toml settle, each held to the profile's live body by name. The rollouts and profiles are
-// the hand-authored fixtures under tests/fixtures/sessions/codex.
+// and the home's config.toml settle, each rendered into the body as a fenced run of 0.179.0 measured Codex sends
+// it. The rollouts and profiles are the hand-authored fixtures under tests/fixtures/sessions/codex.
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getInUnsafe } from "@thi.ng/paths";
+import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { omit, pick } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type {
+  Placement,
+  SessionDocument,
+  Turn,
+} from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { planted } from "../../census/record-contract.ts";
 import { PROFILE, withSteps } from "../harness/fixtures.ts";
 import {
+  bodyOf,
   FIXTURES,
   firstText,
   fresh,
   inputOf,
   keptRollout,
+  layRepositories,
+  PASSTHROUGH,
   PLACEMENT,
+  PROFILE_LITE,
   PROFILE_OPENAI,
   RECORDED,
+  texts,
   withPlacement,
 } from "./helpers.ts";
 
@@ -67,124 +78,6 @@ test("under openai a thread past the limit refuses by name on a user turn and on
     );
 
     expect(input.at(-1)?.type).toBe("configuration_update");
-  });
-});
-
-// The launcher lays the fence's config.toml whole, so a home's reasoning and service settings reach no fenced run:
-// a key set to what the live body shows derives, any other value refuses by the key's name.
-test("config.toml's reasoning summary, effort, verbosity and service tier are held to the live body by name", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const derive = (home: string) =>
-    deriveRequest(document, PROFILE, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED);
-  await withPlacement({ "home/config.toml": 'model_reasoning_summary = "auto"\n' }, (laid) => {
-    expect(inputOf(derive(laid.home)).length).toBeGreaterThan(0);
-  });
-  await withPlacement({ "home/config.toml": 'model_reasoning_summary = "detailed"\n' }, (laid) => {
-    expect(() => derive(laid.home)).toThrow(
-      `${join(laid.home, "config.toml")} sets model_reasoning_summary = "detailed", where the profile's live body carries reasoning.summary "auto"; ` +
-        "the launcher lays the fence's config.toml whole and seeds no settings record, so no fenced run measures a turn under that value",
-    );
-  });
-  await withPlacement({ "home/config.toml": 'model_reasoning_effort = "high"\n' }, (laid) => {
-    expect(() => derive(laid.home)).toThrow("reasoning.effort unset");
-  });
-  await withPlacement({ "home/config.toml": 'model_verbosity = "high"\n' }, (laid) => {
-    expect(() => derive(laid.home)).toThrow("text.verbosity unset");
-  });
-  await withPlacement({ "home/config.toml": 'service_tier = "flex"\n' }, (laid) => {
-    expect(() => derive(laid.home)).toThrow("service_tier unset");
-  });
-});
-
-// On a resume that names the model, as the launcher's does, the app-server restores the thread's last owned
-// settings record's reasoning summary and service tier over the config (`latest_persisted_model_settings`,
-// `restore_summary`, `restore_service_tier`) and no saved effort (`has_model_resume_override`): the record settles
-// the two, config.toml the effort; a record of another thread is passed over, an ownerless one before any other's
-// counts, and a record under the id the rollout was recorded under is this thread's, as the writer renames it.
-test("the thread's last owned settings record settles the reasoning summary and the service tier, never the effort; another thread's record is passed over, an ownerless one counts, a renamed thread keeps its own", async () => {
-  const document = await read(join(FIXTURES, "openai.jsonl"));
-  const { path, lines } = keptRollout(document);
-  const thread = threadIdOf(rootTrajectory(document.trajectory).trajectory_id);
-  // Every field the snapshot carries (`ThreadSettingsSnapshot`), hand-written; `owner` null writes no thread_id.
-  const recorded = (
-    settings: JsonObject,
-    owner: string | null = thread,
-    given: SessionDocument = document,
-  ): SessionDocument =>
-    planted(
-      given,
-      [...path, "lines"],
-      [
-        ...lines,
-        {
-          timestamp: "2026-03-04T17:00:02.000Z",
-          ordinal: 14,
-          type: "event_msg",
-          payload: {
-            type: "thread_settings_applied",
-            ...(owner === null ? {} : { thread_id: owner }),
-            thread_settings: {
-              model: "example-lite-model",
-              model_provider_id: "openai",
-              approval_policy: "never",
-              approvals_reviewer: "user",
-              permission_profile: { type: "disabled" },
-              cwd: "/home/example/project",
-              collaboration_mode: {
-                mode: "default",
-                settings: {
-                  model: "example-lite-model",
-                  reasoning_effort: null,
-                  developer_instructions: null,
-                },
-              },
-              disabled_plugin_ids: [],
-              ...settings,
-            },
-          },
-        },
-      ],
-    );
-  const derive = (given: SessionDocument, home = PLACEMENT.home) =>
-    deriveRequest(
-      given,
-      PROFILE_OPENAI,
-      { type: "user", text: "x" },
-      { ...PLACEMENT, home },
-      RECORDED,
-    );
-  const names = (key: string, value: string) =>
-    `the thread's last settings record (thread_settings_applied) names ${key} = "${value}", where the profile's live body carries`;
-
-  expect(() => derive(recorded({ reasoning_summary: "detailed" }))).toThrow(
-    `${names("reasoning_summary", "detailed")} reasoning.summary "none"`,
-  );
-  expect(() => derive(recorded({ service_tier: "flex" }))).toThrow(
-    `${names("service_tier", "flex")} service_tier unset`,
-  );
-  // The saved effort is not restored under a model override: the record's "high" settles nothing.
-  expect(inputOf(derive(recorded({ reasoning_effort: "high" })))).not.toHaveLength(0);
-  expect(
-    inputOf(
-      derive(recorded({ reasoning_summary: "detailed" }, "00000000-0000-4000-8000-0000000000ee")),
-    ),
-  ).not.toHaveLength(0);
-  expect(() => derive(recorded({ reasoning_summary: "detailed" }, null))).toThrow(
-    "names reasoning_summary",
-  );
-  // The trajectory renamed: its kept rollout was recorded under `thread`, which the writer renames to the new id,
-  // so a record under the old id is this thread's.
-  const renamed = planted(
-    planted(document, ["trajectories", 0, "trajectory_id"], "00000000-0000-4000-8000-0000000000cc"),
-    [...path.slice(0, 2), "trajectory_id"],
-    "00000000-0000-4000-8000-0000000000cc",
-  );
-  expect(() => derive(recorded({ reasoning_summary: "detailed" }, thread, renamed))).toThrow(
-    "names reasoning_summary",
-  );
-  await withPlacement({ "home/config.toml": 'model_reasoning_summary = "detailed"\n' }, (laid) => {
-    // The record, naming no summary, stands over config.toml's.
-    expect(inputOf(derive(recorded({}), laid.home))).not.toHaveLength(0);
   });
 });
 
@@ -301,57 +194,6 @@ test("the count is the last token_count event with info in the written order: a 
   });
 });
 
-// The settings record Codex restores is the last owned one in the rollout as written, which the writer orders by
-// ordinal (`Lines.text`), not as the kept lines happen to be listed: two owned records listed newest first are read
-// newest last.
-test("the settings record is the last owned one in the written order, whatever order the kept lines are listed in", async () => {
-  const document = await read(join(FIXTURES, "openai.jsonl"));
-  const { path, lines } = keptRollout(document);
-  const thread = threadIdOf(rootTrajectory(document.trajectory).trajectory_id);
-  const record = (ordinal: number, settings: JsonObject) => ({
-    timestamp: `2026-03-04T17:00:0${ordinal - 13}.000Z`,
-    ordinal,
-    type: "event_msg",
-    payload: {
-      type: "thread_settings_applied",
-      thread_id: thread,
-      thread_settings: {
-        model: "example-lite-model",
-        model_provider_id: "openai",
-        approval_policy: "never",
-        approvals_reviewer: "user",
-        permission_profile: { type: "disabled" },
-        cwd: "/home/example/project",
-        collaboration_mode: {
-          mode: "default",
-          settings: {
-            model: "example-lite-model",
-            reasoning_effort: null,
-            developer_instructions: null,
-          },
-        },
-        disabled_plugin_ids: [],
-        ...settings,
-      },
-    },
-  });
-  const listedNewestFirst = planted(
-    document,
-    [...path, "lines"],
-    [...lines, record(16, { service_tier: "flex" }), record(15, {})],
-  );
-
-  expect(() =>
-    deriveRequest(
-      listedNewestFirst,
-      PROFILE_OPENAI,
-      { type: "user", text: "x" },
-      PLACEMENT,
-      RECORDED,
-    ),
-  ).toThrow('names service_tier = "flex"');
-});
-
 // Codex's integer keys refuse a float (`Option<i64>`), and the limit's scope is one of two: `total` is the scope
 // modelled, `body_after_prefix` charges the body past a prefill baseline the derivation has no copy of.
 test("config.toml's window as a float, a limit scope of body_after_prefix, and an unknown scope are refused by name; the total scope derives", async () => {
@@ -360,7 +202,7 @@ test("config.toml's window as a float, a limit scope of body_after_prefix, and a
     deriveRequest(document, PROFILE, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED);
   await withPlacement({ "home/config.toml": "model_context_window = 10000.0\n" }, (laid) => {
     expect(() => derive(laid.home)).toThrow(
-      "sets model_context_window to 10000; Codex reads a positive integer there",
+      "sets model_context_window to 10000; Codex reads an integer there",
     );
   });
   await withPlacement(
@@ -485,142 +327,794 @@ test("retained encrypted reasoning before the last user turn is added to a count
   });
 });
 
-// The `[features]` switches are on by default and measured on: a home switching one off where the live body shows
-// its work (the effort update, the items' kinds) names a request no fenced run measured; one the body shows no work
-// of, or switched on, changes nothing.
-test("a feature switch turned off under a body that shows its work is refused by name; one switched on, or whose work the body does not show, derives", async () => {
+/** The keys of a body the thread's settings shape, read off a derived request. */
+function settingsOf(request: ReturnType<typeof deriveRequest>): JsonObject {
+  return pick(bodyOf(request), ["reasoning", "text", "service_tier", "stream_options", "include"]);
+}
+
+// The settings event as Codex writes it (`ThreadSettingsSnapshot`), hand-written whole; `owner` null writes no
+// thread_id. The two keys a resume restores, `reasoning_summary` and `service_tier`, are each absent unless given.
+function settingsEvent(
+  thread: string | null,
+  ordinal: number,
+  settings: JsonObject,
+): { type: string; payload: JsonObject; timestamp: string; ordinal: number } {
+  return {
+    timestamp: `2026-03-04T17:00:0${ordinal - 13}.000Z`,
+    ordinal,
+    type: "event_msg",
+    payload: {
+      type: "thread_settings_applied",
+      ...(thread === null ? {} : { thread_id: thread }),
+      thread_settings: {
+        model: "example-lite-model",
+        model_provider_id: "openai",
+        approval_policy: "never",
+        approvals_reviewer: "user",
+        permission_profile: { type: "disabled" },
+        cwd: "/home/example/project",
+        collaboration_mode: {
+          mode: "default",
+          settings: {
+            model: "example-lite-model",
+            reasoning_effort: null,
+            developer_instructions: null,
+          },
+        },
+        disabled_plugin_ids: [],
+        ...settings,
+      },
+    },
+  };
+}
+
+// Measured in the fence on 0.179.0 under gpt-6.3-astra and under the probe name: config.toml's key reaches the body
+// as Codex renders it (`build_reasoning`, `create_text_param_for_request`, `get_service_tier`), the launcher's own
+// provider carrying no `stream_options`. The synthetic fallback, which the live body shows by carrying no effort
+// and no `text` (no catalog entry: no default level, no verbosity, no tiers), takes the effort and the summary
+// alone; its configured verbosity is ignored, a `priority` tier dropped, `flex` kept, as Codex drops a tier the
+// entry does not list (`supports_service_tier`) and ignores a verbosity the model lacks.
+test("config.toml's effort, summary, verbosity and service tier reach the derived body as Codex sends them; the synthetic fallback takes the effort and the summary, ignores the verbosity and keeps flex", async () => {
+  const lite = await read(join(FIXTURES, "lite.jsonl"));
+  const plain = await read(join(FIXTURES, "text-turn.jsonl"));
+  const liteBody = {
+    reasoning: { effort: "low", context: "all_turns" },
+    text: { verbosity: "low" },
+    include: ["reasoning.encrypted_content"],
+  };
+  const plainBody = { reasoning: { summary: "auto" }, include: ["reasoning.encrypted_content"] };
+  const cases: [string, SessionDocument, Profile, JsonObject, JsonObject][] = [
+    ["", lite, PROFILE_LITE, liteBody, liteBody],
+    [
+      'model_reasoning_effort = "high"\n',
+      lite,
+      PROFILE_LITE,
+      liteBody,
+      {
+        ...liteBody,
+        reasoning: { effort: "high", context: "all_turns" },
+      },
+    ],
+    [
+      'model_reasoning_summary = "detailed"\n',
+      lite,
+      PROFILE_LITE,
+      liteBody,
+      {
+        ...liteBody,
+        reasoning: { effort: "low", summary: "detailed", context: "all_turns" },
+      },
+    ],
+    [
+      'model_verbosity = "high"\n',
+      lite,
+      PROFILE_LITE,
+      liteBody,
+      {
+        ...liteBody,
+        text: { verbosity: "high" },
+      },
+    ],
+    [
+      'service_tier = "flex"\n',
+      lite,
+      PROFILE_LITE,
+      liteBody,
+      { ...liteBody, service_tier: "flex" },
+    ],
+    ['service_tier = "default"\n', lite, PROFILE_LITE, liteBody, liteBody],
+    ['service_tier = "ultrafast"\n', lite, PROFILE_LITE, liteBody, liteBody],
+    ["", plain, PROFILE, plainBody, plainBody],
+    [
+      'model_reasoning_effort = "high"\n',
+      plain,
+      PROFILE,
+      plainBody,
+      {
+        ...plainBody,
+        reasoning: { summary: "auto", effort: "high" },
+      },
+    ],
+    [
+      'model_reasoning_summary = "none"\n',
+      plain,
+      PROFILE,
+      plainBody,
+      { ...plainBody, reasoning: {} },
+    ],
+    ['model_verbosity = "high"\n', plain, PROFILE, plainBody, plainBody],
+    ['service_tier = "flex"\n', plain, PROFILE, plainBody, { ...plainBody, service_tier: "flex" }],
+  ];
+  for (const [config, document, profile, control, expected] of cases) {
+    // The control: the profile's own body settings, before the settled keys.
+    expect(
+      settingsOf(
+        deriveRequest(document, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+      ),
+    ).toEqual(control);
+    await withPlacement(config === "" ? {} : { "home/config.toml": config }, (laid) => {
+      const request = deriveRequest(
+        document,
+        profile,
+        { type: "user", text: "x" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      );
+
+      expect(settingsOf(request), config).toEqual(expected);
+    });
+  }
+});
+
+// On a resume naming the model, as the launcher's does, the app-server restores the thread's last owned settings
+// record's summary and service tier whole over config.toml (`latest_persisted_model_settings`, `restore_summary`,
+// `restore_service_tier` in `thread_processor.rs`) and no saved effort (`has_model_resume_override`), each measured
+// in the fence: a record carries the request's own tier spelling, so its `fast` is dropped as a tier the catalog
+// does not list, and a record without the key leaves none, config.toml's passed over; a summary brings
+// `stream_options` under the built-in provider. A record of another thread is passed over, an ownerless one before
+// any other's counts, and a record under the id the rollout was recorded under is this thread's, as the writer
+// renames it.
+test("the record settles the summary and the service tier over config.toml, never the effort; a record without the key leaves none; another thread's record is passed over, an ownerless one counts, a renamed thread keeps its own", async () => {
   const document = await read(join(FIXTURES, "openai.jsonl"));
-  const derive = (home: string) =>
-    deriveRequest(
-      document,
-      PROFILE_OPENAI,
-      { type: "user", text: "x" },
-      { ...PLACEMENT, home },
-      RECORDED,
+  const { path, lines } = keptRollout(document);
+  const thread = threadIdOf(rootTrajectory(document.trajectory).trajectory_id);
+  const recorded = (
+    settings: JsonObject,
+    owner: string | null = thread,
+    given: SessionDocument = document,
+  ): SessionDocument =>
+    planted(given, [...path, "lines"], [...lines, settingsEvent(owner, 14, settings)]);
+  const derive = (given: SessionDocument, home = PLACEMENT.home) =>
+    settingsOf(
+      deriveRequest(
+        given,
+        PROFILE_OPENAI,
+        { type: "user", text: "x" },
+        { ...PLACEMENT, home },
+        RECORDED,
+      ),
     );
+  const control = {
+    reasoning: { effort: "low", context: "all_turns" },
+    text: { verbosity: "low" },
+    include: ["reasoning.encrypted_content"],
+  };
+  const summarized = {
+    ...control,
+    reasoning: { effort: "low", summary: "detailed", context: "all_turns" },
+    stream_options: { reasoning_summary_delivery: "sequential_cutoff" },
+  };
+
+  expect(derive(document)).toEqual(control);
+  expect(derive(recorded({ reasoning_summary: "detailed" }))).toEqual(summarized);
+  expect(() => derive(recorded({ service_tier: "priority" }))).toThrow(
+    "the thread's last settings record (thread_settings_applied) names service_tier = \"priority\"; Codex sends priority where the model's catalog entry lists the tier (service_tiers), which no profile carries",
+  );
+  // A record naming auto settles a summary the catalog's default of none left unsent.
+  expect(derive(recorded({ reasoning_summary: "auto" }))).toEqual({
+    ...summarized,
+    reasoning: { effort: "low", summary: "auto", context: "all_turns" },
+  });
+  expect(derive(recorded({ service_tier: "flex" }))).toEqual({ ...control, service_tier: "flex" });
+  expect(derive(recorded({ service_tier: "fast" }))).toEqual(control);
+  // The saved effort is not restored under a model override: the record's "high" settles nothing.
+  expect(derive(recorded({ reasoning_effort: "high" }))).toEqual(control);
+  expect(
+    derive(recorded({ reasoning_summary: "detailed" }, "00000000-0000-4000-8000-0000000000ee")),
+  ).toEqual(control);
+  expect(derive(recorded({ reasoning_summary: "detailed" }, null))).toEqual(summarized);
+  // The trajectory renamed: its kept rollout was recorded under `thread`, which the writer renames to the new id,
+  // so a record under the old id is this thread's.
+  const renamed = planted(
+    planted(document, ["trajectories", 0, "trajectory_id"], "00000000-0000-4000-8000-0000000000cc"),
+    [...path.slice(0, 2), "trajectory_id"],
+    "00000000-0000-4000-8000-0000000000cc",
+  );
+  expect(derive(recorded({ reasoning_summary: "detailed" }, thread, renamed))).toEqual(summarized);
+  await withPlacement(
+    {
+      "home/config.toml":
+        'model_reasoning_summary = "concise"\nservice_tier = "fast"\nmodel_reasoning_effort = "high"\n',
+    },
+    (laid) => {
+      // The record's summary and tier stand over config.toml's (its `fast` never consulted); the effort is config.toml's alone.
+      expect(
+        derive(recorded({ reasoning_summary: "detailed", service_tier: "flex" }), laid.home),
+      ).toEqual({
+        ...summarized,
+        reasoning: { effort: "high", summary: "detailed", context: "all_turns" },
+        service_tier: "flex",
+      });
+      // A record without either key leaves none, config.toml's passed over.
+      expect(derive(recorded({}), laid.home)).toEqual({
+        ...control,
+        reasoning: { effort: "high", context: "all_turns" },
+      });
+    },
+  );
+});
+
+// The settings record Codex restores is the last owned one in the rollout as written, which the writer orders by
+// ordinal (`Lines.text`), not as the kept lines happen to be listed: two owned records listed newest first are read
+// newest last.
+test("the settings record is the last owned one in the written order, whatever order the kept lines are listed in", async () => {
+  const document = await read(join(FIXTURES, "openai.jsonl"));
+  const { path, lines } = keptRollout(document);
+  const thread = threadIdOf(rootTrajectory(document.trajectory).trajectory_id);
+  const listedNewestFirst = planted(
+    document,
+    [...path, "lines"],
+    [...lines, settingsEvent(thread, 16, { service_tier: "flex" }), settingsEvent(thread, 15, {})],
+  );
+
+  expect(
+    settingsOf(
+      deriveRequest(
+        listedNewestFirst,
+        PROFILE_OPENAI,
+        { type: "user", text: "x" },
+        PLACEMENT,
+        RECORDED,
+      ),
+    ).service_tier,
+  ).toBe("flex");
+});
+
+// The `[features]` switches, each measured in the fence under the built-in provider on 0.179.0: the effort update
+// off drops the item closing the input and the stored one alike (`build_responses_request_base`); the kinds off
+// leave every passthrough its stamp alone (`clear_content_item_kinds`); concurrent summaries off send a summary
+// with no `stream_options`; token replay on adds `output.encrypted_content` to `include`. Under the launcher's own
+// provider, whose body shows none of that work, the switches change nothing (the control).
+test("the feature switches shape the effort update, the passthrough kinds, stream_options and include under the built-in provider, and nothing under the launcher's own", async () => {
+  const document = await read(join(FIXTURES, "openai.jsonl"));
+  const derive = (
+    home: string,
+    profile: Profile = PROFILE_OPENAI,
+    given: SessionDocument = document,
+  ) => deriveRequest(given, profile, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED);
+  const updates = (request: ReturnType<typeof deriveRequest>) =>
+    inputOf(request).filter((item) => item.type === "configuration_update");
+  const passthroughs = (request: ReturnType<typeof deriveRequest>) =>
+    inputOf(request).flatMap((item) =>
+      isJsonObject(item[PASSTHROUGH]) ? [item[PASSTHROUGH]] : [],
+    );
+
+  // The control is derived in a laid home too, since the skill roots name the home and a changed root is a block.
+  const control = await withPlacement({}, (laid) => derive(laid.home));
+  expect(updates(control).map((item) => item.reasoning)).toEqual([
+    { effort: "low" },
+    { effort: "low" },
+  ]);
+  expect(passthroughs(control).every((entry) => Array.isArray(entry.content_item_kinds))).toBe(
+    true,
+  );
+  await withPlacement({ "home/config.toml": 'model_reasoning_effort = "high"\n' }, (laid) => {
+    // The item closing the input carries the settled effort; the stored one keeps its own.
+    expect(updates(derive(laid.home)).map((item) => item.reasoning)).toEqual([
+      { effort: "low" },
+      { effort: "high" },
+    ]);
+  });
   await withPlacement(
     { "home/config.toml": "[features]\nreasoning_effort_override = false\n" },
     (laid) => {
-      expect(() => derive(laid.home)).toThrow(
-        "sets features.reasoning_effort_override = false, where the profile's live body carries the configuration_update item closing the input",
-      );
+      expect(updates(derive(laid.home))).toEqual([]);
     },
   );
   await withPlacement(
     { "home/config.toml": "[features]\ncontent_item_kinds = false\n" },
     (laid) => {
-      expect(() => derive(laid.home)).toThrow("sets features.content_item_kinds = false");
+      const items = inputOf(derive(laid.home));
+      const stripped = passthroughs(derive(laid.home));
+
+      expect(stripped.length).toBe(passthroughs(control).length);
+      expect(
+        stripped.some(
+          (entry) =>
+            entry.content_item_kinds !== undefined || entry.content_item_metadata !== undefined,
+        ),
+      ).toBe(false);
+      // The stored base item keeps its stamp whole, and the fresh turn item its minted one.
+      expect(items.find((item) => item.id === "msg_base_2")?.[PASSTHROUGH]).toEqual({
+        turn_id: "00000000-0000-4000-8000-0000000000bb",
+        create_time: 1772643600.2,
+      });
+      const turnItem = items.findLast((item) => item.type === "message" && item.role === "user");
+      expect(Object.keys(turnItem?.[PASSTHROUGH] as JsonObject)).toEqual([
+        "turn_id",
+        "create_time",
+      ]);
     },
   );
   await withPlacement(
     {
       "home/config.toml":
-        "[features]\nreasoning_effort_override = true\nconcurrent_reasoning_summaries = false\n",
+        'model_reasoning_summary = "detailed"\n[features]\nconcurrent_reasoning_summaries = false\n',
     },
     (laid) => {
-      expect(inputOf(derive(laid.home))).not.toHaveLength(0);
+      expect(settingsOf(derive(laid.home))).toEqual({
+        reasoning: { effort: "low", summary: "detailed", context: "all_turns" },
+        text: { verbosity: "low" },
+        include: ["reasoning.encrypted_content"],
+      });
+    },
+  );
+  await withPlacement(
+    { "home/config.toml": "[features]\noutput_token_replay = true\n" },
+    (laid) => {
+      expect(settingsOf(derive(laid.home)).include).toEqual([
+        "reasoning.encrypted_content",
+        "output.encrypted_content",
+      ]);
+    },
+  );
+  const plain = await read(join(FIXTURES, "text-turn.jsonl"));
+  await withPlacement(
+    {
+      "home/config.toml":
+        'model_reasoning_summary = "detailed"\n[features]\nreasoning_effort_override = false\ncontent_item_kinds = false\nconcurrent_reasoning_summaries = false\noutput_token_replay = true\n',
+    },
+    (laid) => {
+      const request = derive(laid.home, PROFILE, plain);
+
+      expect(settingsOf(request)).toEqual({
+        reasoning: { summary: "detailed" },
+        include: ["reasoning.encrypted_content"],
+      });
+      expect(updates(request)).toEqual([]);
+      expect(passthroughs(request)).toEqual([]);
     },
   );
 });
 
-// The parser hands integers as bigint, so a refusal naming one spells its digits: an integer under the scope key,
-// under a request setting, and under a feature switch each refuses by name rather than failing to print.
-test("an integer under the scope key, a request setting, or a feature switch is refused by name", async () => {
+// A value Codex's loader refuses (an enum field, a boolean switch, the features table, a string tier, the legacy
+// `profile` key), a key or a switch no fenced run measured, and an effort level sent otherwise than as given
+// (`ultra` resolved against the catalog entry, `persistent` as `disabled`, a custom string as given with no effort
+// update) each refuse by name, config.toml read whole before any record (Codex's loader runs first); a `priority`
+// tier refuses by name from either source, since the catalog entry decides it. The parser hands integers as
+// bigint, so a refusal naming one spells its digits.
+test("a loader-refused value, an unmeasured key or switch, a catalog-resolved effort level, a priority tier and the legacy profile key are refused by name, digits spelled, before any record is read", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const derive = (home: string) =>
     deriveRequest(document, PROFILE, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED);
-  await withPlacement(
-    { "home/config.toml": "model_auto_compact_token_limit_scope = 1\n" },
-    (laid) => {
-      expect(() => derive(laid.home)).toThrow(
-        "sets model_auto_compact_token_limit_scope to 1; Codex reads total or body_after_prefix there",
-      );
-    },
+  const refusals: [string, string][] = [
+    [
+      'model_reasoning_effort = "ultra"\n',
+      'sets model_reasoning_effort to "ultra"; Codex resolves ultra against the model\'s catalog entry (its multi-agent effort, else its highest level), which no profile carries, so use --live',
+    ],
+    [
+      'model_reasoning_effort = "persistent"\n',
+      'sets model_reasoning_effort to "persistent"; Codex sends persistent as disabled, measured on the body alone and not on the effort update',
+    ],
+    [
+      'model_reasoning_effort = "future"\n',
+      'sets model_reasoning_effort to "future"; Codex sends a non-empty level outside none, minimal, low, medium, high, xhigh, max as given and closes the input with no effort update',
+    ],
+    [
+      "model_reasoning_effort = 1\n",
+      "sets model_reasoning_effort to 1; Codex reads a string there",
+    ],
+    [
+      "model_reasoning_effort = [1]\n",
+      "sets model_reasoning_effort to [1]; Codex reads a string there",
+    ],
+    [
+      'model_reasoning_summary = "brief"\n',
+      'sets model_reasoning_summary to "brief"; Codex reads one of auto, concise, detailed, none there',
+    ],
+    [
+      'model_verbosity = "loud"\n',
+      'sets model_verbosity to "loud"; Codex reads one of low, medium, high there',
+    ],
+    ["service_tier = 1\n", "sets service_tier to 1; Codex reads a string there"],
+    [
+      'service_tier = "fast"\n',
+      'sets service_tier = "fast"; Codex sends priority where the model\'s catalog entry lists the tier (service_tiers), which no profile carries, so set service_tier to flex or default, or use --live',
+    ],
+    ['service_tier = "priority"\n', 'sets service_tier = "priority"; Codex sends priority where'],
+    ["features = 1\n", "sets features to 1; Codex reads a table there"],
+    ["features = 2026-03-04\n", "sets features to"],
+    [
+      "[features]\nreasoning_effort_override = 0\n",
+      "sets features.reasoning_effort_override to 0; Codex reads a boolean there",
+    ],
+    [
+      "[features]\nweb_search_request = true\n",
+      "sets features.web_search_request, a switch no fenced run measured, so use --live",
+    ],
+    [
+      'profile = "p"\n',
+      'sets profile = "p"; Codex 0.179.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent',
+    ],
+    [
+      'instructions = "Be brief."\n',
+      "sets instructions, which shapes the request and no fenced run measured, so use --live",
+    ],
+    [
+      '[mcp_servers.docs]\ncommand = "docs-server"\n',
+      "sets mcp_servers, which shapes the request and no fenced run measured, so use --live",
+    ],
+    [
+      "project_doc_max_bytes = -1\n",
+      "sets project_doc_max_bytes to -1; Codex reads a non-negative integer there",
+    ],
+    [
+      "model_auto_compact_token_limit_scope = 1\n",
+      "sets model_auto_compact_token_limit_scope to 1; Codex reads total or body_after_prefix there",
+    ],
+    ["[features]\nfast_mode = 1\n", "sets features.fast_mode to 1; Codex reads a boolean there"],
+    [
+      'model_reasoning_effort = ""\n',
+      'sets model_reasoning_effort to ""; Codex reads a non-empty level there',
+    ],
+    [
+      "model_auto_compact_token_limit = 9223372036854775808\n",
+      "sets model_auto_compact_token_limit to 9223372036854775808; Codex reads an integer there",
+    ],
+    [
+      '[projects."/home/example/project"]\ntrust_level = "friendly"\n',
+      'sets projects."/home/example/project".trust_level to "friendly"; Codex reads one of trusted, untrusted there',
+    ],
+    ["projects = 1\n", "sets projects to 1; Codex reads a table there"],
+  ];
+  for (const [config, message] of refusals) {
+    await withPlacement({ "home/config.toml": config }, (laid) => {
+      expect(() => derive(laid.home), config).toThrow(message);
+    });
+  }
+  // The record would settle the summary, and config.toml's value is refused all the same: Codex loads the file first.
+  const openai = await read(join(FIXTURES, "openai.jsonl"));
+  const { path, lines } = keptRollout(openai);
+  const thread = threadIdOf(rootTrajectory(openai.trajectory).trajectory_id);
+  const detailed = planted(
+    openai,
+    [...path, "lines"],
+    [...lines, settingsEvent(thread, 14, { reasoning_summary: "detailed" })],
   );
-  await withPlacement({ "home/config.toml": "model_reasoning_effort = 1\n" }, (laid) => {
-    expect(() => derive(laid.home)).toThrow(
-      "sets model_reasoning_effort = 1, where the profile's live body carries reasoning.effort unset",
-    );
+  await withPlacement({ "home/config.toml": 'model_reasoning_summary = "brief"\n' }, (laid) => {
+    expect(() =>
+      deriveRequest(
+        detailed,
+        PROFILE_OPENAI,
+        { type: "user", text: "x" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      ),
+    ).toThrow('sets model_reasoning_summary to "brief"');
   });
+  // config.toml is read before the turn is chosen: a due compaction meets a refused budget all the same.
   await withPlacement(
-    { "home/config.toml": "[features]\nreasoning_effort_override = 0\n" },
+    { "home/config.toml": 'model_auto_compact_token_limit = 1\nproject_doc_max_bytes = "many"\n' },
     (laid) => {
-      expect(() => derive(laid.home)).toThrow(
-        "sets features.reasoning_effort_override to 0; Codex reads a boolean there",
-      );
-    },
-  );
-  // An integer nested in a list spells its digits too.
-  await withPlacement({ "home/config.toml": "model_reasoning_effort = [1]\n" }, (laid) => {
-    expect(() => derive(laid.home)).toThrow(
-      "sets model_reasoning_effort = [1], where the profile's live body carries reasoning.effort unset",
-    );
-  });
-});
-
-// A configured service tier reaches the wire as Codex spells it: `default` is no tier, `fast` is `priority`.
-test("service_tier default against an unset live tier and fast against a live priority hold; fast against an unset tier refuses", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const priority: Profile = {
-    ...PROFILE,
-    request: { ...PROFILE.request, turn: { ...PROFILE.request.turn, service_tier: "priority" } },
-  };
-  const derive = (profile: Profile, home: string) =>
-    deriveRequest(document, profile, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED);
-  await withPlacement({ "home/config.toml": 'service_tier = "default"\n' }, (laid) => {
-    expect(inputOf(derive(PROFILE, laid.home))).not.toHaveLength(0);
-  });
-  await withPlacement({ "home/config.toml": 'service_tier = "fast"\n' }, (laid) => {
-    expect(() => derive(PROFILE, laid.home)).toThrow(
-      'sets service_tier = "fast", where the profile\'s live body carries service_tier unset',
-    );
-    expect(inputOf(derive(priority, laid.home))).not.toHaveLength(0);
-  });
-});
-
-// `output_token_replay` is off by default and measured off: switched on under a body whose `include` lacks
-// `output.encrypted_content`, it names a request no fenced run measured; switched off it changes nothing.
-test("output_token_replay switched on under a body without output.encrypted_content is refused by name; switched off it derives", async () => {
-  const document = await read(join(FIXTURES, "openai.jsonl"));
-  const derive = (home: string) =>
-    deriveRequest(
-      document,
-      PROFILE_OPENAI,
-      { type: "user", text: "x" },
-      { ...PLACEMENT, home },
-      RECORDED,
-    );
-  await withPlacement(
-    { "home/config.toml": "[features]\noutput_token_replay = true\n" },
-    (laid) => {
-      expect(() => derive(laid.home)).toThrow(
-        "sets features.output_token_replay = true, where the profile's live body lacks output.encrypted_content among include, measured with the switch off",
-      );
-    },
-  );
-  await withPlacement(
-    { "home/config.toml": "[features]\noutput_token_replay = false\n" },
-    (laid) => {
-      expect(inputOf(derive(laid.home))).not.toHaveLength(0);
-    },
-  );
-  // Codex appends the member under the built-in provider alone (`output_token_replay_enabled && is_openai`): under
-  // the launcher's own provider the switch shapes nothing.
-  const plain = await read(join(FIXTURES, "text-turn.jsonl"));
-  await withPlacement(
-    { "home/config.toml": "[features]\noutput_token_replay = true\n" },
-    (laid) => {
-      expect(
-        inputOf(
-          deriveRequest(
-            plain,
-            PROFILE,
-            { type: "user", text: "x" },
-            { ...PLACEMENT, home: laid.home },
-            RECORDED,
-          ),
+      expect(() =>
+        deriveRequest(
+          document,
+          PROFILE,
+          { type: "compact" },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
         ),
-      ).not.toHaveLength(0);
+      ).toThrow('sets project_doc_max_bytes to "many"');
     },
   );
+  // A record's summary outside the enum fails the line's decoding, which skips the line: config.toml's stands.
+  const brief = planted(
+    openai,
+    [...path, "lines"],
+    [...lines, settingsEvent(thread, 14, { reasoning_summary: "brief" })],
+  );
+  await withPlacement({ "home/config.toml": 'model_reasoning_summary = "detailed"\n' }, (laid) => {
+    expect(
+      settingsOf(
+        deriveRequest(
+          brief,
+          PROFILE_OPENAI,
+          { type: "user", text: "x" },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
+        ),
+      ).reasoning,
+    ).toEqual({ effort: "low", summary: "detailed", context: "all_turns" });
+  });
+  // Under the built-in provider too, whose profile holds no compaction body to demand first.
+  await withPlacement(
+    { "home/config.toml": 'model_auto_compact_token_limit = 1\nproject_doc_max_bytes = "many"\n' },
+    (laid) => {
+      expect(() =>
+        deriveRequest(
+          openai,
+          PROFILE_OPENAI,
+          { type: "compact" },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
+        ),
+      ).toThrow('sets project_doc_max_bytes to "many"');
+    },
+  );
+});
+
+// Codex's due check (`token_limit_reached` in `session/context_window.rs`) takes the limit from the model's catalog
+// entry where config.toml sets none: nine tenths of its context window, whose usable 95 percent the profile's
+// token_count exemplar names (the probe ran under no override); a kept event names the window its own run had, so
+// it is passed over. Measured in the fence on gpt-6.3-astra (window 272000) under a config.toml with neither key: a
+// count of 244800 drew the compaction request and 244799 the turn.
+test("with neither threshold key the exemplar's catalog window judges the turn: nine tenths compacts, one less derives, a compact turn derives, a kept event's window is passed over, a larger window and a windowless exemplar refuse", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const { path, lines } = keptRollout(document);
+  const at = lines.findIndex(
+    (line) => line.type === "event_msg" && line.payload.type === "token_count",
+  );
+  const counting = (total: number, window: number | null = 258400): SessionDocument =>
+    planted(
+      planted(document, [...path, "lines", at, "payload", "info", "model_context_window"], window),
+      [...path, "lines", at, "payload", "info", "last_token_usage", "total_tokens"],
+      total,
+    );
+  const lastText = (
+    given: SessionDocument,
+    turn: Turn,
+    home: string,
+    profile: Profile = PROFILE,
+  ): string | undefined =>
+    firstText(
+      inputOf(deriveRequest(given, profile, turn, { ...PLACEMENT, home }, RECORDED)).at(-1),
+    );
+  const user = { type: "user", text: "Go on." } as const;
+  await withPlacement({ "home/config.toml": 'model_verbosity = "low"\n' }, (laid) => {
+    // The exemplar names 258400, the usable 95 percent of 272000; nine tenths of that is 244800.
+    expect(lastText(counting(244800), user, laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+    expect(lastText(counting(244799), user, laid.home)).toBe("Go on.");
+    expect(lastText(counting(244799), { type: "compact" }, laid.home)).toBe("Continue.");
+    // The kept event's own window, a past override's 10000, judges nothing: the catalog's does.
+    expect(lastText(counting(244800, 9500), user, laid.home)).toBe(
+      PROFILE.wrapping.compaction_prompt,
+    );
+    expect(lastText(counting(9500, 9500), user, laid.home)).toBe("Go on.");
+    // An exemplar naming no window leaves the catalog unread: a compact turn refuses at the judgment, a user turn
+    // passes it and refuses at the skills listing's budget.
+    const exemplar = PROFILE.exemplars["event_msg.token_count"] as JsonObject;
+    const unwindowed: Profile = {
+      ...PROFILE,
+      exemplars: {
+        ...PROFILE.exemplars,
+        "event_msg.token_count": setInUnsafe(
+          exemplar,
+          ["payload", "info", "model_context_window"],
+          null,
+        ),
+      },
+    };
+    expect(() => lastText(counting(244800), { type: "compact" }, laid.home, unwindowed)).toThrow(
+      "sets neither model_auto_compact_token_limit nor model_context_window and the profile's token_count exemplar names no model_context_window",
+    );
+    expect(() => lastText(counting(244800), user, laid.home, unwindowed)).toThrow(
+      "sets no model_context_window and the profile's token_count exemplar names no model_context_window; Codex then sizes the skills listing by an 8000-character budget of its own",
+    );
+  });
+  // A configured limit above nine tenths of the catalog's window yields to it, as to a configured window's.
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 300000\n" },
+    (laid) => {
+      expect(lastText(counting(244800), user, laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+    },
+  );
+  // A limit past the safe integers is still an `i64` Codex loads, and the cap resolves it.
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 9223372036854775807\n" },
+    (laid) => {
+      expect(lastText(counting(244800), user, laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+      expect(lastText(counting(244799), user, laid.home)).toBe("Go on.");
+    },
+  );
+  // A configured window past the catalog's is capped by the model's maximum, which no profile carries.
+  await withPlacement({ "home/config.toml": "model_context_window = 300000\n" }, (laid) => {
+    expect(() => lastText(counting(100), user, laid.home)).toThrow(
+      "sets model_context_window to 300000, past the model's catalog window; Codex caps it at the model's maximum, which no profile carries",
+    );
+  });
+});
+
+// `project_doc_max_bytes` is the byte budget of the AGENTS.md text (`load_project_instructions` in `agents_md.rs`):
+// zero loads no project document, and a smaller budget cuts the document at the byte. A workspace the `projects`
+// table marks untrusted (`active_project.is_untrusted`) loads none either, looked up by the cwd's exact path or the
+// repository root's (`get_active_project`); for a linked worktree the root is the main repository's
+// (`resolve_root_git_project_for_trust`), found through the `.git` file's gitdir, its `gitdir` and `commondir`.
+test("config.toml's project_doc_max_bytes bounds the AGENTS.md block, and a projects entry marking the workspace or its main repository untrusted drops it", async () => {
+  const agentsBlock = (
+    config: (laid: Placement) => string,
+    lay: (laid: Placement) => void = () => undefined,
+  ) =>
+    withPlacement(
+      { "workspace/AGENTS.md": "# Example project\n\nAnswer in one line.\n" },
+      (laid) => {
+        writeFileSync(join(laid.home, "config.toml"), config(laid));
+        lay(laid);
+        const request = deriveRequest(
+          fresh(),
+          PROFILE,
+          { type: "user", text: "Hi." },
+          laid,
+          RECORDED,
+        );
+
+        return inputOf(request)
+          .flatMap((item) => texts(item))
+          .find((text) => text.startsWith("# AGENTS.md instructions"));
+      },
+    );
+  const untrusted = (path: string) =>
+    `[projects.${JSON.stringify(path)}]\ntrust_level = "untrusted"\n`;
+  // A linked worktree of a main repository beside the workspace, as git lays one out; the tree is the workspace.
+  const linked = (laid: Placement): string => layRepositories(laid.osHome, laid.tree);
+
+  expect(await agentsBlock(() => "")).toContain(
+    "<INSTRUCTIONS>\n# Example project\n\nAnswer in one line.\n\n</INSTRUCTIONS>",
+  );
+  expect(await agentsBlock(() => "project_doc_max_bytes = 0\n")).toBeUndefined();
+  expect(await agentsBlock(() => "project_doc_max_bytes = 9\n")).toContain(
+    "<INSTRUCTIONS>\n# Example\n</INSTRUCTIONS>",
+  );
+  // The budget is a `usize`: the largest integer TOML writes loads, the document's own length bounding it.
+  expect(await agentsBlock(() => "project_doc_max_bytes = 9223372036854775807\n")).toContain(
+    "Answer in one line.",
+  );
+  expect(await agentsBlock((laid) => untrusted(laid.workspace))).toBeUndefined();
+  expect(
+    await agentsBlock(
+      (laid) => `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "trusted"\n`,
+    ),
+  ).toContain("Answer in one line.");
+  expect(await agentsBlock(() => untrusted("/home/example/elsewhere"))).toContain(
+    "Answer in one line.",
+  );
+  expect(await agentsBlock((laid) => `[projects.${JSON.stringify(laid.workspace)}]\n`)).toContain(
+    "Answer in one line.",
+  );
+  // A linked worktree's trust root is its main repository's; the worktree's own path stays a key as the cwd.
+  expect(await agentsBlock((laid) => untrusted(join(laid.osHome, "main")), linked)).toBeUndefined();
+  expect(await agentsBlock((laid) => untrusted(laid.workspace), linked)).toBeUndefined();
+  expect(await agentsBlock(() => untrusted("/home/example/elsewhere"), linked)).toContain(
+    "Answer in one line.",
+  );
+});
+
+// The rollout reader decodes each line as `RolloutLine` and skips one it cannot (`Err(_) => continue` in
+// `rollout/src/list.rs`), so the record Codex restores is the last owned one among the decodable lines: a line whose
+// summary is outside its enum, whose tier is no string, whose effort is empty, whose thread id is no UUID, or which
+// carries no `thread_settings` table leaves the record before it standing (an ownerless one, which a decoded line
+// naming another thread would have passed over). One naming the owner in upper case or without hyphens, one
+// setting an effort Codex parses as custom, one without the fields the writer supplies, and one setting nothing of
+// its own decode.
+test("a settings line the reader cannot decode is skipped and the record before it stands; the owner in any UUID spelling, a custom effort, the writer's fields absent and a bare record decode", async () => {
+  const document = await read(join(FIXTURES, "openai.jsonl"));
+  const { path, lines } = keptRollout(document);
+  const thread = threadIdOf(rootTrajectory(document.trajectory).trajectory_id);
+  const earlier = settingsEvent(null, 14, { reasoning_summary: "detailed", service_tier: "flex" });
+  const settledUnder = (last: JsonObject): JsonObject =>
+    settingsOf(
+      deriveRequest(
+        planted(document, [...path, "lines"], [...lines, earlier, last]),
+        PROFILE_OPENAI,
+        { type: "user", text: "x" },
+        PLACEMENT,
+        RECORDED,
+      ),
+    );
+  const stands = { effort: "low", summary: "detailed", context: "all_turns" };
+  const skipped = [
+    settingsEvent(thread, 15, { reasoning_summary: "brief" }),
+    settingsEvent(thread, 15, { service_tier: 1 }),
+    settingsEvent(thread, 15, { reasoning_effort: "" }),
+    settingsEvent("not-a-uuid", 15, { reasoning_summary: "concise" }),
+    {
+      ...settingsEvent(thread, 15, {}),
+      payload: { type: "thread_settings_applied", thread_id: thread },
+    },
+    {
+      ...settingsEvent(thread, 15, {}),
+      payload: {
+        type: "thread_settings_applied",
+        thread_id: thread,
+        thread_settings: { model: "m" },
+      },
+    },
+  ];
+  for (const line of skipped) {
+    const settled = settledUnder(line as JsonObject);
+    expect(settled.reasoning, JSON.stringify(line.payload)).toEqual(stands);
+    expect(settled.service_tier, JSON.stringify(line.payload)).toBe("flex");
+  }
+  // A decoded line naming another thread passes the ownerless record over: the catalog's summary, no tier.
+  const foreign = settledUnder(
+    settingsEvent("00000000-0000-4000-8000-0000000000ff", 15, { reasoning_summary: "concise" }),
+  );
+  expect(foreign.reasoning).toEqual({ effort: "low", context: "all_turns" });
+  expect(foreign.service_tier).toBeUndefined();
+  // A decodable owned record replaces the earlier one whole, the owner read in any spelling Codex parses.
+  const concise = { effort: "low", summary: "concise", context: "all_turns" };
+  const owned = (line: JsonObject): void => {
+    const settled = settledUnder(line);
+    expect(settled.reasoning, JSON.stringify(line.payload)).toEqual(concise);
+    expect(settled.service_tier, JSON.stringify(line.payload)).toBeUndefined();
+  };
+  owned(settingsEvent(thread.toUpperCase(), 15, { reasoning_summary: "concise" }));
+  owned(settingsEvent(thread.replaceAll("-", ""), 15, { reasoning_summary: "concise" }));
+  owned(
+    settingsEvent(thread, 15, { reasoning_effort: "custom-level", reasoning_summary: "concise" }),
+  );
+  const written = settingsEvent(thread, 15, { reasoning_summary: "concise" });
+  owned({
+    ...written,
+    payload: {
+      ...written.payload,
+      thread_settings: omit(written.payload.thread_settings as JsonObject, [
+        "cwd",
+        "model_provider_id",
+      ]),
+    },
+  });
+  expect(settledUnder(settingsEvent(thread, 15, {})).service_tier).toBeUndefined();
+});
+
+// The skills listing is rendered under two percent of the model's context window (`skill_metadata_budget`): config.toml's
+// `model_context_window` where set, else the catalog window the exemplar's usable 95 percent names; the exemplar's
+// system row fits the catalog's 5440 tokens and a window of 100 tokens leaves 2, which Codex fills by omitting rows,
+// a rendering the derivation refuses by name. An untrusted project whose own root holds a skill refuses by name,
+// the trusted one listing it.
+test("the skills listing refuses by name where a configured window's budget would omit rows, and where an untrusted project holds a skill", async () => {
+  const skills = (
+    config: string,
+    files: Readonly<Record<string, string>> = {},
+  ): Promise<string | undefined> =>
+    withPlacement({ ...files, "home/config.toml": config }, (laid) =>
+      inputOf(deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, laid, RECORDED))
+        .flatMap((item) => texts(item))
+        .find((text) => text.startsWith("<skills_instructions>")),
+    );
+  const greet = {
+    "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\nHi.\n",
+  };
+
+  expect(await skills("")).toContain("- skill-creator: (file: r0/skill-creator/SKILL.md)");
+  expect(await skills("model_context_window = 272000\n")).toContain(
+    "- skill-creator: (file: r0/skill-creator/SKILL.md)",
+  );
+  await expect(skills("model_context_window = 100\n")).rejects.toThrow(
+    "against the 2 Codex gives it (two percent of the context window); Codex then omits rows",
+  );
+  expect(await skills("", greet)).toContain("- greet: (file: r1/greet/SKILL.md)");
+  await expect(
+    skills(`[projects.${JSON.stringify(PLACEMENT.workspace)}]\ntrust_level = "untrusted"\n`, greet),
+  ).resolves.toContain("- greet: (file: r1/greet/SKILL.md)");
+  await withPlacement(greet, async (laid) => {
+    writeFileSync(
+      join(laid.home, "config.toml"),
+      `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "untrusted"\n`,
+    );
+    expect(() =>
+      deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, laid, RECORDED),
+    ).toThrow(
+      `marks the project untrusted and ${join(laid.workspace, ".agents", "skills")} holds 1 skill(s); whether Codex lists an untrusted project's skills is unmeasured`,
+    );
+  });
 });

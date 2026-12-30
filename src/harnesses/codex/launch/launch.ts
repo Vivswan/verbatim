@@ -7,10 +7,11 @@
 // on win32, where the sandbox has no fence.
 //
 // `latest` is the package's `latest` tag, which names the platform build's version. `env` writes the config.toml
-// a private CODEX_HOME reads: the endpoint under the provider id the thread's rollout records (for a thread not
-// yet written, the provider the run asks for, else the launcher's own name; `openai_base_url` for the built-in
-// `openai`), the model, analytics and web search off, a low auto-compact limit; it names HOME too, which the
-// binary's host roots come from.
+// a private CODEX_HOME reads: the home's own config.toml where the placement laid one, and over its keys the
+// launcher's: the endpoint under the provider id the thread's rollout records (for a thread not yet written, the
+// provider the run asks for, else the launcher's own name; `openai_base_url` for the built-in `openai`), the
+// model, analytics and web search off, and a low auto-compact limit for a home with no config.toml, which has run
+// Codex under the launcher's alone; it names HOME too, which the binary's host roots come from.
 //
 // `resume` runs one more turn headless under the model the config names, passed as `--model` since `exec resume`
 // keeps the thread's recorded model over a config.toml `model` (`launch_value` in `exec/src/lib.rs` at the tag:
@@ -20,9 +21,9 @@
 // passed the limit, so that turn's first model call is the compaction.
 
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
@@ -36,6 +37,7 @@ import {
   MODEL_PROVIDER,
   OPENAI_PROVIDER,
 } from "../harness/records.ts";
+import { CONFIG_FILE, forwardedConfig, homeConfig } from "../request/settings.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
 
@@ -45,7 +47,6 @@ const LAUNCHER_PACKAGE = "@openai/codex";
 const UNFENCED_PLATFORM = "win32";
 const API_KEY_VARIABLE = "OPENAI_API_KEY";
 const API_KEY = "verbatim";
-const CONFIG_FILE = "config.toml";
 const DEFAULT_HOME_DIR = ".codex";
 const HOME_VARIABLE = "CODEX_HOME";
 const BIN_DIR = "bin";
@@ -135,12 +136,21 @@ async function providerOf(
   return provider ?? MODEL_PROVIDER;
 }
 
-// The recorder's endpoint under the provider: `openai_base_url` for the built-in `openai`, whose
-// `model_providers` entry takes a catalog URL alone, no endpoint (`merge_configured_model_providers`), a table
-// under the id for any other, its display name the launcher's own since Codex tells its built-in by the display
-// name (`is_openai` compares it with "OpenAI", `client.rs`). The TOML writer escapes what a basic string cannot carry raw, a DEL among them, which
+// The home's forwarded keys (`forwardedConfig`: the ones the derivation reads or refuses by name, never the inert
+// rest) under the launcher's. The recorder's endpoint under the provider: `openai_base_url` for the built-in
+// `openai`, whose `model_providers` entry takes a catalog URL alone, no endpoint
+// (`merge_configured_model_providers`), a table under the id for any other, its display name the launcher's own
+// since Codex tells its built-in by the display name (`is_openai` compares it with "OpenAI", `client.rs`). The
+// auto-compact limit is the launcher's for a home with no config.toml alone: one with a config.toml settles the
+// thresholds itself, as the derivation reads them (`compactionLimits`). The home's integers come as bigint and its
+// floats as numbers, and the writer keeps each its kind (`numbersAsFloat`), so `10000.0` stays the float Codex's
+// integer keys refuse; the TOML writer escapes what a basic string cannot carry raw, a DEL among them, which
 // JSON's escaping leaves as is.
-function configText(input: EnvInput, provider: string): string {
+function configText(
+  input: EnvInput,
+  provider: string,
+  laid: Record<string, unknown> | undefined,
+): string {
   const endpoint = `${input.recorderUrl}/v1`;
   const recorder =
     provider === OPENAI_PROVIDER
@@ -155,15 +165,21 @@ function configText(input: EnvInput, provider: string): string {
             },
           },
         };
+  const limit =
+    laid === undefined ? { model_auto_compact_token_limit: BigInt(AUTO_COMPACT_TOKEN_LIMIT) } : {};
 
-  return stringifyToml({
-    model: input.model,
-    model_provider: provider,
-    model_auto_compact_token_limit: AUTO_COMPACT_TOKEN_LIMIT,
-    web_search: "disabled",
-    ...recorder,
-    analytics: { enabled: false },
-  });
+  return stringifyToml(
+    {
+      ...(laid === undefined ? {} : forwardedConfig(laid)),
+      model: input.model,
+      model_provider: provider,
+      ...limit,
+      web_search: "disabled",
+      ...recorder,
+      analytics: { enabled: false },
+    },
+    { numbersAsFloat: true },
+  );
 }
 
 /**
@@ -216,28 +232,22 @@ function run(path: string, args: readonly string[], placement: Roots): Promise<C
   });
 }
 
-/** The model and the provider `env` wrote into the home's config, each absent where it wrote none. */
-interface Configured {
-  readonly model: string | undefined;
-  readonly provider: string | undefined;
-}
+// A string the config names under `key`, nothing where it names none or the home has no config.
+function configuredString(
+  laid: Record<string, unknown> | undefined,
+  key: string,
+): string | undefined {
+  const value = laid?.[key];
 
-async function configured(home: string): Promise<Configured> {
-  const path = join(home, CONFIG_FILE);
-  if (!existsSync(path)) return { model: undefined, provider: undefined };
-
-  const { model, model_provider: provider } = parseToml(await readFile(path, "utf8"));
-
-  return {
-    model: typeof model === "string" ? model : undefined,
-    provider: typeof provider === "string" ? provider : undefined,
-  };
+  return typeof value === "string" ? value : undefined;
 }
 
 // A thread the home holds none of starts from a seed under the config's provider, so Codex resumes it under the
 // table `env` wrote.
 async function turn(input: ResumeInput): Promise<void> {
-  const { model, provider } = await configured(input.home);
+  const laid = homeConfig(input.home).table;
+  const model = configuredString(laid, "model");
+  const provider = configuredString(laid, "model_provider");
   if (!existsSync(locate(input.home, input.sessionId))) {
     await writeSeed(input.home, input.sessionId, input.workspace, input.binary.version, provider);
   }
@@ -280,9 +290,12 @@ export const launch: Launch = {
 
   async env(input: EnvInput): Promise<Record<string, string>> {
     await mkdir(input.home, { recursive: true });
+    // The home's config.toml as the placement laid it, read as the derivation reads it (`homeConfig`), so a file
+    // Codex could not load is refused by its path and position alone, no line of it quoted.
+    const provider = await providerOf(input.home, input.sessionId, input.provider);
     await writeFile(
       join(input.home, CONFIG_FILE),
-      configText(input, await providerOf(input.home, input.sessionId, input.provider)),
+      configText(input, provider, homeConfig(input.home).table),
     );
 
     return { ...homesOf(input), [API_KEY_VARIABLE]: API_KEY };

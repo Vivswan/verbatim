@@ -58,14 +58,18 @@ export interface OriginatedItem {
   readonly baseFragment: boolean;
 }
 
+/** How much of each element's classification a passthrough carries: none (the `content_item_kinds` switch off), the kinds (the plain route), or the kinds with their provenance (the Responses Lite route). */
+export type ItemMetadata = "none" | "kinds" | "provenance";
+
 /**
- * What the live body shows of the provider's shape: whether items carry the passthrough (the built-in provider),
- * whether each element's provenance rides in it (the Responses Lite route alone), and the effort update that closes
- * the input when the model takes effort updates, which also keeps the stored ones in the history.
+ * What the live body shows of the provider's shape, as the thread's settings leave it: whether items carry the
+ * passthrough (the built-in provider), how much of each element's classification rides in it, and the effort
+ * update that closes the input when the model takes effort updates and the `reasoning_effort_override` switch is
+ * on, which also keeps the stored ones in the history.
  */
 export interface WireShape {
   readonly attributed: boolean;
-  readonly provenance: boolean;
+  readonly metadata: ItemMetadata;
   readonly effortUpdate: JsonObject | undefined;
 }
 
@@ -103,29 +107,34 @@ export function wireShape(
   const effortUpdate =
     isJsonObject(last) && last.type === CONFIGURATION_UPDATE_TYPE ? last : undefined;
 
+  const provenance = liveInput.some(
+    (item) =>
+      isJsonObject(item) &&
+      isJsonObject(item[PASSTHROUGH_KEY]) &&
+      item[PASSTHROUGH_KEY].content_item_metadata !== undefined,
+  );
+
   return {
     attributed: liveInput.some((item) => isJsonObject(item) && PASSTHROUGH_KEY in item),
-    provenance: liveInput.some(
-      (item) =>
-        isJsonObject(item) &&
-        isJsonObject(item[PASSTHROUGH_KEY]) &&
-        item[PASSTHROUGH_KEY].content_item_metadata !== undefined,
-    ),
+    metadata: provenance ? "provenance" : "kinds",
     effortUpdate,
   };
 }
 
 // A passthrough minted for a fresh message of this turn: the stamp, each element's kind, and its provenance where
-// the route carries one (`set_annotated_content`, then `stamp_response_item_for_history`).
+// the route carries one (`set_annotated_content`, then `stamp_response_item_for_history`); with the kinds switched
+// off neither rides (`clear_content_item_kinds`).
 function mintedPassthrough(
   minted: Minted,
   stamped: boolean,
   elements: readonly ContentAttribution[],
 ): JsonObject {
+  const { metadata } = minted.shape;
+
   return {
     ...(stamped ? { turn_id: minted.turnId, create_time: minted.createTime } : {}),
-    content_item_kinds: elements.map((element) => element.kind),
-    ...(minted.shape.provenance
+    ...(metadata === "none" ? {} : { content_item_kinds: elements.map((element) => element.kind) }),
+    ...(metadata === "provenance"
       ? { content_item_metadata: elements.map((element) => ({ provenance: element.provenance })) }
       : {}),
   };
@@ -160,30 +169,26 @@ function sentToOwnProvider(item: JsonObject): JsonObject {
   return omit(identified(item), [PASSTHROUGH_KEY, ...kept, ...args]);
 }
 
-// A stored item as the provider receives it: to the launcher's own provider as above; to the built-in one with its
-// passthrough as stored less the keys Codex never replays, every item's provenance dropped on the plain route
-// (`clear_content_item_metadata`), and a message's classification zipped with its elements (`to_annotated_content`,
-// then `set_annotated_content`: an element past the stored kinds reads `unknown`, a stored kind past the elements
-// goes, and the provenance stays only where one element's is not the default).
-export function sentItem(stored: JsonObject, shape: WireShape): JsonObject {
-  if (!shape.attributed) return sentToOwnProvider(stored);
-
-  const item = identified(stored);
-  const passthrough = isJsonObject(item[PASSTHROUGH_KEY]) ? item[PASSTHROUGH_KEY] : undefined;
-  const replayed: JsonObject = omit(passthrough ?? {}, [
+// A stored passthrough as the built-in provider receives it: less the keys Codex never replays, every item's
+// provenance on the plain route (`clear_content_item_metadata`), and its kinds and provenance both with the kinds
+// switched off (`clear_content_item_kinds`).
+function replayedPassthrough(passthrough: JsonObject, shape: WireShape): JsonObject {
+  return omit(passthrough, [
     ...UNREPLAYED_KEYS,
-    ...(shape.provenance ? [] : ["content_item_metadata"]),
+    ...(shape.metadata === "provenance" ? [] : ["content_item_metadata"]),
+    ...(shape.metadata === "none" ? ["content_item_kinds"] : []),
   ]);
-  if (item.type !== "message") {
-    if (passthrough === undefined) return item;
+}
 
-    // A passthrough left with no field goes whole (`clear_content_item_metadata` leaves none where the default
-    // record remains), as does one whose every field Codex skips on reading.
-    return Object.keys(replayed).length === 0
-      ? omit(item, [PASSTHROUGH_KEY])
-      : { ...item, [PASSTHROUGH_KEY]: replayed };
-  }
-
+// A stored message's classification zipped with its elements (`to_annotated_content`, then `set_annotated_content`:
+// an element past the stored kinds reads `unknown`, a stored kind past the elements goes, and the provenance stays
+// only where one element's is not the default).
+function zippedPassthrough(
+  item: JsonObject,
+  passthrough: JsonObject | undefined,
+  shape: WireShape,
+): JsonObject {
+  const replayed = replayedPassthrough(passthrough ?? {}, shape);
   const content = Array.isArray(item.content) ? item.content : [];
   const storedKinds = Array.isArray(passthrough?.content_item_kinds)
     ? passthrough.content_item_kinds
@@ -193,17 +198,38 @@ export function sentItem(stored: JsonObject, shape: WireShape): JsonObject {
     : [];
   const metadata = content.map((_element, at) => storedMetadata[at] ?? UNKNOWN_PROVENANCE);
   const attributed = metadata.some((entry) => !isDeepStrictEqual(entry, UNKNOWN_PROVENANCE));
-  const sent: JsonObject = {
+
+  return {
     ...omit(replayed, ["content_item_metadata"]),
     content_item_kinds: content.map((_element, at) => storedKinds[at] ?? UNKNOWN_KIND),
-    ...(shape.provenance && attributed ? { content_item_metadata: metadata } : {}),
+    ...(shape.metadata === "provenance" && attributed ? { content_item_metadata: metadata } : {}),
   };
+}
 
-  return { ...item, [PASSTHROUGH_KEY]: sent };
+// A stored item as the provider receives it: to the launcher's own provider as above; to the built-in one with its
+// passthrough replayed, a message's zipped with its elements while the kinds are on. A passthrough left with no
+// field goes whole (`clear_content_item_metadata` and `clear_content_item_kinds` leave none where the default
+// record remains), as does one whose every field Codex skips on reading.
+export function sentItem(stored: JsonObject, shape: WireShape): JsonObject {
+  if (!shape.attributed) return sentToOwnProvider(stored);
+
+  const item = identified(stored);
+  const passthrough = isJsonObject(item[PASSTHROUGH_KEY]) ? item[PASSTHROUGH_KEY] : undefined;
+  if (item.type === "message" && shape.metadata !== "none") {
+    return { ...item, [PASSTHROUGH_KEY]: zippedPassthrough(item, passthrough, shape) };
+  }
+  if (passthrough === undefined) return item;
+
+  const replayed = replayedPassthrough(passthrough, shape);
+
+  return Object.keys(replayed).length === 0
+    ? omit(item, [PASSTHROUGH_KEY])
+    : { ...item, [PASSTHROUGH_KEY]: replayed };
 }
 
 // A fresh message as the provider receives it: the exemplar's or the live item's keys without their passthrough,
-// then the minted one under the built-in provider, stamped where Codex records the item before sending it.
+// then the minted one under the built-in provider, stamped where Codex records the item before sending it; one
+// minted with no field at all (unstamped, the kinds switched off) goes whole, as a cleared default record does.
 export function freshItem(
   item: JsonObject,
   minted: Minted,
@@ -211,10 +237,11 @@ export function freshItem(
   elements: readonly ContentAttribution[],
 ): JsonObject {
   const bare = omit(item, [PASSTHROUGH_KEY]);
+  if (!minted.shape.attributed) return bare;
 
-  return minted.shape.attributed
-    ? { ...bare, [PASSTHROUGH_KEY]: mintedPassthrough(minted, stamped, elements) }
-    : bare;
+  const passthrough = mintedPassthrough(minted, stamped, elements);
+
+  return Object.keys(passthrough).length === 0 ? bare : { ...bare, [PASSTHROUGH_KEY]: passthrough };
 }
 
 // The live turn item stands, text swapped for this turn's and its passthrough minted for it; the compaction prompt

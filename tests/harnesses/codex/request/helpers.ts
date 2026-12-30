@@ -19,6 +19,10 @@ export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/cod
 // fresh ones the turn's id and creation time too, and the turn's reasoning effort closes the input.
 export const PROFILE_OPENAI = fixtureProfile(harness, "profile-openai");
 
+// The launcher's own provider under a catalog model of the Responses Lite route: an effort and a verbosity in the
+// body, no summary, no passthrough.
+export const PROFILE_LITE = fixtureProfile(harness, "profile-lite");
+
 export const PASSTHROUGH = "internal_chat_message_metadata_passthrough";
 
 export const PLACEMENT = {
@@ -54,6 +58,11 @@ export function isUuid(id: unknown, expected: number, prefix = ""): boolean {
   const uuid = text.slice(prefix.length);
 
   return text.startsWith(prefix) && validate(uuid) && version(uuid) === expected;
+}
+
+/** The wire body of a derived request, as the Responses dialect renders it. */
+export function bodyOf(request: ReturnType<typeof deriveRequest>): JsonObject {
+  return openaiResponses.render(request) as JsonObject;
 }
 
 export function inputOf(request: ReturnType<typeof deriveRequest>): JsonObject[] {
@@ -126,4 +135,22 @@ export function passthroughOf(item: JsonObject | undefined): JsonObject | undefi
   const value = item?.[PASSTHROUGH];
 
   return isJsonObject(value) ? value : undefined;
+}
+
+/**
+ * A main repository under `root/main` and a linked worktree of it at `worktree`, laid as git lays them: the
+ * worktree's `.git` file names its gitdir under the main repository's `.git/worktrees`, which names the worktree
+ * back and the common directory. Returns the main repository's path.
+ */
+export function layRepositories(root: string, worktree: string): string {
+  const main = join(root, "main");
+  const gitDir = join(main, ".git", "worktrees", "wt");
+  mkdirSync(gitDir, { recursive: true });
+  mkdirSync(worktree, { recursive: true });
+  writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(gitDir, "gitdir"), `${join(worktree, ".git")}\n`);
+  writeFileSync(join(gitDir, "commondir"), "../..\n");
+  writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir}\n`);
+
+  return main;
 }

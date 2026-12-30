@@ -15,7 +15,6 @@ import { validate } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import {
   deriveRequest,
   slotSite,
@@ -32,7 +31,6 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
@@ -57,15 +55,14 @@ import {
   keptRollout,
   metadataOf,
   PLACEMENT,
+  PROFILE_LITE,
   RECORDED,
   texts,
   withPlacement,
 } from "./helpers.ts";
 
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
-// The profile a build under a catalog model stores: the Responses Lite route, its live body opening on the tools
-// declaration and the model's own base item, the developer blocks item carrying the `<tools>` block.
-const PROFILE_LITE = fixtureProfile(harness, "profile-lite");
+
 /** The path to the state of the document's first full world_state line, or of its first partial one. */
 function worldStatePath(document: SessionDocument, full: boolean): (string | number)[] {
   const { path, lines } = keptRollout(document);
@@ -391,10 +388,9 @@ test("a fresh last response decides the compact turn by its own count: the compa
   );
 });
 
-// A home with no config.toml has run Codex only under the launcher, whose config sets the limit every live run
-// compacts at, so a compact turn there is judged at that limit, the fixture's 128 counted tokens under it; a
-// config.toml the home holds without the key leaves the limit to the model, whose catalog the derivation has no
-// copy of.
+// A home with no config.toml has run Codex only under the launcher, whose config sets the limit a live run compacts
+// at, so a compact turn there is judged at that limit, the fixture's 128 counted tokens under it; a config.toml the
+// home holds without the key leaves the limit to nine tenths of the catalog window the profile's exemplar names.
 test("a compaction turn in a home with no config.toml is judged at the launcher's limit: the plain turn under it", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const request = deriveRequest(document, PROFILE, { type: "compact" }, PLACEMENT, RECORDED);
@@ -403,19 +399,19 @@ test("a compaction turn in a home with no config.toml is judged at the launcher'
   expect(request.tools).toHaveLength(2);
 });
 
-test("a compaction turn in a home whose config.toml sets no limit is refused by name: Codex's limit is the model's, from a catalog the derivation has no copy of", async () => {
+test("a compaction turn in a home whose config.toml sets no limit is judged at nine tenths of the catalog window the profile's exemplar names: the plain turn under it", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   await withPlacement({ "home/config.toml": 'model = "example"\n' }, (laid) => {
     const placement = { ...PLACEMENT, home: laid.home };
+    const request = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
 
-    expect(() =>
-      deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED),
-    ).toThrow("sets neither model_auto_compact_token_limit nor model_context_window");
+    expect(firstText(inputOf(request).at(-1))).toBe("Continue.");
+    expect(request.tools).toHaveLength(2);
   });
 });
 
 // The home's config.toml is the user's own TOML, not the launcher's layout; the fixture's last count is 128.
-test("config.toml is read as TOML: an indented, underscored count with an inline comment is the limit, a key under a table is not, a value that is no integer and a file that is not TOML are refused by name", async () => {
+test("config.toml is read as TOML: an indented, underscored count with an inline comment is the limit, a key under a table is not, zero compacts every turn, a value that is no integer and a file that is not TOML are refused by name", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const compact = (home: string) =>
     deriveRequest(document, PROFILE, { type: "compact" }, { ...PLACEMENT, home }, RECORDED);
@@ -426,18 +422,16 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
     ],
     [
       "[model_providers.verbatim]\nmodel_auto_compact_token_limit = 1\n",
-      (home) =>
-        expect(() => compact(home)).toThrow(
-          "sets neither model_auto_compact_token_limit nor model_context_window",
-        ),
+      (home) => expect(firstText(inputOf(compact(home)).at(-1))).toBe("Continue."),
     ],
     [
       'model_auto_compact_token_limit = "many"\n',
-      (home) => expect(() => compact(home)).toThrow("Codex reads a positive integer there"),
+      (home) => expect(() => compact(home)).toThrow("Codex reads an integer there"),
     ],
     [
+      // Zero loads, and the count compares inclusively: every turn compacts.
       "model_auto_compact_token_limit = 0\n",
-      (home) => expect(() => compact(home)).toThrow("Codex reads a positive integer there"),
+      (home) => expect(compact(home).tools).toEqual([]),
     ],
     [
       'model_auto_compact_token_limit =\napi_key = "sk-private-value"\n',

@@ -1,9 +1,9 @@
 // What settles a resumed thread's request beside its history: the compaction limit config.toml sets and the turn it
-// decides against the count Codex seeds from the rollout, and the reasoning and service keys the thread's last owned
-// settings record and config.toml settle, each held to the profile's live body by name where no fenced run measured
-// its value.
+// decides against the count Codex seeds from the rollout, and the request settings the thread's last owned settings
+// record and the home's config.toml settle, each rendered into the live body as a fenced run measured Codex sends it.
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { isPlainObject, mapValues, pick } from "es-toolkit";
+import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
@@ -16,8 +16,9 @@ import {
   type StepExtension,
 } from "../harness/records.ts";
 import type { PlannedLine } from "../store/plan.ts";
-import { extensionOf, usageOf } from "../store/util.ts";
+import { extensionOf, usageOf, uuidSpelled } from "../store/util.ts";
 import { fileText } from "./files.ts";
+import type { ItemMetadata, WireShape } from "./passthrough.ts";
 
 export const CONFIG_FILE = "config.toml";
 
@@ -33,10 +34,11 @@ const CONTEXT_WINDOW_KEY = "model_context_window";
 // `effective_context_window_percent`: 95 on every catalog entry and on the fallback model (`model_info.rs`).
 const USABLE_WINDOW_PERCENT = 95;
 
-/** What a token_count event's info says: the count, and whether that count already holds the retained reasoning. */
+/** What a token_count event's info says: the count, whether that count already holds the retained reasoning, and the usable context window of the model that wrote it. */
 interface Counted {
   readonly total: number;
   readonly includesReasoning: boolean;
+  readonly window: number | undefined;
 }
 
 // The user-role fragments Codex tells by their markers (`matches_marked_text` in `context-fragments`: the trimmed
@@ -49,138 +51,260 @@ const CONTEXTUAL_USER_MARKERS: readonly (readonly [string, string])[] = [
   ["<turn_aborted>", "</turn_aborted>"],
 ];
 
-/** What the written rollout tells the resume: the context Codex counts, and the thread's last owned settings record. */
+/** What the resume runs on: the context Codex counts, the model's catalog window, and the thread's last owned settings record. */
 export interface ResumeState {
+  /** The count Codex seeds its token info from, the retained reasoning added where the event does not hold it. */
   readonly count: number;
-  readonly record: JsonObject | undefined;
+
+  /** The usable window of the model's catalog entry, as the profile's token_count exemplar names it (`model_context_window`: `usable_context_window`, `turn_context.rs`), the probe having run under no override. */
+  readonly catalogWindow: number | undefined;
+
+  /** The thread's last owned `thread_settings_applied` record among those the rollout reader decodes. */
+  readonly record: SettingsRecord | undefined;
+}
+
+/**
+ * A settings record as the request reads it (`ThreadSettingsSnapshot`): the summary, one of its four levels, and
+ * the tier as spelled, each absent where the record sets none.
+ */
+export interface SettingsRecord {
+  readonly summary: string | undefined;
+  readonly tier: string | undefined;
 }
 
 /** A home's config.toml as read once per derivation: its path, and its table where the file exists. */
-interface HomeConfig {
+export interface HomeConfig {
   readonly path: string;
   readonly table: Record<string, unknown> | undefined;
 }
 
 /** The compaction thresholds config.toml settles: the automatic limit, and the usable window Codex compacts at regardless. */
 interface CompactionLimits {
-  readonly limit: number | undefined;
-  readonly window: number | undefined;
+  readonly limit: bigint | undefined;
+  readonly window: bigint | undefined;
 }
 
 // The scope config.toml may give the limit: `total` is the one modelled; `body_after_prefix` charges the body past
 // the window's prefill, a baseline Codex keeps in its own state (`auto_compact_window_snapshot`), so it refuses.
 const SCOPE_KEY = "model_auto_compact_token_limit_scope";
 
-/** One request setting: its config.toml key, its key in the thread's settings record where that record settles it, how Codex spells the settled value on the wire, and where the live body shows it. */
-interface RequestSetting {
-  readonly key: string;
-  readonly recorded?: string;
-  readonly sent?: (value: unknown) => unknown;
-  readonly place: string;
-  readonly shown: (wire: JsonObject) => JsonValue | undefined;
-}
-
-/** What settled a setting's value: the value, and the source named for the refusal. */
-interface SettledValue {
-  readonly value: unknown;
-  readonly source: string;
-}
-
 const SETTINGS_EVENT = "thread_settings_applied";
 
-// What settles the request's reasoning and service keys on a thread the launcher resumes, which names the model
-// (`exec resume --model`, an explicit model override: `has_model_resume_override`, so `merge_persisted_resume_metadata`
-// restores no saved effort and `session/mod.rs` takes `config.model_reasoning_effort` over the saved collaboration
-// mode): the effort is config.toml's where it sets one, else the catalog's default the live body shows. The
-// summary and the service tier are the thread's last owned settings record's whole, which the app-server restores
-// over the config unless the request overrides the key (`latest_persisted_model_settings`, `restore_summary`,
-// `restore_service_tier`), which `exec resume` never does, so config.toml's count on a thread with no record alone,
-// and a record without the key leaves the catalog's default. The verbosity is config.toml's alone
-// (`build_reasoning`, `create_text_param_for_request`, `service_tier_for_request` in `client.rs`).
-const REQUEST_SETTINGS: readonly RequestSetting[] = [
-  {
-    key: "model_reasoning_effort",
-    place: "reasoning.effort",
-    shown: (wire) => reasoningOf(wire).effort,
-  },
-  {
-    key: "model_reasoning_summary",
-    recorded: "reasoning_summary",
-    place: "reasoning.summary",
-    shown: (wire) => reasoningOf(wire).summary ?? "none",
-  },
-  {
-    key: "model_verbosity",
-    place: "text.verbosity",
-    shown: (wire) => (isJsonObject(wire.text) ? wire.text.verbosity : undefined),
-  },
-  {
-    key: "service_tier",
-    recorded: "service_tier",
-    sent: sentServiceTier,
-    place: "service_tier",
-    shown: (wire) => wire.service_tier,
-  },
+const PROFILE_KEY = "profile";
+
+const PROJECT_DOC_KEY = "project_doc_max_bytes";
+
+const PROJECTS_KEY = "projects";
+
+// A project's trust as the `projects` table marks it (`TrustLevel`); an untrusted one loads no project document.
+type TrustLevel = "trusted" | "untrusted";
+
+const TRUST_LEVELS: readonly TrustLevel[] = ["trusted", "untrusted"];
+
+/** The `projects` table as Codex's loader reads it: each entry's `trust_level` under the entry's key, absent where the entry sets none. */
+type ProjectsTable = ReadonlyMap<string, TrustLevel | undefined>;
+
+// The fields of a `thread_settings_applied` line whose decoding the rollout reader can fail on (`Err(_) => continue`
+// in `rollout/src/list.rs`, the line then skipped): `ThreadSettingsSnapshot`'s required fields but `cwd` and
+// `model_provider_id`, which the writer supplies on every line it writes (`movedSettings`), `model` a string, its
+// typed optional ones (`ReasoningEffort` parses any string but an empty one, `ReasoningSummary` its four levels,
+// `service_tier` any string), and `thread_id`, a UUID in any of the four spellings Codex parses (`ThreadId`). The
+// shapes of the four structured fields, and `disabled_plugin_ids` at null, are not checked.
+const RECORD_REQUIRED = [
+  "model",
+  "approval_policy",
+  "approvals_reviewer",
+  "permission_profile",
+  "collaboration_mode",
 ];
 
-/** One of Codex's feature switches the live body was measured under at its default: its key, its default, whether it shapes the request under the built-in provider alone, what of the body it shapes, and whether the body shows that work. */
-interface FeatureSwitch {
-  readonly key: string;
-  readonly defaultOn: boolean;
-  readonly builtInOnly?: true;
-  readonly shapes: string;
-  readonly shown: (wire: JsonObject) => boolean;
+// Codex's default `project_doc_max_bytes` (`config.rs`).
+const PROJECT_DOC_BUDGET = 32_768;
+
+// The top-level keys of 0.179.0's config.toml (`ConfigToml`, `config/src/config_toml.rs`) that shape the request
+// (the instructions and prompt blocks, the tools, the model or its catalog, the compaction text) and no fenced run
+// measured: one in the home's config.toml refuses by name. The launcher's own keys, the keys read in this module,
+// and the keys that reach no request (UI, storage, auth, the sandbox the launcher's flags override) pass; GAPS lists
+// every key by group.
+const UNMEASURED_KEYS = [
+  "instructions",
+  "developer_instructions",
+  "model_instructions_file",
+  "compact_prompt",
+  "experimental_compact_prompt_file",
+  "include_permissions_instructions",
+  "include_apps_instructions",
+  "include_collaboration_mode_instructions",
+  "include_environment_context",
+  "include_environment_context_time",
+  "project_doc_fallback_filenames",
+  "project_root_markers",
+  "mcp_servers",
+  "tools",
+  "tool_suggest",
+  "code_mode",
+  "agents",
+  "goals",
+  "memories",
+  "skills",
+  "plugins",
+  "marketplaces",
+  "apps",
+  "hooks",
+  "browser_use",
+  "computer_use",
+  "experimental_use_unified_exec_tool",
+  "personality",
+  "model_catalog_json",
+  "daybreak",
+  "model_post_turn_compact_threshold_percent",
+  "tool_output_token_limit",
+  "responses",
+  "responses_api_metadata",
+  "orchestrator",
+  "cloud",
+  "oss_provider",
+];
+
+const EFFORT_KEY = "model_reasoning_effort";
+
+const SUMMARY_KEY = "model_reasoning_summary";
+
+const VERBOSITY_KEY = "model_verbosity";
+
+const TIER_KEY = "service_tier";
+
+const FEATURES_KEY = "features";
+
+/**
+ * The home's config.toml keys the launcher carries into the fence's: the ones read here, which `configuredSettings`
+ * validates as Codex's loader does, and the ones that shape the request unmeasured, which it refuses by name, so a
+ * `--live` run meets them as the home has them; every other key reaches no request and stays behind.
+ */
+export const FORWARDED_KEYS = [
+  EFFORT_KEY,
+  SUMMARY_KEY,
+  VERBOSITY_KEY,
+  TIER_KEY,
+  FEATURES_KEY,
+  AUTO_COMPACT_KEY,
+  CONTEXT_WINDOW_KEY,
+  SCOPE_KEY,
+  PROJECT_DOC_KEY,
+  PROJECTS_KEY,
+  PROFILE_KEY,
+  ...UNMEASURED_KEYS,
+];
+
+// The levels Codex sends as given (`resolve_reasoning_effort`); `ultra`, `persistent` and a custom string each
+// refuse by name, `configuredEffort` saying why.
+const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+const SUMMARY_LEVELS = ["auto", "concise", "detailed", "none"];
+
+const VERBOSITY_LEVELS = ["low", "medium", "high"];
+
+// The tier spellings that reach the wire (`get_service_tier`, `service_tier_for_request`): config.toml's `fast` is
+// loaded as `priority`, a record carries the request value, and `default`, `ultrafast` under its switch off, and
+// any other string send none; `priority` goes only where the catalog entry lists it, so it refuses by name.
+const PRIORITY_TIER = "priority";
+
+const FLEX_TIER = "flex";
+
+const FAST_TIER = "fast";
+
+// What `stream_options` carries beside a summary under the built-in provider (`ReasoningSummaryDelivery`).
+const SUMMARY_DELIVERY = { reasoning_summary_delivery: "sequential_cutoff" };
+
+const OUTPUT_REPLAY_INCLUDE = "output.encrypted_content";
+
+/** The `[features]` switches that shape the request, each as the home's config.toml leaves it. */
+export interface FeatureSwitches {
+  /** `reasoning_effort_override`: the effort update closing the input and the stored ones kept, under the built-in provider for a model taking updates. */
+  readonly effortUpdate: boolean;
+
+  /** `content_item_kinds`: each passthrough's element kinds and provenance. */
+  readonly itemKinds: boolean;
+
+  /** `concurrent_reasoning_summaries`: `stream_options` beside a summary, under the built-in provider. */
+  readonly concurrentSummaries: boolean;
+
+  /** `output_token_replay`: `output.encrypted_content` among `include`, under the built-in provider. */
+  readonly tokenReplay: boolean;
 }
 
-// The `[features]` switches that shape the request under the built-in provider, each measured at its default
-// (`features/src/lib.rs`): `reasoning_effort_override` (the effort update closing the input,
-// `reasoning_effort_override_enabled`), `content_item_kinds` (each item's kinds and provenance,
-// `prepare_response_items_for_request`), `concurrent_reasoning_summaries` (`stream_options`), on by default; and
-// `output_token_replay` (`output.encrypted_content` among `include`, under the built-in provider alone:
-// `output_token_replay_enabled && is_openai`), off by default. A home switching one away from its default where
-// the body shows the default's work names a request no fenced run measured.
-const FEATURE_SWITCHES: readonly FeatureSwitch[] = [
-  {
-    key: "reasoning_effort_override",
-    defaultOn: true,
-    shapes: "the configuration_update item closing the input",
-    shown: (wire) =>
-      (Array.isArray(wire.input) ? wire.input : []).some(
-        (item) => isJsonObject(item) && item.type === "configuration_update",
-      ),
-  },
-  {
-    key: "content_item_kinds",
-    defaultOn: true,
-    shapes: "the content_item_kinds of each item's passthrough",
-    shown: (wire) =>
-      passthroughsOf(wire).some((passthrough) => passthrough.content_item_kinds !== undefined),
-  },
-  {
-    key: "concurrent_reasoning_summaries",
-    defaultOn: true,
-    shapes: "stream_options.reasoning_summary_delivery",
-    shown: (wire) => isJsonObject(wire.stream_options),
-  },
-  {
-    key: "output_token_replay",
-    defaultOn: false,
-    builtInOnly: true,
-    shapes: "output.encrypted_content among include",
-    shown: (wire) =>
-      Array.isArray(wire.include) && wire.include.includes("output.encrypted_content"),
-  },
-];
+/** One switch's key in the table and its default (`features/src/lib.rs`). */
+interface SwitchKey {
+  readonly key: string;
+  readonly defaultOn: boolean;
+}
+
+const SWITCH_KEYS: Readonly<Record<keyof FeatureSwitches, SwitchKey>> = {
+  effortUpdate: { key: "reasoning_effort_override", defaultOn: true },
+  itemKinds: { key: "content_item_kinds", defaultOn: true },
+  concurrentSummaries: { key: "concurrent_reasoning_summaries", defaultOn: true },
+  tokenReplay: { key: "output_token_replay", defaultOn: false },
+};
+
+// The switches measured to move nothing the derivation renders: `fast_mode` gates the `priority` tier alone,
+// which refuses by name whatever the switch says.
+const INERT_SWITCHES = ["fast_mode"];
+
+/** The request as the thread's settings shape it: the live body with each settled key rendered, the shape of its items, and the effort the turn metadata carries, absent for the live body's own. */
+export interface SettledRequest {
+  readonly wire: JsonObject;
+  readonly shape: WireShape;
+  readonly effort: string | undefined;
+}
+
+/** config.toml as Codex's loader reads it, whole and before any turn is chosen: each setting absent where its key is, the tier as the loader spells it, the thresholds as `i64`. */
+export interface ConfiguredSettings {
+  /** The file's path, which every refusal names. */
+  readonly path: string;
+
+  /** Whether the home holds a config.toml at all; one without ran under the launcher's alone. */
+  readonly present: boolean;
+
+  readonly effort: string | undefined;
+
+  readonly summary: string | undefined;
+
+  readonly verbosity: string | undefined;
+
+  readonly tier: string | undefined;
+
+  /** `service_tier` as the home spells it (`fast` for a `priority` tier), for the refusal. */
+  readonly tierSpelling: unknown;
+
+  readonly features: FeatureSwitches;
+
+  /** `project_doc_max_bytes` as written (`Option<usize>`), the default where the key is absent. */
+  readonly budget: bigint;
+
+  /** `model_auto_compact_token_limit` as written, absent where the key is. */
+  readonly limit: bigint | undefined;
+
+  /** `model_context_window` as written, absent where the key is. */
+  readonly window: bigint | undefined;
+
+  /** The `projects` table, validated, absent where the key is. */
+  readonly projects: ProjectsTable | undefined;
+}
 
 // What a token_count event with info reports; nothing for any other line or an event with null info.
 function countedBy(info: JsonValue | undefined): Counted | undefined {
   if (!isJsonObject(info) || !isJsonObject(info.last_token_usage)) return undefined;
 
   const total = info.last_token_usage.total_tokens;
+  if (typeof total !== "number") return undefined;
 
-  return typeof total === "number"
-    ? { total, includesReasoning: info.last_usage_includes_reasoning === true }
-    : undefined;
+  const window = info.model_context_window;
+
+  return {
+    total,
+    includesReasoning: info.last_usage_includes_reasoning === true,
+    window: typeof window === "number" ? window : undefined,
+  };
 }
 
 // The event a kept line carries, as Codex reads it.
@@ -246,26 +370,64 @@ function retainedReasoningTokens(trajectory: TrajectoryWithSteps): number {
   return tokens;
 }
 
-// The settings a `thread_settings_applied` line records where it is one of `owners`' (the thread's id, and the id
-// the kept rollout was recorded under, which the writer renames to the thread's: `settleIdentity`); an event naming
-// another thread is noted, since one naming no thread counts only before any such (`latest_persisted_model_settings`).
+// An optional string field of a record as serde decodes it: absent or null is none, a string is itself, anything
+// else fails the line.
+function optionalString(settings: JsonObject, key: string): { ok: boolean; value?: string } {
+  const value = settings[key];
+  if (value === undefined || value === null) return { ok: true };
+
+  return typeof value === "string" ? { ok: true, value } : { ok: false };
+}
+
+// The record a `thread_settings_applied` line carries where the rollout reader decodes the line; nothing for one it
+// skips, which leaves the record before it standing.
+function decodedRecord(payload: JsonObject): SettingsRecord | undefined {
+  const settings = payload.thread_settings;
+  if (!isJsonObject(settings)) return undefined;
+  if (RECORD_REQUIRED.some((key) => settings[key] === undefined)) return undefined;
+  if (typeof settings.model !== "string") return undefined;
+
+  const thread = payload.thread_id;
+  if (thread !== undefined && thread !== null && threadOf(thread) === undefined) return undefined;
+
+  const effort = optionalString(settings, "reasoning_effort");
+  const summary = optionalString(settings, "reasoning_summary");
+  const tier = optionalString(settings, TIER_KEY);
+  if (!effort.ok || effort.value === "" || !summary.ok || !tier.ok) return undefined;
+  if (summary.value !== undefined && !SUMMARY_LEVELS.includes(summary.value)) return undefined;
+
+  return { summary: summary.value, tier: tier.value };
+}
+
+// A thread id as Codex's parser reads it, in the one spelling ids are compared in; nothing for a text that is none.
+function threadOf(value: JsonValue): string | undefined {
+  return typeof value === "string" ? uuidSpelled(value) : undefined;
+}
+
+// The settings a `thread_settings_applied` line records where the reader decodes it and it is one of `owners`' (the
+// thread's id, and the id the kept rollout was recorded under, which the writer renames to the thread's:
+// `settleIdentity`), ids compared in their one spelling; an event naming another thread is noted, since one naming
+// no thread counts only before any such (`latest_persisted_model_settings`).
 function ownedSettings(
   line: ContextLine,
   owners: readonly string[],
   crossed: { foreign: boolean },
-): JsonObject | undefined {
+): SettingsRecord | undefined {
   if (line.type !== "event_msg" || line.payload.type !== SETTINGS_EVENT) return undefined;
 
   const payload = line.payload as unknown as JsonObject;
-  const settings = isJsonObject(payload.thread_settings) ? payload.thread_settings : {};
-  if (typeof payload.thread_id === "string") {
-    if (owners.includes(payload.thread_id)) return settings;
+  const record = decodedRecord(payload);
+  if (record === undefined) return undefined;
+
+  const thread = payload.thread_id === undefined ? undefined : threadOf(payload.thread_id);
+  if (thread !== undefined) {
+    if (owners.some((owner) => uuidSpelled(owner) === thread)) return record;
     crossed.foreign = true;
 
     return undefined;
   }
 
-  return crossed.foreign ? undefined : settings;
+  return crossed.foreign ? undefined : record;
 }
 
 // What Codex reads back from the rollout as written, in the writer's own line order (`planLines`): the count it
@@ -280,10 +442,9 @@ export function resumeState(
   owners: readonly string[],
   profile: Profile,
 ): ResumeState {
-  const exemplar = profile.exemplars[TOKEN_COUNT_EXEMPLAR];
-  const freshInfo = isJsonObject(exemplar?.payload) ? exemplar.payload.info : undefined;
+  const fresh = exemplarCount(profile);
   let counted: Counted | undefined;
-  let record: JsonObject | undefined;
+  let record: SettingsRecord | undefined;
   const crossed = { foreign: false };
   for (const planned of lines.toReversed()) {
     if (planned.kind === "context") {
@@ -297,7 +458,8 @@ export function resumeState(
     if (step !== undefined && extensionOf<StepExtension>(step)?.usage === undefined) {
       counted = {
         total: usageOf(step).total_tokens,
-        includesReasoning: countedBy(freshInfo)?.includesReasoning === true,
+        includesReasoning: fresh?.includesReasoning === true,
+        window: undefined,
       };
     }
   }
@@ -306,24 +468,73 @@ export function resumeState(
 
   return {
     count: total + (includesReasoning ? 0 : retainedReasoningTokens(trajectory)),
+    // A kept event's window is its own run's, a past override included; the current one is the catalog's, which
+    // the exemplar names.
+    catalogWindow: fresh?.window,
     record,
   };
 }
 
-// A config value spelled for a refusal: an integer as its digits, nested in a list or a table too (the parser hands
-// integers as bigint, which JSON cannot write of itself), anything else as JSON.
-function spelled(value: unknown): string {
-  if (typeof value === "bigint") return value.toString();
+// What the profile's token_count exemplar reports, the probe having run under no override.
+function exemplarCount(profile: Profile): Counted | undefined {
+  const exemplar = profile.exemplars[TOKEN_COUNT_EXEMPLAR];
 
-  return JSON.stringify(value, (_key, entry: unknown) =>
-    typeof entry === "bigint" ? JSON.rawJSON(entry.toString()) : entry,
+  return countedBy(isJsonObject(exemplar?.payload) ? exemplar.payload.info : undefined);
+}
+
+/** The usable window of the model's catalog entry as the profile's exemplar names it (`model_context_window` of its token_count event: `usable_context_window`), nothing where it names none. */
+export function catalogWindow(profile: Profile): number | undefined {
+  return exemplarCount(profile)?.window;
+}
+
+// Two percent of a context window in tokens, at least one (`skill_metadata_budget` in `ext/skills/src/render.rs`).
+function twoPercent(window: bigint): bigint {
+  const budget = (window * 2n) / 100n;
+
+  return budget < 1n ? 1n : budget;
+}
+
+/**
+ * The token budget Codex renders the skills listing under (`skill_metadata_budget`): two percent of the model's
+ * resolved context window, config.toml's `model_context_window` where set (one past the catalog's refused with the
+ * compaction thresholds), else the catalog entry's, which the profile's exemplar names by its usable 95 percent.
+ * The `[skills]` table's own override refuses with the table.
+ *
+ * @throws {Error} no window above zero known: Codex then sizes the listing by its own character budget
+ * (`DEFAULT_SKILL_METADATA_CHAR_BUDGET`), which no fenced run measured
+ */
+export function skillsBudget(configured: ConfiguredSettings, catalog: number | undefined): bigint {
+  if (configured.window !== undefined && configured.window > 0n)
+    return twoPercent(configured.window);
+  if (configured.window === undefined && catalog !== undefined) {
+    // The smallest window whose 95 percent, truncated, is the usable one. Two windows share a usable count only
+    // as a multiple of 20 and the one after it, between which no multiple of 50 lies, so both give this budget.
+    return twoPercent((BigInt(catalog) * 100n + 94n) / 95n);
+  }
+
+  const known =
+    configured.window === undefined
+      ? `${configured.path} sets no ${CONTEXT_WINDOW_KEY} and the profile's token_count exemplar names no model_context_window`
+      : `${configured.path} sets ${CONTEXT_WINDOW_KEY} to ${configured.window}`;
+  throw new Error(
+    `${known}; Codex then sizes the skills listing by an 8000-character budget of its own, which no fenced run measured, so set ${CONTEXT_WINDOW_KEY} or use --live`,
   );
 }
 
-// config.toml as TOML, its integers kept apart from its floats (`integersAsBigInt`: Codex's `Option<i64>` keys refuse
-// `10000.0`); a file Codex itself could not load is refused by its path and the parse position alone, since the
-// parser quotes the file's lines in its message and a config.toml can hold private values.
-function configOf(path: string, text: string): Record<string, unknown> {
+// A config value spelled for a refusal: as JSON, an integer as its digits at the root and nested alike (the parser
+// hands integers as bigint, which lossless-json writes as numbers).
+function spelled(value: unknown): string {
+  return losslessStringify(value) ?? String(value);
+}
+
+/**
+ * config.toml as TOML, its integers kept apart from its floats (`integersAsBigInt`: Codex's `Option<i64>` keys refuse
+ * `10000.0`), for the derivation and the launcher alike.
+ *
+ * @throws {Error} a file Codex itself could not load, refused by its path and the parse position alone, since the
+ * parser quotes the file's lines in its message and a config.toml can hold private values
+ */
+export function parsedConfig(path: string, text: string): Record<string, unknown> {
   try {
     return parseToml(text, { integersAsBigInt: true });
   } catch (error) {
@@ -337,42 +548,56 @@ export function homeConfig(home: string): HomeConfig {
   const path = join(home, CONFIG_FILE);
   const text = fileText(path);
 
-  return { path, table: text === undefined ? undefined : configOf(path, text) };
+  return { path, table: text === undefined ? undefined : parsedConfig(path, text) };
 }
 
-// A positive integer under `key` of config.toml, nothing where the key is absent; a float, a string, or a count past
-// the safe integers is refused, as Codex's integer loader refuses it.
-function positiveInteger(config: HomeConfig, key: string): number | undefined {
+// An integer under `key` of config.toml, nothing where the key is absent; a float, a string, or a count outside
+// `i64` is refused, as Codex's loader refuses it (zero and a negative count load, and the count compares
+// inclusively against them; one past the safe integers stays a bigint until the cap or the comparison resolves it).
+function integer(config: HomeConfig, key: string): bigint | undefined {
   const value = config.table?.[key];
   if (value === undefined) return undefined;
-  if (typeof value !== "bigint" || value <= 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) {
+  if (typeof value !== "bigint" || value < -(2n ** 63n) || value >= 2n ** 63n) {
     throw new Error(
-      `${config.path} sets ${key} to ${spelled(value)}; Codex reads a positive integer there`,
+      `${config.path} sets ${key} to ${spelled(value)}; Codex reads an integer there`,
     );
   }
 
-  return Number(value);
+  return value;
 }
 
 // The thresholds as Codex resolves them (`auto_compact_token_limit`, `usable_context_window` in
 // `openai_models.rs`, `context_window_token_status`): the automatic limit is config.toml's
-// `model_auto_compact_token_limit` capped at nine tenths of `model_context_window` where that is set, nine tenths
-// of it alone where only the window is; the usable window is `effective_context_window_percent` (95 for every
-// catalog entry and the fallback) of the window. A home with no config.toml ran under the launcher's alone, whose
-// config sets the limit; where config.toml sets neither key the thresholds come from a catalog the derivation has
-// no copy of, as does the catalog's own cap on a configured limit.
-function compactionLimits(config: HomeConfig): CompactionLimits {
-  if (config.table === undefined) return { limit: AUTO_COMPACT_TOKEN_LIMIT, window: undefined };
+// `model_auto_compact_token_limit` capped at nine tenths of the context window, nine tenths of it alone where no
+// limit is set; the usable window is 95 percent of it. The window is config.toml's `model_context_window`, which
+// the models manager caps at the catalog entry's maximum (`model_info.rs`), unread here, so one past the catalog's
+// own window refuses by name; else the catalog's, whose usable 95 percent the profile's exemplar names, nine
+// tenths of it being eighteen nineteenths of that (exact where the window is a multiple of 20, every entry's;
+// measured on gpt-6.3-astra: 244800 drew the compaction, 244799 the turn). A home with no config.toml ran under
+// the launcher's alone, whose config sets the limit the live run writes for it.
+function compactionLimits(
+  configured: ConfiguredSettings,
+  catalog: number | undefined,
+): CompactionLimits {
+  if (!configured.present) return { limit: BigInt(AUTO_COMPACT_TOKEN_LIMIT), window: undefined };
 
-  const configured = positiveInteger(config, AUTO_COMPACT_KEY);
-  const window = positiveInteger(config, CONTEXT_WINDOW_KEY);
-  if (window === undefined) return { limit: configured, window: undefined };
+  const { limit, window } = configured;
+  const usable = catalog === undefined ? undefined : BigInt(catalog);
+  if (window !== undefined && usable !== undefined && window * 95n > usable * 100n) {
+    throw new Error(
+      `${configured.path} sets ${CONTEXT_WINDOW_KEY} to ${window}, past the model's catalog window; Codex caps it at the model's maximum, which no profile carries, so use --live`,
+    );
+  }
 
-  const capped = Math.floor((window * 9) / 10);
+  // bigint division truncates toward zero, as Codex's `i64` division does.
+  let capped: bigint | undefined;
+  if (window !== undefined) capped = (window * 9n) / 10n;
+  else if (usable !== undefined) capped = (usable * 18n) / 19n;
+  if (capped === undefined) return { limit, window: undefined };
 
   return {
-    limit: configured === undefined ? capped : Math.min(configured, capped),
-    window: Math.floor((window * USABLE_WINDOW_PERCENT) / 100),
+    limit: limit === undefined || limit > capped ? capped : limit,
+    window: window === undefined ? usable : (window * BigInt(USABLE_WINDOW_PERCENT)) / 100n,
   };
 }
 
@@ -391,20 +616,24 @@ function checkScope(config: HomeConfig): void {
 }
 
 // The turn Codex runs for the one asked: a compaction once the context it counts reaches a threshold, whatever
-// turn was asked (`run_pre_sampling_compact`, `context_window_token_status`, before the input is recorded); else
-// the turn, a compact one as the plain user turn of its text. Where config.toml leaves both thresholds to the
-// catalog a user turn is derived plain, and a compact turn, asking for what cannot be judged, refuses.
-export function askedTurn(turn: Turn, count: number, config: HomeConfig): Turn {
-  checkScope(config);
-  const { limit, window } = compactionLimits(config);
+// turn was asked (`run_pre_sampling_compact` in `turn.rs`, `token_limit_reached` of `context_window_token_status`
+// in `session/context_window.rs`, before the input is recorded); else the turn, a compact one as the plain user
+// turn of its text. Where config.toml leaves both thresholds to the catalog and the profile's exemplar names no
+// window, a user turn passes the judgment (the skills listing then refuses by name, `skillsBudget`), and a compact
+// turn, asking for what cannot be judged, refuses. The keys
+// were validated with the rest of config.toml before any turn was chosen (`configuredSettings`).
+export function askedTurn(turn: Turn, resumed: ResumeState, configured: ConfiguredSettings): Turn {
+  const { limit, window } = compactionLimits(configured, resumed.catalogWindow);
   if (limit === undefined && window === undefined) {
     if (turn.type === "user") return turn;
 
     throw new Error(
-      `${config.path} sets neither model_auto_compact_token_limit nor model_context_window; Codex takes the model's own limit from its catalog, which the derivation cannot read, so set a key or use --live`,
+      `${configured.path} sets neither model_auto_compact_token_limit nor model_context_window and the profile's token_count exemplar names no model_context_window; ` +
+        `Codex takes the limit from its catalog, which the derivation cannot read, so set a key or use --live`,
     );
   }
 
+  const count = BigInt(resumed.count);
   const due = (limit !== undefined && count >= limit) || (window !== undefined && count >= window);
   if (due) return { type: "compact" };
 
@@ -416,96 +645,367 @@ function reasoningOf(wire: JsonObject): JsonObject {
   return isJsonObject(wire.reasoning) ? wire.reasoning : {};
 }
 
-// A configured service tier as the request spells it (`ServiceTier::from_request_value`, `request_value` in
-// `config_types.rs`; `service_tier_for_request` in `openai_models.rs`): `fast` and `priority` are `priority` (under
-// `fast_mode`, on by default), `flex` is `flex`, `default` is no tier on the wire, anything else as given.
-function sentServiceTier(value: unknown): unknown {
-  if (value === "fast" || value === "priority") return "priority";
-
-  return value === "default" ? undefined : value;
-}
-
-// The value a setting takes on the resumed thread, by the precedence above, and what names it.
-function settledValue(
-  setting: RequestSetting,
+// A config.toml value under `key` as one of `levels`, nothing where the key is absent; another is refused by name, as
+// Codex's loader refuses a value outside the enum.
+function configuredLevel(
   config: HomeConfig,
-  record: JsonObject | undefined,
-): SettledValue | undefined {
-  const configured = config.table?.[setting.key];
-  const fromConfig: SettledValue | undefined =
-    configured === undefined
-      ? undefined
-      : { value: configured, source: `${config.path} sets ${setting.key}` };
-  if (setting.recorded === undefined || record === undefined) return fromConfig;
+  key: string,
+  levels: readonly string[],
+): string | undefined {
+  const value = config.table?.[key];
+  if (value === undefined) return undefined;
+  if (typeof value === "string" && levels.includes(value)) return value;
 
-  const recorded = record[setting.recorded];
-
-  return recorded === undefined
-    ? undefined
-    : {
-        value: recorded,
-        source: `the thread's last settings record (${SETTINGS_EVENT}) names ${setting.recorded}`,
-      };
+  throw new Error(
+    `${config.path} sets ${key} to ${spelled(value)}; Codex reads one of ${levels.join(", ")} there`,
+  );
 }
 
-// The passthroughs of a live body's input items.
-function passthroughsOf(wire: JsonObject): JsonObject[] {
-  const input = Array.isArray(wire.input) ? wire.input : [];
+// The effort config.toml sets, which a resume naming the model takes over any saved one (`has_model_resume_override`
+// restores none). A level outside the ones sent as given refuses by what Codex does with it
+// (`resolve_reasoning_effort`, `effort_for_configuration_update`): `ultra` against the catalog entry, `persistent`
+// renamed, a custom string with no effort update; the body was measured for each, the update item for none.
+function configuredEffort(config: HomeConfig): string | undefined {
+  const value = config.table?.[EFFORT_KEY];
+  if (value === undefined) return undefined;
+  if (typeof value === "string" && EFFORT_LEVELS.includes(value)) return value;
 
-  return input.flatMap((item) => {
-    const passthrough = isJsonObject(item)
-      ? item.internal_chat_message_metadata_passthrough
-      : undefined;
+  const sets = `${config.path} sets ${EFFORT_KEY} to ${spelled(value)}; `;
+  if (value === "") throw new Error(`${sets}Codex reads a non-empty level there`);
+  if (value === "ultra") {
+    throw new Error(
+      `${sets}Codex resolves ultra against the model's catalog entry (its multi-agent effort, else its highest level), which no profile carries, so use --live`,
+    );
+  }
+  if (value === "persistent") {
+    throw new Error(
+      `${sets}Codex sends persistent as disabled, measured on the body alone and not on the effort update that closes the input under the built-in provider, so use --live`,
+    );
+  }
+  if (typeof value === "string") {
+    throw new Error(
+      `${sets}Codex sends a non-empty level outside ${EFFORT_LEVELS.join(", ")} as given and closes the input with no effort update, unmeasured under the built-in provider, so use --live`,
+    );
+  }
 
-    return isJsonObject(passthrough) ? [passthrough] : [];
-  });
+  throw new Error(`${sets}Codex reads a string there`);
 }
 
-function checkFeatureSwitches(config: HomeConfig, wire: JsonObject, builtIn: boolean): void {
-  const features = config.table?.features;
-  if (!isJsonObject(features as JsonValue)) return;
+// The tier as config.toml spells it for the request: `fast` loads as `priority` (`config/src/types.rs`).
+function configuredTier(config: HomeConfig): string | undefined {
+  const value = config.table?.[TIER_KEY];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new Error(
+      `${config.path} sets ${TIER_KEY} to ${spelled(value)}; Codex reads a string there`,
+    );
+  }
 
-  for (const feature of FEATURE_SWITCHES) {
-    const set = (features as Record<string, unknown>)[feature.key];
-    if (set === undefined || (feature.builtInOnly && !builtIn)) continue;
-    if (typeof set !== "boolean") {
+  return value === FAST_TIER ? PRIORITY_TIER : value;
+}
+
+// The `[features]` table's switches, each at its default where the table leaves it; a switch no fenced run
+// measured refuses by name, as does a value that is no boolean.
+function featureSwitches(config: HomeConfig): FeatureSwitches {
+  const features = config.table?.[FEATURES_KEY];
+  if (features !== undefined && !isPlainObject(features)) {
+    throw new Error(
+      `${config.path} sets ${FEATURES_KEY} to ${spelled(features)}; Codex reads a table there`,
+    );
+  }
+
+  const table = (features ?? {}) as Record<string, unknown>;
+  const measured = new Set([
+    ...Object.values(SWITCH_KEYS).map((entry) => entry.key),
+    ...INERT_SWITCHES,
+  ]);
+  for (const key of Object.keys(table)) {
+    if (measured.has(key)) continue;
+
+    throw new Error(
+      `${config.path} sets ${FEATURES_KEY}.${key}, a switch no fenced run measured, so use --live`,
+    );
+  }
+
+  const switched = (key: string, defaultOn: boolean): boolean => {
+    const set = table[key];
+    if (set === undefined) return defaultOn;
+    if (typeof set === "boolean") return set;
+
+    throw new Error(
+      `${config.path} sets ${FEATURES_KEY}.${key} to ${spelled(set)}; Codex reads a boolean there`,
+    );
+  };
+  for (const key of INERT_SWITCHES) switched(key, true);
+
+  return mapValues(SWITCH_KEYS, (entry) => switched(entry.key, entry.defaultOn));
+}
+
+// `project_doc_max_bytes` as Codex reads it (`Option<usize>`, `load_project_instructions` in `agents_md.rs`): the
+// byte budget across the project documents, zero loading none at all, the default where the key is absent; a
+// negative count refuses, and any other stays a bigint until the documents' own lengths bound it.
+function projectDocBudget(config: HomeConfig): bigint {
+  const value = integer(config, PROJECT_DOC_KEY);
+  if (value === undefined) return BigInt(PROJECT_DOC_BUDGET);
+  if (value < 0n) {
+    throw new Error(
+      `${config.path} sets ${PROJECT_DOC_KEY} to ${value}; Codex reads a non-negative integer there`,
+    );
+  }
+
+  return value;
+}
+
+// Whether a value is one of the two trust levels.
+function isTrustLevel(value: unknown): value is TrustLevel {
+  return typeof value === "string" && (TRUST_LEVELS as readonly string[]).includes(value);
+}
+
+// The `projects` table as Codex's loader reads it: a table of tables, each `trust_level` one of the two words.
+function checkedProjects(config: HomeConfig): ProjectsTable | undefined {
+  const projects = config.table?.[PROJECTS_KEY];
+  if (projects === undefined) return undefined;
+  if (!isPlainObject(projects)) {
+    throw new Error(
+      `${config.path} sets ${PROJECTS_KEY} to ${spelled(projects)}; Codex reads a table there`,
+    );
+  }
+
+  const table = new Map<string, TrustLevel | undefined>();
+  for (const [key, entry] of Object.entries(projects as Record<string, unknown>)) {
+    if (!isPlainObject(entry)) {
       throw new Error(
-        `${config.path} sets features.${feature.key} to ${spelled(set)}; Codex reads a boolean there`,
+        `${config.path} sets ${PROJECTS_KEY}.${JSON.stringify(key)} to ${spelled(entry)}; Codex reads a table there`,
       );
     }
-    // A switch at its default changes nothing; one away from it matters where the body shows the default's work.
-    if (set === feature.defaultOn || feature.shown(wire) !== feature.defaultOn) continue;
 
-    const state = feature.defaultOn ? "on" : "off";
+    const level = (entry as Record<string, unknown>).trust_level;
+    if (level !== undefined && !isTrustLevel(level)) {
+      throw new Error(
+        `${config.path} sets ${PROJECTS_KEY}.${JSON.stringify(key)}.trust_level to ${spelled(level)}; Codex reads one of ${TRUST_LEVELS.join(", ")} there`,
+      );
+    }
+    table.set(key, level);
+  }
+
+  return table;
+}
+
+/**
+ * The trust the `projects` table gives the active project (`get_active_project`, `ProjectTrustLookup`): the first
+ * of `paths` (the cwd by its canonical and its given spelling, then the repository root by both) the table keys
+ * exactly, never an ancestor; nothing where the table names none of them or the entry sets no level.
+ */
+export function projectTrust(
+  projects: ProjectsTable | undefined,
+  paths: readonly string[],
+): TrustLevel | undefined {
+  const keyed = paths.find((path) => projects?.has(path));
+
+  return keyed === undefined ? undefined : projects?.get(keyed);
+}
+
+/** The keys of a home's config.toml table the launcher forwards into the fence's (`FORWARDED_KEYS`), as laid. */
+export function forwardedConfig(table: Record<string, unknown>): Record<string, unknown> {
+  return pick(table, FORWARDED_KEYS);
+}
+
+// The keys Codex refuses to load, or whose request no fenced run measured, each refused by name.
+function checkKeys(config: HomeConfig): void {
+  const table = config.table ?? {};
+  if (table[PROFILE_KEY] !== undefined) {
     throw new Error(
-      `${config.path} sets features.${feature.key} = ${set}, where the profile's live body ${feature.defaultOn ? "carries" : "lacks"} ${feature.shapes}, measured with the switch ${state}; ` +
-        "the launcher lays the fence's config.toml whole, so no fenced run measures a turn with it otherwise",
+      `${config.path} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex 0.179.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
+    );
+  }
+
+  for (const key of UNMEASURED_KEYS) {
+    if (table[key] === undefined) continue;
+
+    throw new Error(
+      `${config.path} sets ${key}, which shapes the request and no fenced run measured, so use --live`,
     );
   }
 }
 
-// A setting settled to a value other than the live body's names a request no fenced run measured: the launcher lays
-// the fence's config.toml whole (`configText`) and seeds no settings record, so neither the build nor a live run
-// meets another value, and Codex renders the key from it on every turn.
-export function checkRequestSettings(
-  config: HomeConfig,
-  record: JsonObject | undefined,
+/**
+ * config.toml as Codex's loader reads it, whole and before any record is restored or any turn is chosen, since a
+ * value the loader refuses stops the resume however the record would settle it and whatever turn was asked.
+ *
+ * @throws {Error} a key Codex's loader refuses or one no fenced run measured, named with the key and what Codex
+ * reads or sends
+ */
+export function configuredSettings(config: HomeConfig): ConfiguredSettings {
+  checkKeys(config);
+  checkScope(config);
+
+  return {
+    path: config.path,
+    present: config.table !== undefined,
+    effort: configuredEffort(config),
+    summary: configuredLevel(config, SUMMARY_KEY, SUMMARY_LEVELS),
+    verbosity: configuredLevel(config, VERBOSITY_KEY, VERBOSITY_LEVELS),
+    tier: configuredTier(config),
+    tierSpelling: config.table?.[TIER_KEY],
+    features: featureSwitches(config),
+    budget: projectDocBudget(config),
+    limit: integer(config, AUTO_COMPACT_KEY),
+    window: integer(config, CONTEXT_WINDOW_KEY),
+    projects: checkedProjects(config),
+  };
+}
+
+// The summary: the record's where the thread has one (`restore_summary` takes the record's whole, a record without
+// the key leaving the catalog's default the live body shows), else config.toml's. Measured against a `-c` flag too:
+// the record wins, since `exec` passes no summary among the request's overrides.
+function settledSummary(
+  configured: string | undefined,
+  record: SettingsRecord | undefined,
+): string | undefined {
+  return record === undefined ? configured : record.summary;
+}
+
+// The tier as the request spells it: the record's whole where the thread has one (`restore_service_tier`; a record
+// without the key sends none, config.toml's passed over), else config.toml's. `flex` is sent for every model
+// (`supports_service_tier`); `priority` where the catalog entry lists the tier, which no profile carries, so it
+// refuses by name; `default`, a record's `fast`, `ultrafast` and any other spelling send none. Null is none,
+// absent the live body's own.
+function settledTier(
+  configured: ConfiguredSettings,
+  record: SettingsRecord | undefined,
+): string | null | undefined {
+  const raw = record === undefined ? configured.tier : record.tier;
+  if (raw === undefined) return record === undefined ? undefined : null;
+  if (raw === FLEX_TIER) return raw;
+  if (raw !== PRIORITY_TIER) return null;
+
+  const source =
+    record === undefined
+      ? `${configured.path} sets ${TIER_KEY} = ${spelled(configured.tierSpelling)}`
+      : `the thread's last settings record (${SETTINGS_EVENT}) names ${TIER_KEY} = ${spelled(raw)}`;
+  throw new Error(
+    `${source}; Codex sends priority where the model's catalog entry lists the tier (service_tiers), which no profile carries, so set service_tier to flex or default, or use --live`,
+  );
+}
+
+/** The values the thread settles, each absent where the live body's own stands; a null tier is none. */
+interface SettledValues {
+  readonly effort: string | undefined;
+  readonly summary: string | undefined;
+  readonly verbosity: string | undefined;
+  readonly tier: string | null | undefined;
+  readonly features: FeatureSwitches;
+}
+
+// The reasoning as Codex renders it (`build_reasoning`): the settled effort, and a summary of `none` leaving the
+// object without one, the object itself staying.
+function renderedReasoning(wire: JsonObject, values: SettledValues): JsonObject {
+  const reasoning: Record<string, JsonValue> = { ...reasoningOf(wire) };
+  if (values.effort !== undefined) reasoning.effort = values.effort;
+  if (values.summary === "none") delete reasoning.summary;
+  else if (values.summary !== undefined) reasoning.summary = values.summary;
+
+  return reasoning;
+}
+
+// The keys the built-in provider alone carries (`build_responses_request_base`): `stream_options` beside a summary
+// while its switch is on, and `output.encrypted_content` among `include` while its switch is on.
+function builtInKeys(
   wire: JsonObject,
-  builtIn: boolean,
-): void {
-  checkFeatureSwitches(config, wire, builtIn);
-  for (const setting of REQUEST_SETTINGS) {
-    const settled = settledValue(setting, config, record);
-    if (settled === undefined) continue;
-
-    const sent = setting.sent === undefined ? settled.value : setting.sent(settled.value);
-    const shown = setting.shown(wire);
-    if (isDeepStrictEqual(sent, shown)) continue;
-
-    const carried = shown === undefined ? "unset" : JSON.stringify(shown);
-    throw new Error(
-      `${settled.source} = ${spelled(settled.value)}, where the profile's live body carries ${setting.place} ${carried}; ` +
-        "the launcher lays the fence's config.toml whole and seeds no settings record, so no fenced run measures a turn under that value",
-    );
+  reasoning: JsonObject,
+  features: FeatureSwitches,
+): Record<string, JsonValue> {
+  const keys: Record<string, JsonValue> = {};
+  if (reasoning.summary !== undefined && features.concurrentSummaries) {
+    keys.stream_options = SUMMARY_DELIVERY;
   }
+
+  const include = (Array.isArray(wire.include) ? wire.include : []).filter(
+    (entry) => entry !== OUTPUT_REPLAY_INCLUDE,
+  );
+  if (features.tokenReplay) keys.include = [...include, OUTPUT_REPLAY_INCLUDE];
+  else if (wire.include !== undefined) keys.include = include;
+
+  return keys;
+}
+
+// The live body with the settled keys as Codex renders them: a verbosity lands only where the body carries
+// `text.verbosity`, the model supporting one (`create_text_param_for_request`); a null tier is none.
+function renderedBody(wire: JsonObject, values: SettledValues, builtIn: boolean): JsonObject {
+  const { stream_options: _streamOptions, ...body } = wire;
+  const reasoning = renderedReasoning(wire, values);
+  const rendered: Record<string, JsonValue> = builtIn
+    ? { ...body, ...builtInKeys(wire, reasoning, values.features) }
+    : { ...wire };
+  if (wire.reasoning !== undefined || Object.keys(reasoning).length > 0) {
+    rendered.reasoning = reasoning;
+  }
+  if (
+    values.verbosity !== undefined &&
+    isJsonObject(wire.text) &&
+    wire.text.verbosity !== undefined
+  ) {
+    rendered.text = { ...wire.text, verbosity: values.verbosity };
+  }
+  if (values.tier === null) delete rendered.service_tier;
+  else if (values.tier !== undefined) rendered.service_tier = values.tier;
+
+  return rendered;
+}
+
+// The items' shape under the settings: no effort update at all with its switch off (the stored ones go too,
+// `build_responses_request_base`), else the live one carrying the settled effort; no element metadata with the
+// kinds switched off.
+function settledShape(
+  shape: WireShape,
+  effort: string | undefined,
+  features: FeatureSwitches,
+): WireShape {
+  const metadata: ItemMetadata = features.itemKinds ? shape.metadata : "none";
+  const live = shape.effortUpdate;
+  if (!features.effortUpdate || live === undefined) {
+    return { ...shape, effortUpdate: undefined, metadata };
+  }
+
+  const effortUpdate =
+    effort === undefined ? live : { ...live, reasoning: { ...reasoningOf(live), effort } };
+
+  return { ...shape, effortUpdate, metadata };
+}
+
+/**
+ * The request as the thread's settings shape it, by the precedence Codex applies on a resume naming the model (the
+ * launcher's `exec resume --model`), each measured in the fence on 0.179.0: the effort is config.toml's over the
+ * catalog's default, a saved one never restored; the summary and the service tier are the thread's last owned
+ * settings record's whole, else config.toml's; the verbosity is config.toml's alone; the `[features]` switches
+ * shape the effort update, the passthrough kinds, `stream_options` and `include`.
+ *
+ * @param configured - config.toml as `configuredSettings` read it
+ * @param record - the thread's last owned settings record, from `resumeState`
+ * @param wire - the profile's live body of the turn's kind, as measured under the launcher's own config
+ * @param shape - the items' shape read off the live body
+ * @param builtIn - whether the profile was built under the built-in provider, which alone carries the passthrough,
+ * `stream_options` and the replay member of `include`
+ * @throws {Error} a `priority` tier, which the model's catalog entry decides
+ */
+export function settleRequest(
+  configured: ConfiguredSettings,
+  record: SettingsRecord | undefined,
+  wire: JsonObject,
+  shape: WireShape,
+  builtIn: boolean,
+): SettledRequest {
+  const values: SettledValues = {
+    effort: configured.effort,
+    summary: settledSummary(configured.summary, record),
+    verbosity: configured.verbosity,
+    tier: settledTier(configured, record),
+    features: configured.features,
+  };
+
+  return {
+    wire: renderedBody(wire, values, builtIn),
+    shape: settledShape(shape, values.effort, configured.features),
+    effort: values.effort,
+  };
 }

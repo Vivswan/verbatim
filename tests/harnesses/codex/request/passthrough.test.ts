@@ -19,7 +19,6 @@ import { SUITE_TRAJECTORIES } from "../../../../src/profile/probe/suite/trajecto
 import { underModel } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted } from "../../census/record-contract.ts";
 import { PROFILE, withSteps } from "../harness/fixtures.ts";
 import {
@@ -31,13 +30,12 @@ import {
   metadataOf,
   PASSTHROUGH,
   PLACEMENT,
+  PROFILE_LITE,
   PROFILE_OPENAI,
   passthroughOf,
   RECORDED,
   withPlacement,
 } from "./helpers.ts";
-
-const PROFILE_LITE = fixtureProfile(harness, "profile-lite");
 
 /** The plain route under openai: the launcher's plain profile (no tools declaration opens its body) with the passthrough on every item and no provenance, as the plain route's live body shows it. */
 function plainOpenaiProfile(): Profile {

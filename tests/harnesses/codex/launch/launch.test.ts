@@ -29,6 +29,7 @@ import { parse as parseToml } from "smol-toml";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
+import { messageOf } from "../../../../src/shared/error.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf, withRegistry } from "../../../helpers/host/npm.ts";
 
@@ -153,10 +154,109 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
   expect(config).toContain('wire_api = "responses"');
   expect(config).toContain("[analytics]\nenabled = false");
   expect(config).toContain('web_search = "disabled"');
-  const autoCompact = Number(/model_auto_compact_token_limit = (\d+)/.exec(config)?.[1]);
-  expect(autoCompact).toBeGreaterThan(0);
-  expect(launch.tokensBeforeCompact).toBeGreaterThan(autoCompact);
+  // An integer in kind, whatever the writer does with a home's floats: Codex's `Option<i64>` key refuses a float.
+  const autoCompact = parseToml(config, { integersAsBigInt: true }).model_auto_compact_token_limit;
+  expect(typeof autoCompact).toBe("bigint");
+  expect(Number(autoCompact)).toBeGreaterThan(0);
+  expect(launch.tokensBeforeCompact).toBeGreaterThan(Number(autoCompact));
   expect(config).not.toContain("preferred_auth_method");
+});
+
+// A caller's home lays its config.toml into the sandbox, so a fenced run meets the home's own settings (measured on
+// 0.179.0: an effort, a summary, a tier and a feature switch each reached the request this way), under the keys the
+// launcher must own for the recorder to answer; the auto-compact limit is the launcher's only for a home with no
+// config.toml, which has run Codex under the launcher's alone, as `compactionLimits` reads such a home.
+test("env forwards the keys the derivation reads or refuses from a laid config.toml under the launcher's own, leaves the inert keys behind, and writes the auto-compact limit for a home with no config.toml alone", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const home = scratch.path;
+  writeFileSync(
+    join(home, "config.toml"),
+    [
+      'model = "example-other"',
+      'model_provider = "elsewhere"',
+      'model_reasoning_effort = "high"',
+      "model_context_window = 10000.0",
+      'personality = "friendly"',
+      'web_search = "live"',
+      "hide_agent_reasoning = true",
+      "",
+      "[features]",
+      "reasoning_effort_override = false",
+      "",
+      "[analytics]",
+      "enabled = true",
+      'sink = "stdout"',
+      "",
+      '[projects."/home/example/project"]',
+      'trust_level = "untrusted"',
+      "",
+      "[model_providers.elsewhere]",
+      'name = "Elsewhere"',
+      'base_url = "https://example.com/v1"',
+      "",
+    ].join("\n"),
+  );
+  await launch.env({
+    home,
+    osHome: home,
+    workspace: join(home, "ws"),
+    recorderUrl: "http://127.0.0.1:4242",
+    model: "example-model",
+    sessionId: SESSION,
+  });
+
+  // Read as Codex's integer keys read it: the home's float stays a float, which the loader then refuses, as the
+  // derivation does; no limit is written over a home that holds a config.toml. The unmeasured `personality` is
+  // forwarded (the derivation refuses it by name, a live run meets it); the inert `hide_agent_reasoning`, the
+  // home's provider table and its analytics sink stay behind.
+  const written = readFileSync(join(home, "config.toml"), "utf8");
+  expect(written).toContain("model_context_window = 10000.0");
+  expect(parseToml(written, { integersAsBigInt: true })).toEqual({
+    model: "example-model",
+    model_provider: "verbatim",
+    model_reasoning_effort: "high",
+    model_context_window: 10000,
+    personality: "friendly",
+    web_search: "disabled",
+    features: { reasoning_effort_override: false },
+    projects: { "/home/example/project": { trust_level: "untrusted" } },
+    analytics: { enabled: false },
+    model_providers: {
+      verbatim: {
+        name: "verbatim",
+        base_url: "http://127.0.0.1:4242/v1",
+        env_key: "OPENAI_API_KEY",
+        wire_api: "responses",
+      },
+    },
+  });
+});
+
+// A laid config.toml Codex itself could not load is refused by its path and position alone: the parser's own
+// message quotes the file's lines, and a config.toml holds private values beside the fault.
+test("env refuses a laid config.toml that is not TOML by its path and position, quoting no line of it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const home = scratch.path;
+  writeFileSync(
+    join(home, "config.toml"),
+    'model_auto_compact_token_limit =\napi_key = "sk-private-value"\n',
+  );
+  let thrown = "";
+  try {
+    await launch.env({
+      home,
+      osHome: home,
+      workspace: join(home, "ws"),
+      recorderUrl: "http://127.0.0.1:4242",
+      model: "example-model",
+      sessionId: SESSION,
+    });
+  } catch (error) {
+    thrown = messageOf(error);
+  }
+
+  expect(thrown).toMatch(/config\.toml:\d+:\d+ is not TOML$/);
+  expect(thrown).not.toContain("sk-private-value");
 });
 
 // JSON's escaping leaves a DEL raw, and TOML refuses one raw in a basic string: the hand-written config was not
