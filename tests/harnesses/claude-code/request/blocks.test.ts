@@ -62,6 +62,9 @@ const QUOTE_NOTE = `Each line's leading "> " was added here: leave it out of edi
 const UPDATE_HEADING = "# Environment update";
 const CWD_LINE = ` - Primary working directory: ${ELSEWHERE} (was ${WORKSPACE})`;
 const GIT_LINE = " - Is a git repository: false (was true)";
+const ADDED = " - Additional working directories added:";
+const REMOVED = " - Additional working directories removed:";
+const entry = (directory: string): string => `  - ${directory}`;
 const DATE_LINE =
   "The date has changed. Today's date is now 2026-03-05. No need to announce the new date \u2014 the user's own clock shows it.";
 const REREAD = "Instruction files were re-read when this session started";
@@ -287,6 +290,138 @@ test("an OS version other than the snapshot's draws the whole environment piece 
       ENVIRONMENT_PIECE("bash", "linux").replace("Linux 6.6.0-example", "Linux 7.0.0-example"),
     ]);
     expect(tail(derive(document, here))).toEqual({ user: ["And now?"], system: undefined });
+  });
+});
+
+/** The two directories a launch may name, made under the scratch home so the settings read keeps them. */
+interface Directories {
+  readonly alpha: string;
+  readonly beta: string;
+}
+
+// The settings file the derive reads under the harness home names the launch's directories; the directories stand
+// under the scratch so the read keeps them.
+function launchingWith(home: string, named: (dirs: Directories) => readonly string[]): Directories {
+  const dirs = { alpha: join(home, "dirs", "alpha"), beta: join(home, "dirs", "beta") };
+  mkdirSync(dirs.alpha, { recursive: true });
+  mkdirSync(dirs.beta, { recursive: true });
+  layUnderHome(
+    home,
+    "settings.json",
+    JSON.stringify({ permissions: { additionalDirectories: named(dirs) } }),
+  );
+
+  return dirs;
+}
+
+// Measured in the fence with the user settings file naming the launch's directories (2.1.353 under
+// claude-fable-5-1, one shape per capture): the launch's directories beyond the row's are listed as added in the
+// launch's order, the row's beyond the launch's as removed in the row's order, the added before the removed, both
+// after the working directory and git lines; a set the row stores as the launch names it draws no line.
+test.each<{
+  name: string;
+  stored: (dirs: Directories) => string[];
+  launch: (dirs: Directories) => string[];
+  slots: SlotValues;
+  lines: (dirs: Directories) => string[];
+}>([
+  {
+    name: "the stored directory dropped by the launch",
+    stored: ({ alpha }) => [alpha],
+    launch: () => [],
+    slots: {},
+    lines: ({ alpha }) => [REMOVED, entry(alpha)],
+  },
+  {
+    name: "a directory the launch adds beside the stored one",
+    stored: ({ alpha }) => [alpha],
+    launch: ({ alpha, beta }) => [alpha, beta],
+    slots: {},
+    lines: ({ beta }) => [ADDED, entry(beta)],
+  },
+  {
+    name: "two stored directories dropped, in the row's order",
+    stored: ({ beta, alpha }) => [beta, alpha],
+    launch: () => [],
+    slots: {},
+    lines: ({ beta, alpha }) => [REMOVED, entry(beta), entry(alpha)],
+  },
+  {
+    name: "two directories added, in the launch's order",
+    stored: () => [],
+    launch: ({ beta, alpha }) => [beta, alpha],
+    slots: {},
+    lines: ({ beta, alpha }) => [ADDED, entry(beta), entry(alpha)],
+  },
+  {
+    name: "one swapped for another, the added before the removed",
+    stored: ({ alpha }) => [alpha],
+    launch: ({ beta }) => [beta],
+    slots: {},
+    lines: ({ alpha, beta }) => [ADDED, entry(beta), REMOVED, entry(alpha)],
+  },
+  {
+    name: "the git state changed beside a dropped directory, the git line first",
+    stored: ({ alpha }) => [alpha],
+    launch: () => [],
+    slots: { git: "false" },
+    lines: ({ alpha }) => [GIT_LINE, REMOVED, entry(alpha)],
+  },
+  {
+    name: "the stored set named again by the launch",
+    stored: ({ alpha, beta }) => [alpha, beta],
+    launch: ({ alpha, beta }) => [alpha, beta],
+    slots: {},
+    lines: () => [],
+  },
+])(
+  "a resume elsewhere announces $name after the working directory line",
+  async ({ stored, launch, slots, lines }) => {
+    await withScratch(async (home) => {
+      const dirs = launchingWith(home, launch);
+      const document = await written(
+        home,
+        withSnapshot({ additionalWorkingDirectories: stored(dirs) }),
+      );
+      const placement = placed(home, ELSEWHERE, PROJECT_FILE);
+
+      expect(tail(derive(document, placement, slots)).system).toEqual([
+        [UPDATE_HEADING, CWD_LINE, ...lines(dirs)].join("\n"),
+      ]);
+    });
+  },
+);
+
+// Measured at a fenced opening and in the piece sent again for a changed shell (the row storing the launch's set;
+// the piece beside a changed set is unmeasured), the launch's directories listed after the git line; the replayed
+// first turn keeps the row's own text, so the stored set is not relisted there.
+test("the environment piece lists the launch's directories after its git line, at an opening and when sent again; the update at the recorded placement carries the directories' lines alone", async () => {
+  await withScratch(async (home) => {
+    const dirs = launchingWith(home, ({ beta, alpha }) => [beta, alpha]);
+    const listed = `\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.beta}\n  - ${dirs.alpha}\n - Platform: linux`;
+    const opening = placed(home, WORKSPACE, NO_FILES);
+    const openingTurn = tail(derive(foreignDocument(), opening, { git: "false" })).system?.[0];
+    expect(openingTurn?.split("\n\n")[0]).toBe(
+      `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${listed}\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
+    );
+
+    const storing = await written(
+      home,
+      withSnapshot({ additionalWorkingDirectories: [dirs.beta, dirs.alpha] }),
+    );
+    const moved = placed(home, ELSEWHERE, PROJECT_FILE);
+    expect(tail(derive(storing, moved, { shell: "zsh", git: "false" })).system).toEqual([
+      ENVIRONMENT_PIECE("zsh", "linux").replace(
+        "\n - Is a git repository: true\n - Platform: linux",
+        listed,
+      ),
+    ]);
+
+    const document = await written(home, asIs);
+    const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    expect(tail(derive(document, here)).system).toEqual([
+      [UPDATE_HEADING, ADDED, entry(dirs.beta), entry(dirs.alpha)].join("\n"),
+    ]);
   });
 });
 
@@ -699,7 +834,8 @@ test("an opening quotes the config directory's CLAUDE.md before the workspace's 
 
 // Every capture moved the workspace, so what the harness says of a file changed or gone at its own path, of a
 // file type the derive does not lay, of two files of one type, of a worktree, and of a reopening with the
-// environment changed is unmeasured: each refuses by name, and a stored file gone at the same path too.
+// environment changed is unmeasured: each refuses by name, and a stored file gone at the same path too, as does
+// a row storing the directories in a shape the harness never wrote.
 test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; refused: RegExp }>([
   {
     name: "the project file changed at its path",
@@ -793,11 +929,11 @@ test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; r
     refused: /marks a worktree/,
   },
   {
-    name: "a snapshot naming additional working directories",
+    name: "a snapshot storing the additional working directories as no list of strings",
     files: [STORED_PROJECT],
-    snapshot: { additionalWorkingDirectories: ["/home/example/other"] },
+    snapshot: { additionalWorkingDirectories: "/home/example/other" },
     tree: PROJECT_FILE,
-    refused: /additional working directories/,
+    refused: /additionalWorkingDirectories is not a list of strings/,
   },
 ])("unmeasured, refused by name: $name", async ({ files, snapshot, tree, refused }) => {
   await withScratch(async (home) => {

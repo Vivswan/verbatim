@@ -8,6 +8,7 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { difference } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { visit } from "tree-visit";
@@ -60,6 +61,14 @@ const DATE_CHANGED = (date: string): string =>
 const ENVIRONMENT_UPDATE_HEADING = "# Environment update";
 const UPDATED_LINE = (label: string, now: string, was: string): string =>
   ` - ${label}: ${now} (was ${was})`;
+// The additional working directories, listed one per indented line under their heading: in the environment
+// block after its git line, and in the update as the directories the launch added and those it dropped.
+const DIRECTORIES_HEADING = " - Additional working directories:";
+const DIRECTORIES_ADDED_HEADING = " - Additional working directories added:";
+const DIRECTORIES_REMOVED_HEADING = " - Additional working directories removed:";
+const DIRECTORY_LINE = (directory: string): string => `  - ${directory}`;
+const GIT_LINE = /^ - Is a git repository: .*$/m;
+const DIRECTORIES_FIELD = "additionalWorkingDirectories";
 
 // The instruction file types the harness stores and the derive lays: the config directory's CLAUDE.md, the
 // workspace's, and the auto-memory file; any other type refuses, since the derive reads no such file. The two
@@ -615,7 +624,7 @@ export function dateChangedText(stored: string, today: string): string | undefin
   return stored === today ? undefined : DATE_CHANGED(today);
 }
 
-/** What a resume announces of the environment: the update block for a changed working directory or git state, or the environment piece again where the platform, shell, or OS version changed. */
+/** What a resume announces of the environment: the update block for a changed working directory, git state, or set of additional working directories, or the environment piece again where the platform, shell, or OS version changed. */
 export type EnvironmentChange =
   { readonly kind: "update"; readonly text: string } | { readonly kind: "whole" };
 
@@ -626,28 +635,60 @@ function printed(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+// The additional working directories the snapshot stores, the harness's own list of strings; none where the row
+// has no field, as the hand-authored fixtures of earlier versions have none.
+function storedDirectories(snapshot: JsonObject): string[] {
+  const stored = snapshot[DIRECTORIES_FIELD];
+  if (stored === undefined) return [];
+  if (!Array.isArray(stored) || !stored.every((entry) => typeof entry === "string")) {
+    refuseResume(
+      `the session's environment row's ${DIRECTORIES_FIELD} is not a list of strings, which no capture wrote`,
+    );
+  }
+
+  return stored;
+}
+
+/**
+ * The environment piece with the launch's additional working directories listed after its git line, as the
+ * harness prints them at an opening and in the piece sent again (fenced captures of 2.1.353); the piece as it is
+ * where the launch names none.
+ *
+ * @throws {Error} the piece has no git line, so the profile's environment piece is not the measured block
+ */
+export function withDirectories(piece: string, directories: readonly string[]): string {
+  if (directories.length === 0) return piece;
+  if (!GIT_LINE.test(piece)) {
+    throw new Error(
+      "the profile's environment piece has no git line to list the additional working directories after",
+    );
+  }
+
+  return piece.replace(GIT_LINE, (line) =>
+    [line, DIRECTORIES_HEADING, ...directories.map(DIRECTORY_LINE)].join("\n"),
+  );
+}
+
 /**
  * The environment change a resume announces against the session's latest `environment` row's snapshot, where the
  * run's values differ from it (fenced captures of 2.1.353, each field varied alone): the working directory and
- * the git state draw `# Environment update` with one `label: now (was then)` line each, in the block's order; the
- * platform, the shell, or the OS version draws the whole environment piece in its place. `workspace` is the cwd
- * the harness runs at and `slots` the run's values; nothing where every field the snapshot holds matches, and a
- * field the run has no value for is not compared.
+ * the git state draw `# Environment update` with one `label: now (was then)` line each, in the block's order, then
+ * the additional working directories the launch added and those it dropped, each list under its heading one per
+ * line (the added in the launch's order, the dropped in the row's); the platform, the shell, or the OS version
+ * draws the whole environment piece in its place. `workspace` is the cwd the harness runs at, `slots` the run's
+ * values, and `directories` the launch's additional working directories; nothing where every field the snapshot
+ * holds matches, and a field the run has no value for is not compared.
  *
- * @throws {Error} the snapshot marks a worktree or additional working directories, which no capture had
+ * @throws {Error} the snapshot marks a worktree, which no capture had, or stores the directories as no list of strings
  */
 export function environmentChange(
   snapshot: JsonObject,
   workspace: string,
   slots: SlotValues,
+  directories: readonly string[],
 ): EnvironmentChange | undefined {
   if (snapshot.isWorktree === true) refuseResume("the session's environment row marks a worktree");
-  if (
-    Array.isArray(snapshot.additionalWorkingDirectories) &&
-    snapshot.additionalWorkingDirectories.length > 0
-  ) {
-    refuseResume("the session's environment row names additional working directories");
-  }
+  const stored = storedDirectories(snapshot);
 
   const now: Readonly<Record<string, string | undefined>> = {
     workingDirectory: workspace,
@@ -667,6 +708,10 @@ export function environmentChange(
   const lines = UPDATE_LINES.flatMap(({ field, label }) =>
     differs(field) ? [UPDATED_LINE(label, now[field] ?? "", printed(snapshot[field]) ?? "")] : [],
   );
+  const added = difference(directories, stored);
+  const removed = difference(stored, directories);
+  if (added.length > 0) lines.push(DIRECTORIES_ADDED_HEADING, ...added.map(DIRECTORY_LINE));
+  if (removed.length > 0) lines.push(DIRECTORIES_REMOVED_HEADING, ...removed.map(DIRECTORY_LINE));
   if (lines.length === 0) return undefined;
 
   return { kind: "update", text: [ENVIRONMENT_UPDATE_HEADING, ...lines].join("\n") };

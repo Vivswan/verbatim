@@ -3,9 +3,9 @@
 // the request it would send.
 // The reference grammar is here too, because a printed reference names the directory a profile is cached under.
 
-import { relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, omit, pick } from "es-toolkit";
+import { difference, omit, pick, trimEnd } from "es-toolkit";
 import type { Blobs } from "../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import {
@@ -334,6 +334,27 @@ export function claimedPath(placement: Placement, path: string): string {
   if (under === "") return workspace;
 
   return workspace.endsWith(sep) ? `${workspace}${under}` : `${workspace}${sep}${under}`;
+}
+
+/**
+ * The path on this host holding what the harness names at `named`: one spelled under the workspace's recorded
+ * spelling is the tree's (a trailing separator on the workspace changes nothing; a `..` in it is kept as spelled,
+ * never collapsed ahead of the links the kernel would follow); any other path as it is, a path under a home that
+ * sits inside the workspace included, since the homes are laid apart from the tree and named by their own paths.
+ * The inverse of `claimedPath`.
+ */
+export function laidPath(placement: Placement, named: string): string {
+  const { tree, workspace } = placement;
+  const root = trimEnd(workspace, sep) || sep;
+  if (!within(root, named)) return named;
+
+  const homes = [placement.home, placement.osHome];
+  if (homes.some((home) => home !== root && within(root, home) && within(home, named)))
+    return named;
+
+  const under = relative(root, named);
+
+  return under === "" ? tree : join(tree, under);
 }
 
 /** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which is laid whole. */

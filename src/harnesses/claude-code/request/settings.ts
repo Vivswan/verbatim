@@ -2,7 +2,7 @@
 // directory, then the project and local files under the workspace's .claude directory. Their `env` blocks merge a
 // variable at a time, a later file's value over an earlier one's (measured on 2.1.353; GAPS `settings-files`). The
 // shape read is the measured set alone: the effort variable and its cap, the betas and task switches at their
-// measured words, the deny rules, and the keys a capture showed moving nothing. Every other key the settings
+// measured words, the deny rules, the additional working directories, and the keys a capture showed moving nothing. Every other key the settings
 // reference's index names, every variable the env-vars page documents but the four read, and every value outside
 // the measured set refuses by name until a capture measures it: a derived request is exact or off, and nothing is
 // classified from the pages alone (the census of both pages, read on 2026-12-29, is settings.test.ts under tests).
@@ -10,15 +10,15 @@
 // that is not a JSON object, or whose read fails for any reason but absence, is refused by its path.
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import type { SchemaObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
-import { keyBy, mapValues } from "es-toolkit";
+import { compact, keyBy, mapValues, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { isMissing } from "../../../shared/fs.ts";
+import { isMissing, walkedPath, within } from "../../../shared/fs.ts";
 import { childrenOf, isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import type { Placement } from "../../contract/records.ts";
+import { laidPath, type Placement } from "../../contract/records.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
 import { faultText, spelledField } from "../store/schema.ts";
 
@@ -26,6 +26,18 @@ const WORKSPACE_SETTINGS_DIR = ".claude";
 const LOCAL_SETTINGS_FILE = "settings.local.json";
 const CAP_KEY = "maxEffortLevel";
 const DENY_PATH = "permissions.deny";
+const DIRECTORIES_KEY = "additionalDirectories";
+const DIRECTORIES_PATH = `permissions.${DIRECTORIES_KEY}`;
+// The automount root under which the errors page says the harness refuses a working directory without looking it
+// up (`/net/<host>`), a link reaching one included; no capture measured it, so such an entry refuses by name.
+const AUTOMOUNT_ROOT = "/net";
+const NETWORK_PATH = `under ${AUTOMOUNT_ROOT}, a network path the harness refuses without looking it up`;
+// Why the directories key is refused in each workspace file (the permissions page): the project file's entries
+// wait for the workspace's trust, the local file's apply unless git tracks the file or `.claude` is a link, which
+// the derive does not read; either is unmeasured.
+const PROJECT_FILE_REASON = "whose entries wait for the workspace's trust";
+const LOCAL_FILE_REASON =
+  "whose entries apply unless git tracks the file or .claude is a link, which the derive does not read";
 
 // A deny rule is a bare tool name or `Tool(content)`, the permissions page's two forms. Measured: a bare built-in
 // tool leaves the request, and a command pattern on Bash removes nothing; the derive takes a pattern on a tool it
@@ -169,6 +181,7 @@ const SETTINGS_SCHEMA: SchemaObject = {
       allow: STRINGS,
       ask: STRINGS,
       defaultMode: words(MEASURED_DEFAULT_MODE),
+      [DIRECTORIES_KEY]: STRINGS,
     }),
     [CAP_KEY]: words(...EFFORT_ORDER),
     modelSettings: {
@@ -187,7 +200,10 @@ let validate: ValidateFunction<Settings> | undefined;
 interface Settings {
   readonly $schema?: string;
   readonly env?: Readonly<Record<string, string>>;
-  readonly permissions?: { readonly deny?: readonly string[] };
+  readonly permissions?: {
+    readonly deny?: readonly string[];
+    readonly additionalDirectories?: readonly string[];
+  };
   readonly maxEffortLevel?: string;
   readonly modelSettings?: Readonly<Record<string, { readonly effortLevel?: string }>>;
   readonly effortLevel?: string;
@@ -256,6 +272,9 @@ export interface RequestSettings {
 
   /** The config file's `userID`, the request's `device_id`; empty where the file has none. */
   readonly deviceId: string;
+
+  /** The additional working directories the user file lists, as the environment block prints them. */
+  readonly directories: readonly string[];
 }
 
 // What one settings file holds of the shape read.
@@ -263,6 +282,15 @@ interface FileSettings {
   readonly env: readonly Setting[];
   readonly denied: readonly Setting[];
   readonly cap: Setting | undefined;
+
+  /** The additional directories key as the file sets it, with the file; absent where the file has no key. */
+  readonly directories: DirectoriesSetting | undefined;
+}
+
+/** The `permissions.additionalDirectories` list one settings file sets, as given. */
+interface DirectoriesSetting {
+  readonly file: string;
+  readonly entries: readonly string[];
 }
 
 /** Whether `name` opens with the MCP prefix, so it names a server's tool or means to. */
@@ -327,7 +355,7 @@ export function isMaxEffort(level: string): boolean {
 }
 
 /** The start of a refusal that names the file and the key or variable behind `setting`. */
-export function refusedBy(setting: Setting): string {
+export function refusedBy(setting: Pick<Setting, "file" | "name">): string {
   return `${setting.file} sets ${setting.name}`;
 }
 
@@ -423,6 +451,10 @@ function settingsOf(file: string): FileSettings | undefined {
       return denied === undefined ? [] : [denied];
     }),
     cap: cap === undefined || cap === NO_CAP ? undefined : { name: CAP_KEY, value: cap, file },
+    directories:
+      settings.permissions?.additionalDirectories === undefined
+        ? undefined
+        : { file, entries: settings.permissions.additionalDirectories },
   };
 }
 
@@ -477,13 +509,20 @@ function configOf(placement: Placement): ConfigFile {
   };
 }
 
-// The settings files the request reads, in the order their values merge: the user file, the project file, the local file.
-function settingsFiles(placement: Placement): readonly string[] {
-  return [
-    join(placement.home, SETTINGS_FILE),
-    join(placement.tree, WORKSPACE_SETTINGS_DIR, SETTINGS_FILE),
-    join(placement.tree, WORKSPACE_SETTINGS_DIR, LOCAL_SETTINGS_FILE),
-  ];
+/** The three settings files the request reads, by kind, in the order their values merge: the user file, the project file, the local file. */
+interface SettingsFiles<T> {
+  readonly user: T;
+  readonly project: T;
+  readonly local: T;
+}
+
+// The settings files the request reads, as the placement holds them.
+function settingsFiles(placement: Placement): SettingsFiles<string> {
+  return {
+    user: join(placement.home, SETTINGS_FILE),
+    project: join(placement.tree, WORKSPACE_SETTINGS_DIR, SETTINGS_FILE),
+    local: join(placement.tree, WORKSPACE_SETTINGS_DIR, LOCAL_SETTINGS_FILE),
+  };
 }
 
 // The one cap the files set, where the derive can follow it. The settings page says the lowest of several caps
@@ -499,6 +538,78 @@ function capOf(files: readonly FileSettings[]): Setting | undefined {
   return cap;
 }
 
+// The start of a refusal naming the file and the directories key, with the entry at fault.
+function refusedDirectory(setting: DirectoriesSetting, entry: string): string {
+  return `${refusedBy({ name: DIRECTORIES_PATH, file: setting.file })} with ${JSON.stringify(entry)}`;
+}
+
+// What the harness prints of one resolved entry, by what stands where the derive reads it, the placement's tree
+// for one under the workspace (fenced openings of 2.1.353, one shape per capture): a directory as the entry, a
+// path missing anywhere nothing. The configured path and every name the walk reads are held off the automount
+// root, each link read before it is followed; what no capture measured refuses by name: a network path, a
+// dangling link (its target missing or under a file), a loop of links, or a file at the path.
+function printedDirectory(
+  setting: DirectoriesSetting,
+  placement: Placement,
+  entry: string,
+): string | undefined {
+  const refused = (what: string): Error =>
+    new Error(
+      `${refusedDirectory(setting, entry)}, ${what}, unmeasured (GAPS settings-files); run with --live`,
+    );
+  if (within(AUTOMOUNT_ROOT, entry)) throw refused(NETWORK_PATH);
+
+  const placed = walkedPath(laidPath(placement, entry), (real) => within(AUTOMOUNT_ROOT, real));
+  if (placed === undefined) throw refused("a path the kernel cannot walk");
+  switch (placed.kind) {
+    case "directory":
+      return entry;
+    case "missing":
+      return undefined;
+    case "halted":
+      throw refused(NETWORK_PATH);
+    case "dangling":
+      throw refused("a dangling link, its target missing or under a file");
+    case "file":
+      throw refused("a file where a directory was named");
+  }
+}
+
+// The user file's additional working directories as the harness prints them: each entry resolved, so a trailing
+// separator goes, a repeated path once, and what stands at each judged where the derive reads it. A relative entry
+// is unmeasured (the one capture printed nothing) and refuses; so does the key in a project or local file, an
+// empty list included.
+function directoriesOf(
+  placement: Placement,
+  { user, project, local }: SettingsFiles<FileSettings | undefined>,
+): string[] {
+  for (const [file, reason] of [
+    [project?.directories, PROJECT_FILE_REASON],
+    [local?.directories, LOCAL_FILE_REASON],
+  ] as const) {
+    if (file === undefined) continue;
+
+    const named = { name: DIRECTORIES_PATH, file: file.file };
+    throw new Error(
+      `${refusedBy(named)}, ${reason}, unmeasured (GAPS settings-files); run with --live`,
+    );
+  }
+
+  const setting = user?.directories;
+  if (setting === undefined) return [];
+
+  const relative = setting.entries.find((entry) => !isAbsolute(entry));
+  if (relative !== undefined) {
+    throw new Error(
+      `${refusedDirectory(setting, relative)}, a relative path, unmeasured (GAPS settings-files); run with --live`,
+    );
+  }
+
+  return uniq(setting.entries.map((entry) => resolve(entry))).flatMap(
+    (entry) => printedDirectory(setting, placement, entry) ?? [],
+  );
+}
+
 /**
  * What the placement's settings files set that the request follows.
  *
@@ -507,10 +618,12 @@ function capOf(files: readonly FileSettings[]): Setting | undefined {
  *   takes a form other than a bare built-in name or a command pattern (a whole-tool, glob, MCP, empty, or malformed
  *   form, or a scoped rule on Agent, Skill, Read, or ToolSearch); a cap stands where the derive cannot follow it;
  *   or an MCP server is named at an unmeasured scope (the config file's entry for the workspace, the workspace's
- *   `.mcp.json`), or the config file's `mcpServers` is no object
+ *   `.mcp.json`), or the config file's `mcpServers` is no object; or an additional directory is relative, under
+ *   the automount root, a link reaching no directory, a file, or listed by a project or local file
  */
 export function requestSettings(placement: Placement): RequestSettings {
-  const files = settingsFiles(placement).flatMap((file) => settingsOf(file) ?? []);
+  const read = mapValues(settingsFiles(placement), (file) => settingsOf(file));
+  const files = compact([read.user, read.project, read.local]);
   // A later file's value wins per variable, the files in merge order.
   const merged = keyBy(
     files.flatMap((file) => file.env),
@@ -531,5 +644,6 @@ export function requestSettings(placement: Placement): RequestSettings {
     denied: { rules, names: new Set(rules.map((rule) => rule.value)) },
     mcpServers: config.mcpServers,
     deviceId: config.deviceId,
+    directories: directoriesOf(placement, read),
   };
 }

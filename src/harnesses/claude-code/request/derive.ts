@@ -87,6 +87,7 @@ import {
   unwrapped,
   unwrappedRun,
   type Values,
+  withDirectories,
 } from "./blocks.ts";
 import {
   cappedEffort,
@@ -371,6 +372,9 @@ interface TurnPieces {
   readonly agents: AgentListing;
   readonly announced: Announced | undefined;
   readonly resumed: Resumed;
+
+  /** The launch's additional working directories, which the environment piece lists wherever it goes out. */
+  readonly directories: readonly string[];
 }
 
 const NOTHING_RESUMED: Resumed = {
@@ -714,13 +718,14 @@ function resumedOf(
   situation: Situation,
   placement: Placement,
   slots: SlotValues,
+  directories: readonly string[],
 ): Resumed {
   if (situation === "opening") return NOTHING_RESUMED;
 
   const { steps } = trajectory;
   const snapshot = attachmentsOf(steps, ENVIRONMENT_ROW_KIND).at(-1)?.snapshot;
   const environment = isJsonObject(snapshot)
-    ? environmentChange(snapshot, placement.workspace, slots)
+    ? environmentChange(snapshot, placement.workspace, slots, directories)
     : undefined;
   if (situation === "reopening") {
     if (environment !== undefined) {
@@ -1015,13 +1020,14 @@ function userRowOf(texts: readonly (readonly [string | undefined, string])[]): T
 }
 
 // The rows `resumed` adds (GAPS `resume-announcements`): the environment update as a row of its own, or the
-// environment piece again (`piece`, the profile's filled) as a context piece; the re-read notice and the memory
-// reminder sent again as one user-side row, as the opening's files go; the date line as a system row.
-function resumedRows(resumed: Resumed, piece: readonly SystemPiece[]): ResumedRows {
+// environment piece again (`piece`, the profile's filled, formatted here alone where it goes out) as a context
+// piece; the re-read notice and the memory reminder sent again as one user-side row, as the opening's files go;
+// the date line as a system row.
+function resumedRows(resumed: Resumed, piece: () => readonly SystemPiece[]): ResumedRows {
   const { environment, date, instructions } = resumed;
   let environmentRows: TurnAttachment[] = [];
   if (environment?.kind === "whole") {
-    environmentRows = rowsOn("system", asBlocks(piece), SYSTEM_TURN_KIND);
+    environmentRows = rowsOn("system", asBlocks(piece()), SYSTEM_TURN_KIND);
   } else if (environment !== undefined) {
     environmentRows = rowsOn(
       "system",
@@ -1091,16 +1097,19 @@ function withdrawalsOf({ withdrawnTools, withdrawnAgents }: Announced): Withdraw
 // placement skills directory is read for one that sends no listing (the agents listing came with the pieces, the
 // withdrawal needing its types); a listing left empty (every bundled skill a probe's, none in the placement) drops
 // its piece, as the harness sends none; a withdrawal whose listing the profile's opening lacks has no measured
-// place and refuses.
+// place and refuses. The environment piece lists the launch's additional working directories (GAPS `settings-files`).
 function contextPieces(
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { listing, agents, announced }: TurnPieces,
+  { listing, agents, announced, directories }: TurnPieces,
 ): SystemPiece[] {
   const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
     if (piece.kind === "deferred") return withListedTools(piece, names);
     if (piece.kind === "skills") return { ...piece, text: withSkillListing(piece.text, placement) };
     if (piece.kind === "agents") return { ...piece, text: agents.text };
+    if (piece.kind === "environment") {
+      return { ...piece, text: withDirectories(piece.text, directories) };
+    }
 
     return piece;
   };
@@ -1143,8 +1152,8 @@ function contextPieces(
 // later turn `announced` adds the context pieces, the withdrawals, the note, and the user-side reminders its rows
 // have not announced, each where the opening puts it (GAPS `model-switch`, `listings`, `listing-withdrawal`), and
 // `resumed` adds the changed placement's pieces (GAPS `resume-announcements`): the environment update, or the
-// environment piece again, first of all; the re-read notice and the memory reminder sent again where the files
-// would go; the date line where the date goes.
+// environment piece again with the launch's directories, first of all; the re-read notice and the memory reminder
+// sent again where the files would go; the date line where the date goes.
 function openingAttachments(
   situation: Situation,
   messages: readonly WireMessage[],
@@ -1152,7 +1161,7 @@ function openingAttachments(
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
-  const { task, announced, resumed } = turnPieces;
+  const { task, announced, resumed, directories } = turnPieces;
   const [opening] = messages;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   const context = contextPieces(pieces, placement, turnPieces);
@@ -1166,7 +1175,12 @@ function openingAttachments(
     .flatMap((piece) =>
       rowsOn("system", asBlocks([piece]), piece.kind === "budget" ? BUDGET_KIND : SYSTEM_TURN_KIND),
     );
-  const changed = resumedRows(resumed, ofKind("environment"));
+  const changed = resumedRows(resumed, () =>
+    ofKind("environment").map((piece) => ({
+      ...piece,
+      text: withDirectories(piece.text, directories),
+    })),
+  );
   // The environment change, the context pieces, the task reminder, and the per-turn rows lead every turn's rows in
   // that order.
   const lead = [
@@ -1375,7 +1389,8 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
       listing: deferred.listing,
       agents,
       announced,
-      resumed: resumedOf(trajectory, situation, placement, inputs.slots),
+      resumed: resumedOf(trajectory, situation, placement, inputs.slots, settings.directories),
+      directories: settings.directories,
     }),
   };
 }
