@@ -7,7 +7,7 @@
 // proto, declares 877 object nodes (agy's whole closure of 819 messages, the two records the schema adds, and
 // the row, table and map objects), copied as read under its shape and never dereferenced; no proto message has a
 // required field, so each is valid empty, while the record, row and table wrappers the schema adds require
-// theirs. The census is of the 36 kinds the reader or writer dereferences (26 under a step record, 10 under the
+// theirs. The census is of the 41 kinds the reader or writer dereferences (31 under a step record, 10 under the
 // header's), all reached.
 // The tally is pinned, so a schema that opens or a rule that moves shows here.
 import { expect, setDefaultTimeout, test } from "bun:test";
@@ -66,6 +66,10 @@ const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
     "payload.error",
     "payload.user_input",
     "payload.user_input.items[]",
+    "payload.user_input.media[]",
+    "payload.user_input.artifact_comments[]",
+    "payload.user_input.file_diff_comments[]",
+    "payload.user_input.file_comments[]",
     "payload.user_input.user_config",
     "payload.user_input.last_user_config",
     "payload.planner_response",
@@ -78,6 +82,7 @@ const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
     "payload.error_message.error",
     "payload.checkpoint",
     "payload.checkpoint.captured_user_requests[]",
+    "payload.checkpoint.captured_user_requests[].media[]",
     "payload.task_details",
   ],
   header: [
@@ -357,11 +362,11 @@ test("every object kind the reader's contract declares is censused, each object 
       const missing = READER_OBJECTS[kind].filter((object) => !reached[kind].has(object));
       expect([kind, missing]).toEqual([kind, []]);
     }
-    // 223 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
-    // the emptied-message rule name 624 at the record; 45 come back as planted, emptied messages where nothing
-    // surfaces in the ATIF on a step or header unchanged since read, the restamped step info and workspace entry
-    // among them.
-    expect({ count: plantings.length, ...tally }).toEqual({ count: 669, named: 624, carried: 45 });
+    // 228 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
+    // the emptied-message rule name 634 at the record; 50 come back as planted, emptied messages where nothing
+    // surfaces in the ATIF on a step or header unchanged since read, the restamped step info, the workspace entry,
+    // the two media objects and the three comment lists among them.
+    expect({ count: plantings.length, ...tally }).toEqual({ count: 684, named: 634, carried: 50 });
   });
 });
 

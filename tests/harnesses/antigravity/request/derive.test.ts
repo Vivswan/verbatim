@@ -46,8 +46,10 @@ import {
   generatorRow,
   profileFixture,
   type RowModel,
+  withBodiedCompact,
   withScratch,
   withSteps,
+  withStoredCompact,
 } from "../harness/shared.ts";
 
 // Nearly every test builds the conversation database and reads it, so the file runs under the store cap.
@@ -399,6 +401,53 @@ test("the caller's model and date slots win over the trajectory's model and toda
       type: "text",
       text: expect.stringContaining("The current local time is: 2030-05-06T"),
     });
+    // A day in a year under 100 is a calendar day too (the Date constructor would read it as 1900 to 1999), and the
+    // year prints as it is, 0000 included (the era year would print 0001).
+    for (const date of ["0050-01-01", "0000-02-29"]) {
+      const early = filledFor(fixture, document, placement, { date });
+      expect(
+        deriveRequest(document, early.profile, SAY_HELLO, placement, early.values).messages?.at(-2)
+          ?.parts[0],
+      ).toMatchObject({
+        type: "text",
+        text: expect.stringContaining(`The current local time is: ${date}T00:00:00`),
+      });
+    }
+    // A calendar day a zone skipped whole has no midnight there: Pacific/Apia had no 2011-12-30.
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    process.env.TZ = "Pacific/Apia";
+    try {
+      const skipped = filledFor(fixture, document, placement, { date: "2011-12-30" });
+      expect(() =>
+        deriveRequest(document, skipped.profile, SAY_HELLO, placement, skipped.values),
+      ).toThrow("not a calendar date");
+      for (const date of ["2011-12-29", "2011-12-31"]) {
+        const around = filledFor(fixture, document, placement, { date });
+        expect(
+          deriveRequest(document, around.profile, SAY_HELLO, placement, around.values).messages?.at(
+            -2,
+          )?.parts[0],
+        ).toMatchObject({
+          type: "text",
+          text: expect.stringContaining(`The current local time is: ${date}T00:00:00`),
+        });
+      }
+      // The restart notice stamps the instant in UTC within the years the store spells: the day whose midnight in
+      // Tokyo (local mean time, 9:18:59 ahead, in the year 0000) lies in the year before is refused by name, and
+      // the next day stamps.
+      process.env.TZ = "Asia/Tokyo";
+      const before = filledFor(fixture, document, placement, { date: "0000-01-01" });
+      expect(() =>
+        deriveRequest(document, before.profile, SAY_HELLO, placement, before.values),
+      ).toThrow("outside the years 0000 to 9999");
+      const first = filledFor(fixture, document, placement, { date: "0000-01-02" });
+      expect(
+        deriveRequest(document, first.profile, SAY_HELLO, placement, first.values).messages?.at(-1)
+          ?.parts[0],
+      ).toMatchObject({ text: expect.stringContaining("timestamp=0000-01-01T14:41:01Z") });
+    } finally {
+      process.env.TZ = zone;
+    }
 
     for (const [date, refusal] of [
       ["May 6", "not YYYY-MM-DD"],
@@ -784,7 +833,13 @@ test("a compaction turn under the context bound sends the whole history, the /co
 
 // agy measures its context by the usage it recorded itself (the last gen_metadata row's), never by a written step's
 // metrics: a seeded document with 50,000 written tokens moved nothing live, a live reply reporting 50,000 trimmed.
-function withLastUsage(fixture: Conversation, inputTokens: number): Conversation {
+// The measure is the reply's prompt and completion together, the prompt as the gateway counted it, cache reads
+// included (measured on 1.6.5 and 1.6.6: 27,090 kept, 27,091 dropped; the fixture's rows report 40 output tokens).
+function withLastUsage(
+  fixture: Conversation,
+  inputTokens: number,
+  beside: Readonly<Record<string, string>> = {},
+): Conversation {
   const rows = fixture.tables.gen_metadata;
   if (rows.at(-1)?.data === undefined) throw new Error("the fixture has no generator row");
 
@@ -793,9 +848,12 @@ function withLastUsage(fixture: Conversation, inputTokens: number): Conversation
     ["tables", "gen_metadata", rows.length - 1],
     (last: Conversation["tables"]["gen_metadata"][number]) => {
       const decoded = GENERATOR_METADATA.decode(Buffer.from(last.data as string, "base64"));
-      const bytes = GENERATOR_METADATA.encode(
-        setInUnsafe(decoded, ["chat_model", "usage", "input_tokens"], String(inputTokens)),
-      );
+      const usage = {
+        ...(decoded.chat_model?.usage ?? {}),
+        input_tokens: String(inputTokens),
+        ...beside,
+      };
+      const bytes = GENERATOR_METADATA.encode(setInUnsafe(decoded, ["chat_model", "usage"], usage));
 
       return { ...last, data: blobToBase64(bytes), size: bytes.length };
     },
@@ -845,6 +903,30 @@ test("past the context bound the first user message goes, Continue stands before
     const turnAt = await derive(withLastUsage(fixture, 27_050), "turn-at", SAY_HELLO);
     expect(turnAt.at(-1)).toMatchObject({ text: expect.stringContaining("<SYSTEM_MESSAGE>") });
 
+    // The completion and the cache reads count with the input: 27,000 and 91 out, or 26,751 with 300 cached and 40
+    // out, both total 27,091 and trim, where the input alone sits under the bound; 26,750 cached totals 27,090.
+    const heavyOutput = await derive(
+      withLastUsage(fixture, 27_000, { output_tokens: "91" }),
+      "heavy-output",
+      { type: "compact" },
+    );
+    expect(heavyOutput[0]).toMatchObject({ type: "text", text: "Continue" });
+    const cached = await derive(
+      withLastUsage(fixture, 26_751, { cache_read_tokens: "300" }),
+      "cached",
+      { type: "compact" },
+    );
+    expect(cached[0]).toMatchObject({ type: "text", text: "Continue" });
+    const cachedAt = await derive(
+      withLastUsage(fixture, 26_750, { cache_read_tokens: "300" }),
+      "cached-at",
+      { type: "compact" },
+    );
+    expect(cachedAt[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<USER_REQUEST>\nRead notes.txt"),
+    });
+
     // A text-only assistant message left first stands as it is: the fixture less its calls.
     const textOnly: Conversation = {
       ...withLastUsage(fixture, 27_051),
@@ -863,38 +945,41 @@ test("past the context bound the first user message goes, Continue stands before
       text: expect.stringMatching(/^(?!<USER_REQUEST>)/),
     });
 
-    // A checkpoint after the heavy reply resets the measure to its own call's usage, agy's uncached count as the
-    // generator rows keep it (the file's input covers the cache reads): at the bound, no trim, no compaction.
+    // A checkpoint after the heavy reply resets the measure to its own call's usage, the prompt with its cache reads
+    // and the completion (the file's input covers the cache reads): at the bound, no trim, no compaction.
     const heavy = withLastUsage(fixture, 95_000);
-    const row = heavy.steps.length;
-    const checkpointedAt = (inputTokens: string): Conversation => ({
-      ...heavy,
+    // A checkpoint after the conversation's last step, its summary call's usage as given.
+    const checkpointAfter = (
+      conversation: Conversation,
+      usage: Readonly<Record<string, string>>,
+    ): Conversation => ({
+      ...conversation,
       steps: [
-        ...heavy.steps,
+        ...conversation.steps,
         {
-          columns: { idx: row, step_format: 0, has_subtrajectory: 0 },
+          columns: { idx: conversation.steps.length, step_format: 0, has_subtrajectory: 0 },
           payload: {
             type: "CORTEX_STEP_TYPE_CHECKPOINT",
             status: "CORTEX_STEP_STATUS_DONE",
             metadata: {
               source: "CORTEX_STEP_SOURCE_SYSTEM",
-              model_usage: {
-                model: "MODEL_PLACEHOLDER_M341",
-                input_tokens: inputTokens,
-                output_tokens: "40",
-                cache_read_tokens: "100",
-              },
+              model_usage: { model: "MODEL_PLACEHOLDER_M341", ...usage },
             },
             checkpoint: {
               session_summary: "<summary>Nothing is left.</summary>",
-              included_step_index_end: row,
-              render_latest_checkpoint: true,
+              included_step_index_end: conversation.steps.length,
             },
           },
-        } as unknown as Conversation["steps"][number],
+        },
       ],
     });
-    const afterCheckpoint = await derive(checkpointedAt("27050"), "checkpointed", SAY_HELLO);
+    const checkpointedAt = (inputTokens: string): Conversation =>
+      checkpointAfter(heavy, {
+        input_tokens: inputTokens,
+        output_tokens: "40",
+        cache_read_tokens: "100",
+      });
+    const afterCheckpoint = await derive(checkpointedAt("26950"), "checkpointed", SAY_HELLO);
     expect(afterCheckpoint[0]).toMatchObject({
       type: "text",
       text: expect.stringMatching(/^<CONTEXT_SUMMARY>\n/),
@@ -906,12 +991,46 @@ test("past the context bound the first user message goes, Continue stands before
 
     // The same checkpoint one token past the bound compacts, so the measure is agy's count and not a zero.
     const afterCheckpointPast = await derive(
-      checkpointedAt("27051"),
+      checkpointedAt("26951"),
       "checkpointed-past",
       SAY_HELLO,
     );
     expect(JSON.stringify(afterCheckpointPast)).toContain("ON-DEMAND COMPACTION");
+
+    // A checkpoint whose usage reports a completion alone counts too: 27,091 output tokens over a light history
+    // compact, 27,090 do not (agy's wire drops a zero input).
+    const light = withLastUsage(fixture, 1200);
+    const outputOnly = (outputTokens: string): Conversation =>
+      checkpointAfter(light, { output_tokens: outputTokens });
+    expect(
+      JSON.stringify(await derive(outputOnly("27091"), "output-only-past", SAY_HELLO)),
+    ).toContain("ON-DEMAND COMPACTION");
+    expect(
+      JSON.stringify(await derive(outputOnly("27090"), "output-only-at", SAY_HELLO)),
+    ).not.toContain("ON-DEMAND COMPACTION");
   });
+});
+
+// Measured on 1.6.5 and 1.6.6: a workspace `antigravity-guide` and a config `swarm_pane` were listed in the
+// built-ins' place, under the placement's path; the rebuild listed both lines.
+test("a placement skill named like a built-in one replaces the built-in's line", () => {
+  const builtIn =
+    "- antigravity-guide (/home/example/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.";
+  const ours = {
+    name: "antigravity-guide",
+    path: "/repo/example/.agents/skills/antigravity-guide/SKILL.md",
+    description: "The workspace's own guide.",
+  };
+
+  expect(
+    withSkills(
+      `<skills>\nAvailable skills:\n${builtIn}\n</skills>\n`,
+      ["/repo/example/.agents/skills"],
+      [ours],
+    ),
+  ).toBe(
+    "<skills>\nAvailable skills:\n- antigravity-guide (/repo/example/.agents/skills/antigravity-guide/SKILL.md): The workspace's own guide.\n</skills>\n",
+  );
 });
 
 // Measured on 1.6.5: /compact on a seeded document agy had generated no step in went as a plain turn (a user step
@@ -1097,6 +1216,116 @@ test("a context summary leaves the /compact turn out of the request list", async
       ),
     });
     expect(summary).toMatchObject({ text: expect.not.stringContaining("/compact") });
+  });
+});
+
+// Measured on agy 1.6.6 with a hand-written store: a bare /compact an older checkpoint had captured stays in the
+// context summary on replay and is carried into the next checkpoint's list; only a bare turn since the last
+// checkpoint is left out. The derive listed the texts anew and dropped the stored entry.
+test("a kept checkpoint's context summary lists the requests its record captured, a stored bare /compact among them, and a later rendered checkpoint carries them", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const path = join(dir, "stored.db");
+    writeConversation(path, withStoredCompact(fixture));
+    const document = await readTrajectory(path);
+    const summaryOf = (doc: SessionDocument) => {
+      const { profile, values } = filledFor(profileFixture(), doc, placement, {
+        model: "probe-model",
+      });
+
+      return deriveRequest(doc, profile, SAY_HELLO, placement, values).messages?.[0]?.parts[0];
+    };
+
+    expect(summaryOf(document)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(
+        "chronological order:\n1. Read notes.txt, then the missing one.\n2. One more turn.\n3. /compact\n\n# Previous Session Summary:\n<summary>Stored with a bare compact entry.</summary>",
+      ),
+    });
+
+    const carried = withSteps(document, (steps) => [
+      ...steps,
+      { source: "user", content: [{ type: "text", text: "After the stored one." }] },
+      { source: "user", content: [{ type: "text", text: "/compact" }] },
+      { source: "system", compaction: { summary: "<summary>Second.</summary>" } },
+    ]);
+    expect(summaryOf(carried)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(
+        "chronological order:\n1. Read notes.txt, then the missing one.\n2. One more turn.\n3. /compact\n4. After the stored one.\n\n# Previous Session Summary:\n<summary>Second.</summary>",
+      ),
+    });
+  });
+});
+
+// A kept checkpoint whose record has no body stored nothing, so its context summary lists nothing and the next
+// checkpoint lists the requests since it alone; a derive that fell back to the earlier texts would list what the
+// checkpoint itself had left out.
+test("a kept checkpoint without a body lists nothing in its context summary, and the next checkpoint lists the requests since it alone", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const path = join(dir, "bodiless.db");
+    writeConversation(path, withBodiedCompact(fixture, undefined));
+    const document = await readTrajectory(path);
+    const summaryOf = (doc: SessionDocument) => {
+      const { profile, values } = filledFor(profileFixture(), doc, placement, {
+        model: "probe-model",
+      });
+
+      return deriveRequest(doc, profile, SAY_HELLO, placement, values).messages?.[0]?.parts[0];
+    };
+
+    expect(summaryOf(document)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("chronological order:\n\n\n# Previous Session Summary:"),
+    });
+    const carried = withSteps(document, (steps) => [
+      ...steps,
+      { source: "user", content: [{ type: "text", text: "After." }] },
+      { source: "system", compaction: { summary: "<summary>Second.</summary>" } },
+    ]);
+    expect(summaryOf(carried)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(
+        "chronological order:\n1. After.\n\n# Previous Session Summary:",
+      ),
+    });
+  });
+});
+
+// Measured on agy 1.6.5 and 1.6.6: a user turn of `/compact` with trailing text compacts with the text where
+// `/compact` stands (agy then sends a second request of the summary block alone), and one wrapped in whitespace
+// compacts as the bare turn, stored trimmed. The derive sent each as a plain turn.
+test("a user turn that is the compact command, trimmed or with trailing text, derives as the compaction request with the text in the turn's place", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const document = await readTrajectory(fixtureDb(dir));
+    const { profile, values } = filledFor(profileFixture(), document, placement, {
+      model: "probe-model",
+    });
+    const tail = (text: string) =>
+      (deriveRequest(document, profile, { type: "user", text }, placement, values).messages ?? [])
+        .slice(-3)
+        .map((message) => message.parts[0]);
+
+    for (const [text, printed] of [
+      [" /compact ", "/compact"],
+      ["/compact\n", "/compact"],
+      ["/compact keep it short", "/compact keep it short"],
+    ] as const) {
+      const [turn, notice, instruction] = tail(text);
+      expect(turn).toMatchObject({
+        type: "text",
+        text: expect.stringContaining(`<USER_REQUEST>\n${printed}\n</USER_REQUEST>`),
+      });
+      expect(notice).toMatchObject({ text: expect.stringContaining("<SYSTEM_MESSAGE>") });
+      expect(instruction).toMatchObject({ text: expect.stringContaining("ON-DEMAND COMPACTION:") });
+    }
+    expect(tail("/compaction please").at(-1)).toMatchObject({
+      text: expect.stringContaining("<SYSTEM_MESSAGE>"),
+    });
   });
 });
 

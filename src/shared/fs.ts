@@ -2,14 +2,22 @@
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
 // The one directory predicate adds one case: a file standing where a directory was asked for (ENOTDIR) is no
 // directory there, since the callers that take a folder's contents take none from a file.
-import { constants, existsSync, statSync } from "node:fs";
+import { constants, statSync } from "node:fs";
 import { copyFile, mkdir, stat } from "node:fs/promises";
 import { dirname, format, join, parse, resolve, sep } from "node:path";
+import { up } from "empathic/walk";
 
-// The directory that marks a repository's root.
-const REPOSITORY_MARKER = ".git";
 // What parse reads as the base of a path that names no entry of its own: nothing, or a dot segment.
 const NO_NAME = new Set(["", ".", ".."]);
+
+/** What marks a repository root: an entry by name, a directory alone where `directory` is set (a `.git` entry may be a linked worktree's file). */
+export interface RepositoryMarker {
+  readonly name: string;
+  readonly directory?: boolean;
+}
+
+/** The `.git` entry, a directory or a linked worktree's file. */
+export const GIT_MARKER: RepositoryMarker = { name: ".git" };
 
 /** The mode a binary is given once placed: read and run by all, written by its owner. */
 export const EXECUTABLE_MODE = 0o755;
@@ -81,6 +89,36 @@ export function within(ancestor: string, path: string): boolean {
   return path === ancestor || path.startsWith(ancestor + sep);
 }
 
+/** The directories a walk upward visited, nearest first, and whether it ended at a directory `stop` accepted. */
+export interface Ancestors {
+  readonly directories: string[];
+  readonly stopped: boolean;
+}
+
+/**
+ * `start`, resolved, and its ancestors, nearest first, through the first one `stop` accepts, or to the filesystem
+ * root when none does; `stopped` says which.
+ */
+export function ancestorsOf(start: string, stop: (directory: string) => boolean): Ancestors {
+  const directories = up(resolve(start));
+  const at = directories.findIndex(stop);
+
+  return at === -1
+    ? { directories, stopped: false }
+    : { directories: directories.slice(0, at + 1), stopped: true };
+}
+
+// A marker a permission hides, or one reached through a file, is no marker: the lookup's failure never ends the walk.
+function marks(directory: string, marker: RepositoryMarker): boolean {
+  try {
+    const entry = statSync(join(directory, marker.name), { throwIfNoEntry: false });
+
+    return entry !== undefined && (marker.directory !== true || entry.isDirectory());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether `path` ends in a component a sibling can replace: a name, not `.`, `..`, or a trailing separator (`/`, or
  * the platform's own). What comes before it is the kernel's to walk.
@@ -103,22 +141,19 @@ export function beside(path: string, name: string): string {
 
 /**
  * The directories from the repository root down to `workspace`, the root being the nearest of `workspace` and its
- * ancestors holding one of `markers` (`.git` by default); `workspace` alone when none does, or when the list is
- * empty. `existsSync` looks for a marker: one a permission hides is no root, not a failure.
+ * ancestors holding `.git`; `workspace` alone when none does. `statSync` looks for the marker: a `.git` a
+ * permission hides is no root, not a failure. `markers` names what marks a root, the `.git` entry unless the
+ * caller's harness reads another too.
  */
 export function repositoryDirectories(
   workspace: string,
-  markers: readonly string[] = [REPOSITORY_MARKER],
+  markers: readonly RepositoryMarker[] = [GIT_MARKER],
 ): string[] {
-  const start = resolve(workspace);
-  if (markers.length === 0) return [start];
+  const climbed = ancestorsOf(workspace, (directory) =>
+    markers.some((marker) => marks(directory, marker)),
+  );
 
-  const directories: string[] = [];
-  for (let directory = start; ; directory = dirname(directory)) {
-    directories.unshift(directory);
-    if (markers.some((marker) => existsSync(join(directory, marker)))) return directories;
-    if (dirname(directory) === directory) return [start];
-  }
+  return climbed.stopped ? climbed.directories.reverse() : [resolve(workspace)];
 }
 
 /**

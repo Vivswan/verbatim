@@ -71,6 +71,7 @@
     "detect-libc": "2.1.2",
     "diff": "10.0.1",
     "effect": "4.1.0",
+    "empathic": "2.1.0",
     "es-toolkit": "1.54.0",
     "eventsource-parser": "4.1.4",
     "execa": "10.2.1",

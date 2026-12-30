@@ -60,7 +60,7 @@ import {
   type Request,
   withOrigins,
 } from "../../../request/records.ts";
-import { repositoryDirectories, within } from "../../../shared/fs.ts";
+import { type RepositoryMarker, repositoryDirectories, within } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import {
@@ -725,7 +725,7 @@ function skillRoots(
       rank: SYSTEM_RANK,
       skills: skillsUnder(system, SYSTEM_WALK) ?? exemplarSystemSkills(exemplar),
     },
-    ...repositoryDirectories(placement.tree, markers).map(repository),
+    ...repositoryDirectories(placement.tree, rootMarkersOf(markers)).map(repository),
   ];
   const seen = new Set<string>();
   const once = uniqBy(roots, (root) => root.path).map((root) => ({
@@ -823,6 +823,12 @@ function regularFile(directory: string, names: readonly string[]): string | unde
   return undefined;
 }
 
+// Codex's root markers (`project_root_markers`) are entry names: a directory holding one, as a file or a directory,
+// is the project root.
+function rootMarkersOf(names: readonly string[]): RepositoryMarker[] {
+  return names.map((name) => ({ name }));
+}
+
 // The project documents from the project root down to the workspace, the first candidate file of each directory,
 // under the home's byte budget (`project_doc_max_bytes`, `agents_md.rs`), shared root first: a document past the
 // remainder is cut at the byte (a cut character reads as U+FFFD, as Codex's lossy decode has it), and nothing is
@@ -831,7 +837,7 @@ function regularFile(directory: string, names: readonly string[]): string | unde
 function projectDocuments(workspace: string, budget: bigint, markers: readonly string[]): string[] {
   const documents: string[] = [];
   let remaining = budget;
-  for (const directory of repositoryDirectories(workspace, markers)) {
+  for (const directory of repositoryDirectories(workspace, rootMarkersOf(markers))) {
     if (remaining === 0n) break;
 
     const path = regularFile(directory, AGENTS_FILES);

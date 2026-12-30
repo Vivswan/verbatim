@@ -4,6 +4,7 @@
 // it), and its walk refuses a changed step of a kind the reader never renders. The header likewise: its record,
 // and whether the reader would produce this very header from it.
 
+import { omit } from "es-toolkit";
 import { markedStep } from "../../../atif/document/model.ts";
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -12,6 +13,7 @@ import { isJsonObject } from "../../../shared/json.ts";
 import type { FieldKey } from "../../contract/paths.ts";
 import { DERIVED_HEADER, OWN_HEADER } from "../../contract/records.ts";
 import {
+  type CapturedRequest,
   type ConversationHeader,
   type KeptHeader,
   NO_TABLES,
@@ -61,6 +63,17 @@ export function retainedOf(step: Step): StoredStep[] | undefined {
   return [own, ...results];
 }
 
+/** The requests a checkpoint's record lists as captured, as stored and in order: none where no record is of the checkpoint type, nothing where the record's body is absent or empty. */
+export function capturedOf(
+  records: readonly StoredStep[] | undefined,
+): readonly CapturedRequest[] | undefined {
+  const record = records?.find((entry) => entry.payload.type === STEP_TYPE.checkpoint);
+
+  return record === undefined
+    ? undefined
+    : (record.payload.checkpoint?.captured_user_requests ?? []);
+}
+
 /**
  * The read rows of the records a step holds, by the position the writer writes them at: its own record's at the
  * first (none where the own record is gone, so the results stay at theirs), then its actions' in store order. The
@@ -96,12 +109,7 @@ export function unchangedSinceRead(step: Step, names: StepNames): StoredStep[] |
  * header fields the ATIF layer's, all the writer's to set; everything else is the document's.
  */
 export function contentOf(header: Trajectory): Omit<Trajectory, "agent" | "environments"> {
-  const { agent: _harness, environments: _placement, ...content } = header;
-  const layers: readonly string[] = [...OWN_HEADER, ...DERIVED_HEADER];
-
-  return Object.fromEntries(
-    Object.entries(content).filter(([key]) => !layers.includes(key)),
-  ) as Omit<Trajectory, "agent" | "environments">;
+  return omit(header, ["agent", "environments", ...OWN_HEADER, ...DERIVED_HEADER]);
 }
 
 /**

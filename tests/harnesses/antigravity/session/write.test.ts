@@ -32,6 +32,7 @@ import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravit
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
+  CAPTURED_WITH_MEDIA,
   CONVERSATION,
   FIXTURES,
   fixtureDb,
@@ -39,9 +40,11 @@ import {
   generatorRow,
   profileFixture,
   respellings,
+  withBodiedCompact,
   withoutRecords,
   withScratch,
   withSteps,
+  withStoredCompact,
   withTwoNames,
 } from "../harness/shared.ts";
 
@@ -784,6 +787,144 @@ test("a /compact user step before a compaction is written as a user step and lef
     captured_user_requests: [{ text: "One." }],
     included_step_index_end: 3,
     render_latest_checkpoint: true,
+  });
+});
+
+// Measured on agy 1.6.6 with a seeded checkpoint: a later checkpoint carries an older checkpoint's captured requests
+// as stored, a bare /compact among them, and only a bare turn since the last checkpoint is left out. That a stored
+// entry's media rides along is the store's proto and the release note, unmeasured in the fence. A rendered
+// checkpoint after a kept one takes the kept one's list as its base, so the written store derives as agy's own.
+test("a rendered checkpoint after a kept one carries the kept one's captured requests, a stored bare /compact among them", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const path = join(dir, "stored.db");
+    writeConversation(path, withStoredCompact(fixture));
+    const document = await readTrajectory(path);
+    const carried = withSteps(document, (steps) => [
+      ...steps,
+      { source: "user", content: [{ type: "text", text: "After the stored one." }] },
+      { source: "agent", content: [{ type: "text", text: "Ok." }] },
+      { source: "user", content: [{ type: "text", text: "/compact" }] },
+      { source: "system", compaction: { summary: "<summary>Second.</summary>" } },
+    ]);
+
+    const written = await writeTrajectory(carried, profileFixture(), {
+      home: join(dir, "home"),
+      workspace: WORKSPACE,
+    });
+    const checkpoints = readConversation(written.paths[0] as string).steps.filter(
+      (step) => step.payload.type === "CORTEX_STEP_TYPE_CHECKPOINT",
+    );
+
+    expect(checkpoints.map((step) => step.payload.checkpoint?.captured_user_requests)).toEqual([
+      [
+        { text: "Read notes.txt, then the missing one." },
+        CAPTURED_WITH_MEDIA,
+        { text: "/compact" },
+      ],
+      [
+        { text: "Read notes.txt, then the missing one." },
+        CAPTURED_WITH_MEDIA,
+        { text: "/compact" },
+        { text: "After the stored one." },
+      ],
+    ]);
+  });
+});
+
+// A kept checkpoint stored nothing where its body is absent or empty, and what it stored is what the next
+// checkpoint starts from: a writer that fell back to the texts before it would list requests the checkpoint itself
+// had left out.
+test("a rendered checkpoint after a kept one whose body is absent or empty lists the requests since it alone", async () => {
+  const fixture = readFixture(CONVERSATION);
+  for (const body of [undefined, {}]) {
+    await withScratch(async (dir) => {
+      const path = join(dir, "bodied.db");
+      writeConversation(path, withBodiedCompact(fixture, body));
+      const document = await readTrajectory(path);
+      const carried = withSteps(document, (steps) => [
+        ...steps,
+        { source: "user", content: [{ type: "text", text: "After." }] },
+        { source: "agent", content: [{ type: "text", text: "Ok." }] },
+        { source: "system", compaction: { summary: "<summary>Second.</summary>" } },
+      ]);
+
+      const written = await writeTrajectory(carried, profileFixture(), {
+        home: join(dir, "home"),
+        workspace: WORKSPACE,
+      });
+      const checkpoint = readConversation(written.paths[0] as string).steps.at(-1);
+
+      expect(checkpoint?.payload.checkpoint?.captured_user_requests).toEqual([{ text: "After." }]);
+    });
+  }
+});
+
+// agy's checkpoint entries are text and media (the store's CapturedUserRequest), and its 1.6.6 release note keeps a
+// bare /compact that carries media or review comments; headless `-p` attaches nothing, so the fence cannot show
+// the entry agy writes and the rule is spelled from the proto and the note: a kept user record's media rides into
+// the entry, and its review comments keep the bare turn listed though the entry has no field for them.
+test("a rendered checkpoint's entries carry a kept user record's media, and a bare /compact with media or review comments stays listed", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const lastUser = fixture.steps[6];
+    if (lastUser?.payload.user_input === undefined) throw new Error("the fixture changed shape");
+    const media = [{ mime_type: "image/png", uri: "file:///home/user/project/pic.png" }];
+    const withMedia = (idx: number, text: string): Conversation["steps"][number] => ({
+      ...lastUser,
+      columns: { ...lastUser.columns, idx },
+      payload: {
+        ...lastUser.payload,
+        user_input: {
+          ...lastUser.payload.user_input,
+          user_response: text,
+          items: [{ text, chunk: "text" }],
+          media,
+        },
+      },
+    });
+    const commented: Conversation["steps"][number] = {
+      ...lastUser,
+      columns: { ...lastUser.columns, idx: 15 },
+      payload: {
+        ...lastUser.payload,
+        user_input: {
+          ...lastUser.payload.user_input,
+          user_response: "/compact",
+          items: [{ text: "/compact", chunk: "text" }],
+          file_comments: [{ file_uri: "file:///home/user/project/notes.txt" }],
+        },
+      },
+    };
+    const path = join(dir, "media.db");
+    writeConversation(path, {
+      ...fixture,
+      steps: [
+        ...fixture.steps,
+        withMedia(13, "Look at this."),
+        withMedia(14, "/compact"),
+        commented,
+      ],
+    });
+    const document = await readTrajectory(path);
+    const compacted = withSteps(document, (steps) => [
+      ...steps,
+      { source: "system", compaction: { summary: "<summary>Looked.</summary>" } },
+    ]);
+
+    const written = await writeTrajectory(compacted, profileFixture(), {
+      home: join(dir, "home"),
+      workspace: WORKSPACE,
+    });
+    const checkpoint = readConversation(written.paths[0] as string).steps.at(-1);
+
+    expect(checkpoint?.payload.checkpoint?.captured_user_requests).toEqual([
+      { text: "Read notes.txt, then the missing one." },
+      { text: "One more turn." },
+      { text: "Look at this.", media },
+      { text: "/compact", media },
+      { text: "/compact" },
+    ]);
   });
 });
 

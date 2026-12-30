@@ -199,3 +199,76 @@ export function withSteps(
     edit([...steps]),
   );
 }
+
+/** A captured request an older checkpoint stored with media beside its text, as agy keeps one. */
+export const CAPTURED_WITH_MEDIA = {
+  text: "One more turn.",
+  media: [{ mime_type: "image/png", uri: "file:///home/user/project/pic.png" }],
+};
+
+/**
+ * The fixture with a bare `/compact` user step and the checkpoint it made, as agy 1.6.5 stored them: the
+ * checkpoint's captured requests list the fixture's two user texts, the second with media, and the bare turn.
+ */
+export function withStoredCompact(fixture: Conversation): Conversation {
+  const lastUser = fixture.steps[6];
+  if (lastUser?.payload.user_input === undefined) throw new Error("the fixture changed shape");
+
+  const compactTurn: Conversation["steps"][number] = {
+    ...lastUser,
+    columns: { ...lastUser.columns, idx: 13 },
+    payload: {
+      ...lastUser.payload,
+      user_input: {
+        ...lastUser.payload.user_input,
+        user_response: "/compact",
+        items: [{ text: "/compact", chunk: "text" }],
+      },
+    },
+  };
+  const checkpoint: Conversation["steps"][number] = {
+    columns: { idx: 14, step_format: 0, has_subtrajectory: 0 },
+    payload: {
+      type: "CORTEX_STEP_TYPE_CHECKPOINT",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        created_at: { seconds: "1767225800" },
+        source: "CORTEX_STEP_SOURCE_SYSTEM",
+        model_usage: { model: "MODEL_PLACEHOLDER_M341", input_tokens: "1200", output_tokens: "9" },
+      },
+      checkpoint: {
+        session_summary: "<summary>Stored with a bare compact entry.</summary>",
+        included_step_index_end: 14,
+        captured_user_requests: [
+          { text: "Read notes.txt, then the missing one." },
+          CAPTURED_WITH_MEDIA,
+          { text: "/compact" },
+        ],
+      },
+    },
+  };
+
+  return { ...fixture, steps: [...fixture.steps, compactTurn, checkpoint] };
+}
+
+/**
+ * The fixture with a bare `/compact` user step and a checkpoint step whose body is `body`: absent, as a record of
+ * the checkpoint type and no `checkpoint` field, or whatever is given; what such a checkpoint stored is nothing.
+ */
+export function withBodiedCompact(
+  fixture: Conversation,
+  body: Conversation["steps"][number]["payload"]["checkpoint"],
+): Conversation {
+  const stored = withStoredCompact(fixture);
+  const checkpoint = stored.steps.at(-1);
+  if (checkpoint === undefined) throw new Error("the fixture changed shape");
+  const { checkpoint: _stored, ...payload } = checkpoint.payload;
+
+  return {
+    ...stored,
+    steps: [
+      ...stored.steps.slice(0, -1),
+      { ...checkpoint, payload: body === undefined ? payload : { ...payload, checkpoint: body } },
+    ],
+  };
+}

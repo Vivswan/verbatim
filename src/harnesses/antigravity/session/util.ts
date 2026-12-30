@@ -86,8 +86,7 @@ export function ran(action: Action): boolean {
 /**
  * A step's metrics as agy stores its counts, the inverse of the reader's `metricsOf`: ATIF's input covers the cache
  * reads and writes, so agy's input is what remains after them (a zero its wire drops); ATIF's output covers the
- * reasoning as agy's covers its thinking, so both pass as they are. The derive measures agy's context by this
- * reading too, so a checkpoint's count is the one agy recorded (GAPS `token-counts`).
+ * reasoning as agy's covers its thinking, so both pass as they are (GAPS `token-counts`).
  */
 export function tokensOf(metrics: StepMetrics | undefined): UsageCounts<number> {
   const counts: Mutable<UsageCounts<number>> = {};

@@ -346,17 +346,20 @@ function orphanToolStep(step: StoredStep, names: StepNames): Step {
   return { ...agentStep(step, [], [action], names), extensions: recordOf(step) };
 }
 
-// The user's text parts are agy's text items while any of them says something; a store whose items say nothing (a
-// slash command is an item of its own beside an empty text chunk) keeps the one response text, as agy's own list
-// of the user's requests does.
+// The user's text parts are agy's text items while every item is one and any says something; a slash command is
+// an item of its own beside a text chunk holding what followed it (` keep it short`, or nothing), and the response
+// holds the whole turn, which the request prints and the checkpoint captures (measured on 1.6.5 and 1.6.6), so a
+// step with such an item, or whose items say nothing, keeps the one response text.
 function userStep(step: StoredStep, names: StepNames): Step {
   const input = step.payload.user_input ?? {};
-  const items = (input.items ?? []).flatMap((item) =>
+  const list = input.items ?? [];
+  const items = list.flatMap((item) =>
     typeof item.text === "string" ? [textPart(item.text)] : [],
   );
   const response = input.user_response ?? "";
-  const content =
-    items.every((item) => item.text === "") && response !== "" ? [textPart(response)] : items;
+  const whole =
+    list.some((item) => item.chunk !== "text") || items.every((item) => item.text === "");
+  const content = whole && response !== "" ? [textPart(response)] : items;
   const atif = envelopeOf(step, "user", names);
   if (content.length > 0) atif.content = content;
 

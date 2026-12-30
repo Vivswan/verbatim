@@ -25,7 +25,7 @@ import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import { fieldPath } from "../../contract/paths.ts";
 import { RECORD_KEYS } from "../../contract/records.ts";
 import {
-  capturedRequests,
+  type CapturedRequest,
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
   STEP_STATUS,
@@ -34,6 +34,7 @@ import {
 } from "../harness/records.ts";
 import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
 import {
+  capturedOf,
   exemplarRecord,
   keptHeaderOf,
   resultRecordOf,
@@ -88,13 +89,19 @@ export interface CallExtras {
   readonly rest: Extras;
 }
 
-/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder, configured name, and the gateway's answer, its usage. */
+/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder, configured name, and the gateway's answer, and what its usage reported. */
 export interface Generation {
   readonly lastRow: number;
   readonly placeholder: string | undefined;
   readonly name: string | undefined;
   readonly gateway: string | undefined;
-  readonly inputTokens: number;
+  readonly reported: Reported;
+}
+
+/** What a reply's usage reported: the prompt as the gateway counted it, cache reads included, and the completion. */
+export interface Reported {
+  readonly prompt: number;
+  readonly completion: number;
 }
 
 /** What the generator rows the writer keeps say, placed as the writer would write them: each model call agy made, in row order, its last row the last written position of a step it produced, and where each step sits. */
@@ -156,9 +163,6 @@ export interface WalkContext {
 export interface History {
   /** The messages built so far, in order. */
   readonly messages: Message[];
-
-  /** The user texts seen so far; `capturedRequests` picks what a checkpoint captures of them. */
-  readonly requests: string[];
 
   /** The name agy prints for the model the request is for, the one the gateway serves now. */
   readonly display: string;
@@ -353,7 +357,12 @@ export function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profil
         placeholder: chat_model?.model,
         name: chat_model?.model_display_name,
         gateway: chat_model?.response_model,
-        inputTokens: Number(chat_model?.usage?.input_tokens ?? 0),
+        reported: {
+          prompt:
+            Number(chat_model?.usage?.input_tokens ?? 0) +
+            Number(chat_model?.usage?.cache_read_tokens ?? 0),
+          completion: Number(chat_model?.usage?.output_tokens ?? 0),
+        },
       },
     ];
   });
@@ -446,10 +455,8 @@ export function resumeNotice(time: Date): string {
 
 // The block that stands in for everything before a compaction: when it was made, the user requests before it,
 // and the summary the model wrote.
-function contextSummary(step: Step, requests: readonly string[], time: Date): string {
-  const listed = capturedRequests(requests)
-    .map((text, index) => `${index + 1}. ${text}`)
-    .join("\n");
+function contextSummary(step: Step, captured: readonly CapturedRequest[], time: Date): string {
+  const listed = captured.map((request, index) => `${index + 1}. ${request.text ?? ""}`).join("\n");
 
   return (
     `${CONTEXT_SUMMARY_HEAD}This summary was generated at ${localTime(time)}.\n\n` +
@@ -678,11 +685,12 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
   const written = writtenStep(step, history.places[index]);
   history.written.push(written);
   refuseCanceled(written);
+  // The checkpoint's record as the writer places it carries the list: a kept one's as stored, a rendered one's by
+  // the rule, so the derive lists what a live run of the written conversation would.
   if (step.compaction !== undefined) {
+    const captured = capturedOf(history.places[index]?.records) ?? [];
     history.messages.length = 0;
-    history.messages.push(
-      text(contextSummary(step, history.requests, stepTime(step, now)), origin),
-    );
+    history.messages.push(text(contextSummary(step, captured, stepTime(step, now)), origin));
     history.opening = "summary";
     return;
   }
@@ -696,7 +704,6 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
     const change = stepSettingsChange(history, snapshotOf(written.input));
     const mentions = mentionsOf(written.input, index);
     added.push(text(`${userRequest(response, ownTime(step), mentions)}${change}`, origin));
-    history.requests.push(userText);
   } else if (step.source === "agent") {
     added.push(...assistantMessages(written, stepId, history.callExtras));
   } else if (isInjectedSystemMessage(step)) {
@@ -721,7 +728,6 @@ export function historyMessages(
 ): HistoryWalk {
   const history: History = {
     messages: [],
-    requests: [],
     display: context.display,
     change: context.change,
     names: modelNamesOf(generations.calls),

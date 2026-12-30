@@ -6,7 +6,7 @@
 // taken from the profile's compaction body.
 
 import { resolve, sep } from "node:path";
-import { sortBy } from "es-toolkit";
+import { sortBy, unionBy, uniq } from "es-toolkit";
 import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import { localDate } from "../../../profile/measure/slots.ts";
 import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
@@ -31,6 +31,7 @@ import {
 } from "../../contract/records.ts";
 import {
   COMPACT_TURN,
+  compactCommandOf,
   EXEMPLAR,
   HARNESS_NAME,
   homeOf,
@@ -40,7 +41,6 @@ import {
   UUID_SOURCE,
 } from "../harness/records.ts";
 import { exemplarRecord } from "../session/retained.ts";
-import { tokensOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
 import {
   HOME_PATHS,
@@ -60,6 +60,7 @@ import {
   keptGenerations,
   OTHER_MODEL,
   placeholderOf,
+  type Reported,
   resumeNotice,
   SETTINGS_FROM_NONE,
   type SettingsChange,
@@ -76,12 +77,13 @@ const SKILLS_CLOSE = "</skills>\n";
 const SKILL_LINE = /^- (?<name>.*?) \((?<path>.*?)\): (?<description>.*)$/;
 const USER_RULES_SPAN = /<user_rules>\n[\s\S]*?<\/user_rules>\n/;
 
-// Once the last reply agy itself recorded reported more input tokens than this, agy drops the first user message
-// from a compaction request and compacts on its own before answering a plain turn (measured on 1.6.5 through its
-// gateway under a name it does not recognize: kept at 27,050, dropped at 27,060); a written step's usage moves
-// nothing. Under a name it recognizes the probe's 95,000-token reply drew no trim (gemini-3.1-pro-high,
+// Once the last reply agy itself recorded reported more tokens than this, prompt and completion together (the
+// prompt as the gateway counted it, cache reads included), agy drops the first user message from a compaction
+// request and compacts on its own before answering a plain turn (measured on 1.6.5 and 1.6.6 through its gateway
+// under a name it does not recognize: kept at 27,090, dropped at 27,091); a written step's usage moves nothing.
+// Under a name it recognizes the probe's reply of 95,000 input tokens drew no trim (gemini-3.1-pro-high,
 // claude-sonnet-5-5), so there the bound lies above the measured count and is unmeasured past it.
-const CONTEXT_BOUND = 27_050;
+const CONTEXT_BOUND = 27_090;
 
 // What a compaction body opens with once agy trimmed the first user message before a tool-calling assistant message.
 const TRIMMED_OPENING = "Continue";
@@ -143,28 +145,28 @@ function bodyModelOf(
   display: string,
   profiled: string,
 ): string {
-  const answers = new Set<string>();
-  for (const { lastRow, name, gateway } of generations) {
-    if (lastRow !== -1 && name === display && gateway) answers.add(modelIdOf(gateway));
-  }
-  if (answers.size > 1) {
-    const listed = [...answers].map((answer) => JSON.stringify(answer)).join(", ");
+  const answers = uniq(
+    generations.flatMap(({ lastRow, name, gateway }) =>
+      lastRow !== -1 && name === display && gateway ? [modelIdOf(gateway)] : [],
+    ),
+  );
+  if (answers.length > 1) {
+    const listed = answers.map((answer) => JSON.stringify(answer)).join(", ");
     throw new Error(
-      `the generator rows naming ${JSON.stringify(display)} answer ${answers.size} gateway models (${listed}), so the body names no one model`,
+      `the generator rows naming ${JSON.stringify(display)} answer ${answers.length} gateway models (${listed}), so the body names no one model`,
     );
   }
 
-  return [...answers][0] ?? modelIdOf(profiled);
+  return answers[0] ?? modelIdOf(profiled);
 }
 
-// The input tokens the last call agy made reported, which it measures its context by: the last generator row's,
-// unless a checkpoint came after it, whose summary call leaves no generator row and keeps its usage on the
-// checkpoint step, read back as agy's own count, the cache counts the file's input covers taken off again (measured:
-// the turn after a compaction of a 95,000-token history was not trimmed). After is in the written order: the
-// checkpoint's step past the step holding the generator's last written row (a copied step holds the row twice,
-// and the last copy counts, as it does once written); a generation placed at no step (its steps gone) yields to
-// any checkpoint, and counts where there is none.
-function lastReportedInput(generations: Generations, written: readonly WrittenStep[]): number {
+// What the last call agy made reported, which it measures its context by: the last generator row's usage, unless
+// a checkpoint came after it, whose summary call leaves no generator row and keeps its usage on the checkpoint
+// step, whose file counts cover the cache reads already (measured: the turn after a compaction of a 95,000-token
+// history was not trimmed). After is in the written order: the checkpoint's step past the step holding the
+// generator's last written row (a copied step holds the row twice, and the last copy counts, as it does once
+// written); a generation placed at no step (its steps gone) yields to any checkpoint, and counts where there is none.
+function lastReported(generations: Generations, written: readonly WrittenStep[]): Reported {
   const generation = generations.calls.at(-1);
   const generationAt =
     generation === undefined
@@ -176,13 +178,17 @@ function lastReportedInput(generations: Generations, written: readonly WrittenSt
         );
   const checkpointAt = written.findLastIndex(
     (entry) =>
-      entry.step.compaction !== undefined && entry.step.metrics?.input_tokens !== undefined,
+      entry.step.compaction !== undefined &&
+      (entry.step.metrics?.input_tokens !== undefined ||
+        entry.step.metrics?.output_tokens !== undefined),
   );
   if (checkpointAt !== -1 && (generationAt === -1 || checkpointAt > generationAt)) {
-    return tokensOf(written[checkpointAt]?.step.metrics).input_tokens ?? 0;
+    const metrics = written[checkpointAt]?.step.metrics;
+
+    return { prompt: metrics?.input_tokens ?? 0, completion: metrics?.output_tokens ?? 0 };
   }
 
-  return generation?.inputTokens ?? 0;
+  return generation?.reported ?? { prompt: 0, completion: 0 };
 }
 
 // The placeholder the profile's user-step exemplar names, which the writer gives every rendered user step.
@@ -198,9 +204,10 @@ function skillLine(skill: Skill): string {
 
 /**
  * The prompt with its skills list rebuilt: the lines under a root the placement's discovery reads (`roots`) are
- * the probe placement's own and are replaced by `skills`; every other line is the binary's own and is kept; all
- * sorted by name. Every path is resolved as the roots are, so a kept line never carries the separator a filled
- * slot brought. Pure: the placement's roots and skills are read by the derive and handed in.
+ * the probe placement's own and are replaced by `skills`; every other line is the binary's own and is kept unless
+ * a placement skill shares its name, which takes its place; all sorted by name. Every path is resolved as the roots
+ * are, so a kept line never carries the separator a filled slot brought. Pure: the placement's roots and skills
+ * are read by the derive and handed in.
  */
 export function withSkills(
   prompt: string,
@@ -234,7 +241,12 @@ export function withSkills(
       });
     }
   }
-  const sorted = sortBy([...listed, ...skills], ["name"]).map(skillLine);
+  // A placement skill named like a built-in one replaces it (measured on 1.6.5 and 1.6.6 with a workspace
+  // `antigravity-guide` and a config `swarm_pane` listed in the built-ins' place).
+  const sorted = sortBy(
+    unionBy(skills, listed, (skill) => skill.name),
+    ["name"],
+  ).map(skillLine);
 
   return `${prompt.slice(0, listStart)}${[...sorted, ...rest].join("\n")}${prompt.slice(close)}`;
 }
@@ -266,16 +278,14 @@ function withText(block: SystemBlock, text: string): SystemBlock {
 // own id is every UUID the profile's unstable spans lie in, and the derive writes the id the session is written
 // under in its place, so the span matches by rule and not by where it sits.
 function probeConversationIds(profile: Profile): string[] {
-  const ids = new Set<string>();
-  for (const match of profile.prompt.text.matchAll(UUID_IN_TEXT)) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (profile.prompt.unstable.some((span) => span.start >= start && span.end <= end)) {
-      ids.add(match[0]);
-    }
-  }
+  const unstable = (start: number, end: number): boolean =>
+    profile.prompt.unstable.some((span) => span.start >= start && span.end <= end);
 
-  return [...ids];
+  return uniq(
+    [...profile.prompt.text.matchAll(UUID_IN_TEXT)].flatMap((match) =>
+      unstable(match.index, match.index + match[0].length) ? [match[0]] : [],
+    ),
+  );
 }
 
 function conversationNameOf(
@@ -439,16 +449,39 @@ function contextBoundOf(compact: Request | undefined): number | undefined {
   return trimmedOpening(compact) === undefined ? undefined : CONTEXT_BOUND;
 }
 
-// Whether the last reply agy recorded puts the history past the bound; past the measured count under a model whose
-// bound is unmeasured, nothing is derived.
-function pastBound(bodies: LiveBodies, reported: number, model: string): boolean {
+// Whether the last reply agy recorded puts the history past the bound; under a model whose bound is unmeasured,
+// a prompt past the one the build measured derives nothing.
+function pastBound(bodies: LiveBodies, reported: Reported, model: string): boolean {
   const bound = contextBoundOf(bodies.compact);
-  if (bound !== undefined) return reported > bound;
-  if (reported <= PROBE_INPUT_TOKENS) return false;
+  if (bound !== undefined) return reported.prompt + reported.completion > bound;
+  if (reported.prompt <= PROBE_INPUT_TOKENS) return false;
 
   throw new Error(
-    `the last reply agy recorded reported ${reported} input tokens, past the ${PROBE_INPUT_TOKENS} the build measured under ${model}, whose context bound is unmeasured; use --live`,
+    `the last reply agy recorded reported ${reported.prompt} input tokens, past the ${PROBE_INPUT_TOKENS} the build measured under ${model}, whose context bound is unmeasured; use --live`,
   );
+}
+
+/** What a turn is to agy: its compact command (a compaction turn, or a user turn that is the command trimmed or with trailing text) with the text it then prints, or a plain turn. */
+type TurnKind =
+  | { readonly kind: "command"; readonly text: string }
+  | { readonly kind: "plain"; readonly text: string };
+
+// A user turn that is agy's compact command, trimmed or with trailing text, is its compaction with the text in the
+// turn's place where agy compacts at all (measured on 1.6.5 and 1.6.6; agy then sends a second request of the
+// summary block alone, which no derivation builds); where it does not, the turn goes as typed.
+function kindOf(turn: Turn): TurnKind {
+  if (turn.type === "compact") return { kind: "command", text: COMPACT_TURN };
+  const command = compactCommandOf(turn.text);
+
+  return command === undefined
+    ? { kind: "plain", text: turn.text }
+    : { kind: "command", text: command };
+}
+
+// The text a turn prints when agy does not compact: a compaction turn's command, a user turn as typed (measured on
+// 1.6.5 and 1.6.6 with `/compact keep it short` as a conversation's first turn).
+function plainText(turn: Turn): string {
+  return turn.type === "compact" ? COMPACT_TURN : turn.text;
 }
 
 // The live body the turn clones from: the compaction body for a compaction, else the turn body.
@@ -500,7 +533,7 @@ export function deriveRequest(
 
   const now = turnTime(slots.date ?? localDate());
   const { steps } = trajectory;
-  const turnText = turn.type === "compact" ? COMPACT_TURN : turn.text;
+  const kind = kindOf(turn);
   // The notice says the server restarted; a conversation agy starts on this turn gets none.
   const notice =
     steps.length === 0
@@ -524,8 +557,9 @@ export function deriveRequest(
   // would stand.
   const over =
     generations.calls.length > 0 &&
-    pastBound(bodies, lastReportedInput(generations, history.written), model);
-  const compacting = generations.calls.length > 0 && (turn.type === "compact" || over);
+    pastBound(bodies, lastReported(generations, history.written), model);
+  const compacting = generations.calls.length > 0 && (kind.kind === "command" || over);
+  const turnText = compacting ? kind.text : plainText(turn);
   const base = baseOf(bodies, compacting ? { type: "compact" } : turn);
   const frame = compacting ? compactionFrame(base) : undefined;
   const kept =

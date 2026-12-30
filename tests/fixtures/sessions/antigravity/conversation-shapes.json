@@ -45,6 +45,12 @@
         "user_input": {
           "items": [{ "text": "Think, then list the files.", "chunk": "text" }],
           "user_response": "Think, then list the files.",
+          "media": [{ "mime_type": "image/png", "uri": "file:///home/user/project/pic.png" }],
+          "artifact_comments": [
+            { "artifact_uri": "file:///home/user/project/plan.md", "comment": "Looks right." }
+          ],
+          "file_diff_comments": [{ "file_uri": "file:///home/user/project/a.txt" }],
+          "file_comments": [{ "file_uri": "file:///home/user/project/b.txt" }],
           "user_config": { "planner_config": { "plan_model": "MODEL_PLACEHOLDER_M341" } }
         },
         "step": "user_input"
@@ -227,7 +233,12 @@
           "session_summary": "<summary>Two files were listed; nothing else happened.</summary>",
           "included_step_index_end": 7,
           "render_latest_checkpoint": true,
-          "captured_user_requests": [{ "text": "Think, then list the files." }]
+          "captured_user_requests": [
+            {
+              "text": "Think, then list the files.",
+              "media": [{ "mime_type": "image/png", "uri": "file:///home/user/project/pic.png" }]
+            }
+          ]
         },
         "step": "checkpoint"
       }

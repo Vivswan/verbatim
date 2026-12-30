@@ -82,7 +82,7 @@ function probeTree(dir: string): Placement {
   return { home, osHome: home, workspace, tree: workspace };
 }
 
-test("the rules block lists the home's files under one tag, each directory's files root down, the always-on folder rules, then the model-decision ones; manual, glob, and frontmatter-less files and a folder named like a rule leave no trace", async () => {
+test("the rules block lists the home's files under one tag, each directory's files root down, the always-on folder rules (legacy first), then the model-decision ones; manual, glob and bare files and a folder named like a rule leave no trace", async () => {
   await withScratch((dir) => {
     const placement = probeTree(dir);
     const repo = join(dir, "repo");
@@ -100,8 +100,8 @@ test("the rules block lists the home's files under one tag, each directory's fil
         block(join(workspace, "GEMINI.md"), "rule: workspace GEMINI\n"),
         block(join(workspace, ".agents/AGENTS.md"), "rule: workspace dot-agents AGENTS\n"),
         block(join(workspace, ".agents/GEMINI.md"), "rule: workspace dot-agents GEMINI\n"),
-        block(join(workspace, ".agents/rules/always.md"), "rule: workspace always_on\n"),
         block(join(workspace, ".agent/rules/legacy.md"), "rule: legacy always_on\n"),
+        block(join(workspace, ".agents/rules/always.md"), "rule: workspace always_on\n"),
         block(
           join(placement.home, ".gemini/config/rules/global.md"),
           "rule: global config always_on\n",
@@ -109,6 +109,49 @@ test("the rules block lists the home's files under one tag, each directory's fil
       ].join(
         "",
       )}${CONDITIONAL}- file://${join(workspace, ".agents/rules/decide.md")}: Use when deciding things.\n\n</user_rules>\n`,
+    );
+  });
+});
+
+// Measured on 1.6.5 and 1.6.6: a `.jj` directory above the workspace marks the repository root as `.git` does
+// (its rule files and skills listed), and so does a `.git` file (a linked worktree's); a `.jj` file and an `.hg`
+// directory do not. The scratch root is a `.git` root of its own with a rule file, so the walk never climbs past
+// it whatever holds the temp directory, and a marker that did not stop the walk shows as that rule listed.
+test("a .jj directory and a .git file mark the repository root, a .jj file and an .hg directory do not", async () => {
+  await withScratch((dir) => {
+    lay(dir, {
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "AGENTS.md": "rule: outer root\n",
+      "jj/.jj/repo/store": "",
+      "jj/AGENTS.md": "rule: jj root\n",
+      "jj/workspace/AGENTS.md": "rule: jj workspace\n",
+      "hg/.hg/requires": "",
+      "hg/AGENTS.md": "rule: hg above\n",
+      "hg/workspace/AGENTS.md": "rule: hg workspace\n",
+      "gitfile/.git": "gitdir: /home/user/elsewhere/.git/worktrees/example\n",
+      "gitfile/AGENTS.md": "rule: gitfile root\n",
+      "gitfile/workspace/AGENTS.md": "rule: gitfile workspace\n",
+      "jjfile/.jj": "not a directory\n",
+      "jjfile/AGENTS.md": "rule: jjfile above\n",
+      "jjfile/workspace/AGENTS.md": "rule: jjfile workspace\n",
+    });
+    const home = join(dir, "home");
+    mkdirSync(home);
+    const at = (workspace: string) =>
+      rulesBlock({ home, osHome: home, workspace, tree: workspace });
+
+    expect(at(join(dir, "jj", "workspace"))).toBe(
+      `<user_rules>\n${PREAMBLE}${block(join(dir, "jj", "AGENTS.md"), "rule: jj root\n")}${block(join(dir, "jj", "workspace", "AGENTS.md"), "rule: jj workspace\n")}</user_rules>\n`,
+    );
+    const outer = block(join(dir, "AGENTS.md"), "rule: outer root\n");
+    expect(at(join(dir, "hg", "workspace"))).toBe(
+      `<user_rules>\n${PREAMBLE}${outer}${block(join(dir, "hg", "AGENTS.md"), "rule: hg above\n")}${block(join(dir, "hg", "workspace", "AGENTS.md"), "rule: hg workspace\n")}</user_rules>\n`,
+    );
+    expect(at(join(dir, "gitfile", "workspace"))).toBe(
+      `<user_rules>\n${PREAMBLE}${block(join(dir, "gitfile", "AGENTS.md"), "rule: gitfile root\n")}${block(join(dir, "gitfile", "workspace", "AGENTS.md"), "rule: gitfile workspace\n")}</user_rules>\n`,
+    );
+    expect(at(join(dir, "jjfile", "workspace"))).toBe(
+      `<user_rules>\n${PREAMBLE}${outer}${block(join(dir, "jjfile", "AGENTS.md"), "rule: jjfile above\n")}${block(join(dir, "jjfile", "workspace", "AGENTS.md"), "rule: jjfile workspace\n")}</user_rules>\n`,
     );
   });
 });
@@ -155,6 +198,54 @@ test("the directories end at the repository root: a workspace holding .git lists
   });
 });
 
+// Measured on 1.6.5 and 1.6.6 with a repository root, a directory between, and the workspace, a file at every
+// location in each: a directory's AGENTS.md and GEMINI.md come before the directory above's rule folders, which
+// come before its own `.agents/AGENTS.md` and `.agents/GEMINI.md`; the workspace's rule folders close the list.
+test("with directories above the workspace, each directory's top files precede the parent's rule folders, which precede its own .agents files", async () => {
+  await withScratch((dir) => {
+    lay(dir, {
+      "repo/.git/HEAD": "ref: refs/heads/main\n",
+      "repo/AGENTS.md": "rule: root AGENTS\n",
+      "repo/.agents/AGENTS.md": "rule: root dot-agents AGENTS\n",
+      "repo/.agents/rules/p.md": "---\ntrigger: always_on\n---\nrule: root p\n",
+      "repo/.agent/rules/q.md": "---\ntrigger: always_on\n---\nrule: root legacy q\n",
+      "repo/.agents/rules/r.md":
+        "---\ntrigger: model_decision\ndescription: Root decision.\n---\nrule: root r\n",
+      "repo/mid/GEMINI.md": "rule: mid GEMINI\n",
+      "repo/mid/.agents/GEMINI.md": "rule: mid dot-agents GEMINI\n",
+      "repo/mid/.agents/rules/m.md": "---\ntrigger: always_on\n---\nrule: mid m\n",
+      "repo/mid/workspace/AGENTS.md": "rule: workspace AGENTS\n",
+      "repo/mid/workspace/.agents/GEMINI.md": "rule: workspace dot-agents GEMINI\n",
+      "repo/mid/workspace/.agents/rules/w.md": "---\ntrigger: always_on\n---\nrule: workspace w\n",
+      "repo/mid/workspace/.agents/rules/x.md":
+        "---\ntrigger: model_decision\ndescription: Workspace decision.\n---\nrule: workspace x\n",
+      "home/.gemini/config/rules/global.md": "---\ntrigger: always_on\n---\nrule: global\n",
+    });
+    const home = join(dir, "home");
+    const repo = join(dir, "repo");
+    const mid = join(repo, "mid");
+    const workspace = join(mid, "workspace");
+
+    expect(rulesBlock({ home, osHome: home, workspace, tree: workspace })).toBe(
+      `<user_rules>\n${PREAMBLE}${[
+        block(join(repo, "AGENTS.md"), "rule: root AGENTS\n"),
+        block(join(repo, ".agents/AGENTS.md"), "rule: root dot-agents AGENTS\n"),
+        block(join(mid, "GEMINI.md"), "rule: mid GEMINI\n"),
+        block(join(repo, ".agent/rules/q.md"), "rule: root legacy q\n"),
+        block(join(repo, ".agents/rules/p.md"), "rule: root p\n"),
+        block(join(mid, ".agents/GEMINI.md"), "rule: mid dot-agents GEMINI\n"),
+        block(join(workspace, "AGENTS.md"), "rule: workspace AGENTS\n"),
+        block(join(mid, ".agents/rules/m.md"), "rule: mid m\n"),
+        block(join(workspace, ".agents/GEMINI.md"), "rule: workspace dot-agents GEMINI\n"),
+        block(join(workspace, ".agents/rules/w.md"), "rule: workspace w\n"),
+        block(join(home, ".gemini/config/rules/global.md"), "rule: global\n"),
+      ].join(
+        "",
+      )}${CONDITIONAL}- file://${join(repo, ".agents/rules/r.md")}: Root decision.\n- file://${join(workspace, ".agents/rules/x.md")}: Workspace decision.\n\n</user_rules>\n`,
+    );
+  });
+});
+
 // The probe laid a 29,215-byte file of 400 lines of 73 bytes behind a 15-byte heading: agy kept the heading and
 // 328 lines (23,958 bytes) and wrote the rest's count; a standalone file's frontmatter stayed as it was.
 test("a rule file past 24,000 bytes is cut to the whole lines that fit with a marker counting the rest, a standalone file keeps its frontmatter, and a folder rule loses its own", async () => {
@@ -192,15 +283,37 @@ test("a rule file past 24,000 bytes is cut to the whole lines that fit with a ma
   });
 });
 
-// Measured name collisions: the workspace over the config root, the CLI root over the config root and over the
-// gemini root, the config root over the cross-tool root; a folder names a skill without a name, and a skill without
-// a description is listed with none.
-test("the skills come from the CLI roots, the directories up to the repository root, and the personal roots, the first root keeping a shared name", async () => {
+// Measured name collisions (45 shared names across ten roots on 1.6.5 and 1.6.6): the CLI root over every other,
+// the gemini root next, then the repository root down to the workspace with `.agent/skills` before `.agents/skills`
+// in each directory, then the config root, then the cross-tool root; a folder names a skill without a name, and a
+// skill without a description is listed with none.
+test("the skills come from the CLI roots, the directories from the repository root down with the legacy folder first, and the personal roots, the first root keeping a shared name", async () => {
   await withScratch((dir) => {
     const placement = probeTree(dir);
     lay(dir, {
       "repo/workspace/.agents/skills/dup-skill/SKILL.md": skill("dup-skill", "From the workspace."),
       "home/.gemini/config/skills/dup-skill/SKILL.md": skill("dup-skill", "From config skills."),
+      "repo/workspace/.agent/skills/legacy-first/SKILL.md": skill(
+        "legacy-first",
+        "From the workspace's legacy folder.",
+      ),
+      "repo/workspace/.agents/skills/legacy-first/SKILL.md": skill(
+        "legacy-first",
+        "From the workspace.",
+      ),
+      "repo/.agents/skills/root-first/SKILL.md": skill("root-first", "From the repository root."),
+      "repo/workspace/.agents/skills/root-first/SKILL.md": skill(
+        "root-first",
+        "From the workspace.",
+      ),
+      "repo/.agent/skills/root-legacy/SKILL.md": skill(
+        "root-legacy",
+        "From the repository root's legacy folder.",
+      ),
+      "repo/workspace/.agent/skills/root-legacy/SKILL.md": skill(
+        "root-legacy",
+        "From the workspace's legacy folder.",
+      ),
       "home/.gemini/antigravity-cli/skills/cli-dup/SKILL.md": skill(
         "cli-dup",
         "From the cli root.",
@@ -229,6 +342,9 @@ test("the skills come from the CLI roots, the directories up to the repository r
         ["unnamed", "Named by its folder."],
         ["dup-skill", "From the workspace."],
         ["legacy-skill", "Legacy folder."],
+        ["legacy-first", "From the workspace's legacy folder."],
+        ["root-first", "From the repository root."],
+        ["root-legacy", "From the repository root's legacy folder."],
         ["parent-skill", "Skill parent-skill."],
         ["personal-skill", "Personal."],
         ["same-name", "From config skills."],

@@ -1,22 +1,24 @@
-// The rules and skills agy reads for a conversation, found the way agy 1.6.5 finds them (measured inside the fence
-// with one file at every location): the rule files of the home, then of each directory from the repository root
-// down to the workspace, each rendered in agy's block; the skills of the home's roots and of those directories,
-// one listing line each. A workspace outside any repository is its own root.
+// The rules and skills agy reads for a conversation, found the way agy 1.6.5 and 1.6.6 find them (measured inside
+// the fence with one file at every location, under one directory and under three): the rule files of the home,
+// then of each directory from the repository root down to the workspace, each rendered in agy's block; the skills
+// of the home's roots and of those directories, one listing line each. A workspace outside any repository is its
+// own root.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { uniqBy } from "es-toolkit";
 import { parse as parseYaml } from "yaml";
 import { messageOf } from "../../../shared/error.ts";
-import { repositoryDirectories } from "../../../shared/fs.ts";
+import { GIT_MARKER, type RepositoryMarker, repositoryDirectories } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { claimedPath, type HomePath, type Placement } from "../../contract/records.ts";
 
 /** The rule files a directory holds at its top, in the order agy lists them. */
 export const RULE_FILES: readonly string[] = ["AGENTS.md", "GEMINI.md"];
 
-// The directory-scoped rule files and rule folders, by the directory, in listing order; `.agent` is the legacy spelling.
-const SCOPED_RULE_FILES = [...RULE_FILES, ".agents/AGENTS.md", ".agents/GEMINI.md"];
-const SCOPED_RULE_DIRS = [".agents/rules", ".agent/rules"];
+// A directory's rule files under `.agents`, and its rule folders in listing order, the legacy `.agent` spelling first.
+const DOT_AGENTS_RULE_FILES = [".agents/AGENTS.md", ".agents/GEMINI.md"];
+const SCOPED_RULE_DIRS = [".agent/rules", ".agents/rules"];
 
 // The home's rule files, listed first under one tag, and its rule folder, listed after every directory's.
 const GLOBAL_RULE_FILES = [
@@ -29,10 +31,18 @@ const GLOBAL_RULE_DIR = ".gemini/config/rules";
 const GLOBAL_RULE_TAG = "user_global";
 
 // The skill roots by precedence when two skills share a name: the CLI's own roots under the home, the directories
-// from the workspace up to the repository root, then the shared personal roots.
+// from the repository root down to the workspace, the legacy `.agent` folder first in each, then the shared
+// personal roots (measured with a name shared by every pair of ten roots).
 const CLI_SKILL_ROOTS = [".gemini/antigravity-cli/skills", ".gemini/skills"];
-const SCOPED_SKILL_ROOTS = [".agents/skills", ".agent/skills"];
+const SCOPED_SKILL_ROOTS = [".agent/skills", ".agents/skills"];
 const PERSONAL_SKILL_ROOTS = [".gemini/config/skills", ".agents/skills"];
+
+// What marks the repository root agy walks up to: a `.git` entry (a directory or a linked worktree's file) or a
+// `.jj` directory (measured on 1.6.5 and 1.6.6; a `.jj` file and an `.hg` directory are no root).
+const REPOSITORY_MARKERS: readonly RepositoryMarker[] = [
+  GIT_MARKER,
+  { name: ".jj", directory: true },
+];
 
 const SKILL_FILE = "SKILL.md";
 const RULE_SUFFIX = ".md";
@@ -74,6 +84,12 @@ interface Rule {
 interface ConditionalRule {
   readonly path: string;
   readonly description: string;
+}
+
+/** What rule folders give: the always-on rules as blocks, the model-decision rules for the conditional list. */
+interface FolderRules {
+  readonly always: Rule[];
+  readonly conditional: ConditionalRule[];
 }
 
 /** A rule folder's file once read: its trigger and description from the frontmatter, its body without it. */
@@ -149,34 +165,17 @@ function ruleBlock(rule: Rule): string {
   return `<RULE[${rule.tag}]>\n${rule.text}\n</RULE[${rule.tag}]>\n`;
 }
 
-// The home's files under one tag, then each directory's files from the repository root down.
-function standaloneRules(home: string, directories: readonly string[]): Rule[] {
-  const rules: Rule[] = [];
-  for (const file of GLOBAL_RULE_FILES) {
-    const text = readRule(join(home, file));
-    if (text !== undefined) rules.push({ tag: GLOBAL_RULE_TAG, text });
-  }
-  for (const dir of directories) {
-    for (const file of SCOPED_RULE_FILES) {
-      const path = join(dir, file);
-      const text = readRule(path);
-      if (text !== undefined) rules.push({ tag: path, text });
-    }
-  }
+// The rule files among `files` a directory holds, each a block under the tag `tagOf` gives its path.
+function fileRules(dir: string, files: readonly string[], tagOf: (path: string) => string): Rule[] {
+  return files.flatMap((file) => {
+    const path = join(dir, file);
+    const text = readRule(path);
 
-  return rules;
+    return text === undefined ? [] : [{ tag: tagOf(path), text }];
+  });
 }
 
-// Each directory's rule folders from the repository root down, then the home's: the always-on rules as blocks,
-// the model-decision rules for the conditional list.
-function folderRules(
-  home: string,
-  directories: readonly string[],
-): { readonly always: Rule[]; readonly conditional: ConditionalRule[] } {
-  const folders = [
-    ...directories.flatMap((dir) => SCOPED_RULE_DIRS.map((folder) => join(dir, folder))),
-    join(home, GLOBAL_RULE_DIR),
-  ];
+function folderRulesOf(folders: readonly string[]): FolderRules {
   const always: Rule[] = [];
   const conditional: ConditionalRule[] = [];
   for (const rule of folders.flatMap(modularRules)) {
@@ -189,25 +188,51 @@ function folderRules(
   return { always, conditional };
 }
 
+// The home's files under one tag; then, down the directories from the repository root, each one's AGENTS.md and
+// GEMINI.md, the directory above's rule folders, and its own `.agents` files; the last directory's rule folders and
+// the home's close the list (measured with three directories, a file at every location in each).
+function placementRules(
+  home: string,
+  directories: readonly string[],
+): { readonly blocks: Rule[]; readonly conditional: ConditionalRule[] } {
+  const blocks = fileRules(home, GLOBAL_RULE_FILES, () => GLOBAL_RULE_TAG);
+  const conditional: ConditionalRule[] = [];
+  const folders = directories.map((dir) =>
+    folderRulesOf(SCOPED_RULE_DIRS.map((folder) => join(dir, folder))),
+  );
+  const take = (folder: FolderRules | undefined): void => {
+    blocks.push(...(folder?.always ?? []));
+    conditional.push(...(folder?.conditional ?? []));
+  };
+  for (const [index, dir] of directories.entries()) {
+    blocks.push(...fileRules(dir, RULE_FILES, (path) => path));
+    take(folders[index - 1]);
+    blocks.push(...fileRules(dir, DOT_AGENTS_RULE_FILES, (path) => path));
+  }
+  take(folders.at(-1));
+  take(folderRulesOf([join(home, GLOBAL_RULE_DIR)]));
+
+  return { blocks, conditional };
+}
+
 /**
  * The `user_rules` block agy puts after its skills block, or none when the placement holds no rule: the home's
- * files under one tag, each directory's files from the repository root down, each directory's always-on folder
- * rules, the home's folder rules, then the model-decision rules as a conditional list.
+ * files under one tag, each directory's files and folder rules from the repository root down in agy's order, the
+ * home's folder rules, then the model-decision rules as a conditional list.
  */
 export function rulesBlock(placement: Placement): string | undefined {
   const home = resolve(placement.home);
-  const directories = repositoryDirectories(placement.tree);
-  const folder = folderRules(home, directories);
-  const rules = [...standaloneRules(home, directories), ...folder.always];
-  if (rules.length === 0 && folder.conditional.length === 0) return undefined;
+  const directories = repositoryDirectories(placement.tree, REPOSITORY_MARKERS);
+  const rules = placementRules(home, directories);
+  if (rules.blocks.length === 0 && rules.conditional.length === 0) return undefined;
 
   // The files are read under the tree and named as the harness names them, under the workspace.
   const named = (path: string): string => claimedPath(placement, path);
-  const listed = folder.conditional.map(
+  const listed = rules.conditional.map(
     (rule) => `- file://${named(rule.path)}: ${rule.description}\n`,
   );
   const tail = listed.length === 0 ? "" : `${CONDITIONAL_PREAMBLE}${listed.join("")}\n`;
-  const blocks = rules.map((rule) => ruleBlock({ ...rule, tag: named(rule.tag) })).join("");
+  const blocks = rules.blocks.map((rule) => ruleBlock({ ...rule, tag: named(rule.tag) })).join("");
 
   return `<user_rules>\n${RULES_PREAMBLE}${blocks}${tail}</user_rules>\n`;
 }
@@ -238,27 +263,22 @@ function skillsUnder(root: string): Skill[] {
 }
 
 /**
- * The skill roots of a placement in precedence order: the CLI's roots under the home, the workspace's and its
- * ancestors' up to the repository root, then the personal roots under the home.
+ * The skill roots of a placement in precedence order: the CLI's roots under the home, each directory's from the
+ * repository root down to the workspace, then the personal roots under the home.
  */
 export function skillRoots(placement: Placement): string[] {
   const home = resolve(placement.home);
 
   return [
     ...CLI_SKILL_ROOTS.map((root) => join(home, root)),
-    ...repositoryDirectories(placement.tree)
-      .reverse()
-      .flatMap((dir) => SCOPED_SKILL_ROOTS.map((root) => join(dir, root))),
+    ...repositoryDirectories(placement.tree, REPOSITORY_MARKERS).flatMap((dir) =>
+      SCOPED_SKILL_ROOTS.map((root) => join(dir, root)),
+    ),
     ...PERSONAL_SKILL_ROOTS.map((root) => join(home, root)),
   ];
 }
 
 /** The skills the placement holds, one per name, the first root in precedence keeping a shared name. */
 export function placementSkills(placement: Placement): Skill[] {
-  const byName = new Map<string, Skill>();
-  for (const skill of skillRoots(placement).flatMap(skillsUnder)) {
-    if (!byName.has(skill.name)) byName.set(skill.name, skill);
-  }
-
-  return [...byName.values()];
+  return uniqBy(skillRoots(placement).flatMap(skillsUnder), (skill) => skill.name);
 }
