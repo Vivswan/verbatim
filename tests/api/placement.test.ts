@@ -29,8 +29,8 @@ import { EXAMPLE_PROMPT } from "../../src/harnesses/example/harness/records.ts";
 import { systemText } from "../../src/request/records.ts";
 import { makeHome } from "../../src/sandbox/process/home.ts";
 import type { Laid } from "../../src/sandbox/process/records.ts";
-import { tmpRoot } from "../cli/app/tmp-root.ts";
 import { exampleProfile, sessionWith } from "../harnesses/example/harness/fixtures.ts";
+import { tmpdirScope } from "../helpers/host/env.ts";
 
 const HI: Turn = { type: "user", text: "Hi." };
 const BLOB = Buffer.from([0x89, 0x50, 0xff, 0xfe]);
@@ -103,7 +103,7 @@ function canRead(path: string): boolean {
 }
 
 test("a scratch placement makes its directories, the harness home where the plug-in lays it under the OS home, and removes the root when disposed", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const configDir = {
     ...example,
     launch: { ...example.launch, homeUnder: (osHome: string) => join(osHome, ".cfg") },
@@ -115,15 +115,15 @@ test("a scratch placement makes its directories, the harness home where the plug
   expect(readdirSync(placement.osHome)).toEqual([".cfg"]);
   expect(readdirSync(placement.home)).toEqual([]);
   expect(readdirSync(placement.workspace)).toEqual([]);
-  expect(root.entries().length).toBe(1);
+  expect(root.leftovers().length).toBe(1);
   await placement[Symbol.asyncDispose]();
-  expect(root.entries()).toEqual([]);
+  expect(root.leftovers()).toEqual([]);
 });
 
 // A real OS home holds far more than a harness reads; the live run lays only the paths the plug-in names, so a
 // stray file beside them, unreadable here, is never opened. The control walks a root whole and hits it.
 test("the live placement lays the workspace whole and, under a home, only the paths the plug-in reads; a stray unreadable file beside them is never opened, where a whole-root walk fails on it", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const placement = {
     home: join(root.path, "home"),
     osHome: join(root.path, "os-home"),
@@ -163,7 +163,7 @@ test("the live placement lays the workspace whole and, under a home, only the pa
 });
 
 test("every root of a placement comes back resolved: a relative caller's root against the process's cwd, a slash-ended one, and the scratch ones", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const given = join(root.path, "given-work");
   const home = join(root.path, "given-home");
   mkdirSync(given);
@@ -182,7 +182,7 @@ test("every root of a placement comes back resolved: a relative caller's root ag
 // A path the plug-in derives from the workspace (a memory file under the workspace's slug) is read at the caller's
 // placement and laid at the sandbox's entry, where the binary, run in the sandbox workspace, looks for it.
 test("a placement path derived from the workspace is laid at the sandbox placement's entry, a directory's files under it", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const source: Placement = {
     home: join(root.path, "home"),
     osHome: join(root.path, "os-home"),
@@ -263,7 +263,7 @@ test("the live layout is default for a harness home at the plug-in's place under
 });
 
 test("a caller's root is read as given and never made, the plug-in's default under it included; disposal removes the scratch roots and never the caller's", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const configDir = {
     ...example,
     launch: { ...example.launch, homeUnder: (osHome: string) => join(osHome, ".cfg") },
@@ -276,13 +276,13 @@ test("a caller's root is read as given and never made, the plug-in's default und
   expect(placement.home).toBe(join(given, ".cfg"));
   expect(readdirSync(given)).toEqual([]);
   expect(placement.workspace.startsWith(root.path)).toBe(true);
-  expect(root.entries().length).toBe(2);
+  expect(root.leftovers().length).toBe(2);
   await placement[Symbol.asyncDispose]();
-  expect(root.entries()).toEqual(["given-os-home"]);
+  expect(root.leftovers()).toEqual(["given-os-home"]);
 });
 
 test("a caller's root that is missing or a file is refused by its name before any scratch root is made", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const file = join(root.path, "not-a-directory");
   writeFileSync(file, "");
 
@@ -292,14 +292,14 @@ test("a caller's root that is missing or a file is refused by its name before an
   await expect(placementOf(example, { osHome: join(root.path, "missing") })).rejects.toThrow(
     `the OS home ${join(root.path, "missing")} does not exist`,
   );
-  expect(root.entries()).toEqual(["not-a-directory"]);
+  expect(root.leftovers()).toEqual(["not-a-directory"]);
 });
 
 // A repository whose CLAUDE.md is a symlink to AGENTS.md reached the sandbox without it, so the live request lacked
 // text the derived one carried. A link to a path in the workspace is laid as the same link, since a harness's own
 // walk may tell a link from a file; one pointing out of it is laid as what it points at, which is all the sandbox has.
 test("a symlinked AGENTS.md is in the layout, the same link for a target in the workspace and the file for one outside it, and its text reaches the example's derived request from the laid tree", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const shared = join(root.path, "shared-rules.md");
   plant(shared, "shared rules");
   const inside = workspaceWith(join(root.path, "inside"), {
@@ -319,7 +319,7 @@ test("a symlinked AGENTS.md is in the layout, the same link for a target in the 
 
 // Read as UTF-8 text, 89 50 ff fe came back as ef bf bd 50 ef bf bd ef bf bd.
 test("a file's bytes reach the layout and the laid tree unchanged", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const workspace = join(root.path, "work");
   plant(join(workspace, "blob.bin"), BLOB);
 
@@ -340,7 +340,7 @@ test("a file's bytes reach the layout and the laid tree unchanged", async () => 
 // Written with no mode, a script the user runs as ./run lost its executable bit in the sandbox. The copy is the
 // sandbox's own: a launcher rewrites a laid config, so a read-only file is laid writable by its owner.
 test("an executable file keeps its mode through the layout and the laid tree, and a read-only one is laid writable by its owner", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const workspace = join(root.path, "work");
   plant(join(workspace, "run"), "#!/bin/sh\n");
   chmodSync(join(workspace, "run"), 0o755);
@@ -378,7 +378,7 @@ test("an executable file keeps its mode through the layout and the laid tree, an
 // A directory is made by what is laid under it, so an empty one went missing: a link to it dangled in the sandbox,
 // and a harness that tells an empty skills directory from a missing one read the other state.
 test("an empty directory is laid on its own, in the workspace and as a listed home path, so a link to one resolves", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const workspace = workspaceWith(root.path, { alias: { link: "empty" } });
   mkdirSync(join(workspace, "empty"));
   const osHome = join(root.path, "os-home");
@@ -662,7 +662,7 @@ test("the layout matrix: every kind of path, by how the walk reaches it, lays wh
 // A derive canonicalizes some of what it reads under the tree (a skill root, say), so the tree is the real path of
 // the directory named, and such a path is still named under the workspace; the claim keeps its spelling.
 test("the tree is the real path of the workspace named, through a link too; with nothing recorded it is the workspace, and a claim stands over it as spelled", async () => {
-  using root = tmpRoot("verbatim-placement-");
+  using root = tmpdirScope("verbatim-placement-");
   const nested = join(root.path, "nested");
   const files = join(nested, "inner");
   const link = join(root.path, "link");

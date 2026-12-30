@@ -21,7 +21,7 @@ import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../src/harnesses/example/har
 import { parseNetworkCheck } from "../../src/sandbox/fence/control/network.ts";
 import { SANDBOX_SCRIPTS } from "../../src/sandbox/process/util.ts";
 import { pathsUnder } from "../helpers/host/fs.ts";
-import { BUILD, buildPackage } from "./fixtures.ts";
+import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "./fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const SHEBANG = "#!/usr/bin/env node\n";
@@ -47,40 +47,44 @@ function run(
   return { code: child.exitCode ?? -1, stdout: child.stdout.toString() };
 }
 
-test("the build emits the cli and every script the sandbox resolves, each running as the package will, and the library with its declarations where the exports map points", () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
-  const dist = buildPackage(scratch.path, VERSION);
-  const scripts = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
-  const programs = ["cli.js", ...scripts.map((name) => `${name}.js`)];
-  const built = pathsUnder(dist, (entry) => entry.isFile());
-  const exported = manifest.exports["."];
+test(
+  "the build emits the cli and every script the sandbox resolves, each running as the package will, and the library with its declarations where the exports map points",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
+    const dist = buildPackage(scratch.path, VERSION);
+    const scripts = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
+    const programs = ["cli.js", ...scripts.map((name) => `${name}.js`)];
+    const built = pathsUnder(dist, (entry) => entry.isFile());
+    const exported = manifest.exports["."];
 
-  expect(built.filter((file) => !file.startsWith("types/"))).toEqual(
-    [...programs, "index.js"].sort(),
-  );
-  for (const file of programs) {
-    const path = join(dist, file);
-    expect(statSync(path).mode & EXECUTABLE).toBe(EXECUTABLE);
-    expect(readFileSync(path, "utf8").startsWith(SHEBANG)).toBe(true);
-  }
-  expect(readFileSync(join(dist, "index.js"), "utf8").startsWith(SHEBANG)).toBe(false);
-  expect(statSync(join(dist, "index.js")).mode & EXECUTABLE).toBe(0);
-  expect(
-    built.filter((file) => file.startsWith("types/")).every((file) => file.endsWith(".d.ts")),
-  ).toBe(true);
-  for (const path of [exported.types, exported.default]) {
-    expect(existsSync(join(scratch.path, path))).toBe(true);
-  }
+    expect(built.filter((file) => !file.startsWith("types/"))).toEqual(
+      [...programs, "index.js"].sort(),
+    );
+    for (const file of programs) {
+      const path = join(dist, file);
+      expect(statSync(path).mode & EXECUTABLE).toBe(EXECUTABLE);
+      expect(readFileSync(path, "utf8").startsWith(SHEBANG)).toBe(true);
+    }
+    expect(readFileSync(join(dist, "index.js"), "utf8").startsWith(SHEBANG)).toBe(false);
+    expect(statSync(join(dist, "index.js")).mode & EXECUTABLE).toBe(0);
+    expect(
+      built.filter((file) => file.startsWith("types/")).every((file) => file.endsWith(".d.ts")),
+    ).toBe(true);
+    for (const path of [exported.types, exported.default]) {
+      expect(existsSync(join(scratch.path, path))).toBe(true);
+    }
 
-  // An entry guard inlined into another program fires at that program's import, as the driver's once did.
-  for (const [script, args, code, stdout] of ANSWERS) {
-    expect(run(dist, script, args)).toEqual({ code, stdout });
-  }
+    // An entry guard inlined into another program fires at that program's import, as the driver's once did.
+    for (const [script, args, code, stdout] of ANSWERS) {
+      expect(run(dist, script, args)).toEqual({ code, stdout });
+    }
 
-  const check = run(dist, `${SANDBOX_SCRIPTS.check}.js`, []);
-  expect(check.code).toBe(0);
-  expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
-});
+    const check = run(dist, `${SANDBOX_SCRIPTS.check}.js`, []);
+    expect(check.code).toBe(0);
+    expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
+  },
+  PACKAGE_BUILD_CAP,
+);
 
 /**
  * The files under `root` that `entry` loads, relative to it and sorted: the script and its transitive imports as bun

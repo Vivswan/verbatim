@@ -6,9 +6,9 @@ import { existsSync } from "node:fs";
 import manifest from "../../../package.json" with { type: "json" };
 import { labelOf, tree } from "../../../src/cli/app/help.ts";
 import { program } from "../../../src/cli/app/program.ts";
+import { tmpdirScope } from "../../helpers/host/env.ts";
 import { nonsenseClaude } from "./nonsense-claude.ts";
 import { verbatim, verbatimWith } from "./run.ts";
-import { tmpRoot } from "./tmp-root.ts";
 
 const ISOLATE_REFUSED =
   /option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /;
@@ -129,7 +129,7 @@ test("a value starting with a dash that is not a flag of the command is a value"
 test.each(RUNNERS)(
   "%s: a wrong --isolate beside a harness whose probe would fail exits 2 naming the flag, and spawns nothing",
   async (_name, args) => {
-    using root = tmpRoot("verbatim-parse-first-");
+    using root = tmpdirScope("verbatim-parse-first-");
     const { env: path, marker } = nonsenseClaude(root.path);
     const env = { ...path, XDG_CACHE_HOME: root.path };
 

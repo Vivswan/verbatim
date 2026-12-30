@@ -97,11 +97,29 @@ const CROSS_HARNESS_KIND = "cross-harness";
 const GATED_MODELS_KIND = "gated-models";
 const SETTLED_LIST = "settled";
 
+// The atif-fields bullets the suites read by name. A holder's bullet (a part, a tool output, an error, an
+// environment) is worded per section, so each suite names its own.
+
 /** The bullet naming what the store rewrites on read back. */
 export const OWN_BULLET = "the store's own on read back:";
 
 /** The bullet naming what the store fills when the document names none. */
 export const FILLED_BULLET = "the store's own where the document names none:";
+
+/** The bullet naming what the file derives. */
+export const DERIVED_BULLET = "derived by the file:";
+
+/** The bullet a shape's refused fields are listed under, by the prefix its classification paths open with. */
+export const SHAPE_BULLETS: Readonly<Record<string, string>> = {
+  "step.": "on a step:",
+  "action.": "on an action:",
+  "step.metrics.": "on metrics:",
+  "step.compaction.": "on a compaction:",
+  "trajectory.": "on a trajectory:",
+  "agent.": "on the agent:",
+  "step.model.": "on a step's model:",
+  "agent.model.": "on the agent's model:",
+};
 
 // A heading, row, or bullet token, as the renderer's callbacks emit them between two more private-use characters;
 // a row's token carries the row's own text, its bullets' tokens following it.

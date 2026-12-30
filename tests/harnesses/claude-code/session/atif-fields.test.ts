@@ -7,7 +7,15 @@ import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
+import {
+  atifFieldsBullets,
+  DERIVED_BULLET,
+  FILLED_BULLET,
+  nameDifferences,
+  OWN_BULLET,
+  ownNameOf,
+  SHAPE_BULLETS,
+} from "../../../helpers/repo/gaps_rows.ts";
 import { atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";
 import {
   ATIF_FIELDS,
@@ -20,18 +28,6 @@ import {
   type Mutation,
   ruleRefusals,
 } from "./edit-anything.ts";
-
-// The GAPS `atif-fields` bullet each classification prefix is refused under.
-const SHAPE_BULLETS: Readonly<Record<string, string>> = {
-  "step.": "on a step:",
-  "action.": "on an action:",
-  "step.metrics.": "on metrics:",
-  "step.compaction.": "on a compaction:",
-  "trajectory.": "on a trajectory:",
-  "agent.": "on the agent:",
-  "step.model.": "on a step's model:",
-  "agent.model.": "on the agent's model:",
-};
 
 // The header fields carriedHeaderOf holds, in its order: each one's classification key and the keys the walk
 // refuses it under. A sidechain's links, which linksOf holds, are classified by the session's rule (refused) and
@@ -155,9 +151,6 @@ function carriedByCases(): Set<string> {
   );
 }
 
-const OWN_BULLET = "the store's own on read back:";
-const FILLED_BULLET = "the store's own where the document names none:";
-const DERIVED_BULLET = "derived by the file:";
 const PART_BULLET = "on a part:";
 // The carried holders whose leaves are a part's fields, each classified on its own under the part bullet.
 const PART_HOLDERS = ["step.content", "action.output"];

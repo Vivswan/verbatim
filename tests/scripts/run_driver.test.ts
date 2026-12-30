@@ -8,24 +8,20 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { EXAMPLE_SCRIPT } from "../../src/harnesses/example/harness/records.ts";
 import { runCollected, SANDBOX_SCRIPTS } from "../../src/sandbox/process/util.ts";
-import { tmpdirScope } from "../sandbox/process/fixtures.ts";
-import { buildPackage } from "./fixtures.ts";
+import { tmpdirScope } from "../helpers/host/env.ts";
+import { buildPackage, PACKAGE_BUILD_CAP } from "./fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "run_driver.ts");
 const FAILING_SCRIPT = "process.exit(2);\n";
-// How a dist falls short, laid under a scratch root, and the failure the script names for it.
+
+// How a dist that builds nothing falls short, under a scratch root, and the failure the script names for it.
 const SHORTFALLS: readonly [name: string, distOf: (scratch: string) => string, failure: RegExp][] =
   [
     [
       "an empty directory with no driver in it",
       (scratch) => scratch,
       /the driver wrote no result \(exit 1\)/,
-    ],
-    [
-      "a built example script that exits 2",
-      (scratch) => brokenPackage(scratch),
-      /the turn stopped: the example script exited 2/,
     ],
     [
       "a driver whose recorder numbered its call null behind exit 0, the incident",
@@ -81,28 +77,43 @@ async function run(dist: string): Promise<{ code: number; stdout: string; stderr
   return runCollected([process.execPath, SCRIPT, dist], { cwd: REPO_ROOT, env: process.env });
 }
 
-test("the built driver runs one example turn under node, its call numbered first, with nothing left in TMPDIR", async () => {
+// The script on a dist that falls short: it exits 1 naming the failure, and leaves nothing in TMPDIR.
+async function expectShortfall(
+  distOf: (scratch: string) => string,
+  failure: RegExp,
+): Promise<void> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-driver-test-"));
-  const dist = buildPackage(scratch.path, "0.0.0");
+  const dist = distOf(scratch.path);
   using scope = tmpdirScope("verbatim-run-driver-tmp-");
 
   const outcome = await run(dist);
 
-  expect(outcome.code).toBe(0);
+  expect(outcome.code).toBe(1);
+  expect(outcome.stderr).toMatch(failure);
   expect(scope.leftovers()).toEqual([]);
-});
+}
 
-test.each(SHORTFALLS)(
-  "%s fails by name, with nothing left in TMPDIR",
-  async (_name, distOf, failure) => {
+test(
+  "the built driver runs one example turn under node, its call numbered first, with nothing left in TMPDIR",
+  async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-driver-test-"));
-    const dist = distOf(scratch.path);
+    const dist = buildPackage(scratch.path, "0.0.0");
     using scope = tmpdirScope("verbatim-run-driver-tmp-");
 
     const outcome = await run(dist);
 
-    expect(outcome.code).toBe(1);
-    expect(outcome.stderr).toMatch(failure);
+    expect(outcome.code).toBe(0);
     expect(scope.leftovers()).toEqual([]);
   },
+  PACKAGE_BUILD_CAP,
+);
+
+test(
+  "a built example script that exits 2 fails by name, with nothing left in TMPDIR",
+  () => expectShortfall(brokenPackage, /the turn stopped: the example script exited 2/),
+  PACKAGE_BUILD_CAP,
+);
+
+test.each(SHORTFALLS)("%s fails by name, with nothing left in TMPDIR", (_name, distOf, failure) =>
+  expectShortfall(distOf, failure),
 );

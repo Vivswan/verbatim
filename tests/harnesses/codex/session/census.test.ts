@@ -4,7 +4,14 @@
 // in the holder's name. Apart from differential.test.ts, which holds the differential, so that each file stays
 // readable at its size.
 import { expect, test } from "bun:test";
-import { atifFieldsBullets, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
+import {
+  atifFieldsBullets,
+  DERIVED_BULLET,
+  FILLED_BULLET,
+  OWN_BULLET,
+  ownNameOf,
+  SHAPE_BULLETS,
+} from "../../../helpers/repo/gaps_rows.ts";
 import { ATIF_SHAPES, atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";
 import { ATIF_FIELDS } from "./expected.ts";
 
@@ -13,21 +20,11 @@ import { ATIF_FIELDS } from "./expected.ts";
 // a derived one under the derived bullet, and a carried field under none of them (the fallback bullet names the
 // carried fields the store answers for where the document names none, and only those); every name a bullet
 // carries is a field the schema has. A part's leaves have bullets of their own, named from the part down.
-const SHAPE_BULLETS: Readonly<Record<string, string>> = {
-  "on a step:": "step.",
-  "on an action:": "action.",
-  "on metrics:": "step.metrics.",
-  "on a compaction:": "step.compaction.",
-  "on a trajectory:": "trajectory.",
-  "on the agent:": "agent.",
-  "on a step's model:": "step.model.",
-  "on the agent's model:": "agent.model.",
-  "on a part:": "step.content.",
-  "on an output part:": "action.output.",
+const REFUSED_UNDER: Readonly<Record<string, string>> = {
+  ...SHAPE_BULLETS,
+  "step.content.": "on a part:",
+  "action.output.": "on an output part:",
 };
-const OWN_BULLET = "the store's own on read back:";
-const DERIVED_BULLET = "derived by the file:";
-const FALLBACK_BULLET = "the store's own where the document names none:";
 
 test("ATIF_FIELDS names every field the census offers (the editable paths, the required keys, and the leaves under them), and nothing else", () => {
   const offered = atifFields().map((entry) => entry.path);
@@ -44,10 +41,10 @@ function classifier(bullets: Map<string, string[]>): (path: string) => string[] 
   const namesIn = (opening: string): readonly string[] => bullets.get(opening) ?? [];
 
   return (path) => {
-    const [opening = "", prefix = ""] =
-      Object.entries(SHAPE_BULLETS)
-        .filter(([, own]) => path.startsWith(own))
-        .toSorted(([, a], [, b]) => b.length - a.length)[0] ?? [];
+    const [prefix = "", opening = ""] =
+      Object.entries(REFUSED_UNDER)
+        .filter(([own]) => path.startsWith(own))
+        .toSorted(([a], [b]) => b.length - a.length)[0] ?? [];
     const name = ownNameOf(path);
 
     return [
@@ -63,7 +60,7 @@ function classifier(bullets: Map<string, string[]>): (path: string) => string[] 
 // family leaves out of its edits (`trajectory.agent.name`), which the shapes' skip lists know.
 function staleNames(bullets: Map<string, string[]>, offered: readonly string[]): string[] {
   const namesIn = (opening: string): readonly string[] => bullets.get(opening) ?? [];
-  const shapes = Object.entries(SHAPE_BULLETS).flatMap(([opening, prefix]) =>
+  const shapes = Object.entries(REFUSED_UNDER).flatMap(([prefix, opening]) =>
     namesIn(opening)
       .filter((leaf) => !offered.includes(`${prefix}${leaf}`))
       .map((leaf) => `${opening} names ${leaf}, which the schema has not`),
@@ -72,7 +69,7 @@ function staleNames(bullets: Map<string, string[]>, offered: readonly string[]):
     skip.map((leaf) => `${shape}.${leaf}`),
   );
   const known = new Set([...offered, ...skipped].map(ownNameOf));
-  const others = [OWN_BULLET, DERIVED_BULLET, FALLBACK_BULLET].flatMap((opening) =>
+  const others = [OWN_BULLET, DERIVED_BULLET, FILLED_BULLET].flatMap((opening) =>
     namesIn(opening)
       .filter((name) => !known.has(name))
       .map((name) => `${opening} names ${name}, which the schema has not`),
@@ -94,7 +91,7 @@ test("every ATIF field is in exactly one GAPS atif-fields list, the one its clas
       : [],
   );
   const filled = fields.flatMap(({ path }) =>
-    ATIF_FIELDS[path] !== "carried" && namesIn(FALLBACK_BULLET).includes(ownNameOf(path))
+    ATIF_FIELDS[path] !== "carried" && namesIn(FILLED_BULLET).includes(ownNameOf(path))
       ? [
           `${path} is ${ATIF_FIELDS[path]} and under the fallback bullet, which names carried fields alone`,
         ]

@@ -67,9 +67,9 @@ import {
   sessionWith,
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
-import { withVariable } from "../../helpers/host/env.ts";
+import { type TmpdirScope, tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
-import { CLAIM, measuredClaim, type TmpdirScope, tmpdirScope } from "./fixtures.ts";
+import { CLAIM, measuredClaim } from "./fixtures.ts";
 
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };
 const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };

@@ -1,41 +1,11 @@
-// What the sandbox tests share: a TMPDIR scope that makes "nothing left behind" a readable fact, the scratch
-// folder being empty once the code under test has disposed its tree, and the one measurement of whether the fence
-// auto picks here shows a tree at a claim. A plain scratch directory is `mkdtempDisposableSync`, which both
+// What the sandbox tests share: the claim the tests of a claimed workspace ask for, and the one measurement of
+// whether the fence auto picks here shows a tree at a claim. The TMPDIR scope that makes "nothing left behind" a
+// readable fact is tests/helpers/host/env.ts's; a plain scratch directory is `mkdtempDisposableSync`, which both
 // runtimes supply.
 
-import { mkdtempDisposableSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { Binary } from "../../../src/harnesses/contract/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import { mountsFor } from "../../../src/sandbox/process/run.ts";
-
-/** A TMPDIR pointed at a fresh scratch folder; `leftovers` is what the code under test left there. */
-export interface TmpdirScope extends Disposable {
-  readonly path: string;
-  leftovers(): readonly string[];
-}
-
-/** Point TMPDIR at a fresh scratch folder until the scope ends, then put it back and remove the folder. */
-export function tmpdirScope(prefix: string): TmpdirScope {
-  const previous = process.env.TMPDIR;
-  const scratch = mkdtempDisposableSync(join(tmpdir(), prefix));
-  process.env.TMPDIR = scratch.path;
-
-  return {
-    path: scratch.path,
-    leftovers: () => readdirSync(scratch.path),
-    [Symbol.dispose]: () => {
-      if (previous === undefined) {
-        delete process.env.TMPDIR;
-      } else {
-        process.env.TMPDIR = previous;
-      }
-
-      scratch[Symbol.dispose]();
-    },
-  };
-}
 
 /** The claim the tests of a claimed workspace ask for: a path under an entry every host has, which no test machine is expected to hold. */
 export const CLAIM = "/home/example/project";

@@ -8,7 +8,14 @@
 import { expect, test } from "bun:test";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { KNOWN } from "../../../../src/harnesses/opencode/session/unsupported.ts";
-import { atifFieldsBullets, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
+import {
+  atifFieldsBullets,
+  DERIVED_BULLET,
+  FILLED_BULLET,
+  OWN_BULLET,
+  ownNameOf,
+  SHAPE_BULLETS,
+} from "../../../helpers/repo/gaps_rows.ts";
 import {
   ATIF_SHAPES,
   atifFields,
@@ -208,24 +215,14 @@ const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
 
 // The bullet each shape's refused fields are listed under, by the prefix its paths open with; a step's and an
 // action's errors share one bullet, having one shape.
-const SHAPE_BULLETS: readonly (readonly [opening: string, prefix: string])[] = [
-  ["on a step:", "step."],
-  ["on an action:", "action."],
-  ["on metrics:", "step.metrics."],
-  ["on a compaction:", "step.compaction."],
-  ["on a trajectory:", "trajectory."],
-  ["on the agent:", "agent."],
-  ["on a step's model:", "step.model."],
-  ["on the agent's model:", "agent.model."],
-  ["on a part:", "step.content."],
-  ["on an output part:", "action.output."],
-  ["on an error:", "step.error."],
-  ["on an error:", "action.error."],
-  ["on an environment:", "trajectory.environments."],
-];
-const OWN_BULLET = "the store's own on read back:";
-const DERIVED_BULLET = "derived by the file:";
-const FALLBACK_BULLET = "the store's own where the document names none:";
+const REFUSED_UNDER: Readonly<Record<string, string>> = {
+  ...SHAPE_BULLETS,
+  "step.content.": "on a part:",
+  "action.output.": "on an output part:",
+  "step.error.": "on an error:",
+  "action.error.": "on an error:",
+  "trajectory.environments.": "on an environment:",
+};
 // The walk's table for each shape: the keys the store has a home for, which the walk admits (KNOWN); a step key
 // kept on any of the three row kinds is kept, the kind rules being listed in words.
 const STEP = [...new Set([...KNOWN.userStep, ...KNOWN.agentStep, ...KNOWN.compactionStep])];
@@ -254,7 +251,7 @@ const TABLES: Readonly<Record<string, readonly string[]>> = {
 
 // The shape a path belongs to: the longest prefix it opens with, and its leaf under it.
 function shapeOf(path: string): [prefix: string, leaf: string] {
-  const [prefix] = SHAPE_BULLETS.map(([, candidate]) => candidate)
+  const [prefix] = Object.keys(REFUSED_UNDER)
     .filter((candidate) => path.startsWith(candidate))
     .toSorted((a, b) => b.length - a.length);
   if (prefix === undefined) throw new Error(`no shape holds ${path}`);
@@ -273,7 +270,7 @@ function placementFaults(
 
   return Object.entries(fields).flatMap(([path, kind]) => {
     const [prefix, leaf] = shapeOf(path);
-    const opening = SHAPE_BULLETS.find(([, own]) => own === prefix)?.[0] ?? "";
+    const opening = REFUSED_UNDER[prefix] ?? "";
     const name = ownNameOf(path);
     const placed = [
       ...(namesIn(opening).includes(leaf) ? ["refused"] : []),
@@ -285,7 +282,7 @@ function placementFaults(
       placed.join() === expected.join()
         ? []
         : [`${path} is ${kind}; GAPS lists it as ${placed.join(" and ") || "nothing"}`];
-    if (kind !== "carried" && namesIn(FALLBACK_BULLET).includes(name)) {
+    if (kind !== "carried" && namesIn(FILLED_BULLET).includes(name)) {
       faults.push(
         `${path} is ${kind} and under the fallback bullet, which names carried fields alone`,
       );
@@ -300,11 +297,10 @@ function placementFaults(
 // their edits, and no object the walker enumerates leaf by leaf (a step's model, filled whole).
 function staleNames(bullets: Map<string, string[]>, offered: readonly string[]): string[] {
   const namesIn = (opening: string): readonly string[] => bullets.get(opening) ?? [];
-  const served = (opening: string): string[] =>
-    SHAPE_BULLETS.flatMap(([own, prefix]) => (own === opening ? [prefix] : []));
-  const shapes = [...new Set(SHAPE_BULLETS.map(([opening]) => opening))].flatMap((opening) =>
+  const served = Map.groupBy(Object.entries(REFUSED_UNDER), ([, opening]) => opening);
+  const shapes = [...served].flatMap(([opening, rows]) =>
     namesIn(opening)
-      .filter((leaf) => !served(opening).some((prefix) => offered.includes(`${prefix}${leaf}`)))
+      .filter((leaf) => !rows.some(([prefix]) => offered.includes(`${prefix}${leaf}`)))
       .map((leaf) => `${opening} names ${leaf}, which the schema has not`),
   );
   const skipped = Object.entries(ATIF_SHAPES).flatMap(([shape, { skip }]) =>
@@ -312,7 +308,7 @@ function staleNames(bullets: Map<string, string[]>, offered: readonly string[]):
   );
   const objects = offered.map((path) => path.slice(0, path.lastIndexOf(".")));
   const known = new Set([...offered, ...skipped, ...objects].map(ownNameOf));
-  const others = [OWN_BULLET, DERIVED_BULLET, FALLBACK_BULLET].flatMap((opening) =>
+  const others = [OWN_BULLET, DERIVED_BULLET, FILLED_BULLET].flatMap((opening) =>
     namesIn(opening)
       .filter((name) => !known.has(name))
       .map((name) => `${opening} names ${name}, which the schema has not`),

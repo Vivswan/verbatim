@@ -15,7 +15,7 @@ import { join, sep } from "node:path";
 import { laidText, type ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { makeHome } from "../../../src/sandbox/process/home.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
-import { tmpdirScope } from "./fixtures.ts";
+import { tmpdirScope } from "../../helpers/host/env.ts";
 
 const TEXTS: readonly ProbeFile[] = [
   { root: "workspace", path: "AGENTS.md", text: "Keep answers short.\n" },
