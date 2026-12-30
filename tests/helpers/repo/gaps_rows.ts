@@ -3,7 +3,8 @@
 // a plug-in's unstable rules are held to them); the harness tests and the end-to-end tier read the `atif-fields`
 // row's bullets, by their openings and code-span names and by their text; the cross-harness test reads the
 // `cross-harness` row's bullets as lines and spells them here from its measurement, so the page and the test share
-// one grammar; the registry census reads the `gated-models` row's own code spans as the strings the pins list.
+// one grammar; the registry census reads the `gated-models` row's own code spans as the strings the pins list, and
+// the `verified-version` row's one span as the version the plug-in is verified at.
 //
 // The page's grammar: a heading's whole text names a harness or a list, any heading ends the list before it, and
 // one above the harness level ends the section. A row is a top-level item opening with a code span, which names
@@ -58,6 +59,11 @@ export interface Placed extends Located {
   readonly list: ListName;
 }
 
+/** What a page names as a pinned harness's verified version: the one string, or why none could be read. */
+export type VersionReading =
+  | { readonly version: string; readonly failure?: never }
+  | { readonly version?: never; readonly failure: string };
+
 interface WalkedRow extends Located {
   readonly spans: readonly string[];
   readonly bullets: readonly Bullet[];
@@ -90,11 +96,12 @@ export const LISTS = ["slots", "unstable", "open", "unverified", "settled"] as c
 // The list names as a set, for the walk's membership test.
 const LIST_NAMES: ReadonlySet<string> = new Set(LISTS);
 
-// The rows whose bullets or spans the tests read, and the list all three sit in: settled kinds, as every harness's
+// The rows whose bullets or spans the tests read, and the list all four sit in: settled kinds, as every harness's
 // section and the intro have them.
 const ATIF_FIELDS_KIND = "atif-fields";
 const CROSS_HARNESS_KIND = "cross-harness";
 const GATED_MODELS_KIND = "gated-models";
+const VERIFIED_VERSION_KIND = "verified-version";
 const SETTLED_LIST = "settled";
 
 // The atif-fields bullets the suites read by name. A holder's bullet (a part, a tool output, an error, an
@@ -326,6 +333,21 @@ export function gatedModels(markdown: string, harness: string): ModelsReading {
   const found = settledRowIn(markdown, harness, GATED_MODELS_KIND);
 
   return found.failure === undefined ? { models: found.row.spans } : { failure: found.failure };
+}
+
+/** The version the harness's `verified-version` row names in its one code span past the kind; or why none could be read: no row, two, or a row of no span or of several. */
+export function verifiedVersion(markdown: string, harness: string): VersionReading {
+  const found = settledRowIn(markdown, harness, VERIFIED_VERSION_KIND);
+  if (found.failure !== undefined) return { failure: found.failure };
+
+  const [version, ...more] = found.row.spans;
+  if (version === undefined || more.length > 0) {
+    return {
+      failure: `GAPS.md ${harness}'s \`${VERIFIED_VERSION_KIND}\` row has ${found.row.spans.length} code spans past its kind, not one`,
+    };
+  }
+
+  return { version };
 }
 
 // The one row of `kind` in the harness's settled list in this repository's GAPS.md.

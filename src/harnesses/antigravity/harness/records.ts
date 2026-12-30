@@ -5,12 +5,13 @@
 import { resolve } from "node:path";
 import type { JsonObject } from "../../../shared/json.ts";
 import type { Roots } from "../../contract/records.ts";
+import verified from "./verified-version.json" with { type: "json" };
 
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "antigravity";
 
-/** The agy version these shapes were measured at (the `.proto` closure recovered from 1.6.4, kept by 1.6.5); the store carries no version stamp, so a database with these tables reads whichever agy wrote it. */
-export const STORE_VERSION = "1.6.5";
+/** The agy version these shapes were measured at, from verified-version.json, which the nightly's bump moves with the pin; the store carries no version stamp, so a database with these tables reads whichever agy wrote it. */
+export const STORE_VERSION = verified.version;
 
 /** The conversation directory under a home, as agy lays it out; `HOME` is the only knob that moves it. */
 export const STORE_DIR = ".gemini/antigravity-cli";

@@ -8,6 +8,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { STORE_VERSION } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import {
   readConversation,
   writeConversation,
@@ -61,7 +62,7 @@ test("a SQLite file with other tables refuses and names the version this plug-in
     alter(path, "CREATE TABLE notes (id integer primary key, body text)");
 
     expect(() => readConversation(path)).toThrow(
-      "the tables are not the ones agy 1.6.5 creates; this plug-in is verified at 1.6.5",
+      `the tables are not the ones agy ${STORE_VERSION} creates; this plug-in is verified at ${STORE_VERSION}`,
     );
   });
 });
@@ -72,7 +73,9 @@ test("a payload the recovered proto cannot decode refuses naming the step and th
     alter(path, "UPDATE steps SET step_payload = X'80' WHERE idx = 0");
 
     expect(() => readConversation(path)).toThrow(
-      /step 0's payload cannot be read: .*; this plug-in is verified at 1\.6\.5$/,
+      new RegExp(
+        `step 0's payload cannot be read: .*; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+      ),
     );
   });
 });
@@ -85,7 +88,9 @@ test("a step type number the proto has no name for refuses naming the step and t
     alter(path, "UPDATE steps SET step_payload = X'08804e2003', metadata = NULL WHERE idx = 0");
 
     expect(() => readConversation(path)).toThrow(
-      /step 0's type and status cannot be read: .*9984.*; this plug-in is verified at 1\.6\.5$/,
+      new RegExp(
+        `step 0's type and status cannot be read: .*9984.*; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+      ),
     );
   });
 });

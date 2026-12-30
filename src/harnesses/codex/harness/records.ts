@@ -5,12 +5,13 @@
 // configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
 
 import type { JsonObject } from "../../../shared/json.ts";
+import verified from "./verified-version.json" with { type: "json" };
 
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "codex";
 
-/** The codex-cli version these shapes were measured at; a rollout of another version is held to them, and a refusal names both. */
-export const CODEX_VERSION = "0.179.0";
+/** The codex-cli version these shapes were measured at, from verified-version.json, which the nightly's bump moves with the pin; a rollout of another version is held to them, and a refusal names both. */
+export const CODEX_VERSION = verified.version;
 
 /** The provider name the launcher writes into config.toml and the writer into a fresh session_meta. */
 export const MODEL_PROVIDER = "verbatim";

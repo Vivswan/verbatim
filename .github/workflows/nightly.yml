@@ -2,8 +2,9 @@
 # later sync.
 #
 # The checks job runs the end-to-end tier at each harness's newest release with the provider check, the release-gate
-# job runs it at the pinned versions (docs/all-green.md, "The release-gate hook"), and the pins job moves the pins
-# every harness was green at into one pull request. The report job files one label-deduplicated tracking issue on a
+# job runs it at the pinned versions (docs/all-green.md, "The release-gate hook"), and the pins job moves the pins, each
+# plug-in's verified version with its own, every harness was green at into one pull request. The report job files one
+# label-deduplicated tracking issue on a
 # red night and closes it on a green one (docs/modules/nightly.md).
 name: Nightly
 
@@ -39,10 +40,11 @@ jobs:
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
-  # Every harness green at its newest release moves its line in tests/e2e/gate/pins.json. One red matrix member must
-  # not hold the green harnesses' pins where they are, so the job runs once the checks job has finished, green or red,
-  # and skips only behind one cancelled at its timeout. A green harness alone publishes a pin artifact, so
-  # scripts/bump_pins.ts leaves every other pin as it is.
+  # Every harness green at its newest release moves its pin in tests/e2e/gate/pins.json, and with it the version its
+  # plug-in is verified at and its GAPS.md verified-version row (scripts/bump_pins.ts moves the three together). One red
+  # matrix member must not hold the green harnesses' pins where they are, so the job runs once the checks job has
+  # finished, green or red, and skips only behind one cancelled at its timeout. A green harness alone publishes a pin
+  # artifact, so the bump leaves every other pin as it is.
   pins:
     needs: [checks]
     if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'failure') }}
@@ -64,14 +66,14 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
 
-      # The script merges the artifacts into the pins file and prints the pins that moved, `name@version` each. The
-      # assignment stands alone, so the script's exit is the step's.
+      # The script merges the artifacts into the three places under the checkout and prints the pins that moved,
+      # `name@version` each. The assignment stands alone, so the script's exit is the step's.
       - name: Move the pins
         id: bump
         env:
           PINS: ${{ runner.temp }}/pins
         run: |
-          moved=$(bun run --silent pins:bump "$PINS" tests/e2e/gate/pins.json)
+          moved=$(bun run --silent pins:bump "$PINS" .)
           echo "moved=$moved" >> "$GITHUB_OUTPUT"
 
       # Only when a pin moved: the action closes an open bump pull request when the branch holds no diff, and a night
@@ -85,10 +87,10 @@ jobs:
           delete-branch: true
           committer: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
           author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
-          commit-message: "test(e2e): pin ${{ steps.bump.outputs.moved }}"
-          title: "test(e2e): pin ${{ steps.bump.outputs.moved }}"
+          commit-message: "feat(harnesses): verified at ${{ steps.bump.outputs.moved }}"
+          title: "feat(harnesses): verified at ${{ steps.bump.outputs.moved }}"
           body: |
-            The nightly's end-to-end tier was green for each harness below at this version, so its pin in tests/e2e/gate/pins.json moves: ${{ steps.bump.outputs.moved }}.
+            The nightly's end-to-end tier was green for each harness below at this version, so its pin in tests/e2e/gate/pins.json, the version its plug-in is verified at, and its GAPS.md verified-version row move: ${{ steps.bump.outputs.moved }}.
 
             The run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 

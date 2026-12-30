@@ -6,12 +6,13 @@ import { join } from "node:path";
 import type { AtifTrajectory, Step } from "../../../atif/document/records.ts";
 import type { FunctionTool, HarnessId, Tool } from "../../../request/records.ts";
 import type { SessionDocument } from "../../contract/records.ts";
+import verified from "./verified-version.json" with { type: "json" };
 
 /** The CLI's name for the harness and its folder. */
 export const EXAMPLE_NAME = "example";
 
-/** The version the shipped script reports. */
-export const EXAMPLE_VERSION = "1.0.0";
+/** The version the shipped script reports, from verified-version.json as every plug-in keeps its own. */
+export const EXAMPLE_VERSION = verified.version;
 
 /** The shipped script, named by its path under src/ without the extension, as the sandbox resolves one. */
 export const EXAMPLE_SCRIPT = "harnesses/example/launch/script";

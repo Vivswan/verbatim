@@ -28,12 +28,13 @@ import {
   type UnsupportedField,
   underLimit,
 } from "../../contract/records.ts";
+import verified from "./verified-version.json" with { type: "json" };
 
 /** The name this harness goes by in the registry and in the extension payloads. */
 export const HARNESS_NAME = "opencode";
 
-/** The OpenCode version these shapes were measured at; a store with these tables reads whatever version its rows say, and a refusal names this one. */
-export const OPENCODE_VERSION = "2.6.7";
+/** The OpenCode version these shapes were measured at, from verified-version.json, which the nightly's bump moves with the pin; a store with these tables reads whatever version its rows say, and a refusal names this one. */
+export const OPENCODE_VERSION = verified.version;
 
 /** The provider entry the plug-in's config pins every model under; a trajectory naming no provider gets it. */
 export const PROVIDER_ID = "anthropic";

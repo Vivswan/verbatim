@@ -62,19 +62,19 @@ test("rows other versions wrote read, each trajectory carrying its row's, named 
     ...rows,
     session_v2: (rows.session_v2 ?? []).map((row) => ({
       ...row,
-      version: row.parent_id === null ? "2.6.8" : "2.6.9",
+      version: row.parent_id === null ? "2.6.5" : "2.6.6",
     })),
   });
   const headers = document.trajectory.trajectories.map(({ trajectory }) => trajectory);
 
-  expect(headers.map((header) => header.agent.version)).toEqual(["2.6.8", "2.6.9"]);
+  expect(headers.map((header) => header.agent.version)).toEqual(["2.6.5", "2.6.6"]);
   expect(headers.map((header) => verbatimExtension("trajectory", header)?.harness)).toEqual([
-    { name: "opencode", version: "2.6.8" },
-    { name: "opencode", version: "2.6.9" },
+    { name: "opencode", version: "2.6.5" },
+    { name: "opencode", version: "2.6.6" },
   ]);
-  expect(document.writtenBy).toEqual(["2.6.8", "2.6.9"]);
+  expect(document.writtenBy).toEqual(["2.6.5", "2.6.6"]);
   expect(versionNotice(harness, document)).toBe(
-    "opencode session written by 2.6.8, 2.6.9; this plug-in is verified at 2.6.7",
+    `opencode session written by 2.6.5, 2.6.6; this plug-in is verified at ${OPENCODE_VERSION}`,
   );
   expect(walk(document, { home: "/home/example", workspace: "/home/example/project" })).toEqual([]);
 });

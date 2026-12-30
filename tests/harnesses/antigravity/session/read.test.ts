@@ -1,15 +1,21 @@
 // A reader change that dropped a field, paired a tool result with the wrong call, or stopped marking the text agy
 // injects would still produce a valid document; these pin each step kind's ATIF against a hand-authored
 // expectation and every record against the stored step it came from.
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { setInManyUnsafe } from "@thi.ng/paths";
 import type {
   AtifTrajectory,
   VerbatimTrajectoryExtension,
 } from "../../../../src/atif/document/records.ts";
-import { verbatimExtension } from "../../../../src/atif/document/records.ts";
+import {
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
+} from "../../../../src/atif/document/records.ts";
 import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
+import { STORE_VERSION } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
@@ -39,11 +45,31 @@ function recordsInOrder(document: AtifTrajectory): unknown[] {
   return records.sort((a, b) => a.columns.idx - b.columns.idx);
 }
 
+// The store names no agy version, so the reader stamps the plug-in's verified one on the agent and on the harness
+// mark, which the hand-authored expectation cannot spell: its two stamps are set from the plug-in here.
+function stamped(expected: AtifTrajectory): AtifTrajectory {
+  return setInManyUnsafe(
+    expected,
+    ["trajectories", 0, "trajectory", "agent", "version"],
+    STORE_VERSION,
+    [
+      "trajectories",
+      0,
+      "trajectory",
+      "extensions",
+      VERBATIM_EXTENSION_NAMESPACE,
+      "harness",
+      "version",
+    ],
+    STORE_VERSION,
+  );
+}
+
 test("the fixture conversation reads into the expected ATIF document, records aside", async () => {
   const expected = (await Bun.file(EXPECTED_ATIF).json()) as AtifTrajectory;
   const { trajectory } = await withScratch((dir) => readTrajectory(fixtureDb(dir)));
 
-  expect(withoutRecords(trajectory)).toEqual(expected);
+  expect(withoutRecords(trajectory)).toEqual(stamped(expected));
 });
 
 test("every stored step is carried by the step or action it became, nothing dropped", async () => {
@@ -52,7 +78,7 @@ test("every stored step is carried by the step or action it became, nothing drop
 
   expect(recordsInOrder(document)).toEqual([...fixture.steps]);
   expect(verbatimExtension("trajectory", document.trajectories[0]?.trajectory ?? {})).toEqual({
-    harness: { name: "antigravity", version: "1.6.5" },
+    harness: { name: "antigravity", version: STORE_VERSION },
     record: {
       trajectory: { ...fixture.trajectory },
       metadata: fixture.metadata,

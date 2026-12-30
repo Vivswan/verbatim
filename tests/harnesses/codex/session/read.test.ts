@@ -10,13 +10,14 @@ import { join, resolve } from "node:path";
 import type { MediaPart, Step, TextPart } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
-import type {
-  ActionExtension,
-  CompactionExtension,
-  PartExtension,
-  StepExtension,
-  TrajectoryExtension,
-  TurnContextLine,
+import {
+  type ActionExtension,
+  CODEX_VERSION,
+  type CompactionExtension,
+  type PartExtension,
+  type StepExtension,
+  type TrajectoryExtension,
+  type TurnContextLine,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { walk } from "../../../../src/harnesses/codex/session/unsupported.ts";
@@ -623,10 +624,10 @@ const REFUSALS: readonly {
   {
     name: "another version's line out of shape, that version and the verified one named",
     lines: [
-      META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.180.0"'),
+      META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.178.0"'),
       USER_LINE.replace('"type":"message","role":"user"', '"type":"web_search_call"'),
     ],
-    why: 'payload has a type this plug-in has no shape for: "web_search_call"; written by 0.180.0; this plug-in is verified at 0.179.0',
+    why: `payload has a type this plug-in has no shape for: "web_search_call"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
   },
   {
     name: "a turn context without a model",
@@ -714,7 +715,7 @@ test.each(REFUSALS)("refuses $name and names the verified version", async ({ lin
   const message = await refusalOf(lines);
 
   expect(message).toContain(why);
-  expect(message).toContain("this plug-in is verified at 0.179.0");
+  expect(message).toContain(`this plug-in is verified at ${CODEX_VERSION}`);
 });
 
 // The pinned serializer writes a response_item line without `metadata` when the harness has none (rollout_payload.rs
@@ -804,17 +805,17 @@ test("a rollout written by another version reads, carries that version, and is n
     .trim()
     .split("\n");
   const document = await readLines([
-    (head ?? "").replace('"cli_version":"0.179.0"', '"cli_version":"0.180.0"'),
+    (head ?? "").replace('"cli_version":"0.179.0"', '"cli_version":"0.178.0"'),
     ...rest,
   ]);
   const header = document.trajectory.trajectories[0]?.trajectory;
   const data = document.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
 
-  expect(header?.agent.version).toBe("0.180.0");
-  expect(data.harness).toEqual({ name: "codex", version: "0.180.0" });
-  expect(document.writtenBy).toEqual(["0.180.0"]);
+  expect(header?.agent.version).toBe("0.178.0");
+  expect(data.harness).toEqual({ name: "codex", version: "0.178.0" });
+  expect(document.writtenBy).toEqual(["0.178.0"]);
   expect(versionNotice(harness, document)).toBe(
-    "codex session written by 0.180.0; this plug-in is verified at 0.179.0",
+    `codex session written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
   );
   expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
 });
@@ -822,33 +823,35 @@ test("a rollout written by another version reads, carries that version, and is n
 test("a header out of shape names its own version, and a second header its own", async () => {
   const noCwd = META_LINE.replace('"cwd":"/home/example/project",', "").replace(
     '"cli_version":"0.179.0"',
-    '"cli_version":"0.180.0"',
+    '"cli_version":"0.178.0"',
   );
-  const second = META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.181.0"').replace(
+  const second = META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.177.0"').replace(
     '"ordinal":0',
     '"ordinal":1',
   );
 
   expect(await refusalOf([noCwd])).toContain(
-    'payload lacks "cwd"; written by 0.180.0; this plug-in is verified at 0.179.0',
+    `payload lacks "cwd"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
   );
   expect(await refusalOf([META_LINE, second])).toContain(
-    "a second session_meta line; written by 0.181.0; this plug-in is verified at 0.179.0",
+    `a second session_meta line; written by 0.177.0; this plug-in is verified at ${CODEX_VERSION}`,
   );
   expect(
     await refusalOf([META_LINE, second.replace('"cwd":"/home/example/project",', "")]),
-  ).toContain('payload lacks "cwd"; written by 0.181.0; this plug-in is verified at 0.179.0');
+  ).toContain(
+    `payload lacks "cwd"; written by 0.177.0; this plug-in is verified at ${CODEX_VERSION}`,
+  );
   expect(
     await refusalOf([
       META_LINE.replace('"type":"session_meta"', '"type":42').replace(
         '"cli_version":"0.179.0"',
-        '"cli_version":"0.180.0"',
+        '"cli_version":"0.178.0"',
       ),
     ]),
   ).toContain(
-    "the first line is not session_meta; written by 0.180.0; this plug-in is verified at 0.179.0",
+    `the first line is not session_meta; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
   );
-  expect(await refusalOf([META_LINE, second.replace(',"cli_version":"0.181.0"', "")])).toContain(
-    'payload lacks "cli_version"; this plug-in is verified at 0.179.0',
+  expect(await refusalOf([META_LINE, second.replace(',"cli_version":"0.177.0"', "")])).toContain(
+    `payload lacks "cli_version"; this plug-in is verified at ${CODEX_VERSION}`,
   );
 });

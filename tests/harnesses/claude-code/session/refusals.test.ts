@@ -43,6 +43,7 @@ import {
   entriesOf,
   expectIds,
   expectRefused,
+  FIXTURE_VERSION,
   FROM_LAST_RESPONSE,
   fixture,
   MARK_NOT_CARRIED,
@@ -54,7 +55,6 @@ import {
   recordOf,
   recordPath,
   refusedFields,
-  STORE_VERSION,
   stepOf,
   wholeRecord,
   withAction,
@@ -1613,10 +1613,14 @@ const CARRIED_CASES: Case[] = [
   // The namespace's harness is the reader's own: name and version, both, as the reader writes them.
   ...(
     [
-      ["with a key of its own", { name: "claude-code", version: STORE_VERSION, extra: 1 }, "extra"],
+      [
+        "with a key of its own",
+        { name: "claude-code", version: FIXTURE_VERSION, extra: 1 },
+        "extra",
+      ],
       [
         "with constructor beside them",
-        { name: "claude-code", version: STORE_VERSION, constructor: 1 },
+        { name: "claude-code", version: FIXTURE_VERSION, constructor: 1 },
         "constructor",
       ],
       ["that is no record", "bad", undefined],
@@ -1650,7 +1654,7 @@ const CARRIED_CASES: Case[] = [
               | JsonObject
               | undefined
           )?.harness,
-        ).toEqual({ name: "claude-code", version: STORE_VERSION });
+        ).toEqual({ name: "claude-code", version: FIXTURE_VERSION });
       },
     })),
   ),

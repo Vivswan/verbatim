@@ -8,6 +8,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
+import { STORE_VERSION } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   files,
   locate,
@@ -38,7 +39,7 @@ function row(over: Record<string, unknown>): string {
     entrypoint: "cli",
     cwd: "/home/example/project",
     sessionId: OTHER_ID,
-    version: "2.1.353",
+    version: STORE_VERSION,
     gitBranch: "main",
     ...over,
   });
@@ -71,7 +72,7 @@ test("a session written by another version reads, carries that version, is named
     });
     expect(document.writtenBy).toEqual(["2.1.300"]);
     expect(versionNotice(harness, document)).toBe(
-      "claude-code session written by 2.1.300; this plug-in is verified at 2.1.353",
+      `claude-code session written by 2.1.300; this plug-in is verified at ${STORE_VERSION}`,
     );
     expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
   });
@@ -83,15 +84,15 @@ test("a session resumed by another version carries its first row's version and i
   const resumed = row({
     uuid: "00000000-0000-4000-8000-000000000002",
     parentUuid: "00000000-0000-4000-8000-000000000001",
-    version: "2.1.354",
+    version: "2.1.301",
   });
   await withSession([row({}), resumed], (path) => {
     const document = readSession(path);
 
-    expect(document.trajectory.trajectories[0]?.trajectory.agent.version).toBe("2.1.353");
-    expect(document.writtenBy).toEqual(["2.1.353", "2.1.354"]);
+    expect(document.trajectory.trajectories[0]?.trajectory.agent.version).toBe(STORE_VERSION);
+    expect(document.writtenBy).toEqual([STORE_VERSION, "2.1.301"]);
     expect(versionNotice(harness, document)).toBe(
-      "claude-code session written by 2.1.354; this plug-in is verified at 2.1.353",
+      `claude-code session written by 2.1.301; this plug-in is verified at ${STORE_VERSION}`,
     );
   });
 });
@@ -99,7 +100,9 @@ test("a session resumed by another version carries its first row's version and i
 test("a row whose type is no string still names the version it says it was written by", async () => {
   await withSession([row({}), JSON.stringify({ type: 42, version: "2.1.300" })], (path) => {
     expect(() => readSession(path)).toThrow(
-      /a line is not an object with a string type; written by 2\.1\.300; this plug-in is verified at 2\.1\.353$/,
+      new RegExp(
+        `a line is not an object with a string type; written by ${RegExp.escape("2.1.300")}; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+      ),
     );
   });
 });
@@ -107,7 +110,9 @@ test("a row whose type is no string still names the version it says it was writt
 test("a row of another version out of shape refuses naming the field, that version, and the verified one", async () => {
   await withSession([row({ version: "2.1.300", message: "hello" })], (path) => {
     expect(() => readSession(path)).toThrow(
-      /row type user lacks a valid message.*; written by 2\.1\.300; this plug-in is verified at 2\.1\.353$/,
+      new RegExp(
+        `row type user lacks a valid message.*; written by ${RegExp.escape("2.1.300")}; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+      ),
     );
   });
 });
@@ -115,7 +120,9 @@ test("a row of another version out of shape refuses naming the field, that versi
 test("an unknown row kind is refused by name, the verified version beside it", async () => {
   await withSession([row({}), JSON.stringify({ type: "mystery", sessionId: OTHER_ID })], (path) => {
     expect(() => readSession(path)).toThrow(
-      /unknown row type mystery; this plug-in is verified at 2\.1\.353$/,
+      new RegExp(
+        `unknown row type mystery; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+      ),
     );
   });
 });

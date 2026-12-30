@@ -6,12 +6,13 @@
 import { join } from "node:path";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { type HomePath, isDefaultLayout, type Placement } from "../../contract/records.ts";
+import verified from "./verified-version.json" with { type: "json" };
 
 /** The harness's name in the CLI and the registry. */
 export const HARNESS_NAME = "claude-code";
 
-/** The version these shapes were measured at; a row of another version is held to them, and a refusal names both. */
-export const STORE_VERSION = "2.1.353";
+/** The version these shapes were measured at, from verified-version.json, which the nightly's bump moves with the pin; a row of another version is held to them, and a refusal names both. */
+export const STORE_VERSION = verified.version;
 /** The mark the reader gives a text the harness wrote in the user's voice: a compaction's summary, or any other. */
 export const COMPACT_SUMMARY_KIND = "compact_summary";
 export const META_KIND = "meta";
