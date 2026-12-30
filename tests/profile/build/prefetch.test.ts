@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
 import { read as readExampleSession } from "../../../src/harnesses/example/session/read.ts";
@@ -31,6 +32,7 @@ import {
   cacheRoot,
   keptDir,
   PROBE_MODEL,
+  type ProfileFields,
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
@@ -88,18 +90,24 @@ test.concurrent(
   BUILD_CAP,
 );
 
-// A stored profile under another probe digest is unproven under the current rules, so a plain prefetch builds it
-// afresh, where one under the current digest stands; nothing else in the unit tier drives prefetch's own reading.
-test.concurrent(
-  "a stored profile built under another probe digest is replaced by a plain prefetch, and the replacement then stands",
-  async () => {
+// A stored profile under another probe digest or another rules digest is unproven under the current rules, so a
+// plain prefetch builds it afresh, where one under the current digests stands; nothing else in the unit tier drives
+// prefetch's own reading, so each digest is moved alone.
+const STALE_DIGESTS: readonly [name: string, overrides: Partial<ProfileFields>][] = [
+  ["another probe digest", { probe_digest: "sha256:0" }],
+  ["another rules digest", { rules_digest: "sha256:0" }],
+];
+
+test.concurrent.each(STALE_DIGESTS)(
+  "a stored profile built under %s is replaced by a plain prefetch, and the replacement then stands",
+  async (_name, overrides) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const installed = await example.launch.binary();
     if (installed === undefined) throw new Error("the example binary is not installed");
     const harness = { name: "example", version: installed.version };
     const key = { harness, model: PROBE_MODEL };
-    await writeProfile(root, exampleProfile({ harness, probe_digest: "sha256:0" }));
+    await writeProfile(root, exampleProfile({ harness, ...overrides }));
 
     const [replaced] = await prefetch(example, { name: "example" }, options(root));
     const fresh = await readProfile(root, key);
@@ -107,6 +115,7 @@ test.concurrent(
 
     expect(replaced).toMatchObject({ key, built: true, fetched: undefined });
     expect(fresh.probe_digest).toBe(probeDigest(example, PROBE_MODEL));
+    expect(fresh.rules_digest).toBe(rulesDigest(example.name));
     expect(kept).toMatchObject({ key, built: false });
   },
   BUILD_CAP,

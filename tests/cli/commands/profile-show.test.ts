@@ -57,6 +57,8 @@ test("every section carries its data: header, prompt with slots, the two leaf li
   const section = (name: string): string => text.split(`\n${name}`)[1]?.split("\n\n")[0] ?? "";
 
   expect(text).toStartWith("example@1.0.0\n");
+  expect(text).toMatch(/probe_digest\s+sha256:[0-9a-f]{64}\n/);
+  expect(text).toMatch(/rules_digest\s+sha256:[0-9a-f]{64}\n/);
   expect(text).toMatch(/derived_exact\s+false/);
   expect(section("prompt")).toContain("slots: cwd, model");
   expect(section("prompt")).toContain("You are example, working in {cwd}.\nModel: {model}.");

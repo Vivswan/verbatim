@@ -97,6 +97,7 @@ import {
   serializeAtif,
   type SerializeAtifOptions,
   type SessionDocument,
+  type StaleProfileError,
   to,
   type ToOptions,
   type ToResult,
@@ -144,6 +145,7 @@ export const nested = {
   nameless: (error: MissingModelError) => error.name,
   inexact: (error: InexactProfileError) => error.message,
   refused: (error: ConcurrencyError) => error.message,
+  stale: (error: StaleProfileError) => error.changed,
   detail: (error: TurnExitError) => error.detail,
 };
 

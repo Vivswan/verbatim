@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { UnservedVersionError } from "../../src/shared/error.ts";
+import { pathsUnder } from "../../src/shared/fs.ts";
 import {
   extractTarball,
   latestVersion,
@@ -14,7 +15,6 @@ import {
   npmRegistry,
 } from "../../src/shared/npm.ts";
 import { withVariable } from "../helpers/host/env.ts";
-import { pathsUnder } from "../helpers/host/fs.ts";
 import { tarballOf, withRegistry } from "../helpers/host/npm.ts";
 
 const CONTRIBUTING = resolve(import.meta.dir, "..", "..", "CONTRIBUTING.md");

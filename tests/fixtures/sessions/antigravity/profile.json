@@ -8,6 +8,7 @@
   "os": "Linux 6.0.0",
   "built_at": "2026-01-01T00:00:00Z",
   "probe_digest": "urn:sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "rules_digest": "urn:sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "fence": "unshare",
   "prompt": {
     "text": "<identity>\nYou are an example assistant working with a USER in {cwd}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({cwd}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{cwd}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{cwd}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n",

@@ -384,7 +384,7 @@ export const CARRIED_ROWS: readonly JsonObject[] = [
   NOTE_ROW,
 ];
 
-/** The hand-authored profile for the fixture's store version, under the current probe digest so it reads as current. */
+/** The hand-authored profile for the fixture's store version, under the current digests so it reads as current. */
 export function profile(): Profile {
   return fixtureProfile(harness);
 }

@@ -1,4 +1,4 @@
-// Each shipped plug-in's fixture profile, stamped with the current probe digest so a test that plants one in a cache
+// Each shipped plug-in's fixture profile, stamped with the current digests so a test that plants one in a cache
 // reads it back as current: the hand-authored tests/fixtures/sessions/<name>/profile.json (or another authored file
 // of that folder, named by its stem), or the example's, built from its live requests since the template ships no
 // authored file. An authored profile names the version the plug-in is verified at, which the registry census holds
@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Harness, ProfilesUnder } from "../../../src/harnesses/contract/records.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
@@ -39,7 +40,7 @@ export function underProfile(profile: Profile): ProfilesUnder {
   return async (models) => new Map(models.map((model) => [model, profile]));
 }
 
-/** The plug-in's fixture profile under the current probe digest: the example's built, every other's authored file. */
+/** The plug-in's fixture profile under the current digests: the example's built, every other's authored file. */
 export function fixtureProfile(harness: Harness, stem = "profile"): Profile {
   if (harness === example) return exampleProfile();
 
@@ -47,5 +48,9 @@ export function fixtureProfile(harness: Harness, stem = "profile"): Profile {
     readFileSync(join(FIXTURES, harness.name, `${stem}.json`), "utf8"),
   ) as Profile;
 
-  return { ...authored, probe_digest: probeDigest(harness, authored.model) };
+  return {
+    ...authored,
+    probe_digest: probeDigest(harness, authored.model),
+    rules_digest: rulesDigest(harness.name),
+  };
 }

@@ -9,7 +9,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { BUNDLES } from "../../../scripts/bundle_entries.ts";
+import { bundles } from "../../../scripts/bundle_entries.ts";
 import { BEGIN, bundledPackages, END, withNotices } from "../../../scripts/third_party_notices.ts";
 
 const NOTICES = join(resolve(import.meta.dir, "..", "..", ".."), "THIRD_PARTY_NOTICES.md");
@@ -141,7 +141,7 @@ function planted(
 }
 
 test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed packages", async () => {
-  const packages = await bundledPackages(BUNDLES);
+  const packages = await bundledPackages(bundles());
   const document = readFileSync(NOTICES, "utf8");
 
   expect(withNotices(document, packages)).toBe(document);
@@ -151,7 +151,7 @@ test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed
 // hand-written section outside the markers carries their MIT text, and this holds the two together: every inlined
 // `@opencode/` package is still license-file-less, and the section carries the repository's license whole.
 test("the inlined OpenCode packages, which ship no license file, have their MIT text in the hand-written section outside the generated region", async () => {
-  const packages = await bundledPackages(BUNDLES);
+  const packages = await bundledPackages(bundles());
   const document = readFileSync(NOTICES, "utf8");
   const begin = document.indexOf(BEGIN);
   const end = document.indexOf(END, begin + BEGIN.length);

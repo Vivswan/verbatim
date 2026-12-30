@@ -32,7 +32,8 @@ import {
   HARNESS_GROUPS,
   sweepStaleHomes,
 } from "../../../scripts/run_tests.ts";
-import { byteNamesTaken, pathsUnder, spelledDirectory } from "../../helpers/host/fs.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
+import { byteNamesTaken, spelledDirectory } from "../../helpers/host/fs.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const LAUNCHER = join("scripts", "run_tests.ts");

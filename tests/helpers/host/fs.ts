@@ -1,10 +1,8 @@
-// The host's file system as tests read and lay it: one walk for every test that reads a tree, as sorted
-// forward-slash paths relative to the root, so a test compares against the same literals on every OS; and the
-// spellings of a directory a test hands to the code under test, each against the directory the kernel reaches by it.
+// The host's file system as tests lay and list it: the spellings of a directory a test hands to the code under test,
+// each against the directory the kernel reaches by it, and a listing that compares a name outside UTF-8 byte for byte.
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
-  type Dirent,
   mkdirSync,
   mkdtempDisposableSync,
   readdirSync,
@@ -12,7 +10,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 
 /** How a test spells a directory to the code under test; `SPELLINGS` lists them. */
 export type Spelling =
@@ -100,14 +98,6 @@ export const SPELLINGS = Object.keys(LAYOUTS) as readonly Spelling[];
 
 function bytesDirectory(scratch: string): Buffer {
   return Buffer.concat([Buffer.from(`${scratch}/`), BYTES_DIRECTORY]);
-}
-
-/** Paths under `root`, relative and forward-slashed, of the entries `keep` accepts, sorted. */
-export function pathsUnder(root: string, keep: (entry: Dirent) => boolean): string[] {
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter(keep)
-    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
-    .sort();
 }
 
 /** What `directory` lists, sorted, each name as latin1 text, so a name outside UTF-8 compares byte for byte. */

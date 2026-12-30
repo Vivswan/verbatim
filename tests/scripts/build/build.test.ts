@@ -19,10 +19,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import manifest from "../../../package.json" with { type: "json" };
 import { dependencyDrift, externalImports } from "../../../scripts/build.ts";
+import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
 import { parseNetworkCheck } from "../../../src/sandbox/fence/control/network.ts";
 import { SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
-import { pathsUnder } from "../../helpers/host/fs.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
 import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
@@ -115,6 +117,17 @@ test(
     ).toBe(true);
     for (const path of [exported.types, exported.default]) {
       expect(existsSync(join(scratch.path, path))).toBe(true);
+    }
+
+    // The bundle ships no sources, so the derive digests it reads are the build's stamp: each registered plug-in's
+    // under its own name, as this checkout computes it, in the cli and in the library alike.
+    for (const file of ["cli.js", "index.js"]) {
+      const text = readFileSync(join(dist, file), "utf8");
+      for (const plugin of HARNESSES) {
+        expect(text).toMatch(
+          new RegExp(`"?${RegExp.escape(plugin.name)}"?:\\s*"${rulesDigest(plugin.name)}"`),
+        );
+      }
     }
 
     // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,

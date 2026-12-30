@@ -32,6 +32,7 @@ import {
   type Turn,
   writeLessRefused,
 } from "../../harnesses/contract/records.ts";
+import { rulesDigest } from "../../harnesses/contract/rules.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
 import { type Request, systemText } from "../../request/records.ts";
@@ -98,6 +99,9 @@ import type { SuiteTrajectory } from "../probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
 import { underModel } from "../probe/suite/util.ts";
 import {
+  type ChangedDigests,
+  DIGEST_KINDS,
+  type DigestKind,
   type Exemplars,
   type Fence,
   FIRST_TURN_KEYS,
@@ -1009,10 +1013,10 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   return Object.fromEntries(merged);
 }
 
-/** What the digest reads of a plug-in: its suites and dialect under the model, its own suite members, its slot declaration and rules, and its declared providers. */
+/** What the digests read of a plug-in: its name, for the sources its derive follows; its suites and dialect under the model, its own suite members, its slot declaration and rules, and its declared providers. */
 export type Digested = Pick<
   Plugin,
-  "probe" | "dialect" | "slots" | "slotSite" | "slotRules" | "providers" | "suite"
+  "name" | "probe" | "dialect" | "slots" | "slotSite" | "slotRules" | "providers" | "suite"
 >;
 
 /**
@@ -1042,9 +1046,22 @@ export function probeDigest(plugin: Digested, model: string): string {
   return `sha256:${hash.digest("hex")}`;
 }
 
-/** Whether a stored profile is current: built under the plug-in's probe digest for its model as it is now. */
-export function builtUnder(profile: Profile, plugin: Digested): boolean {
-  return profile.probe_digest === probeDigest(plugin, profile.model);
+/**
+ * The digests a stored profile was built under that differ from the plug-in's now, so its verdicts no longer stand:
+ * the probe digest, the rules digest, or both, in DIGEST_KINDS order; nothing when the profile is current.
+ */
+export function staleDigests(profile: Profile, plugin: Digested): ChangedDigests | undefined {
+  const now: Record<DigestKind, string> = {
+    probe: probeDigest(plugin, profile.model),
+    rules: rulesDigest(plugin.name),
+  };
+  const stored: Record<DigestKind, string> = {
+    probe: profile.probe_digest,
+    rules: profile.rules_digest,
+  };
+  const [first, ...rest] = DIGEST_KINDS.filter((kind) => stored[kind] !== now[kind]);
+
+  return first === undefined ? undefined : [first, ...rest];
 }
 
 // A suite's compact step is missing from its capture where the suite has none, or where a provider that compacts
@@ -1529,6 +1546,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     os: first.base.os,
     built_at: new Date().toISOString(),
     probe_digest: probeDigest(input.plugin, input.model),
+    rules_digest: rulesDigest(input.plugin.name),
     fence: first.base.fence,
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],

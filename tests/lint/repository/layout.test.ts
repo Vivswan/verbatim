@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { TEST_FILES } from "../../../scripts/run_tests.ts";
-import { pathsUnder } from "../../helpers/host/fs.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
 
 // Three levels up: this file sits in tests/lint/repository/.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");

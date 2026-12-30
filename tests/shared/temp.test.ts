@@ -20,7 +20,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
-import { isPresent } from "../../src/shared/fs.ts";
+import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
 import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../src/shared/temp.ts";
 import { scaled } from "../helpers/host/constants.ts";
 import { withVariable } from "../helpers/host/env.ts";
@@ -28,7 +28,6 @@ import {
   byteNamesTaken,
   listed,
   needsByteNames,
-  pathsUnder,
   SPELLINGS,
   type Spelling,
   spelledDirectory,

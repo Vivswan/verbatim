@@ -22,11 +22,11 @@ import { join, resolve } from "node:path";
 import { nodeFileTrace } from "@vercel/nft";
 import { parse } from "parse-package-name";
 import manifest from "../package.json" with { type: "json" };
-import { pathsUnder } from "../tests/helpers/host/fs.ts";
+import { pathsUnder } from "../src/shared/fs.ts";
 import {
   BUNDLE_TARGET,
-  BUNDLES,
   type Bundle,
+  bundles,
   LIBRARY,
   PROGRAMS,
   REPO_ROOT,
@@ -160,16 +160,16 @@ if (import.meta.main) {
   }
 
   const outputs: string[] = [];
-  for (const shipped of BUNDLES) outputs.push(...(await bundle(outdir, shipped)));
+  for (const shipped of bundles()) outputs.push(...(await bundle(outdir, shipped)));
   const drift = dependencyDrift(Object.keys(manifest.dependencies), await externalImports(outputs));
   if (drift.length > 0) fail(...drift);
   emitDeclarations(outdir);
 
   const built = pathsUnder(outdir, (entry) => entry.isFile());
-  const bundles = built.filter((file) => !file.startsWith(`${TYPES}/`));
+  const emitted = built.filter((file) => !file.startsWith(`${TYPES}/`));
   const declarations = built.filter((file) => file.startsWith(`${TYPES}/`));
-  if (bundles.join("\n") !== EXPECTED.join("\n")) {
-    fail(`expected ${EXPECTED.join(", ")}, got ${bundles.join(", ")}`);
+  if (emitted.join("\n") !== EXPECTED.join("\n")) {
+    fail(`expected ${EXPECTED.join(", ")}, got ${emitted.join(", ")}`);
   }
   if (
     !existsSync(join(outdir, TYPES_ENTRY)) ||
@@ -179,7 +179,7 @@ if (import.meta.main) {
   }
 
   for (const file of PROGRAM_FILES) chmodSync(join(outdir, file), 0o755);
-  for (const file of [...bundles, TYPES_ENTRY]) {
+  for (const file of [...emitted, TYPES_ENTRY]) {
     process.stdout.write(`${file} ${statSync(join(outdir, file)).size} bytes\n`);
   }
   process.stdout.write(`${TYPES}/ ${declarations.length} declaration files\n`);

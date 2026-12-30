@@ -22,6 +22,8 @@ import { isMissing } from "../../shared/fs.ts";
 import profileSchema from "./profile.schema.json" with { type: "json" };
 import {
   type CacheRoot,
+  type ChangedDigests,
+  changedClause,
   keptDir,
   keyOfFileName,
   type Profile,
@@ -75,18 +77,20 @@ export class MissingProfileError extends Error {
   }
 }
 
-/** A stored profile built under other probe suites or slot rules than the current ones, so unproven under them; the message names the cause and the command that rebuilds it. */
+/** A stored profile built under other probe suites, slot rules, or derive rules than the current ones, so unproven under them; the message names what changed and the command that rebuilds it. */
 export class StaleProfileError extends Error {
   readonly key: ProfileKey;
   readonly path: string;
+  readonly changed: ChangedDigests;
 
-  constructor(key: ProfileKey, path: string) {
+  constructor(key: ProfileKey, path: string, changed: ChangedDigests) {
     super(
-      `the probe suites or slot rules changed since the profile for ${describeKey(key)} at ${path} was built; run \`${prefetchCommand(key, true)}\``,
+      `${changedClause(changed)} since the profile for ${describeKey(key)} at ${path} was built; run \`${prefetchCommand(key, true)}\``,
     );
     this.name = "StaleProfileError";
     this.key = key;
     this.path = path;
+    this.changed = changed;
   }
 }
 

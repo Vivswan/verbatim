@@ -18,10 +18,18 @@ import {
   StaleProfileError,
 } from "../../src/api/index.ts";
 import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
+import { rulesDigest } from "../../src/harnesses/contract/rules.ts";
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../src/profile/build/build.ts";
 import { cachedBinary } from "../../src/profile/store/binaries.ts";
-import { binaryDir, cacheRoot, keptDir, PROBE_MODEL } from "../../src/profile/store/records.ts";
+import {
+  binaryDir,
+  cacheRoot,
+  type DigestKind,
+  keptDir,
+  PROBE_MODEL,
+  type ProfileFields,
+} from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
 import { nonsenseClaude } from "../cli/app/nonsense-claude.ts";
 import { STORE_CAP } from "../helpers/host/constants.ts";
@@ -170,30 +178,56 @@ test("a settled record whose binary is of another version is refused by type bef
   expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 
-// A profile built under other probe suites or slot rules is unproven under the current ones, so it is no profile:
-// refused with its cause and the rebuild command where no binary can rebuild it, rebuilt on first use where one can.
-test("profileFor refuses a stored profile built under other probe suites or slot rules when no binary is installed, naming the cause and the rebuild", async () => {
-  await writeProfile(cacheRoot(process.env), exampleProfile({ probe_digest: "sha256:0" }));
-  const settled = {
-    ...(await resolveHarness({ harness: { name: "example" } })),
-    binary: undefined,
-  };
+// A profile built under other probe suites, slot rules, or derive rules is unproven under the current ones, so it is
+// no profile: refused naming what changed and the rebuild command where no binary can rebuild it (the probe case is
+// the control that the probe digest invalidates as before), rebuilt on first use where one can.
+const STALE: readonly [
+  name: string,
+  overrides: Partial<ProfileFields>,
+  changed: readonly DigestKind[],
+  clause: string,
+][] = [
+  [
+    "other probe suites or slot rules",
+    { probe_digest: "sha256:0" },
+    ["probe"],
+    "the probe suites or slot rules changed",
+  ],
+  ["other derive rules", { rules_digest: "sha256:0" }, ["rules"], "the derive rules changed"],
+  [
+    "other probe suites and other derive rules",
+    { probe_digest: "sha256:0", rules_digest: "sha256:0" },
+    ["probe", "rules"],
+    "the probe suites or slot rules and the derive rules changed",
+  ],
+];
 
-  const refusal = profileFor(settled, PROBE_MODEL, "auto", () => {});
+test.each(STALE)(
+  "profileFor refuses a stored profile built under %s when no binary is installed, naming what changed and the rebuild",
+  async (_name, overrides, changed, clause) => {
+    await writeProfile(cacheRoot(process.env), exampleProfile(overrides));
+    const settled = {
+      ...(await resolveHarness({ harness: { name: "example" } })),
+      binary: undefined,
+    };
 
-  await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
-  await expect(refusal).rejects.toThrow(
-    "the probe suites or slot rules changed since the profile for example@1.0.0 under the model probe-model at ",
-  );
-  await expect(refusal).rejects.toThrow(
-    "; run `verbatim prefetch example@1.0.0 --model probe-model --rebuild`",
-  );
-});
+    const refusal = profileFor(settled, PROBE_MODEL, "auto", () => {});
+
+    await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
+    await expect(refusal).rejects.toMatchObject({ changed });
+    await expect(refusal).rejects.toThrow(
+      `${clause} since the profile for example@1.0.0 under the model probe-model at `,
+    );
+    await expect(refusal).rejects.toThrow(
+      "; run `verbatim prefetch example@1.0.0 --model probe-model --rebuild`",
+    );
+  },
+);
 
 test(
   "profileFor rebuilds a stale stored profile on first use with a line saying why, and returns a current one as it is",
   async () => {
-    const stale = exampleProfile({ probe_digest: "sha256:0" });
+    const stale = exampleProfile({ probe_digest: "sha256:0", rules_digest: "sha256:0" });
     await writeProfile(cacheRoot(process.env), stale);
     const example = await resolveHarness({ harness: { name: "example" } });
     const notices: string[] = [];
@@ -206,9 +240,10 @@ test(
     const again = await profileFor(example, PROBE_MODEL, "auto", hear);
 
     expect(notices[0]).toBe(
-      "the probe suites or slot rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding it",
+      "the probe suites or slot rules and the derive rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding it",
     );
     expect(rebuilt.probe_digest).toBe(probeDigest(exampleHarness, PROBE_MODEL));
+    expect(rebuilt.rules_digest).toBe(rulesDigest(exampleHarness.name));
     expect(rebuilt.built_at).not.toBe(stale.built_at);
     expect(again).toEqual(rebuilt);
     expect(notices).toHaveLength(heard);

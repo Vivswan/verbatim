@@ -50,7 +50,7 @@ import { brokenInvariants } from "../store/invariants.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 export const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
-/** The hand-authored profile, under the current probe digest so it reads as current. */
+/** The hand-authored profile, under the current digests so it reads as current. */
 export const PROFILE: Profile = fixtureProfile(harness);
 export const WORKSPACE = "/home/example/project";
 /** The agent's mirror of the base text, by its path in a session document. */

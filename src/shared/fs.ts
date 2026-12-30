@@ -5,8 +5,10 @@
 import { isUtf8 } from "node:buffer";
 import {
   constants,
+  type Dirent,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -14,7 +16,7 @@ import {
   statSync,
 } from "node:fs";
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
-import { dirname, format, join, parse, resolve, sep } from "node:path";
+import { dirname, format, join, parse, relative, resolve, sep } from "node:path";
 import { ok } from "empathic/access";
 import { up } from "empathic/walk";
 
@@ -528,4 +530,12 @@ export async function copySqlite(file: string, target: string): Promise<void> {
       await copyFile(file + suffix, target + suffix, constants.COPYFILE_EXCL);
     }
   }
+}
+
+/** Paths under `root`, relative and forward-slashed, of the entries `keep` accepts at any depth, sorted. */
+export function pathsUnder(root: string, keep: (entry: Dirent) => boolean): string[] {
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(keep)
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
+    .sort();
 }

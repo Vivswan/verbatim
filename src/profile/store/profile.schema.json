@@ -11,6 +11,7 @@
     "os",
     "built_at",
     "probe_digest",
+    "rules_digest",
     "fence",
     "prompt",
     "tools",
@@ -55,6 +56,9 @@
       "type": "string"
     },
     "probe_digest": {
+      "type": "string"
+    },
+    "rules_digest": {
       "type": "string"
     },
     "fence": {

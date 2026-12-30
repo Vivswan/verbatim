@@ -34,7 +34,7 @@ import { harness as example } from "../../../src/harnesses/example/harness/harne
 import { leafCoverage } from "../../../src/profile/measure/unstable.ts";
 import type { LiveRequest } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
-import { pathsUnder } from "../../helpers/host/fs.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
 import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
 import {
   gapsPagePath,

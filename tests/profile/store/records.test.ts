@@ -32,6 +32,7 @@ const FIELDS: ProfileFields = {
   os: "linux",
   built_at: "2026-01-01T00:00:00Z",
   probe_digest: "sha256:0",
+  rules_digest: "sha256:0",
   fence: "none",
   prompt: { text: "You work in {cwd}.", slots: ["cwd"], unstable: [] },
   tools: [],

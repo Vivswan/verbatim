@@ -37,7 +37,7 @@ beforeAll(async () => {
   fx = await fixture();
   raw = await exampleSessionFile(fx);
   // The rollout names `example-model`, so the planted profile is stored under that string, the one `to` reads;
-  // the fixture profile carries the current probe digest, so no step rebuilds it.
+  // the fixture profile carries the current digests, so no step rebuilds it.
   const profile = fixtureProfile(harnessNamed("codex"));
   await writeProfile(cacheRoot(process.env), { ...profile, model: "example-model" });
 }, BUILD_CAP);

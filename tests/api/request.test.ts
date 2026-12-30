@@ -63,7 +63,7 @@ import { readProfile, storedProfile, writeProfile } from "../../src/profile/stor
 import { type Origin, type Request, systemText } from "../../src/request/records.ts";
 import { NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { messageOf } from "../../src/shared/error.ts";
-import { isPresent } from "../../src/shared/fs.ts";
+import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
 import * as temp from "../../src/shared/temp.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { endedDocument } from "../harnesses/opencode/harness/refusals.ts";
@@ -71,7 +71,7 @@ import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store
 import { atifText } from "../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../helpers/host/constants.ts";
 import { tmpdirScope } from "../helpers/host/env.ts";
-import { listed, pathsUnder, spelledDirectory } from "../helpers/host/fs.ts";
+import { listed, spelledDirectory } from "../helpers/host/fs.ts";
 import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import {

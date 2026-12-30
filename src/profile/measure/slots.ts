@@ -143,6 +143,7 @@ const FIELD_KINDS = {
   os: "identity",
   built_at: "identity",
   probe_digest: "identity",
+  rules_digest: "identity",
   fence: "identity",
   prompt: "measured",
   tools: "measured",

@@ -767,7 +767,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {TurnExitError | NoFenceError} live: the turn exited non-zero, or, under `auto`, no fence shows the workspace at the cwd the session claims (the refusal carries every fence's probe, each failed by kind)
  * @throws {Error} a workspace inside a repository, which the fence does not carry, named with the repository
  * @throws {Error} live with `keepSession`: the directory holds anything, or the store lists no file for the session after the turn
- * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
+ * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the cache lacks (MissingProfileError) or holds from other probe suites, slot rules, or derive rules (StaleProfileError)
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {
   await using run = await prepare(options, dateOf(options), keptOf(options));

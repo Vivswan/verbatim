@@ -78,6 +78,7 @@ export function renderProfile(profile: Profile): string {
     row("os", profile.os),
     row("built_at", profile.built_at),
     row("probe_digest", profile.probe_digest),
+    row("rules_digest", profile.rules_digest),
     row("fence", profile.fence),
     row("derived_exact", String(profile.derived_exact)),
     `\nprompt (slots: ${prompt.slots.join(", ") || "none"}; unstable spans: ${prompt.unstable.length})\n`,

@@ -4,6 +4,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import type { Binary } from "../../../src/harnesses/contract/records.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
@@ -802,6 +803,21 @@ test.each([
       example,
     ).entries.map((entry) => entry.path),
   ).toEqual(paths);
+});
+
+// A stored profile built under other derive rules is drift at that field's name, so `profile check` says which digest
+// moved before the bodies are read; a rebuild carries the current one.
+test("a stored profile built under other derive rules shows rules_digest as drift by name", () => {
+  const drift = profileDrift(
+    exampleProfile({ rules_digest: "sha256:0" }),
+    exampleProfile(),
+    example,
+  );
+
+  expect(drift.entries.map((entry) => entry.path)).toEqual(["rules_digest"]);
+  expect(drift.report).toContain("--- rules_digest\tstored\n+++ rules_digest\trebuilt\n");
+  expect(drift.report).toContain("\n-sha256:0\n");
+  expect(drift.report).toContain(`\n+${rulesDigest(example.name)}\n`);
 });
 
 test("a rebuild that differs only in built_at and binary is no drift", () => {

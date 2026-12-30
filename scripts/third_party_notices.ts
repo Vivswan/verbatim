@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { parse } from "parse-package-name";
 import { isJsonObject } from "../src/shared/json.ts";
 import { biomeFormatted } from "./biome.ts";
-import { BUNDLE_TARGET, BUNDLES, type Bundle, REPO_ROOT } from "./bundle_entries.ts";
+import { BUNDLE_TARGET, type Bundle, bundles, REPO_ROOT } from "./bundle_entries.ts";
 import { fenced } from "./markdown.ts";
 
 const NOTICES_NAME = "THIRD_PARTY_NOTICES.md";
@@ -155,7 +155,7 @@ export function withNotices(document: string, packages: readonly BundledPackage[
 }
 
 if (import.meta.main) {
-  const packages = await bundledPackages(BUNDLES);
+  const packages = await bundledPackages(bundles());
   const before = readFileSync(NOTICES, "utf8");
   const after = withNotices(before, packages);
   if (after !== before) writeFileSync(NOTICES, after);

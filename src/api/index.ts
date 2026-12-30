@@ -104,6 +104,8 @@ export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
 export type {
+  ChangedDigests,
+  DigestKind,
   ExactProfile,
   Exemplars,
   Fence,

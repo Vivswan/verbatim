@@ -36,7 +36,7 @@ export const TABLES: readonly [string, string][] = [
   ["event_sequence", "aggregate_id"],
 ];
 
-/** The profile the fixture store was built with, under the current probe digest so it reads as current. */
+/** The profile the fixture store was built with, under the current digests so it reads as current. */
 export const PROFILE: Profile = fixtureProfile(harness);
 
 /** The same fixture's bodies in the Responses shape, as 2.7.0 sends them under a gpt id (one fenced build per family). */

@@ -17,7 +17,7 @@ import {
   FETCH_COMMAND,
   fetchSuite,
 } from "../../../scripts/fetch_atif_conformance.ts";
-import { pathsUnder } from "../../helpers/host/fs.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = fileURLToPath(import.meta.resolve("../../../scripts/fetch_atif_conformance.ts"));

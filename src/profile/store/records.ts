@@ -25,8 +25,26 @@ export const PROBE_MODEL = "probe-model";
 /** The profile keys of the first turn's framing: where the build's rows and gaps say a text of it sits, and what the check holds to the grammar. */
 export const FIRST_TURN_KEYS: JsonKeys = ["wrapping", "first_turn"];
 
+/** The two digests a profile is built under, in the order a refusal names them. */
+export const DIGEST_KINDS: readonly DigestKind[] = ["probe", "rules"];
+
+// What each digest covers, as a refusal or a notice names what changed.
+const DIGEST_WORDS: Readonly<Record<DigestKind, string>> = {
+  probe: "the probe suites or slot rules",
+  rules: "the derive rules",
+};
+
 /** An absolute cache root; `cacheRoot` is its only source, so no path function can be handed a relative one. */
 export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
+
+/**
+ * A digest a profile is built under and serves derived under: `probe` over the probe suites, their trajectories,
+ * and the slot rules (build.ts, probeDigest); `rules` over the sources the derived request follows (contract/rules.ts).
+ */
+export type DigestKind = "probe" | "rules";
+
+/** The digests a stored profile was built under that differ from the plug-in's now: one at least, in DIGEST_KINDS order. */
+export type ChangedDigests = readonly [DigestKind, ...DigestKind[]];
 
 /** The fence a profile was built inside; `none` means the real network was reachable. */
 export type Fence = "bwrap" | "unshare" | "container" | "none";
@@ -210,6 +228,7 @@ export interface ProfileFields extends ProfileKey {
   readonly os: string;
   readonly built_at: string;
   readonly probe_digest: string;
+  readonly rules_digest: string;
   readonly fence: Fence;
   readonly prompt: Prompt;
   readonly tools: readonly Tool[];
@@ -267,6 +286,11 @@ export function printUnstableRow(row: UnstableRow): string {
   if (row.span.start === row.span.end) return `an insertion at ${row.where}[${row.span.start}]`;
 
   return `${row.where}[${row.span.start}:${row.span.end}] ${JSON.stringify(row.excerpt)}`;
+}
+
+/** What changed since a profile was built, as a refusal or a notice says it: `the derive rules changed`, both kinds joined by `and`. */
+export function changedClause(changed: ChangedDigests): string {
+  return `${changed.map((kind) => DIGEST_WORDS[kind]).join(" and ")} changed`;
 }
 
 /** `value` when it is an absolute path, else nothing. XDG's rule for its variables, applied here to `HOME` too. */

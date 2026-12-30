@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { prefetch } from "../../../src/api/index.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
 import { type BuildInput, probeDigest } from "../../../src/profile/build/build.ts";
@@ -52,6 +53,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   os: "linux",
   built_at: "2026-01-02T10:00:00.000Z",
   probe_digest: probeDigest(example, PROBE_MODEL),
+  rules_digest: rulesDigest(example.name),
   fence: "none",
   prompt: {
     text: "You are example, working in {cwd}.\nModel: {model}.",

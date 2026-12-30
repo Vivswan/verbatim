@@ -97,7 +97,7 @@ export function modelsOf(models: readonly string[] | undefined): readonly [strin
  * Make the profiles of a reference exist, one per model string, built at once and reported through `each` in the
  * models' order as they settle. With no version, the installed binary's. Another version comes from the cache's
  * binaries folder, fetched there at the first profile that is to be built unless an earlier run fetched it; with
- * every wanted profile stored and current (built under the plug-in's probe digest as it is now), nothing is fetched
+ * every wanted profile stored and current (built under the plug-in's probe and rules digests as they are now), nothing is fetched
  * unless `rebuild` or `keep` asks for a build. `latest` means the newest release, which always asks the registry.
  *
  * @throws {ConcurrencyError} `concurrency` is not a whole number of 1 or more

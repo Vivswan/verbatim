@@ -29,7 +29,7 @@ import {
   profilePath,
 } from "../store/records.ts";
 import { storedProfile, writeProfile } from "../store/store.ts";
-import { buildProfile, builtUnder, type Concurrency, settledInOrder } from "./build.ts";
+import { buildProfile, type Concurrency, settledInOrder, staleDigests } from "./build.ts";
 
 const LATEST = "latest";
 const KEPT_BINARY = "binary";
@@ -177,8 +177,8 @@ async function buildAndKeep(
   return { profile, kept };
 }
 
-// The stored profile of a model when it stands: no build asked for, and built under the plug-in's probe suites and
-// slot rules as they are now; nothing when a build is due.
+// The stored profile of a model when it stands: no build asked for, and built under the plug-in's probe suites, slot
+// rules, and derive rules as they are now; nothing when a build is due.
 async function standingProfile(
   plugin: Plugin,
   key: ProfileKey,
@@ -187,7 +187,7 @@ async function standingProfile(
   if (options.rebuild || options.keep) return undefined;
 
   const stored = await storedProfile(options.root, key);
-  return stored !== undefined && builtUnder(stored, plugin) ? stored : undefined;
+  return stored !== undefined && staleDigests(stored, plugin) === undefined ? stored : undefined;
 }
 
 // One model's profile: the stored one when it stands, else built from the source; a build that fails names the

@@ -3,9 +3,13 @@
 // bundles the same entries in memory to list the packages they inline. The two roots, src/cli.ts and src/index.ts,
 // exist in memory alone: Bun names every output [dir]/[name].js under root, so the bin lands at dist/cli.js and the
 // library at dist/index.js beside it, while the sandbox's scripts keep the paths src/sandbox/process/util.ts resolves.
+// The derive digests exist in memory too, in the place of src/harnesses/contract/rules.ts: the bundle ships no
+// sources to hash, so the build stamps the digests this checkout computes.
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BuildConfig } from "bun";
+import { HARNESSES } from "../src/harnesses/contract/registry.ts";
+import { rulesDigest } from "../src/harnesses/contract/rules.ts";
 import { EXAMPLE_SCRIPT } from "../src/harnesses/example/harness/records.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 
@@ -22,6 +26,7 @@ export const LIBRARY = "index";
 
 const CLI_ENTRY = join(SRC, `${CLI}.ts`);
 const LIBRARY_ENTRY = join(SRC, `${LIBRARY}.ts`);
+const RULES_MODULE = join(SRC, "harnesses", "contract", "rules.ts");
 
 /** What resolves into a bundle, node's target and the esm format: the build and the notices' inventory share it. */
 export const BUNDLE_TARGET: Pick<BuildConfig, "target" | "format"> = {
@@ -36,16 +41,43 @@ export interface Bundle {
   readonly banner: string | undefined;
 }
 
-/** The programs, then the library; a program opens with the shebang that makes it one. */
-export const BUNDLES: readonly Bundle[] = [
-  {
-    entrypoints: PROGRAMS.map((name) => join(SRC, `${name}.ts`)),
-    files: { [CLI_ENTRY]: 'import "./cli/app/main.ts";\n' },
-    banner: "#!/usr/bin/env node",
-  },
-  {
-    entrypoints: [LIBRARY_ENTRY],
-    files: { [LIBRARY_ENTRY]: 'export * from "./api/index.ts";\n' },
-    banner: undefined,
-  },
-];
+// The rules module as the bundle carries it: each shipped plug-in's derive digest, computed from this checkout,
+// under the one export the bundled code reads.
+function stampedRules(): string {
+  const digests = Object.fromEntries(
+    HARNESSES.map((plugin) => [plugin.name, rulesDigest(plugin.name)]),
+  );
+
+  return [
+    `const DIGESTS = ${JSON.stringify(digests)};`,
+    "export function rulesDigest(name) {",
+    "  const digest = DIGESTS[name];",
+    "  if (digest === undefined) {",
+    '    throw new Error("no derive digest was stamped for " + name + " when this bundle was built");',
+    "  }",
+    "  return digest;",
+    "}",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The programs, then the library; a program opens with the shebang that makes it one. Both inline the rules module,
+ * stamped once per call, so a module importing a path constant from here walks no rule folder.
+ */
+export function bundles(): readonly Bundle[] {
+  const rules = { [RULES_MODULE]: stampedRules() };
+
+  return [
+    {
+      entrypoints: PROGRAMS.map((name) => join(SRC, `${name}.ts`)),
+      files: { [CLI_ENTRY]: 'import "./cli/app/main.ts";\n', ...rules },
+      banner: "#!/usr/bin/env node",
+    },
+    {
+      entrypoints: [LIBRARY_ENTRY],
+      files: { [LIBRARY_ENTRY]: 'export * from "./api/index.ts";\n', ...rules },
+      banner: undefined,
+    },
+  ];
+}

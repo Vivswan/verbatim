@@ -16,9 +16,15 @@ import {
   verifiedClause,
 } from "../harnesses/contract/records.ts";
 import { HARNESSES, harnessNamed } from "../harnesses/contract/registry.ts";
-import { buildProfile, builtUnder } from "../profile/build/build.ts";
+import { buildProfile, staleDigests } from "../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../profile/store/binaries.ts";
-import { cacheRoot, type Profile, type ProfileKey, profilePath } from "../profile/store/records.ts";
+import {
+  cacheRoot,
+  changedClause,
+  type Profile,
+  type ProfileKey,
+  profilePath,
+} from "../profile/store/records.ts";
 import {
   describeKey,
   keptProfiles,
@@ -182,11 +188,11 @@ export function declaredProvider(
 
 /**
  * The stored profile of the version under `model` and `provider`, built under them on first use when the binary is
- * installed; one built under other probe suites or slot rules is unproven and rebuilt the same way.
+ * installed; one built under other probe suites, slot rules, or derive rules is unproven and rebuilt the same way.
  *
  * @throws {MissingProfileError} no profile is stored under the key and no binary of that version is installed
- * @throws {StaleProfileError} the stored profile was built under other probe suites or slot rules and no binary of
- *   that version is installed
+ * @throws {StaleProfileError} the stored profile was built under other probe suites, slot rules, or derive rules
+ *   and no binary of that version is installed
  */
 export async function profileFor(
   resolved: ResolvedHarness,
@@ -203,20 +209,21 @@ export async function profileFor(
     ...(provider === undefined ? {} : { provider }),
   };
   const stored = await storedProfile(root, key);
-  if (stored !== undefined && builtUnder(stored, plugin)) return stored;
+  const changed = stored === undefined ? undefined : staleDigests(stored, plugin);
+  if (stored !== undefined && changed === undefined) return stored;
 
   if (resolved.binary === undefined) {
     const path = profilePath(root, key);
-    throw stored === undefined
+    throw changed === undefined
       ? new MissingProfileError(key, path)
-      : new StaleProfileError(key, path);
+      : new StaleProfileError(key, path, changed);
   }
 
   const ref = describeKey(key);
   notice(
-    stored === undefined
+    changed === undefined
       ? `building the profile of ${ref} on first use`
-      : `the probe suites or slot rules changed since the profile of ${ref} was built; rebuilding it`,
+      : `${changedClause(changed)} since the profile of ${ref} was built; rebuilding it`,
   );
   const profile = await buildProfile({
     plugin,

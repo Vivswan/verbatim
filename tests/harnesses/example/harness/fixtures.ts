@@ -11,6 +11,7 @@ import {
   type Step,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { rulesDigest } from "../../../../src/harnesses/contract/rules.ts";
 import { harness } from "../../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,
@@ -137,6 +138,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       os: "linux 6.0",
       built_at: "2026-01-02T00:00:00Z",
       probe_digest: probeDigest(harness, PROBE_MODEL),
+      rules_digest: rulesDigest(harness.name),
       fence: "none",
       prompt: { text: EXAMPLE_PROMPT, slots: [], unstable: [] },
       tools: EXAMPLE_TOOLS,

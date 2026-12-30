@@ -56,7 +56,7 @@ export function fromAtifFixture(name: string): SessionDocument {
   return { trajectory: parseAtifV2(text).document, blobs: new Map() };
 }
 
-/** The hand-authored profile fixture, its prompt, tools, and compaction instruction text written by hand, under the current probe digest so it reads as current. */
+/** The hand-authored profile fixture, its prompt, tools, and compaction instruction text written by hand, under the current digests so it reads as current. */
 export function profileFixture(): Profile {
   return fixtureProfile(harness);
 }

@@ -7,6 +7,9 @@
 // GAPS.md to match. The build's sandboxes run at once under the fence's cap; a build that drove them one after
 // another would pass every other test here, slower by the sum.
 import { beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempDisposableSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { asyncNoop, countBy, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
@@ -21,6 +24,11 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../src/harnesses/contract/records.ts";
+import {
+  rulesDigest,
+  rulesDigestOver,
+  rulesFolders,
+} from "../../../src/harnesses/contract/rules.ts";
 import { UnsupportedFieldsError } from "../../../src/harnesses/contract/walk.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {
@@ -278,6 +286,7 @@ test.concurrent(
     expect(profile.request.compact).toMatchObject({ body: { model: "{model}" } });
     expect(["bwrap", "unshare", "container", "none"]).toContain(profile.fence);
     expect(profile.probe_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(profile.rules_digest).toBe(rulesDigest(example.name));
     expect(profile.gaps.open).toEqual([]);
     expect(profile.gaps.unstable).toEqual([]);
     expect(profile.gaps.settled).toEqual([SETTLED]);
@@ -1393,6 +1402,74 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
       PROBE_MODEL,
     ),
   ).not.toBe(digest);
+});
+
+// The rules digest decides a rebuild too, so it covers the sources the derived request follows and nothing else: a
+// stored verdict would otherwise stand through an edit of the derive, the writer, or the renderer every plug-in
+// shares, and a README or launch edit would rebuild every profile for nothing. Two checkouts of the same sources
+// agree wherever each sits on disk, so a profile built in one is current in the other.
+const RULE_EDITS: readonly [
+  what: string,
+  files: Readonly<Record<string, string>>,
+  moves: boolean,
+][] = [
+  ["a launch file", { "harnesses/plug/launch/launch.ts": "export const l = 2;\n" }, false],
+  ["a README beside the derive", { "harnesses/plug/request/README.md": "# the request\n" }, false],
+  ["a byte of the derive", { "harnesses/plug/request/derive.ts": "export const a = 2;\n" }, true],
+  ["a byte of the writer", { "harnesses/plug/session/write.ts": "export const w = 2;\n" }, true],
+  ["a store schema arriving", { "harnesses/plug/store/record.schema.json": "{}\n" }, true],
+  ["a byte of a shared renderer", { "request/anthropic.ts": "export const r = 2;\n" }, true],
+  ["a rule file arriving", { "harnesses/plug/request/blocks.ts": "export const b = 1;\n" }, true],
+  [
+    "a rule file under a nested folder",
+    { "harnesses/plug/request/wire/leaf.ts": "export const n = 1;\n" },
+    true,
+  ],
+  [
+    "a rule file under a folder named like one",
+    { "harnesses/plug/request/odd.ts/inner.ts": "export const o = 1;\n" },
+    true,
+  ],
+];
+
+test("rulesDigest moves with a byte, a file, or a schema under the plug-in's request/, session/, or store/ and under the shared renderers, not with launch/, a README, or where the tree sits", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-rules-"));
+  const planted: Record<string, string> = {
+    "harnesses/plug/request/derive.ts": "export const a = 1;\n",
+    "harnesses/plug/request/README.md": "# request\n",
+    "harnesses/plug/session/write.ts": "export const w = 1;\n",
+    "harnesses/plug/launch/launch.ts": "export const l = 1;\n",
+    "request/anthropic.ts": "export const r = 1;\n",
+  };
+  const plant = (src: string, files: Readonly<Record<string, string>>): void => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(src, path)), { recursive: true });
+      writeFileSync(join(src, path), text);
+    }
+  };
+  const digestOf = (src: string): string => rulesDigestOver(src, rulesFolders(src, "plug"));
+  const src = join(scratch.path, "src");
+  plant(src, planted);
+  const elsewhere = join(scratch.path, "another", "checkout", "src");
+  plant(elsewhere, planted);
+
+  let before = digestOf(src);
+  expect(before).toMatch(/^sha256:[0-9a-f]{64}$/);
+  expect(digestOf(elsewhere)).toBe(before);
+  for (const [what, files, moves] of RULE_EDITS) {
+    plant(src, files);
+    const after = digestOf(src);
+    expect(after !== before, `${what} ${moves ? "moves" : "does not move"} the digest`).toBe(moves);
+    before = after;
+  }
+  renameSync(
+    join(src, "harnesses/plug/request/blocks.ts"),
+    join(src, "harnesses/plug/request/parts.ts"),
+  );
+  expect(digestOf(src)).not.toBe(before);
+  expect(() => rulesDigestOver(src, ["harnesses/other/request"])).toThrow(
+    "harnesses/other/request",
+  );
 });
 
 // The claude-code harness prints its environment, git and the shell among it, in the turn's body alone, so the
