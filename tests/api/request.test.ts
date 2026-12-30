@@ -25,6 +25,7 @@ import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../src/atif/v2/write.ts";
+import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
 import { stripFields, trajectoryKeys, withoutFields } from "../../src/harnesses/contract/paths.ts";
 import {
   refusalOf,
@@ -38,20 +39,21 @@ import { cacheRoot } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
-import {
-  profile as claudeCodeProfile,
-  FOREIGN_ATIF,
-} from "../harnesses/claude-code/harness/fixtures.ts";
+import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, exampleProfile, type SuiteFixture } from "../helpers/profile/example.ts";
+import { fixtureProfile } from "../helpers/profile/fixtures.ts";
 import { CLAIM, measuredClaim } from "../sandbox/process/fixtures.ts";
 
 const TURN = { type: "user", text: "Next." } as const;
 // The one field of the after-compaction member the example's store has no place for.
 const COMPACTION_COUNT = "steps[7].compaction.tokens_before";
 // The claude-code fixture profile's version, settled with no binary: its profile is exact, so a request derives.
-const CLAUDE_CODE: ResolvedHarness = { ...claudeCodeProfile().harness, binary: undefined };
+const CLAUDE_CODE: ResolvedHarness = {
+  ...fixtureProfile(claudeCodeHarness).harness,
+  binary: undefined,
+};
 
 // Every compaction count a document holds, in step order.
 function tokenCounts(document: AtifTrajectory): number[] {
@@ -230,7 +232,7 @@ test(
 // is the caller's own, so the origins and the map name the file's steps: its last is 10, and 8, the dropped one, is
 // named by nothing. Ids read off the written document would end at 9 and name 8.
 test("a step dropped whole: the derived request's origins and the map name the caller's step ids, not the written document's", async () => {
-  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+  await writeProfile(cacheRoot(process.env), fixtureProfile(claudeCodeHarness));
   const atif = fx.atif("after-compaction");
   const root = rootTrajectory(readAtifFile(atif).document);
   const asked = { harness: CLAUDE_CODE, atif, turn: TURN, dropUnsupported: true };
@@ -259,7 +261,10 @@ test("a step dropped whole: the derived request's origins and the map name the c
 // where a temp workspace would refuse its environment whole; so plain `request` and the map derive without a flag.
 test("with no workspace named, request judges the write against the trajectory's cwd as to does: the foreign fixture derives with nothing dropped", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
-  await writeProfile(cacheRoot(process.env), { ...claudeCodeProfile(), model: "example-model" });
+  await writeProfile(cacheRoot(process.env), {
+    ...fixtureProfile(claudeCodeHarness),
+    model: "example-model",
+  });
   vi.stubEnv("SHELL", "/bin/bash");
   onTestFinished(() => vi.unstubAllEnvs());
   const inputs = { harness: CLAUDE_CODE, atif: FOREIGN_ATIF, turn: TURN };

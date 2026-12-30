@@ -2,7 +2,7 @@
 // items held to the part union and reused only while they are the step's parts, a usage on a row kind without
 // one, a call's error as the provider gave it, the reader's own copies of what a record shares with the
 // trajectory, and the walk's one pass over a compaction that empties and a call doomed by its name.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,7 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/session/un
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { recordFault } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   expectCoveredByPosition,
   extensionHolders,
@@ -51,6 +52,9 @@ import {
   tableRows,
   withReasoningRow,
 } from "../harness/store.ts";
+
+// Most tests build or write the fixture store, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const U1 = "msg_example0000000000000000u1";
 const A1 = "msg_example0000000000000000a1";

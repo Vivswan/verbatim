@@ -1,7 +1,7 @@
 // The retained-record contract of this plug-in over the hand-authored conversation: the leaves the writer restamps
 // on read back, a step's record riding whole while the step is unchanged since read and giving way to the exemplar's
 // once it changed.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
@@ -20,6 +20,7 @@ import { alignRequest, compareRequests } from "../../../../src/profile/measure/c
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   at,
   edited,
@@ -30,6 +31,9 @@ import {
   planted,
 } from "../../census/record-contract.ts";
 import { filledFor, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
+
+// Every test builds the conversation database and writes it, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 
@@ -103,7 +107,7 @@ async function roundTrip(
 test.each(OWNED)(
   "$label: a valid conflicting value passes the walk unnamed and comes back as the writer's own",
   async (owned) => {
-    const profile = await profileFixture();
+    const profile = profileFixture();
     await withScratch(async (dir) =>
       expectOwned(await readTrajectory(fixtureDb(dir)), owned, walkPaths, (document) =>
         roundTrip(document, profile, dir),
@@ -115,7 +119,7 @@ test.each(OWNED)(
 test("a step's record rides whole while the step is unchanged since read, its format column and a metadata field the reader never reads included, and gives way to the exemplar's once a part changed", async () => {
   // The fixture profile has no planner exemplar; one with a format and an execution id of its own tells the
   // exemplar's values from the renderer's bare fallback.
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   const profile: Profile = {
     ...fixture,
     exemplars: {
@@ -163,7 +167,7 @@ test("a step's record rides whole while the step is unchanged since read, its fo
 // into a turn is a remainder there; the spans the build names between two runs settle the same pair. The closure
 // is the check's wiring, which the end-to-end tier measures; the mechanism it reuses is held here.
 test("a live turn that differs from the derived one inside its clock stamp alone remains under the check's empty spans, and compares clean under the spans the plug-in's grammar names for the pair", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   const dialect = DIALECTS["openai-chat"];
   await withScratch(async (dir) => {
     const home = join(dir, "home");
@@ -221,7 +225,7 @@ test("a live turn that differs from the derived one inside its clock stamp alone
 // The writer restamps a record's source_trajectory_step_info with the three stamp keys alone, so any other key
 // agy stored there is lost on every write; a kept step would carry it back.
 test("a metadata_index under a kept step's stamp rides through a write", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const keys = infoKeys(PLANNER, "metadata_index");
   await withScratch(async (dir) => {
     const document = planted(await readTrajectory(fixtureDb(dir)), keys, 3);

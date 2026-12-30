@@ -212,7 +212,7 @@ test.each(SHIPPED)(
   "%s: each suite member refuses exactly the pinned paths and writes once they are dropped",
   async (name, harness) => {
     const dropped = DROPPED[name];
-    const profile = fixtureProfile(name);
+    const profile = fixtureProfile(harness);
     expect(dropped, `${name}: no DROPPED table; pin what its walk names`).toBeDefined();
     if (dropped === undefined) return;
 
@@ -236,7 +236,7 @@ test.each(SHIPPED)(
     using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-suite-fields-"));
     for (const [member, pass] of passes) {
       const target = { home: join(dir.path, member), workspace: WORKSPACE };
-      await write({ trajectory: pass.reduced, blobs: new Map() }, await profile(), target);
+      await write({ trajectory: pass.reduced, blobs: new Map() }, profile, target);
     }
   },
 );
@@ -259,8 +259,8 @@ test.each(SHIPPED)(
 
 // The declaration is what the measurement searches for and the digest covers: a slot the fixture profile marks that
 // the plug-in does not declare would be refused at fill.
-test.each(SHIPPED)("%s declares every slot its fixture profile marks", async (name, plugin) => {
-  const profile = await fixtureProfile(name)();
+test.each(SHIPPED)("%s declares every slot its fixture profile marks", (_name, plugin) => {
+  const profile = fixtureProfile(plugin);
 
   expect(profileSlots(profile).filter((slot) => !plugin.slots.includes(slot))).toEqual([]);
 });

@@ -9,7 +9,7 @@
 // A fence that mounted a fetched codex's bin/ alone would leave the ripgrep and the resources it reads beside
 // itself outside the container; one that mounted an npm launcher's package alone would leave the platform package
 // it resolves outside; one that took any package.json above a binary as its package would mount a home.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -67,9 +67,13 @@ import {
   sessionWith,
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
+import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { type TmpdirScope, tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
 import { CLAIM, measuredClaim } from "./fixtures.ts";
+
+// Most tests run the example as the sandbox's process, so the file runs under the sandbox cap.
+setDefaultTimeout(SANDBOX_CAP);
 
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };
 const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };

@@ -4,7 +4,7 @@
 // by the same documented name). The edits are the vocabulary below, by family; a family is held to yield cases
 // for every fixture that has the shape it edits.
 // Apart from write.test.ts, which holds the rollout shape, so that each file stays readable at its size.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
@@ -27,6 +27,7 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, without as withoutPath } from "../../census/record-contract.ts";
 import { ATIF_SHAPES, type AtifShape, atifPaths, shaped } from "../../contract/atif-schema.ts";
 import {
@@ -54,6 +55,10 @@ import {
 } from "../harness/fixtures.ts";
 import { runCase } from "./differential.ts";
 import { ATIF_FIELDS } from "./expected.ts";
+
+// The cases write a rollout per edit and read it back, hundreds per fixture, so the file, its two in-memory tests
+// included, runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const EDITED_PIXEL = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
 const DOT_PNG = new Uint8Array(

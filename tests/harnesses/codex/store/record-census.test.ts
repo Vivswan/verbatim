@@ -5,8 +5,7 @@
 // given, since a kept item and its elements, a context line's payload, the session_meta payload, and the opaque
 // objects inside them (a sandbox policy, a world state, a passthrough, a retained source) are carried as read.
 // Anything else is a silent drop. One pass at every mutation.
-import { expect, test } from "bun:test";
-
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
@@ -23,6 +22,7 @@ import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" 
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
@@ -36,6 +36,9 @@ import {
   writeInto,
   writeLines,
 } from "../harness/fixtures.ts";
+
+// Every test writes planted fixtures to a scratch home and reads them, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 const EXTRA_KEY = RECORD_MUTATIONS[0]?.[0];

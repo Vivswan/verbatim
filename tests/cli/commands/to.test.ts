@@ -10,16 +10,18 @@ import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { parseHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
+import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
-import { PROFILE as CODEX_PROFILE } from "../../harnesses/codex/harness/fixtures.ts";
-import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -35,65 +37,75 @@ let fx: SuiteFixture;
 
 beforeAll(async () => {
   fx = await fixture();
-  await writeProfile(cacheRoot(process.env), CODEX_PROFILE);
+  await writeProfile(cacheRoot(process.env), fixtureProfile(codex));
 }, BUILD_CAP);
 
 afterAll(async () => {
   await fx[Symbol.asyncDispose]();
 });
 
-test("the session lands under the home where the example's own locate finds it, with the workspace named", async () => {
-  const home = join(fx.work, "home-given");
+// Runs the CLI's to, which writes the store.
+test(
+  "the session lands under the home where the example's own locate finds it, with the workspace named",
+  async () => {
+    const home = join(fx.work, "home-given");
 
-  const outcome = await verbatim(
-    "to",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--home",
-    home,
-    "--workspace",
-    "/w",
-  );
+    const outcome = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--home",
+      home,
+      "--workspace",
+      "/w",
+    );
 
-  expect(outcome.code).toBe(0);
-  expect(outcome.stdout).toBe(
-    `example@1.0.0 session probe-fresh under ${home}, workspace /w (given)\n${join(home, ".example", "sessions", "probe-fresh.json")}\n`,
-  );
-  expect(existsSync(join(home, ".example", "sessions", "probe-fresh.json"))).toBe(true);
-});
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toBe(
+      `example@1.0.0 session probe-fresh under ${home}, workspace /w (given)\n${join(home, ".example", "sessions", "probe-fresh.json")}\n`,
+    );
+    expect(existsSync(join(home, ".example", "sessions", "probe-fresh.json"))).toBe(true);
+  },
+  STORE_CAP,
+);
 
-test("the workspace defaults to the trajectory's cwd when it names one, else the process's, and says which", async () => {
-  const [root] = FRESH.trajectory.trajectories;
-  const withCwd = {
-    ...FRESH.trajectory,
-    trajectories: [
-      { ...root, trajectory: { ...root?.trajectory, environments: [{ cwd: "/from/atif" }] } },
-    ],
-  };
-  const path = join(fx.work, "with-cwd.atif.jsonl");
-  await writeFile(path, writeAtifV2(withCwd as typeof FRESH.trajectory));
+// Runs the CLI's to, which writes the store.
+test(
+  "the workspace defaults to the trajectory's cwd when it names one, else the process's, and says which",
+  async () => {
+    const [root] = FRESH.trajectory.trajectories;
+    const withCwd = {
+      ...FRESH.trajectory,
+      trajectories: [
+        { ...root, trajectory: { ...root?.trajectory, environments: [{ cwd: "/from/atif" }] } },
+      ],
+    };
+    const path = join(fx.work, "with-cwd.atif.jsonl");
+    await writeFile(path, writeAtifV2(withCwd as typeof FRESH.trajectory));
 
-  const named = await verbatim(
-    "to",
-    "example",
-    "--atif",
-    path,
-    "--home",
-    join(fx.work, "home-cwd"),
-  );
-  const unnamed = await verbatim(
-    "to",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--home",
-    join(fx.work, "home-proc"),
-  );
+    const named = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      path,
+      "--home",
+      join(fx.work, "home-cwd"),
+    );
+    const unnamed = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--home",
+      join(fx.work, "home-proc"),
+    );
 
-  expect(named.stdout).toContain("workspace /from/atif (the trajectory's)");
-  expect(unnamed.stdout).toContain(`workspace ${process.cwd()} (the process's)`);
-});
+    expect(named.stdout).toContain("workspace /from/atif (the trajectory's)");
+    expect(unnamed.stdout).toContain(`workspace ${process.cwd()} (the process's)`);
+  },
+  STORE_CAP,
+);
 
 // Two faults at once: the line parses whole before the harness settles, and the harness before the profile is read.
 test.each([
@@ -168,86 +180,106 @@ function contentOf(document: AtifTrajectory): unknown {
   };
 }
 
-test("a field the store cannot carry refuses by path, every one at once, exit 1, nothing written; --drop-unsupported drops exactly those, lists each once, exits 0, and the session reads back as the document minus them", async () => {
-  const home = join(fx.work, "home-codex");
-  // The file derived its status from the last stop reason; with that stop reason refused, the derivation moves, so
-  // the status goes too. The rollup equals its derivation either way and passes.
-  const unsupported = ["status", "steps[1].stop_reason"];
+// Runs the CLI's to, which writes the store.
+test(
+  "a field the store cannot carry refuses by path, every one at once, exit 1, nothing written; --drop-unsupported drops exactly those, lists each once, exits 0, and the session reads back as the document minus them",
+  async () => {
+    const home = join(fx.work, "home-codex");
+    // The file derived its status from the last stop reason; with that stop reason refused, the derivation moves, so
+    // the status goes too. The rollup equals its derivation either way and passes.
+    const unsupported = ["status", "steps[1].stop_reason"];
 
-  const refused = await verbatim("to", CODEX, "--atif", fx.atif("fresh"), "--home", home);
-  expect(refused.code).toBe(1);
-  expect(refused.stdout).toBe("");
-  expect(refused.stderr).toMatch(
-    /^verbatim to: codex has no place for 2 fields of the trajectory:\n/,
-  );
-  expect(refusedPaths(refused.stderr).toSorted()).toEqual(unsupported.toSorted());
-  expect(refused.stderr).toMatch(
-    /\nverbatim to: --drop-unsupported drops them and lists each dropped path\n$/,
-  );
-  expect(existsSync(home)).toBe(false);
+    const refused = await verbatim("to", CODEX, "--atif", fx.atif("fresh"), "--home", home);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).toMatch(
+      /^verbatim to: codex has no place for 2 fields of the trajectory:\n/,
+    );
+    expect(refusedPaths(refused.stderr).toSorted()).toEqual(unsupported.toSorted());
+    expect(refused.stderr).toMatch(
+      /\nverbatim to: --drop-unsupported drops them and lists each dropped path\n$/,
+    );
+    expect(existsSync(home)).toBe(false);
 
-  const dropped = await verbatim(
-    "to",
-    CODEX,
-    "--atif",
-    fx.atif("fresh"),
-    "--home",
-    home,
-    "--drop-unsupported",
-  );
-  expect(dropped.code).toBe(0);
-  expect(dropped.stdout).toMatch(/^codex@0\.179\.0 session [0-9a-f-]{36} under /);
-  expect(droppedPaths(dropped.stderr).toSorted()).toEqual(unsupported.toSorted());
-  expect(dropped.stderr.split("\n").filter((line) => line !== "")).toHaveLength(unsupported.length);
+    const dropped = await verbatim(
+      "to",
+      CODEX,
+      "--atif",
+      fx.atif("fresh"),
+      "--home",
+      home,
+      "--drop-unsupported",
+    );
+    expect(dropped.code).toBe(0);
+    expect(dropped.stdout).toMatch(/^codex@0\.179\.0 session [0-9a-f-]{36} under /);
+    expect(droppedPaths(dropped.stderr).toSorted()).toEqual(unsupported.toSorted());
+    expect(dropped.stderr.split("\n").filter((line) => line !== "")).toHaveLength(
+      unsupported.length,
+    );
 
-  const back = await verbatim("from", "codex", "--home", home);
-  expect(back.code).toBe(0);
-  const given = readAtifFile(fx.atif("fresh")).document;
-  expect(contentOf(parseAtifV2(back.stdout).document)).toEqual(
-    contentOf(withoutFields(given, unsupported)),
-  );
-});
+    const back = await verbatim("from", "codex", "--home", home);
+    expect(back.code).toBe(0);
+    const given = readAtifFile(fx.atif("fresh")).document;
+    expect(contentOf(parseAtifV2(back.stdout).document)).toEqual(
+      contentOf(withoutFields(given, unsupported)),
+    );
+  },
+  STORE_CAP,
+);
 
 // Two rules can name one path (a person's step with actions: the marker goes with the actions, and the marker
 // names no action of a response); the list prints each path once and the write succeeds.
-test("a path two rules named is listed once and dropped once", async () => {
-  const [root] = FRESH.trajectory.trajectories;
-  const acting = {
-    ...FRESH.trajectory,
-    trajectories: [
-      {
-        ...root,
-        steps: [
-          ...(root?.steps ?? []),
-          {
-            source: "user",
-            content: [
-              { type: "action", action_id: "call-u" },
-              { type: "text", text: "Also this." },
-            ],
-            actions: [{ action_id: "call-u", name: "shell", arguments: {} }],
-          },
-        ],
-      },
-    ],
-  } as typeof FRESH.trajectory;
-  const path = join(fx.work, "acting.atif.jsonl");
-  await writeFile(path, writeAtifV2(acting));
-  const home = join(fx.work, "home-twice");
+// Runs the CLI's to, which writes the store.
+test(
+  "a path two rules named is listed once and dropped once",
+  async () => {
+    const [root] = FRESH.trajectory.trajectories;
+    const acting = {
+      ...FRESH.trajectory,
+      trajectories: [
+        {
+          ...root,
+          steps: [
+            ...(root?.steps ?? []),
+            {
+              source: "user",
+              content: [
+                { type: "action", action_id: "call-u" },
+                { type: "text", text: "Also this." },
+              ],
+              actions: [{ action_id: "call-u", name: "shell", arguments: {} }],
+            },
+          ],
+        },
+      ],
+    } as typeof FRESH.trajectory;
+    const path = join(fx.work, "acting.atif.jsonl");
+    await writeFile(path, writeAtifV2(acting));
+    const home = join(fx.work, "home-twice");
 
-  const dropped = await verbatim("to", CODEX, "--atif", path, "--home", home, "--drop-unsupported");
+    const dropped = await verbatim(
+      "to",
+      CODEX,
+      "--atif",
+      path,
+      "--home",
+      home,
+      "--drop-unsupported",
+    );
 
-  expect(dropped.code).toBe(0);
-  const listed = droppedPaths(dropped.stderr);
-  expect(listed).toContain("steps[2].content[0]");
-  expect(listed).toContain("steps[2].actions");
-  expect(new Set(listed).size).toBe(listed.length);
-  const back = await verbatim("from", "codex", "--home", home);
-  expect(back.code).toBe(0);
-  expect(parseAtifV2(back.stdout).document.trajectories[0]?.steps.at(-1)?.content).toEqual([
-    { type: "text", text: "Also this.", extensions: expect.anything() },
-  ]);
-});
+    expect(dropped.code).toBe(0);
+    const listed = droppedPaths(dropped.stderr);
+    expect(listed).toContain("steps[2].content[0]");
+    expect(listed).toContain("steps[2].actions");
+    expect(new Set(listed).size).toBe(listed.length);
+    const back = await verbatim("from", "codex", "--home", home);
+    expect(back.code).toBe(0);
+    expect(parseAtifV2(back.stdout).document.trajectories[0]?.steps.at(-1)?.content).toEqual([
+      { type: "text", text: "Also this.", extensions: expect.anything() },
+    ]);
+  },
+  STORE_CAP,
+);
 
 // A home that is a regular file fails the write after the drop; the dropped paths are still listed, as they were
 // when the first write's refusal printed them before the retry.
@@ -271,22 +303,27 @@ test("a write that fails after the drop still lists every dropped path before th
   expect(outcome.stdout).toBe("");
 });
 
-test("the flag drops nothing and says nothing when the store carries every field", async () => {
-  const home = join(fx.work, "home-silent");
+// Runs the CLI's to, which writes the store.
+test(
+  "the flag drops nothing and says nothing when the store carries every field",
+  async () => {
+    const home = join(fx.work, "home-silent");
 
-  const outcome = await verbatim(
-    "to",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--home",
-    home,
-    "--drop-unsupported",
-  );
+    const outcome = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--home",
+      home,
+      "--drop-unsupported",
+    );
 
-  expect(outcome.code).toBe(0);
-  expect(outcome.stderr).toBe("");
-});
+    expect(outcome.code).toBe(0);
+    expect(outcome.stderr).toBe("");
+  },
+  STORE_CAP,
+);
 
 // The printed lines are read in the path grammar, not up to the first ": ", since a quoted key may spell one.
 test("a printed path is read in the grammar, a quoted key holding a colon included", () => {
@@ -310,7 +347,7 @@ test("a printed path is read in the grammar, a quoted key holding a colon includ
 // An input no drop would make writable is the writer's own error, raised before anything is built: the CLI exits
 // as it does for a refusal, with the writer's message, since the input is at fault and not the invocation.
 test("a document no drop makes writable exits 1 with the writer's message, nothing written", async () => {
-  await writeProfile(cacheRoot(process.env), OPENCODE_PROFILE);
+  await writeProfile(cacheRoot(process.env), fixtureProfile(opencode));
   const given = readAtifFile(fx.atif("fresh")).document;
   const [root, ...rest] = given.trajectories;
   if (root === undefined) throw new Error("the fresh fixture has no trajectory");
@@ -402,7 +439,7 @@ test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.5
     // The example's profile is the one the fixture built; each other plug-in's is planted from its fixture.
     const { name } = parseHarnessRef(harness);
     if (name !== "example")
-      await writeProfile(cacheRoot(process.env), await fixtureProfile(name)());
+      await writeProfile(cacheRoot(process.env), fixtureProfile(harnessNamed(name)));
     const given = readAtifFile(fx.atif("fresh")).document;
     const tag = harness.replace(/[@.]/g, "-");
     const documents = {
@@ -439,26 +476,38 @@ test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.5
 
 // The example's one refusal through the command: the member's compaction count is dropped and listed once, and the
 // session reads back as the member less that path, the file having no place for it.
-test("to example --drop-unsupported on after-compaction lists the compaction count once and from reads the member back less it", async () => {
-  const home = join(fx.work, "home-example-drop");
-  const path = "steps[7].compaction.tokens_before";
-  const less = parseAtifV2(
-    writeAtifV2(withoutFields(AFTER_COMPACTION.trajectory, [path])),
-  ).document;
+// Runs the CLI's to, which writes the store.
+test(
+  "to example --drop-unsupported on after-compaction lists the compaction count once and from reads the member back less it",
+  async () => {
+    const home = join(fx.work, "home-example-drop");
+    const path = "steps[7].compaction.tokens_before";
+    const less = parseAtifV2(
+      writeAtifV2(withoutFields(AFTER_COMPACTION.trajectory, [path])),
+    ).document;
 
-  const dropped = await verbatim(
-    "to",
-    "example",
-    "--atif",
-    fx.atif("after-compaction"),
-    "--home",
-    home,
-    "--drop-unsupported",
-  );
-  const back = await verbatim("from", "example", "--home", home, "--id", "probe-after-compaction");
+    const dropped = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      fx.atif("after-compaction"),
+      "--home",
+      home,
+      "--drop-unsupported",
+    );
+    const back = await verbatim(
+      "from",
+      "example",
+      "--home",
+      home,
+      "--id",
+      "probe-after-compaction",
+    );
 
-  expect(dropped.code).toBe(0);
-  expect(droppedPaths(dropped.stderr)).toEqual([path]);
-  expect(back.code).toBe(0);
-  expect(parseAtifV2(back.stdout).document).toEqual(less);
-});
+    expect(dropped.code).toBe(0);
+    expect(droppedPaths(dropped.stderr)).toEqual([path]);
+    expect(back.code).toBe(0);
+    expect(parseAtifV2(back.stdout).document).toEqual(less);
+  },
+  STORE_CAP,
+);

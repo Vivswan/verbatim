@@ -2,7 +2,7 @@
 // removed however the test ends.
 
 import { expect } from "bun:test";
-import { copyFileSync, readFileSync } from "node:fs";
+import { copyFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -24,7 +24,6 @@ import type {
   SessionFiles,
   SessionTarget,
 } from "../../../../src/harnesses/contract/records.ts";
-import { probeDigest } from "../../../../src/profile/build/build.ts";
 import {
   fillProfile,
   localDate,
@@ -32,6 +31,7 @@ import {
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..", "..", "fixtures", "sessions", "claude-code");
@@ -82,9 +82,7 @@ export const TASKS_ATIF = join(ROOT, "tasks.atif.jsonl");
 
 /** The hand-authored profile for the fixture's store version, under the current probe digest so it reads as current. */
 export function profile(): Profile {
-  const authored = JSON.parse(readFileSync(join(ROOT, "profile.json"), "utf8")) as Profile;
-
-  return { ...authored, probe_digest: probeDigest(harness) };
+  return fixtureProfile(harness);
 }
 
 /**

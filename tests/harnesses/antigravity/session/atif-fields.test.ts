@@ -15,6 +15,7 @@ import {
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   atifFieldsBullets,
   DERIVED_BULLET,
@@ -212,23 +213,29 @@ test("GAPS atif-fields names exactly the schema paths the store's tables leave o
 
 // The presence check establishes that each carried field is in a fixture the differential edits, not an edit per
 // field; the differential's cases establish the edits.
-test("every field the ATIF schema offers is in exactly one antigravity class, and every carried field is in a fixture the differential edits", async () => {
-  const classified = census(listsOf(atifFieldsBullets("antigravity")));
-  expect(placementFaults(classified)).toEqual([]);
+// Builds the conversation database for the census.
+test(
+  "every field the ATIF schema offers is in exactly one antigravity class, and every carried field is in a fixture the differential edits",
+  async () => {
+    const classified = census(listsOf(atifFieldsBullets("antigravity")));
+    expect(placementFaults(classified)).toEqual([]);
 
-  await withScratch(async (dir) => {
-    const shapes = join(dir, "shapes.db");
-    buildFixture(join(FIXTURES, "conversation-shapes.json"), shapes);
-    const present = new Set<string>();
-    for (const path of [fixtureDb(dir), shapes]) {
-      for (const field of presentPaths((await readTrajectory(path)).trajectory)) present.add(field);
-    }
-    const carried = classified.flatMap(([path, classes]) =>
-      classes[0] === "carried" ? [path] : [],
-    );
-    expect(carried.filter((path) => !present.has(path))).toEqual([]);
-  });
-});
+    await withScratch(async (dir) => {
+      const shapes = join(dir, "shapes.db");
+      buildFixture(join(FIXTURES, "conversation-shapes.json"), shapes);
+      const present = new Set<string>();
+      for (const path of [fixtureDb(dir), shapes]) {
+        for (const field of presentPaths((await readTrajectory(path)).trajectory))
+          present.add(field);
+      }
+      const carried = classified.flatMap(([path, classes]) =>
+        classes[0] === "carried" ? [path] : [],
+      );
+      expect(carried.filter((path) => !present.has(path))).toEqual([]);
+    });
+  },
+  STORE_CAP,
+);
 
 // The census's own control: a field struck from every list and a carried field put among the writer's own go red
 // through the same assertion, so a passing census says each field is in one list and not two.

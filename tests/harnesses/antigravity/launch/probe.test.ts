@@ -26,8 +26,8 @@ function modelSteps(suite: ProbeSuite): ModelStep[] {
   return suite.steps.filter((step): step is ModelStep => step.type === "model");
 }
 
-test("every tool call of every suite names a tool of the profile and passes its parameter schema", async () => {
-  const profile = await profileFixture();
+test("every tool call of every suite names a tool of the profile and passes its parameter schema", () => {
+  const profile = profileFixture();
   const ajv = new Ajv({ strict: false });
   const validators = new Map(
     profile.tools

@@ -49,7 +49,7 @@ const PLANTED: Readonly<Record<SessionStoreField, Session[SessionStoreField]>> =
 /** One shipped plug-in: the profile its writer clones, its fixture session, and the record's fields its store has a column for. */
 interface Store {
   readonly plugin: Harness;
-  readonly profile: () => Profile | Promise<Profile>;
+  readonly profile: Profile;
   readonly fixture: () => Promise<SessionDocument>;
   readonly carried: readonly SessionStoreField[];
 }
@@ -57,25 +57,25 @@ interface Store {
 const STORES: readonly Store[] = [
   {
     plugin: codex,
-    profile: fixtureProfile(codex.name),
+    profile: fixtureProfile(codex),
     fixture: () => readFixtureDocument("tool-calls.jsonl"),
     carried: [],
   },
   {
     plugin: claudeCode,
-    profile: fixtureProfile(claudeCode.name),
+    profile: fixtureProfile(claudeCode),
     fixture: async () => claudeCodeFixture(),
     carried: [],
   },
   {
     plugin: opencode,
-    profile: fixtureProfile(opencode.name),
+    profile: fixtureProfile(opencode),
     fixture: () => fixtureDocument(),
     carried: ["title"],
   },
   {
     plugin: antigravity,
-    profile: fixtureProfile(antigravity.name),
+    profile: fixtureProfile(antigravity),
     fixture: () => withScratch((dir) => readAntigravity(fixtureDb(dir))),
     carried: [],
   },
@@ -120,7 +120,7 @@ function workspaceOf(document: SessionDocument): string {
 async function refusedBy(store: Store, document: SessionDocument, home: string): Promise<string[]> {
   const target = { home, workspace: workspaceOf(document) };
   try {
-    await store.plugin.session.write(document, await store.profile(), target);
+    await store.plugin.session.write(document, store.profile, target);
   } catch (error) {
     if (error instanceof UnsupportedFieldsError) return [...error.paths].toSorted();
     throw error;
@@ -136,7 +136,7 @@ async function roundTrip(
   home: string,
 ): Promise<{ readonly dropped: string[]; readonly back: SessionDocument }> {
   const target = { home, workspace: workspaceOf(document) };
-  const outcome = await writeLessRefused(store.plugin, document, await store.profile(), target);
+  const outcome = await writeLessRefused(store.plugin, document, store.profile, target);
   const back = await store.plugin.session.read(home, outcome.written.sessionId);
   if (back === undefined) throw new Error(`${store.plugin.name} reads no session under ${home}`);
 

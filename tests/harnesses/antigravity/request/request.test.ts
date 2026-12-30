@@ -1,7 +1,7 @@
 // The derived request is served as what agy would send; a rule that drifted from agy's wrapping of a user turn, a
 // tool result, the rule files, or the skills list would pass every other test and only show as a live diff. The
 // profile reaches the derive filled, as the CLI and the build hand it, so every test fills the fixture first.
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -23,6 +23,7 @@ import { findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts"
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import {
@@ -33,6 +34,9 @@ import {
   profileFixture,
   withScratch,
 } from "../harness/shared.ts";
+
+// Nearly every test builds the conversation database and reads it, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 /** The rule file the placement lays, when it lays one. */
 const RULES = "# AGENTS.md\n\nAnswer in one short line.\n";
@@ -95,7 +99,7 @@ function normalized(request: Request, placement: Placement): Request {
 // The fixture's generator rows name the gateway model `probe-model` while its steps keep agy's placeholder, so the
 // turn asks for the gateway name, as the CLI's --model does for a conversation read from the store.
 test("the fixture conversation plus one user turn derives the expected request", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   const expected = (await Bun.file(join(FIXTURES, "request.json")).json()) as Request;
   const gateway = { model: "probe-model" };
   await withScratch(async (dir) => {
@@ -130,7 +134,7 @@ test("the fixture conversation plus one user turn derives the expected request",
 // host path is read: the filesystem spies see the derive read a real placement first (the control) and nothing
 // afterwards.
 test("the skills rebuild at the filesystem root drops the placement's own line and spells a kept line from the root, reading no host path", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   const reads = [spyOn(fs, "existsSync"), spyOn(fs, "readdirSync"), spyOn(fs, "readFileSync")];
   try {
     await withScratch(async (dir) => {
@@ -167,7 +171,7 @@ test("the time slots are the local wall clock with offset and UTC seconds, as ag
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const { profile, values } = filledFor(await profileFixture(), document, placement);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
     const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
     const texts = JSON.stringify(request.messages);
 
@@ -183,7 +187,7 @@ test("a placement whose harness home is not its OS home is refused by name befor
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const { profile, values } = filledFor(await profileFixture(), document, placement);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
     const apart = { ...placement, osHome: join(dir, "other") };
     const spelled = { ...placement, osHome: `${placement.home}${sep}.${sep}` };
 
@@ -215,7 +219,7 @@ test("a workspace without rule files gets no user_rules block, and an empty hist
       },
       blobs: new Map(),
     };
-    const { profile, values } = filledFor(await profileFixture(), empty, placement);
+    const { profile, values } = filledFor(profileFixture(), empty, placement);
 
     const request = deriveRequest(
       empty,
@@ -240,7 +244,7 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const { profile, values } = filledFor(await profileFixture(), document, placement);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
     const [trajectory] = document.trajectory.trajectories;
     if (trajectory === undefined) throw new Error("the fixture has no trajectory");
     const withTrajectories = (list: readonly (typeof trajectory)[]): SessionDocument => ({
@@ -284,7 +288,7 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
 });
 
 test("the caller's model and date slots win over the trajectory's model and today", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
@@ -343,7 +347,7 @@ test("an action with no output and no error gets no tool result message, as the 
       ...document,
       trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
     };
-    const { profile, values } = filledFor(await profileFixture(), edited, placement);
+    const { profile, values } = filledFor(profileFixture(), edited, placement);
 
     const request = deriveRequest(
       edited,
@@ -396,7 +400,7 @@ test("a call's arguments spell with the top-level keys sorted, and a call the st
       ...document,
       trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
     };
-    const { profile, values } = filledFor(await profileFixture(), edited, placement);
+    const { profile, values } = filledFor(profileFixture(), edited, placement);
 
     const request = deriveRequest(
       edited,
@@ -432,7 +436,7 @@ test("a compaction turn under the context bound sends the whole history, the /co
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const { profile, values } = filledFor(await profileFixture(), document, placement);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
 
     const request = deriveRequest(document, profile, { type: "compact" }, placement, values);
     const texts = (request.messages ?? []).map((message) => message.parts[0]);
@@ -498,7 +502,7 @@ function withLastUsage(fixture: Conversation, inputTokens: number): Conversation
 
 test("past the context bound the first user message goes, Continue stands before a tool-calling assistant message, and a plain turn derives as agy's own compaction", async () => {
   const fixture = readFixture(CONVERSATION);
-  const profileFixtureValue = await profileFixture();
+  const profileFixtureValue = profileFixture();
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const derive = async (
@@ -617,7 +621,7 @@ test("a compaction turn on a document agy generated no step in derives as a plai
     const path = join(dir, "ungenerated.db");
     writeConversation(path, { ...fixture, tables: { ...fixture.tables, gen_metadata: [] } });
     const document = await readTrajectory(path);
-    const { profile, values } = filledFor(await profileFixture(), document, placement);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
 
     const texts = (
       deriveRequest(document, profile, { type: "compact" }, placement, values).messages ?? []
@@ -662,7 +666,7 @@ test("after a compaction step the history is one context summary and what follow
         ],
       },
     };
-    const { profile, values } = filledFor(await profileFixture(), compacted, placement);
+    const { profile, values } = filledFor(profileFixture(), compacted, placement);
 
     const request = deriveRequest(
       compacted,
@@ -698,7 +702,7 @@ test("after a compaction step the history is one context summary and what follow
 });
 
 test("the skills block keeps its shape with one newline before its close, with no workspace skill, sorts by name, and keeps agy's content-list spelling on the wire", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   const tight = {
     ...fixture,
     request: {
@@ -777,7 +781,7 @@ test("a context summary lists the last ten user requests before the compaction, 
         ],
       },
     };
-    const { profile, values } = filledFor(await profileFixture(), compacted, placement, {
+    const { profile, values } = filledFor(profileFixture(), compacted, placement, {
       model: "probe-model",
     });
 
@@ -822,7 +826,7 @@ test("a step whose store holds two calls under one id derives one tool call and 
     const path = join(dir, "shared.db");
     writeConversation(path, shared);
     const document = await readTrajectory(path);
-    const { profile, values } = filledFor(await profileFixture(), document, placement);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
 
     const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
     const assistant = request.messages?.find((message) => message.role === "assistant");
@@ -893,7 +897,7 @@ test("a user step with no start time derives without the local time line, one wi
         ],
       },
     };
-    const fixture = await profileFixture();
+    const fixture = profileFixture();
     const firstText = (session: SessionDocument): string => {
       const { profile, values } = filledFor(fixture, session, placement);
       const part = deriveRequest(session, profile, SAY_HELLO, placement, values).messages?.[0]
@@ -952,7 +956,7 @@ test("a conversation that switched gateway models renders each user step's setti
     const path = join(dir, "switched.db");
     writeConversation(path, switched);
     const document = await readTrajectory(path);
-    const fixtureProfile = await profileFixture();
+    const fixtureProfile = profileFixture();
     const changes = (model: string): string[] => {
       const { profile, values } = filledFor(fixtureProfile, document, placement, { model });
       const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
@@ -977,7 +981,7 @@ test("a conversation that switched gateway models renders each user step's setti
 });
 
 test("a step time that is not RFC 3339 refuses by name, and the turn's time is midnight of the date slot", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
@@ -1019,7 +1023,7 @@ test("a step time that is not RFC 3339 refuses by name, and the turn's time is m
 });
 
 test("a rule file with no skills block to follow refuses by name, and the compaction instruction's slots are filled", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   const noSkills = {
     ...fixture,
     request: {
@@ -1054,7 +1058,7 @@ test("a rule file with no skills block to follow refuses by name, and the compac
 });
 
 test("the prompt names the conversation the session is written under, in place of the probe's own id under the unstable spans", async () => {
-  const fixture = await profileFixture();
+  const fixture = profileFixture();
   const probeId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const prompt = `<identity>\nConversation ID: ${probeId}\n</identity>\n<skills>\nAvailable skills:\n</skills>\n<logs>\n{home}/brain/${probeId}/transcript.jsonl\n</logs>\n`;
   const at = prompt.indexOf(probeId);

@@ -1,7 +1,7 @@
 // The walk names, in one pass, every field the writer's read-back would otherwise refuse after the write: each
 // case states a step as a user could hand it over, the paths the walk must name on it, outright, and then
 // drops them and writes the rest, which must come back as given. A case the walk passes is written as it is.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import type {
@@ -26,6 +26,7 @@ import { type FieldKey, fieldKeys, schemaAt } from "../../../../src/harnesses/co
 import { refusalOf, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   expectCoveredByPosition,
   extensionHolders,
@@ -43,6 +44,9 @@ import {
   profileFixture,
   withScratch,
 } from "../harness/shared.ts";
+
+// Every test builds the conversation database and most write a trajectory into it, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const WORKSPACE = "/home/user/project";
 const VERBATIM = "com.github.vivswan.verbatim";
@@ -858,7 +862,7 @@ function withStep(
 test.each(CASES.map((item) => [item.name, item] as const))(
   "%s, and the document less what the walk named is written and read back as given",
   async (_name, { step, edit, refused }) => {
-    const profile = await profileFixture();
+    const profile = profileFixture();
     await withScratch(async (dir) => {
       const document = withStep(await readTrajectory(fixtureDb(dir)), step, edit);
       expect(unsupportedFields(document.trajectory).map((field) => field.path)).toEqual([
@@ -904,7 +908,7 @@ test("a header's end time is not held to the wire's clock, its start time is", a
 // plain step the drop leaves. A compaction given with no key is what the reader gives for a checkpoint with an
 // empty summary, and stands.
 test("a checkpoint's empty summary takes the compaction with it in one pass, and the step reads back as the original less its compaction", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const path = join(dir, "shapes.db");
     buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
@@ -954,7 +958,7 @@ test("a checkpoint's empty summary takes the compaction with it in one pass, and
 // The checkpoint's content rule runs on the step the fold leaves: once an empty summary takes the compaction
 // whole, the step is a plain system step, and its text is the document's to keep.
 test("a checkpoint's empty summary beside a text takes the compaction alone, and the text is written and read back", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const path = join(dir, "shapes.db");
     buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
@@ -1000,7 +1004,7 @@ test("a checkpoint's empty summary beside a text takes the compaction alone, and
 // summary it leaves nothing of the compaction, so the compaction goes whole and the system step keeps its text,
 // an error with nothing left going whole beside it.
 test("a compaction of an empty summary and an empty extensions map goes whole beside the step's text, which is kept", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const path = join(dir, "shapes.db");
     buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
@@ -1061,7 +1065,7 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
 // refused by path rather than dropped in silence: beside an empty summary nothing is left and the compaction goes
 // whole; beside a kept summary the step stays a checkpoint with that summary.
 test("a compaction's extensions are refused by path: with the summary gone the compaction goes whole, beside a kept summary the checkpoint stands", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const path = join(dir, "shapes.db");
     buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
@@ -1103,7 +1107,7 @@ test("a compaction's extensions are refused by path: with the summary gone the c
 // gives back, and side tables whose rows the store can insert; one of another shape is refused whole, and the
 // header renders from the exemplar, its content as given.
 test("a header record the store could not take back is refused whole, and the header less it is written from the exemplar", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const [trajectory] = document.trajectory.trajectories;
@@ -1199,7 +1203,7 @@ test("a header record the store could not take back is refused whole, and the he
 // one of the URI alone folds away with its list), the record whole when the fold empties its metadata, and a
 // changed header's record whole by the emptied-message rule with nothing named beneath it.
 test("a first workspace entry naming another URI than the first workspace URI is refused by path, in turn while the one before folds away; equal or absent, it passes and comes back filled from the placement", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const cwd = `file://${WORKSPACE}`;
   const other = "file:///home/user/other";
   const elsewhere = "file:///home/user/elsewhere";
@@ -1434,7 +1438,7 @@ test.each([
 ] as const)(
   "an empty verbatim payload on %s is refused at the namespace in one pass, and the reader's record stands there on read back",
   async (name, place, own) => {
-    const profile = await profileFixture();
+    const profile = profileFixture();
     await withScratch(async (dir) => {
       const session = await readTrajectory(fixtureDb(dir));
       const document = structuredClone(session.trajectory);
@@ -1457,7 +1461,7 @@ test.each([
 test.each(PAYLOADS)(
   "a verbatim payload on %s is refused by its path in one pass, and the rest writes and reads back",
   async (name, place) => {
-    const profile = await profileFixture();
+    const profile = profileFixture();
     await withScratch(async (dir) => {
       const session = await readTrajectory(fixtureDb(dir));
       const document = structuredClone(session.trajectory);

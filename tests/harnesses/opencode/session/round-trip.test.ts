@@ -4,7 +4,7 @@
 // key the writer did not touch come back as read. A column the writer invents or drops, or a data key it
 // reorders, shows up here as a row diff before a resume of the written session would fail. An edit's rows are
 // edited-rows.test.ts; what the writer refuses, refusals.test.ts.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +21,7 @@ import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
@@ -45,6 +46,9 @@ import {
   withRows,
   writtenData,
 } from "../harness/store.ts";
+
+// Every test builds the fixture store and writes it back, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const A2 = "msg_example0000000000000000a2";
 

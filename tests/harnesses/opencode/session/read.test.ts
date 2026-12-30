@@ -1,7 +1,7 @@
 // Each OpenCode row kind to its ATIF shape: a user message with an attachment, an assistant message with text
 // and tool parts, a failed tool, an edit's patch, a compaction, the idle rows, a child session, and the token
 // sums made inclusive. A field dropped or moved here would be lost silently by `from` and never put back by `to`.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,11 @@ import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
+
+// Every test builds the fixture store and reads it, the first six through readFixture, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const ROOT = "ses_example000000000000000000root";
 const CHILD = "ses_example00000000000000000child";

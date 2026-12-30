@@ -1,7 +1,7 @@
 // `from(to(x))` must give back every field ATIF carries, and `to` must write what ATIF says and nothing a stored
 // record said: a writer that kept a removed action, dropped a usage, or invented a result for an unanswered call
 // would still produce a database that opens.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -28,6 +28,7 @@ import {
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   CONVERSATION,
@@ -38,6 +39,9 @@ import {
   withoutRecords,
   withScratch,
 } from "../harness/shared.ts";
+
+// Nearly every test builds the conversation database and writes it, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const ATIF_FIXTURES = join(import.meta.dir, "../../../fixtures/atif");
 
@@ -71,7 +75,7 @@ function withSteps(document: SessionDocument, edit: (steps: Step[]) => Step[]): 
 }
 
 test("a conversation read, written, and read again keeps every ATIF field, records aside", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const home = join(dir, "home");
@@ -90,7 +94,7 @@ test("a conversation read, written, and read again keeps every ATIF field, recor
 });
 
 test("a removed action is gone from the written conversation, its result step with it", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const edited = withSteps(document, (steps) => {
@@ -113,7 +117,7 @@ test("a removed action is gone from the written conversation, its result step wi
 });
 
 test("an action that left no output, error, or times gets no result step; one that failed gets an error step", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const edited = withSteps(document, (steps) => {
@@ -151,7 +155,7 @@ test("an action that left no output, error, or times gets no result step; one th
 });
 
 test("a trajectory from another harness is written from the exemplars and keeps its text, calls, results, and usage", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   // agy's store has no home for a trajectory's status or counts, a step's cost, or another namespace's
   // extensions, so the writer refuses them by path; the foreign document is reduced to what agy keeps, as the
   // CLI's --drop-unsupported reduces it, before the write.
@@ -229,7 +233,7 @@ test("a trajectory from another harness is written from the exemplars and keeps 
 });
 
 test("a step whose input the cache covers whole writes no input count, which agy's wire drops, and reads back as the cache sum", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const metrics = {
     input_tokens: 15,
     output_tokens: 3,
@@ -261,7 +265,7 @@ test("a step whose input the cache covers whole writes no input count, which agy
 });
 
 test("a document with more than one trajectory refuses every record past the root by its path, with the rest the store has no home for, and nothing is written", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const document = fromAtifFixture("subagent-trajectory.atif.jsonl");
 
   await withScratch(async (dir) => {
@@ -281,7 +285,7 @@ test("a document with more than one trajectory refuses every record past the roo
 });
 
 test("an extension on the document header and an extension record are refused by their own roots, nothing is written, and dropped, the conversation is", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const base = reduced(fromAtifFixture("tool-action.atif.jsonl"));
   const document: SessionDocument = {
     ...base,
@@ -317,7 +321,7 @@ test("an extension on the document header and an extension record are refused by
 });
 
 test("writing a conversation that already exists in the home refuses", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const home = join(dir, "home");
@@ -330,7 +334,7 @@ test("writing a conversation that already exists in the home refuses", async () 
 });
 
 test("the tables beside the steps come back from the trajectory's record, row for row", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const source = join(dir, "sides.db");
     const tables = {
@@ -351,7 +355,7 @@ test("the tables beside the steps come back from the trajectory's record, row fo
 // The walk holds a side row to its shape, its index, and its order, not to agy's protobuf: a blob of any bytes
 // passes and is copied as read, which the side-tables row says.
 test("a side row whose blob is no protobuf passes the walk and is written back as read", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const source = join(dir, "bytes.db");
     const tables = {
@@ -371,7 +375,7 @@ test("a side row whose blob is no protobuf passes the walk and is written back a
 });
 
 test("a header unchanged since read keeps its further workspace URIs, its trajectory source, and its missing project; only the first URI follows the placement", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const source = join(dir, "two.db");
     const fixture = readFixture(CONVERSATION);
@@ -409,7 +413,7 @@ test("a header unchanged since read keeps its further workspace URIs, its trajec
 // agy 1.6.5 stamps a checkpoint with its ordinal, the previous checkpoint's row, and its own row (the zeros dropped),
 // measured on two compactions; a rendered checkpoint cloned the probe's start row and sections instead.
 test("rendered checkpoints carry their place by position: the row they end at, their ordinal, and the previous checkpoint's row", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const exchange = (text: string): Step[] => [
     { source: "user", content: [{ type: "text", text }] },
     {
@@ -464,7 +468,7 @@ test("rendered checkpoints carry their place by position: the row they end at, t
 // the last is absent (measured on 1.6.5: a written step after a checkpoint rendered the block); the exemplar is a
 // first step with no last, so every rendered user step after the first gets the exemplar's config as its last.
 test("a rendered user step after the first carries the exemplar's user_config as its last_user_config; the first carries none", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const fresh = { ...document, trajectory: withoutRecords(document.trajectory) };
@@ -486,7 +490,7 @@ test("a rendered user step after the first carries the exemplar's user_config as
 // agy stamps a `metadata_index` beside the three ids on some of its own steps; a restamp that rebuilt the identity
 // from the three ids alone dropped it.
 test("a kept step's identity keeps the metadata_index agy stamped, under the written conversation's ids and row", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const fixture = readFixture(CONVERSATION);
     const source = join(dir, "indexed.db");
@@ -530,7 +534,7 @@ test("a kept step's identity keeps the metadata_index agy stamped, under the wri
 // agy records its workspace as a canonical file URL, so a placement spelled with a trailing separator must not reach
 // the store as one, whether the conversation is written whole or started empty.
 test("a workspace spelled with a trailing separator stores the same URI as one without, on a written and on a started conversation", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const firstUri = async (name: string, workspace: string): Promise<string | undefined> => {
@@ -592,7 +596,7 @@ function timesOf(
 // retained, and what agy alone put there (an error step's effect, a checkpoint's step index, a step of a kind the
 // reader never renders) survives as it does for an untouched step; the step's own times and its actions' alike.
 test("a step with any of its times respelled to its own instant is written from its retained record, as an untouched step is", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const shapes = join(dir, "shapes.db");
     buildFixture(SHAPES, shapes);
@@ -624,7 +628,7 @@ test("a step with any of its times respelled to its own instant is written from 
 });
 
 test("a tool's arguments are the tool's JSON: an extensions key and a plainly spelled time inside them survive byte for byte", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const opaque = {
@@ -712,7 +716,7 @@ function unanswered(action: Action): Action {
 // A retained copy of a result sits right after the model's step and names its call; whether the reader would fold
 // it in is judged on the calls the drops leave, and every consecutive copy goes, since a drop moves the next up.
 test("a call left unanswered beside a retained copy of its result refuses, as the copy would read back as the answer", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const { document, trajectory, action } = await withResultCopies(dir, 1);
     const unanswering = withFirstCall(document, trajectory, unanswered(action));
@@ -739,7 +743,7 @@ test("a call left unanswered beside a retained copy of its result refuses, as th
 });
 
 test("three retained copies of an unanswered call's result go in one pass, since each drop moves the next copy up to the call", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const { document, trajectory, action } = await withResultCopies(dir, 3);
     const unanswering = withFirstCall(document, trajectory, unanswered(action));
@@ -761,7 +765,7 @@ test("three retained copies of an unanswered call's result go in one pass, since
 });
 
 test("a call the wire drops frees no copy: an unanswered call with an empty name goes with its marker, and the retained copy stays as a step of its own", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const { document, trajectory, action } = await withResultCopies(dir, 1);
     const nameless = withFirstCall(document, trajectory, { ...unanswered(action), name: "" });
@@ -785,7 +789,7 @@ test("a call the wire drops frees no copy: an unanswered call with an empty name
 });
 
 test("an output refused whole leaves its call unanswered, so the retained copy goes in the same pass", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const { document, trajectory, action } = await withResultCopies(dir, 1);
     const emptied = withFirstCall(document, trajectory, { ...unanswered(action), output: [] });
@@ -821,7 +825,7 @@ test("a retained copy carrying a foreign extension goes whole, nothing named und
 // Two tool steps the reader gave as steps of their own, each with an unanswered call: written back as the generic
 // steps they were, which fold into nothing, so the walk names neither.
 test("tool steps read as steps of their own, each with an unanswered call, write back as they were, and the walk names nothing", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
   const result = fixture.steps[2];
   if (result?.payload.type !== "CORTEX_STEP_TYPE_GENERIC") {
@@ -901,7 +905,7 @@ function bareResult(fixture: Conversation): Conversation["steps"][number] {
 // A bare result record folds into its call like any other: the call is answered by the record the writer keeps,
 // not by an output or a time, so the copy after it stands as a step of its own and the walk names nothing.
 test("a bare result record answers its call: the reader's own output, one copy folded and one left standing, passes the walk and writes back as it was", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
   const bare = bareResult(fixture);
   const conversation = withStoredSteps(fixture, (steps) => steps.toSpliced(2, 1, bare, bare));
@@ -933,7 +937,7 @@ test("a bare result record answers its call: the reader's own output, one copy f
 // Whether a step after the model's is a copy the reader would fold is judged on the steps the walk's own drops
 // leave: a bare copy's own refused field does not keep it from being the kept tool step it is once that is gone.
 test("a bare retained copy whose call gained an empty output goes whole in one pass, nothing named beneath it", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
   const bare = bareResult(fixture);
   const conversation = withStoredSteps(fixture, (steps) => steps.toSpliced(2, 1, bare, bare));
@@ -967,7 +971,7 @@ test("a bare retained copy whose call gained an empty output goes whole in one p
 // A full copy that lost its output is a changed tool step, written from the ATIF as the model's step and its
 // result, not the kept copy the reader would fold: the output alone is named, and the rest writes back.
 test("a full retained copy whose call lost its output is a changed step, the output alone named", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const { document, trajectory, action } = await withResultCopies(dir, 1);
     const emptied = withFirstCall(document, trajectory, unanswered(action), {
@@ -1008,7 +1012,7 @@ test("a retained copy that gained an agent name goes whole in one pass, nothing 
 // A tool step kept as read is never the model's step that folds results, judged once its own drops are gone: an
 // orphan with an agent name loses the name alone, and the orphan after it stands.
 test("an orphan tool step with an agent name loses the name alone, and the orphan after it is not its result", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
   const orphan = {
     ...bareResult(fixture),
@@ -1051,7 +1055,7 @@ test("an orphan tool step with an agent name loses the name alone, and the orpha
 
 // A step refused whole is no step of the written list, so the lookahead for copies passes over it.
 test("a copy behind a foreign-kind step that goes whole goes in the same pass", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
   const result = fixture.steps[2];
   if (result?.payload.type !== "CORTEX_STEP_TYPE_GENERIC") {
@@ -1095,7 +1099,7 @@ test("a copy behind a foreign-kind step that goes whole goes in the same pass", 
 });
 
 test("a tool step read as a step of its own writes back as that one step unchanged, and as a model step with its result once edited", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
   const orphan = {
     ...fixture,
@@ -1158,7 +1162,7 @@ test("a tool step read as a step of its own writes back as that one step unchang
 });
 
 test("a zero count, a zero error code, and a code above 32 bits refuse by path instead of vanishing", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const [trajectory] = document.trajectory.trajectories;
@@ -1199,7 +1203,7 @@ test("a zero count, a zero error code, and a code above 32 bits refuse by path i
 });
 
 test("a step of a kind the reader never renders writes back unchanged, and refuses by name once edited", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
   const opaque: Conversation["steps"][number] = {
     columns: { idx: 13, step_format: 0, has_subtrajectory: 0 },
@@ -1244,7 +1248,7 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
 // The id the derive writes into the prompt is the one the writer names the conversation by, so the two share one
 // rule: the session id, else the trajectory id, whichever is a UUID, else a minted one.
 test("a document with no session id is written under its trajectory id when that is one plain path segment, else under a minted one", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
     const [trajectory] = document.trajectory.trajectories;

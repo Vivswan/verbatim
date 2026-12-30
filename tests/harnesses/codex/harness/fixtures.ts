@@ -33,18 +33,15 @@ import {
   DERIVED_HEADER,
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
-import { probeDigest } from "../../../../src/profile/build/build.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { brokenInvariants } from "../store/invariants.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 export const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 /** The hand-authored profile, under the current probe digest so it reads as current. */
-export const PROFILE: Profile = {
-  ...(JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile),
-  probe_digest: probeDigest(harness),
-};
+export const PROFILE: Profile = fixtureProfile(harness);
 export const WORKSPACE = "/home/example/project";
 /** The agent's mirror of the base text, by its path in a session document. */
 export const MIRROR_PATH = [

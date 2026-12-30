@@ -2,7 +2,7 @@
 // refused, and unchanged rows stay identical; rules below. The comparison here is the test's own, not the
 // writer's: verbatim's extensions aside, every field as given, each time by its exact instant, each signature by
 // its text, so a loss the writer's own check could share goes unshared.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
@@ -28,6 +28,7 @@ import {
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { derivedOf } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
@@ -37,6 +38,9 @@ import {
   respellings,
   withScratch,
 } from "../harness/shared.ts";
+
+// Every case builds the conversation database and writes each edit, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 /** The placement every edit is written to. */
 const WORKSPACE = "/home/user/project";
@@ -636,7 +640,7 @@ function expectRefusedOnBranch(
 async function expectReducedWrites(
   document: SessionDocument,
   error: UnsupportedFieldsError,
-  profile: Awaited<ReturnType<typeof profileFixture>>,
+  profile: Profile,
   home: string,
   label: string,
 ): Promise<void> {
@@ -665,7 +669,7 @@ async function attempted(
   document: SessionDocument,
   index: number,
   mutation: Mutation,
-  profile: Awaited<ReturnType<typeof profileFixture>>,
+  profile: Profile,
   home: string,
   label: string,
 ): Promise<boolean> {
@@ -698,7 +702,7 @@ async function attempted(
 test.each(CONVERSATIONS)(
   "every edit of a %s step alone survives the store, or is refused on its own branch",
   async (name, build) => {
-    const profile = await profileFixture();
+    const profile = profileFixture();
     let cases = 0;
     let refusals = 0;
     await withScratch(async (dir) => {
@@ -875,7 +879,7 @@ function* headerDerivations(fixture: HeaderFixture): Generator<HeaderEdit> {
 test.each(CONVERSATIONS)(
   "every optional field of a %s header or its agent deleted alone survives under the writer's header rule or refuses on its branch, as listed, a respelled start keeps the retained record, and a header field the store has no home for is refused",
   async (name, build) => {
-    const profile = await profileFixture();
+    const profile = profileFixture();
     await withScratch(async (dir) => {
       const document = await readTrajectory(build(dir));
       const header = document.trajectory.trajectories[0]?.trajectory;
@@ -897,7 +901,7 @@ test.each(CONVERSATIONS)(
 test.each(CONVERSATIONS)(
   "an unchanged %s conversation written back has the same rows in every table",
   async (_name, build) => {
-    const profile = await profileFixture();
+    const profile = profileFixture();
     await withScratch(async (dir) => {
       const source = build(dir);
       const document = await readTrajectory(source);

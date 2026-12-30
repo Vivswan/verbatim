@@ -1,17 +1,21 @@
 // The exemplars are what a foreign trajectory is written from; an exemplar that kept a probe's ids or text would
 // stamp them into every written conversation, and one that dropped agy's configuration snapshot would write a
 // user step agy treats as a settings change on every turn.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { EXEMPLAR } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { exemplars } from "../../../../src/harnesses/antigravity/session/exemplars.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { CONVERSATION, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
 
+// Both tests build the conversation database, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
+
 test("the fixture conversation yields one blanked record per kind, matching the profile fixture's", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   const found = await withScratch((dir) =>
     exemplars({ sessionId: "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0", paths: [fixtureDb(dir)] }),
   );

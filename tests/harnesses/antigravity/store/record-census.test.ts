@@ -10,7 +10,7 @@
 // theirs. The census is of the 34 kinds the reader or writer dereferences (24 under a step record, 10 under the
 // header's), all reached.
 // The tally is pinned, so a schema that opens or a rule that moves shows here.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
@@ -19,11 +19,16 @@ import { readTrajectory } from "../../../../src/harnesses/antigravity/session/re
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { FIXTURES, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
+
+// Every case builds and reads a fixture database, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 /** The property an unknown-key mutation plants on `object`, none for the mutations that replace it. */
 function plantedBy(
@@ -192,7 +197,7 @@ type Outcome = "named" | "carried";
 /** One mutation's fate: named at the object or above it on pass one, or carried back as planted. */
 interface Case {
   readonly session: Awaited<ReturnType<typeof readTrajectory>>;
-  readonly profile: Awaited<ReturnType<typeof profileFixture>>;
+  readonly profile: Profile;
   readonly owner: readonly FieldKey[];
   readonly keys: readonly FieldKey[];
   readonly mutated: JsonValue;
@@ -287,7 +292,7 @@ function plantingsOf(session: Awaited<ReturnType<typeof readTrajectory>>): Plant
 }
 
 test("every object kind the reader's contract declares is censused, each object under the three mutations named on pass one or carried back as planted", async () => {
-  const profile = await profileFixture();
+  const profile = profileFixture();
   await withScratch(async (dir) => {
     const conversation = await readTrajectory(fixtureDb(dir));
     const shapesDb = join(dir, "shapes.db");

@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
+import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -23,7 +24,7 @@ import {
 } from "../../../src/profile/measure/slots.ts";
 import type { SlotName, SlotSite } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
-import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 const INPUTS: SlotInputs = {
   workspace: "/tmp/probe/work",
@@ -48,7 +49,7 @@ const VALUES: SlotValues = {
 };
 // The specimen: the opencode profile fixture's prompt, whose git line the harness prints as `no`, and a sentence of
 // its edit tool's description, where `no` is a word.
-const OPENCODE_PROMPT = OPENCODE_PROFILE.prompt;
+const OPENCODE_PROMPT = fixtureProfile(opencode).prompt;
 const OPENCODE_PROSE = "If there is no exact match, the edit fails.";
 const OPENCODE_VALUES: SlotValues = {
   cwd: "/tmp/probe/work",

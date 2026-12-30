@@ -3,7 +3,7 @@
 // it comes back byte for byte in the store's key order (OWN_KEYS, one unchanged and one changed case per key). A
 // stale key riding along on an edit, a record joined to its part by position, or the session's usage columns
 // summed instead of moved would show here. What comes back as read is round-trip.test.ts.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,7 @@ import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FRESH, FRESH_TRAJECTORY, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
@@ -52,6 +53,9 @@ import {
   withRows,
   writtenData,
 } from "../harness/store.ts";
+
+// Nearly every test builds the fixture store and writes it back, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 

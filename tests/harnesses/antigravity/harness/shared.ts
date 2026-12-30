@@ -9,7 +9,6 @@ import type { AtifTrajectory, Extensible } from "../../../../src/atif/document/r
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { probeDigest } from "../../../../src/profile/build/build.ts";
 import {
   fillProfile,
   localDate,
@@ -19,12 +18,12 @@ import {
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
 export const FIXTURES = join(import.meta.dir, "../../../fixtures/sessions/antigravity");
 export const CONVERSATION = join(FIXTURES, "conversation.json");
 export const TRANSCRIPT = join(FIXTURES, "transcript_full.jsonl");
 export const EXPECTED_ATIF = join(FIXTURES, "expected.atif.json");
-export const PROFILE = join(FIXTURES, "profile.json");
 
 /** Run `body` with a scratch directory, removed afterwards whatever happens. */
 export async function withScratch<T>(body: (dir: string) => Promise<T> | T): Promise<T> {
@@ -42,10 +41,8 @@ export function fixtureDb(dir: string): string {
 }
 
 /** The hand-authored profile fixture, its prompt, tools, and compaction instruction text written by hand, under the current probe digest so it reads as current. */
-export async function profileFixture(): Promise<Profile> {
-  const authored = (await Bun.file(PROFILE).json()) as Profile;
-
-  return { ...authored, probe_digest: probeDigest(harness) };
+export function profileFixture(): Profile {
+  return fixtureProfile(harness);
 }
 
 /** A profile filled for one request, and the slot values it was filled by, which the derive is handed as well. */

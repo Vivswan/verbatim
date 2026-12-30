@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
   EXAMPLE_MAX_TOKENS,
@@ -29,20 +30,19 @@ import {
 } from "../../../src/profile/probe/suite/util.ts";
 import { cacheRoot, profileOf } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
-import {
-  profile as claudeCodeProfile,
-  FOREIGN_ATIF,
-} from "../../harnesses/claude-code/harness/fixtures.ts";
+import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 import { fixture, nestedRootFile } from "./commands.ts";
 
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
 // launcher's cache: a real store whose refusal the with-image suite member meets, at the image's path.
-const CLAUDE_CODE = printHarnessRef(claudeCodeProfile().harness);
+const CLAUDE_CODE = printHarnessRef(fixtureProfile(claudeCodeHarness).harness);
 // The image's output list, which the drop of its one element empties, so the writer names the list whole.
 const IMAGE_OUTPUT = "steps[1].actions[0].output";
 // The one field of the after-compaction member the example's store has no place for.
@@ -445,51 +445,56 @@ test("a slot marked in a measured field the plug-in copies is filled for the req
   }
 });
 
-test("--as neutral and --as anthropic print the same request in the two shapes; a slot value comes from the flags", async () => {
-  // The named model's profile, stood up from the built one so no build runs here, under a key of this file's own.
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
-  await writeProfile(root, { ...exact, model: "cli-other-model" });
-  const neutral = await verbatim(
-    "request",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--turn",
-    "Next.",
-    "--model",
-    "cli-other-model",
-  );
-  const anthropic = await verbatim(
-    "request",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--turn",
-    "Next.",
-    "--as",
-    "anthropic",
-    "--model",
-    "cli-other-model",
-  );
+// Runs the CLI's request twice, each writing the session and deriving under the stood-up profile.
+test(
+  "--as neutral and --as anthropic print the same request in the two shapes; a slot value comes from the flags",
+  async () => {
+    // The named model's profile, stood up from the built one so no build runs here, under a key of this file's own.
+    const root = cacheRoot(process.env);
+    const exact = await readProfile(root, {
+      harness: { name: "example", version: "1.0.0" },
+      model: "probe-model",
+    });
+    await writeProfile(root, { ...exact, model: "cli-other-model" });
+    const neutral = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--model",
+      "cli-other-model",
+    );
+    const anthropic = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--as",
+      "anthropic",
+      "--model",
+      "cli-other-model",
+    );
 
-  expect(JSON.parse(neutral.stdout)).toMatchObject({
-    model: "cli-other-model",
-    messages: expect.any(Array),
-  });
-  expect(JSON.parse(anthropic.stdout)).toMatchObject({
-    model: "cli-other-model",
-    max_tokens: 1024,
-  });
-  expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
-    role: "user",
-    parts: [{ type: "text", text: "Next." }],
-    origin: { from: "turn" },
-  });
-});
+    expect(JSON.parse(neutral.stdout)).toMatchObject({
+      model: "cli-other-model",
+      messages: expect.any(Array),
+    });
+    expect(JSON.parse(anthropic.stdout)).toMatchObject({
+      model: "cli-other-model",
+      max_tokens: 1024,
+    });
+    expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
+      role: "user",
+      parts: [{ type: "text", text: "Next." }],
+      origin: { from: "turn" },
+    });
+  },
+  STORE_CAP,
+);
 
 test("--map on the derived request names each message's step, call, or the turn, as the fixture lays them out; the live one, mapped through the derived request for the same placement, names every step the same", async () => {
   const turn = ["--atif", fx.atif("long"), "--turn", "Now summarize them."];
@@ -944,7 +949,10 @@ test.for([
 // path through the same flag.
 test("request claude-code --as openai-chat refuses the harness's own keys by path and, with --drop-unsupported, drops and lists them", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
-  await writeProfile(cacheRoot(process.env), { ...claudeCodeProfile(), model: "example-model" });
+  await writeProfile(cacheRoot(process.env), {
+    ...fixtureProfile(claudeCodeHarness),
+    model: "example-model",
+  });
   const shell = { SHELL: "/bin/bash" };
   const turn = ["--atif", FOREIGN_ATIF, "--turn", "Next.", "--as", "openai-chat"];
 
@@ -1007,7 +1015,7 @@ test("request --live --as openai-chat prints the example's live request in the c
 // (claude-code keeps an image by its blob alone), and the chat shape has its own; the store's path prints once,
 // before the shape's lines, and the body is the chat shape's.
 test("request claude-code --as openai-chat --drop-unsupported lists the store's drop once, before the shape's, and prints the chat body", async () => {
-  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+  await writeProfile(cacheRoot(process.env), fixtureProfile(claudeCodeHarness));
 
   const outcome = await verbatimWith(
     { SHELL: "/bin/bash" },
@@ -1039,7 +1047,10 @@ test("request claude-code --as openai-chat --drop-unsupported lists the store's 
 // refusal and no hint, where a temp workspace would refuse its environment whole.
 test("request claude-code on the foreign fixture with no --workspace derives it: exit 0, nothing dropped, no hint", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
-  await writeProfile(cacheRoot(process.env), { ...claudeCodeProfile(), model: "example-model" });
+  await writeProfile(cacheRoot(process.env), {
+    ...fixtureProfile(claudeCodeHarness),
+    model: "example-model",
+  });
 
   const outcome = await verbatimWith(
     { SHELL: "/bin/bash" },
@@ -1061,7 +1072,7 @@ test("request claude-code on the foreign fixture with no --workspace derives it:
 // profile is exact, so with the flag the derive runs from the document the writer keeps: the three texts under
 // their own steps, the call gone with its emptied output, no image anywhere.
 test("request claude-code on the with-image member refuses the image's path as `to` does, and --drop-unsupported derives from what the writer keeps", async () => {
-  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+  await writeProfile(cacheRoot(process.env), fixtureProfile(claudeCodeHarness));
   const atif = fx.atif("with-image");
   const turn = ["--atif", atif, "--turn", "Describe its color."];
   // The fixture profile fills a shell slot from SHELL, which the launcher inherits as the host has it, empty

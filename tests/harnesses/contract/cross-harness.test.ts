@@ -50,29 +50,29 @@ const WORD_CAP = 70;
 /** One shipped plug-in with the profile its writer clones and its fixture session, read by its own reader. */
 interface Store {
   readonly plugin: Harness;
-  readonly profile: () => Profile | Promise<Profile>;
+  readonly profile: Profile;
   readonly fixture: () => Promise<SessionDocument>;
 }
 
 const STORES: readonly Store[] = [
   {
     plugin: codex,
-    profile: fixtureProfile(codex.name),
+    profile: fixtureProfile(codex),
     fixture: () => readFixtureDocument("tool-calls.jsonl"),
   },
   {
     plugin: claudeCode,
-    profile: fixtureProfile(claudeCode.name),
+    profile: fixtureProfile(claudeCode),
     fixture: async () => claudeCodeFixture(),
   },
   {
     plugin: opencode,
-    profile: fixtureProfile(opencode.name),
+    profile: fixtureProfile(opencode),
     fixture: () => fixtureDocument(),
   },
   {
     plugin: antigravity,
-    profile: fixtureProfile(antigravity.name),
+    profile: fixtureProfile(antigravity),
     fixture: () => withScratch((dir) => readAntigravity(fixtureDb(dir))),
   },
 ];
@@ -100,11 +100,9 @@ function pairKey(to: string, from: string): string {
 // as `from` writes it before the law is applied.
 async function convert(given: SessionDocument, to: Store, home: string): Promise<Conversion> {
   const workspace = rootTrajectory(given.trajectory).trajectory.environments?.[0]?.cwd ?? WORKSPACE;
-  // The profile is read before the write, so a fixture that fails to read is never taken for a refusal.
-  const profile = await to.profile();
   let outcome: Awaited<ReturnType<typeof writeLessRefused>>;
   try {
-    outcome = await writeLessRefused(to.plugin, given, profile, { home, workspace });
+    outcome = await writeLessRefused(to.plugin, given, to.profile, { home, workspace });
   } catch (error) {
     return { refusal: messageOf(error) };
   }

@@ -20,9 +20,9 @@ import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { probeDigest } from "../../../../src/profile/build/build.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { WORKSPACE } from "./foreign.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/opencode");
@@ -37,10 +37,7 @@ export const TABLES: readonly [string, string][] = [
 ];
 
 /** The profile the fixture store was built with, under the current probe digest so it reads as current. */
-export const PROFILE: Profile = {
-  ...fixture<Profile>("profile.json"),
-  probe_digest: probeDigest(harness),
-};
+export const PROFILE: Profile = fixtureProfile(harness);
 
 // The fixture's message ids the tests edit by.
 export const U2 = "msg_example0000000000000000u2";

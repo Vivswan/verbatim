@@ -17,13 +17,14 @@ import {
 } from "../../src/api/index.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../src/atif/v2/write.ts";
+import { harness as codex } from "../../src/harnesses/codex/harness/harness.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
-import { PROFILE as CODEX_PROFILE } from "../harnesses/codex/harness/fixtures.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
+import { fixtureProfile } from "../helpers/profile/fixtures.ts";
 
 // The codex fixture profile, planted in the launcher's cache so codex@0.179.0 needs no binary: the one plug-in among
 // the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for FRESH.
@@ -78,7 +79,7 @@ test("the result names the settled version, the session's files, and the workspa
 });
 
 test("a store that cannot carry a field refuses by type with every path and writes nothing; dropUnsupported drops exactly those and lists them", async () => {
-  await writeProfile(cacheRoot(process.env), CODEX_PROFILE);
+  await writeProfile(cacheRoot(process.env), fixtureProfile(codex));
   const home = join(fx.work, "home-codex");
   const options = { harness: CODEX, atif: fx.atif("fresh"), home };
 
