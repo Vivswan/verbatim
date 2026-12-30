@@ -56,11 +56,13 @@ import { readProfile, storedProfile, writeProfile } from "../../src/profile/stor
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { messageOf } from "../../src/shared/error.ts";
+import * as temp from "../../src/shared/temp.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
 import { STORE_CAP } from "../helpers/host/constants.ts";
+import { tmpdirScope } from "../helpers/host/env.ts";
 import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import {
@@ -346,6 +348,53 @@ test(
   },
   BUILD_CAP,
 );
+
+// A derived request learns the document through the store's admission, so under a cached profile with every root
+// given it writes no session and opens no temp root. The controls share the spies: roots omitted, the temp root spy
+// sees the placement's one allocation; `to` under the drop, the write spy sees its two writes. The scope's leftovers
+// alone cannot tell a root made and removed from none made.
+test("a derived request writes no session: with every root given it opens no temp root, with roots omitted the placement's alone; to writes one", async () => {
+  using cache = cacheScope();
+  await writeProfile(cache.root, exact);
+  const roots = {
+    home: join(fx.work, "derived-home"),
+    osHome: join(fx.work, "derived-os-home"),
+    workspace: join(fx.work, "derived-workspace"),
+  };
+  for (const dir of Object.values(roots)) await mkdir(dir, { recursive: true });
+  const atif = fx.atif("after-compaction");
+  using write = spyOn(exampleHarness.session, "write");
+  using opened = spyOn(temp, "tempRoot");
+  using root = tmpdirScope("verbatim-request-derived-");
+
+  const derived = await request({
+    harness: example,
+    atif,
+    turn: TURN,
+    dropUnsupported: true,
+    ...roots,
+  });
+
+  expect(derived.dropped.map((field) => field.path)).toEqual([COMPACTION_COUNT]);
+  expect(write).not.toHaveBeenCalled();
+  expect(opened).not.toHaveBeenCalled();
+  expect(root.leftovers()).toEqual([]);
+
+  const placed = await request({ harness: example, atif, turn: TURN, dropUnsupported: true });
+  expect(placed.dropped).toEqual(derived.dropped);
+  expect(write).not.toHaveBeenCalled();
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(root.leftovers()).toEqual([]);
+
+  const written = await to({
+    harness: example,
+    atif,
+    home: join(fx.work, "to-home-control"),
+    dropUnsupported: true,
+  });
+  expect(written.dropped.map((field) => field.path)).toEqual([COMPACTION_COUNT]);
+  expect(write).toHaveBeenCalledTimes(2);
+});
 
 // claude-code's writer refuses the after-compaction member's compaction step whole (a boundary row needs both token
 // counts), so the document as written has one step fewer and the derive numbers steps on it; every id a caller reads

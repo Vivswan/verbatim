@@ -8,7 +8,7 @@ import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
-import { mint, write } from "../session/write.ts";
+import { admit, mint, write } from "../session/write.ts";
 import { CODEX_VERSION, HARNESS_NAME, OPENAI_PROVIDER } from "./records.ts";
 
 /** codex-cli, speaking the Responses dialect. */
@@ -17,7 +17,7 @@ export const harness: Harness = {
   verifiedVersion: CODEX_VERSION,
   dialect: "openai-responses",
   launch,
-  session: { mint, pick, read: readSession, files, lay, walk, write, exemplars },
+  session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
   probe: PROBE,
   // The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`), so a profile is built under
   // it; it compacts through the provider's route (`compact_remote_v2`), which the recorder cannot answer.

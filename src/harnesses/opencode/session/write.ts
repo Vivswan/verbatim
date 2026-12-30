@@ -47,7 +47,7 @@ import { SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
-  refusalOf,
+  admitByWalk,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
@@ -1220,11 +1220,21 @@ function writeSession(
 }
 
 /**
+ * Admit the document for `write`, nothing created: the store's refusal, whole, the walk naming the document no
+ * drop makes writable on the way.
+ *
+ * @throws {UnsupportedFieldsError} every field the store has no home for, by its path
+ * @throws {UnwritableDocumentError} a document no drop makes writable (no trajectory, an unspelled root id)
+ */
+export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
+  admitByWalk(HARNESS_NAME, walk, document, target);
+}
+
+/**
  * Write a document's trajectories into the store under `target.home`, each claiming `target.workspace`.
  *
  * @returns the root session's id and the database file
- * @throws {UnsupportedFieldsError} every field the store has no home for, by its path, before anything is created
- * @throws {UnwritableDocumentError} a document no drop makes writable (no trajectory, an unspelled root id), before anything is created
+ * @throws as `admit`, before anything is created
  * @throws {Error} after the open: a session id already in the store, or a missing exemplar; a store this write created is removed
  */
 export async function write(
@@ -1232,13 +1242,10 @@ export async function write(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
+  admit(document, profile, target);
+
   const { trajectory, blobs } = document;
   const root = rootTrajectory(trajectory);
-  const refused = refusalOf(HARNESS_NAME, trajectory, (reduced) =>
-    walk({ trajectory: reduced, blobs }, target),
-  );
-  if (refused !== undefined) throw refused;
-
   const database = databasePath(target.home);
   const fresh = !existsSync(database);
   const created = fresh ? missingDirectories(database) : [];

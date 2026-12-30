@@ -19,6 +19,7 @@ import { harness as example } from "../../../../src/harnesses/example/harness/ha
 import { locate } from "../../../../src/harnesses/example/session/locate.ts";
 import { parseSessionFile, read } from "../../../../src/harnesses/example/session/read.ts";
 import {
+  admit,
   renderSessionFile,
   unsupportedFields,
   write,
@@ -120,6 +121,7 @@ test("a session-only document is unwritable on every path, nothing created", asy
   expect((thrown as Error).message).toBe(
     "verbatim cannot write the document: the document holds no trajectory",
   );
+  expect(() => admit(document, exampleProfile(), target)).toThrow((thrown as Error).message);
   expect(existsSync(target.home)).toBe(false);
 });
 
@@ -164,6 +166,9 @@ test.each(NESTED)(
 
     expect(thrown).toBeInstanceOf(UnwritableDocumentError);
     expect((thrown as Error).message).toBe(`example cannot write ${path}: ${NESTED_WHY}`);
+    expect(() => admit({ trajectory, blobs: new Map() }, exampleProfile(), target)).toThrow(
+      (thrown as Error).message,
+    );
     expect(existsSync(target.home)).toBe(false);
   },
 );

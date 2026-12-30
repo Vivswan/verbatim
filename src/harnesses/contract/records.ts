@@ -465,6 +465,14 @@ export interface SessionStore {
   /** One pass of this store's walk: every field of the document it has no place for, by path, from which `write` builds its refusal. */
   walk: SessionWalk;
 
+  /**
+   * Admits the document for `write` under `target` with the profile's exemplars, or throws what `write` throws
+   * before it creates anything: its refusal, every field at once, or the document no drop makes writable. `write`
+   * runs it first, and `reduceSession` runs it alone, so a derived request learns the document as written with
+   * nothing on disk.
+   */
+  admit(document: SessionDocument, profile: Profile, target: SessionTarget): void;
+
   /** Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's exemplars. */
   write(document: SessionDocument, profile: Profile, target: SessionTarget): Promise<SessionFiles>;
 
@@ -921,46 +929,48 @@ export function withDropped(error: unknown, dropped: readonly UnsupportedField[]
 }
 
 /**
- * What a write less the writer's refusal came to: the files, the document as written, the fields dropped, and the
- * element each list lost, which `keysBefore` reads a path on the document as written back through.
+ * What the store makes of the document less its writer's refusal: the document as the store writes it, the fields
+ * dropped, and the element each list lost, which `keysBeforeRemoval` reads a path on the document as written back
+ * through.
  */
-export interface DroppedWrite {
-  readonly written: SessionFiles;
+export interface Reduced {
   readonly document: SessionDocument;
   readonly dropped: readonly UnsupportedField[];
   readonly removed: Removed;
 }
 
-// The write as the writer takes it, whole: nothing dropped, nothing removed.
-async function writeWhole(
-  plugin: Pick<Harness, "session">,
-  document: SessionDocument,
-  profile: Profile,
-  target: SessionTarget,
-): Promise<DroppedWrite> {
-  const written = await plugin.session.write(document, profile, target);
+/** What a write less the writer's refusal came to: the reduction, and the files written. */
+export interface DroppedWrite extends Reduced {
+  readonly written: SessionFiles;
+}
 
-  return { written, document, dropped: [], removed: new Map() };
+/** A reduction and what the attempt on its document gave: nothing for an admission, the files for a write. */
+interface Attempted<T> extends Reduced {
+  readonly outcome: T;
+}
+
+// The document as the store takes it whole: nothing dropped, nothing removed.
+function whole(document: SessionDocument): Reduced {
+  return { document, dropped: [], removed: new Map() };
 }
 
 /**
- * Write the document through the store less what its writer refuses: whole when the writer takes it, else less
- * exactly the paths the refusal named, the one drop `to` and `request` take with `--drop-unsupported` and the build
- * shares.
+ * `attempt` on the document whole, else less exactly the paths its refusal named, the one drop `to` and `request`
+ * take with `--drop-unsupported` and the build shares; the store's admission and its write refuse alike, so either
+ * is the attempt.
  *
  * @throws {Error} the writer's defect: a refusal naming a path the document does not hold, before any drop
- * @throws {WriteAfterDropError} the write less the dropped fields failed, a second refusal as the writer's defect
- * @throws whatever else the first write throws, as it throws it
+ * @throws {WriteAfterDropError} the attempt less the dropped fields failed, a second refusal as the writer's defect
+ * @throws whatever else the first attempt throws, as it throws it
  */
-export async function writeLessRefused(
-  plugin: Pick<Harness, "name" | "session">,
+async function lessRefused<T>(
+  plugin: Pick<Harness, "name">,
   document: SessionDocument,
-  profile: Profile,
-  target: SessionTarget,
-): Promise<DroppedWrite> {
+  attempt: (document: SessionDocument) => Promise<T>,
+): Promise<Attempted<T>> {
   let refusal: UnsupportedFieldsError;
   try {
-    return await writeWhole(plugin, document, profile, target);
+    return { ...whole(document), outcome: await attempt(document) };
   } catch (error) {
     if (!(error instanceof UnsupportedFieldsError)) throw error;
     refusal = error;
@@ -978,9 +988,7 @@ export async function writeLessRefused(
   const { document: trajectory, removed } = stripFields(document.trajectory, refusal.paths);
   const reduced = { ...document, trajectory };
   try {
-    const written = await plugin.session.write(reduced, profile, target);
-
-    return { written, document: reduced, dropped: refusal.fields, removed };
+    return { document: reduced, dropped: refusal.fields, removed, outcome: await attempt(reduced) };
   } catch (error) {
     const message =
       error instanceof UnsupportedFieldsError
@@ -991,22 +999,71 @@ export async function writeLessRefused(
 }
 
 /**
+ * The document as `to` would write it under the same profile, nothing written: the store's admission, or with `drop`
+ * the fields it refused dropped first through the one drop `writeSession` takes, so a derived `request` reads the
+ * document the written session would hold and refuses, drops, and names an unwritable document as `to` does.
+ *
+ * @throws {UnsupportedFieldsError} the store refused and dropping was not asked for
+ * @throws {UnwritableDocumentError} no drop makes the document writable for the store
+ * @throws as `writeLessRefused` otherwise
+ */
+export async function reduceSession(
+  plugin: Pick<Harness, "name" | "session">,
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+  drop: boolean,
+): Promise<Reduced> {
+  const admit = async (reduced: SessionDocument) => plugin.session.admit(reduced, profile, target);
+  if (!drop) {
+    await admit(document);
+
+    return whole(document);
+  }
+
+  const { outcome: _admitted, ...reduced } = await lessRefused(plugin, document, admit);
+
+  return reduced;
+}
+
+/**
+ * Write the document through the store less what its writer refuses: whole when the writer takes it, else less
+ * exactly the paths the refusal named, through the one drop.
+ *
+ * @throws as `lessRefused`
+ */
+export async function writeLessRefused(
+  plugin: Pick<Harness, "name" | "session">,
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+): Promise<DroppedWrite> {
+  const { outcome: written, ...reduced } = await lessRefused(plugin, document, (reduced) =>
+    plugin.session.write(reduced, profile, target),
+  );
+
+  return { ...reduced, written };
+}
+
+/**
  * The session written as `to` writes it, the one rule `to` and `request` share: the writer's own refusal, or with
  * `drop` the fields it refused dropped first, through `writeLessRefused`.
  *
  * @throws {UnsupportedFieldsError} the writer refused and dropping was not asked for; nothing is written
  * @throws as `writeLessRefused` otherwise
  */
-export function writeSession(
+export async function writeSession(
   plugin: Pick<Harness, "name" | "session">,
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
   drop: boolean,
 ): Promise<DroppedWrite> {
-  return drop
-    ? writeLessRefused(plugin, document, profile, target)
-    : writeWhole(plugin, document, profile, target);
+  if (drop) return writeLessRefused(plugin, document, profile, target);
+
+  const written = await plugin.session.write(document, profile, target);
+
+  return { ...whole(document), written };
 }
 
 // The document as the ATIF layer derives it from the steps and the lineage alone: each header less the layer's own
@@ -1629,4 +1686,23 @@ export function refusalOf(
   return named.length === 0
     ? undefined
     : new UnsupportedFieldsError(harness, withoutDescendants(document, named));
+}
+
+/**
+ * Admit the document bound for `target` by the store's walk alone, run to its fixed point on the document with its
+ * blobs: the admission a writer with no rule past its walk opens with.
+ *
+ * @throws {UnsupportedFieldsError} the walk named a field, every one at once by its path
+ * @throws whatever the walk throws, a document no drop makes writable included
+ */
+export function admitByWalk(
+  harness: string,
+  walk: SessionWalk,
+  document: SessionDocument,
+  target: SessionTarget,
+): void {
+  const refusal = refusalOf(harness, document.trajectory, (reduced) =>
+    walk({ ...document, trajectory: reduced }, target),
+  );
+  if (refusal !== undefined) throw refusal;
 }

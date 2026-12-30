@@ -18,6 +18,8 @@ Across harnesses, the profile measurement (src/profile/measure/compare.ts) is un
 
 Across harnesses, the sandbox lays every placement file with the clock, five in one millisecond measured, so a probe step listing files through a tool that orders by modification time (Claude Code's Glob, "oldest first" by its description, ties unspecified) would list them in its walk's order, run to run; such a step needs fixed distinct mtimes at layout (src/sandbox/process/home.ts), which no probe has needed, so none are laid.
 
+Across harnesses, a derived `request` writes no session of the caller's document: the store admits it in memory (`reduceSession`), refusing, dropping, and naming an unwritable document as `to` does under the same profile, and tests/harnesses/contract/cross-harness.test.ts holds the two paths to one outcome on every shipped harness; a failure a write meets past its admission (an exemplar the profile lacks) is `to`'s alone, the derive having exemplar rules of its own.
+
 Across the shipped harnesses, `to` writes a session row by row, so a document whose rows sum past the runtime's string limit (node builds no string past 0x1fffffe8 characters) writes, and `from` reads it back from every store; tests/scripts/large-session.test.ts measures each under the built CLI.
 
 A single row or field a store spells as one string (a JSON Lines row, a JSON column) past that limit fails at its spelling, unnamed: no real store has produced one, so no rule refuses it by path; antigravity binds a step as protobuf bytes, so no row is bound there.

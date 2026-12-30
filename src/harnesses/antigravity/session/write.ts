@@ -15,7 +15,7 @@ import type { Trajectory, TrajectoryWithSteps } from "../../../atif/document/rec
 import type { Profile } from "../../../profile/store/records.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
-  refusalOf,
+  admitByWalk,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
@@ -179,13 +179,22 @@ export function startConversation(id: string, target: SessionTarget): string {
 }
 
 /**
+ * Admit the document for `writeTrajectory`, nothing created: the store's refusal, whole.
+ *
+ * @throws {UnsupportedFieldsError} the document carries a field the store has no home for or a value a field
+ *   cannot hold, every one named, or a trajectory record past the root
+ * @throws {UnwritableDocumentError} the document holds no trajectory
+ */
+export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
+  admitByWalk(HARNESS_NAME, walk, document, target);
+}
+
+/**
  * Write one ATIF trajectory as a new conversation under the target home, named by `conversationIdOf`, keeping its
  * trajectory id where it is a UUID and its metadata and side tables where its header is unchanged since they were read.
  *
  * @returns the conversation id agy resumes by, and the database path
- * @throws {UnsupportedFieldsError} the document carries a field the store has no home for or a value a field
- *   cannot hold, every one named, or a trajectory record past the root
- * @throws {UnwritableDocumentError} the document holds no trajectory
+ * @throws as `admit`, before anything is created
  * @throws {Error} the conversation read back would not be the document as given, or the conversation already exists
  */
 export async function writeTrajectory(
@@ -193,10 +202,7 @@ export async function writeTrajectory(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) =>
-    walk({ ...document, trajectory: reduced }, target),
-  );
-  if (refusal !== undefined) throw refusal;
+  admit(document, profile, target);
 
   const trajectory = rootTrajectory(document.trajectory);
   const header = trajectory.trajectory;

@@ -25,15 +25,16 @@ import {
   stripFields,
 } from "../harnesses/contract/paths.ts";
 import type {
-  DroppedWrite,
   Placement,
   Harness as Plugin,
+  Reduced,
   SessionDocument,
   Turn,
   UnsupportedField,
 } from "../harnesses/contract/records.ts";
 import {
   printHarnessRef,
+  reduceSession,
   refusalOf,
   UnsupportedFieldsError,
   withDropped,
@@ -73,7 +74,6 @@ import { layoutOf, placementLayout, placementOf } from "../sandbox/process/place
 import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
-import { tempRoot } from "../shared/temp.ts";
 import { sessionOf } from "./atif.ts";
 import {
   harnessId,
@@ -210,9 +210,6 @@ interface Live {
   readonly request: Request;
   readonly body: string;
 }
-
-/** The document as the store writes it, the fields the write dropped, and what its lists lost: a write less its files. */
-export type Reduced = Omit<DroppedWrite, "written">;
 
 /** The live capture: the request, the placement it ran in, and the document as its write left it. */
 interface Captured {
@@ -565,25 +562,9 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
   };
 }
 
-// The document a derive reads is exactly what `to` writes for `workspace`, the one `workspaceOf` claims: written
-// through the one rule into a scratch home that goes at once, since a derived request lays nothing in the
-// placement's own home.
-async function reducedDocument(run: Prepared, workspace: string): Promise<Reduced> {
-  await using stack = new AsyncDisposableStack();
-  const scratch = stack.use(tempRoot("verbatim-request-write-")).path;
-  const { written: _files, ...reduced } = await writeSession(
-    run.plugin,
-    run.settings.session,
-    run.profile,
-    { home: scratch, workspace },
-    run.settings.drop,
-  );
-
-  return reduced;
-}
-
-// Derived: the document as the store writes it, from an exact profile alone (the store's refusal first, an input's
-// fault before the profile's), in the placement given, the rest of it empty temp directories.
+// Derived: the document as the store would write it, from an exact profile alone (the store's refusal first, an
+// input's fault before the profile's), in the placement given, the rest of it empty temp directories; no session
+// is written, since a derived request lays nothing in the placement's home.
 async function derivedOf(run: Prepared): Promise<Mapped> {
   const { settings } = run;
   await using placement = await placementOf(
@@ -591,11 +572,17 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
     { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
     claimOf(settings),
   );
-  // The write is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd, else
-  // the directory given as spelled, else the process's), so the two commands refuse and drop alike; the derive's
-  // own placement claims the recorded cwd, else its tree, and reads the files under the tree.
+  // The document is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd,
+  // else the directory given as spelled, else the process's), so the two commands refuse and drop alike; the
+  // derive's own placement claims the recorded cwd, else its tree, and reads the files under the tree.
   const judged = workspaceOf(settings.workspace, settings.session.trajectory).path;
-  const reduced = await reducedDocument(run, judged);
+  const reduced = await reduceSession(
+    run.plugin,
+    settings.session,
+    run.profile,
+    { home: placement.home, workspace: judged },
+    settings.drop,
+  );
   const request = await afterDrop(reduced.dropped, async () => {
     refuseInexact(run);
 

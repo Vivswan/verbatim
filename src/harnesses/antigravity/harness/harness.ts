@@ -9,7 +9,7 @@ import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
-import { mint, writeTrajectory } from "../session/write.ts";
+import { admit, mint, writeTrajectory } from "../session/write.ts";
 import { HARNESS_NAME, STORE_VERSION } from "./records.ts";
 
 /** The antigravity plug-in. */
@@ -25,6 +25,7 @@ export const harness: Harness = {
     files,
     lay,
     walk,
+    admit,
     write: writeTrajectory,
     exemplars,
   },

@@ -15,7 +15,7 @@ import { writeAtifV2 } from "../../../atif/v2/write.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
-  refusalOf,
+  admitByWalk,
   refuseField,
   type SessionDocument,
   type SessionFiles,
@@ -128,13 +128,27 @@ export function renderSessionFile(file: SessionFile): string {
   }
 }
 
+// The admission `write` opens with: the store's refusal, then the id the file is named by, which the write uses.
+function admitted(document: SessionDocument, target: SessionTarget): string {
+  admitByWalk(EXAMPLE_NAME, walk, document, target);
+
+  return sessionIdOf(document.trajectory);
+}
+
+/**
+ * Admit the document for `write`, nothing created: the admission `write` opens with, its id left to the writer.
+ *
+ * @throws {UnsupportedFieldsError} a compaction step carries `tokens_before`, every such step at once by its path
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or its session id is not one path segment
+ */
+export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
+  admitted(document, target);
+}
+
 /**
  * Write the document as a session under the target home.
  *
- * @throws {UnsupportedFieldsError} a compaction step carries `tokens_before`, every such step at once by its path,
- *   before anything is written
- * @throws {UnwritableDocumentError} the document holds no trajectory, or its session id is not one path segment,
- *   before anything is created
+ * @throws as `admit`, before anything is written
  * @throws {Error} a wrong blob digest, a one-string file past the runtime's string limit, or a failed write
  * @throws {AtifError} the document would not read back as valid ATIF
  */
@@ -143,12 +157,7 @@ export async function write(
   _profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const refused = refusalOf(EXAMPLE_NAME, document.trajectory, (reduced) =>
-    walk({ ...document, trajectory: reduced }, target),
-  );
-  if (refused !== undefined) throw refused;
-
-  const sessionId = sessionIdOf(document.trajectory);
+  const sessionId = admitted(document, target);
   const path = locate(target.home, sessionId);
   const text = renderSessionFile({ home: target.home, document });
   await mkdir(dirname(path), { recursive: true });

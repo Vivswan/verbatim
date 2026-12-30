@@ -20,7 +20,7 @@ import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
 import {
-  refusalOf,
+  admitByWalk,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
@@ -1403,12 +1403,22 @@ export function mainFileRows(
 }
 
 /**
+ * Admit the document for `writeSession`, nothing created: the store's refusal, whole, the walk naming the document
+ * no drop makes writable on the way.
+ *
+ * @throws {UnsupportedFieldsError} the document carries a field no row has a place for, every one named by path
+ * @throws {UnwritableDocumentError} no trajectory; a response naming no model, its trajectory none; a session left stepless
+ */
+export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
+  admitByWalk(HARNESS_NAME, walk, document, target);
+}
+
+/**
  * Writes `document` as a session under `target.home` for `target.workspace`: the whole document is validated and
  * every file's rows are built before the first file is written.
  *
  * @returns the session id the harness resumes by and every file written
- * @throws {UnsupportedFieldsError} the document carries a field no row has a place for, every one named by path
- * @throws {UnwritableDocumentError} no trajectory; a response naming no model, its trajectory none; a session left stepless
+ * @throws as `admit`, before anything is built
  * @throws {Error} a recorded sidechain names a file outside the session folder, or a step needs an exemplar the
  *   profile lacks
  */
@@ -1417,12 +1427,9 @@ export async function writeSession(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const main = rootTrajectory(document.trajectory);
-  const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) =>
-    walk({ ...document, trajectory: reduced }, target),
-  );
-  if (refusal !== undefined) throw refusal;
+  admit(document, profile, target);
 
+  const main = rootTrajectory(document.trajectory);
   const context = mainContext(document, profile, target);
   const { sessionId } = context;
   const path = sessionPath(target.home, target.workspace, sessionId);

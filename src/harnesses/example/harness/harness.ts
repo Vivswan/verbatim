@@ -7,7 +7,7 @@ import { deriveRequest, placementPaths, unstableSpan } from "../request/request.
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
-import { walk, write } from "../session/write.ts";
+import { admit, walk, write } from "../session/write.ts";
 import { EXAMPLE_NAME, EXAMPLE_VERSION } from "./records.ts";
 
 /** The example harness. */
@@ -16,7 +16,7 @@ export const harness: Harness = {
   verifiedVersion: EXAMPLE_VERSION,
   dialect: "anthropic",
   launch,
-  session: { mint, pick, read: readSession, files, lay, walk, write, exemplars },
+  session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
   probe,
   // The example sends one shape under either identity; the declaration shows the field, and the profile commands
   // and `request` have a declared provider to run under in the unit tier.

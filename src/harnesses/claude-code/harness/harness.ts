@@ -18,7 +18,7 @@ import { catalogGaps, exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
-import { writeSession } from "../session/write.ts";
+import { admit, writeSession } from "../session/write.ts";
 import { HARNESS_NAME, homeUnder, STORE_VERSION } from "./records.ts";
 
 /** The plug-in; the registry's one entry for this harness. */
@@ -44,6 +44,7 @@ export const harness: Harness = {
     files,
     lay,
     walk,
+    admit,
     write: writeSession,
     exemplars,
     unverified: catalogGaps,

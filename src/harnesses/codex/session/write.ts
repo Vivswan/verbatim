@@ -1370,6 +1370,18 @@ function admitted(document: SessionDocument, profile: Profile): Admission {
   return last;
 }
 
+/**
+ * Admit the document for `write` under the profile, nothing created: the admission `write` opens with, its model
+ * left to the writer.
+ *
+ * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
+ * and names no model for it
+ */
+export function admit(document: SessionDocument, profile: Profile): void {
+  admitted(document, profile);
+}
+
 /** Where a settings event is moved to: the target workspace, the provider the thread resumes under, and the model as settled. */
 interface SettledSettings {
   readonly workspace: string;
