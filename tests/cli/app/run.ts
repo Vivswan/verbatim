@@ -15,14 +15,29 @@ interface Launch {
 
 // Colors are the terminal's; a test reads plain text whatever the launcher's shell set, and bun warns when both
 // variables stand, so the forcing one goes.
-function launch(env: Readonly<Record<string, string>>, args: readonly string[]): Launch {
+function launch(
+  env: Readonly<Record<string, string>>,
+  args: readonly string[],
+  through: readonly string[] = [],
+): Launch {
   const inherited = omit(process.env, ["FORCE_COLOR"]);
 
   return {
-    command: ["bun", ENTRY, ...args],
+    command: [...through, "bun", ENTRY, ...args],
     cwd: process.cwd(),
     env: { ...inherited, NO_COLOR: "1", ...env },
   };
+}
+
+/** Run `verbatim <args>` as the child of `through` (a command that pins or traces it), with the given variables added to the environment. */
+export function verbatimThrough(
+  through: readonly string[],
+  env: Readonly<Record<string, string>>,
+  ...args: string[]
+): Promise<Collected> {
+  const { command, cwd, env: whole } = launch(env, args, through);
+
+  return runCollected(command, { cwd, env: whole });
 }
 
 /** Run `verbatim <args>` with the given variables added to the environment. */
@@ -30,9 +45,7 @@ export function verbatimWith(
   env: Readonly<Record<string, string>>,
   ...args: string[]
 ): Promise<Collected> {
-  const { command, cwd, env: whole } = launch(env, args);
-
-  return runCollected(command, { cwd, env: whole });
+  return verbatimThrough([], env, ...args);
 }
 
 /** Run `verbatim <args>` in the launcher's environment. */

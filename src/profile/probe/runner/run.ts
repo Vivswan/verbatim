@@ -15,10 +15,10 @@ import type {
 } from "../../../harnesses/contract/records.ts";
 import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records.ts";
 import type { Metrics, Request } from "../../../request/records.ts";
-import type { FenceChoice } from "../../../sandbox/fence/select/records.ts";
+import type { PickedFence } from "../../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../sandbox/process/home.ts";
 import type { SandboxRun } from "../../../sandbox/process/records.ts";
-import { openSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
+import { openPickedSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, mapStrings } from "../../../shared/json.ts";
 import type { Fence } from "../../store/records.ts";
@@ -56,8 +56,8 @@ export interface ProbeOptions {
   readonly binary: Binary;
   readonly model: string;
   readonly provider?: string;
-  readonly fence: FenceChoice;
-  readonly notice: (line: string) => void;
+  /** The fence every sandbox of the build runs through, picked once by the build. */
+  readonly fence: PickedFence;
 
   /** The sandbox is left open on this stack, so the caller can derive against its placement before disposing. */
   readonly sandboxes: AsyncDisposableStack;
@@ -339,15 +339,13 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
     ? beforeCompaction(segmentsOf(suite))
     : segmentsOf(suite);
   const sandbox = options.sandboxes.use(
-    await openSandbox({
+    await openPickedSandbox(options.fence, {
       harness: options.plugin,
       homeLayout: "default",
       binary: options.binary,
       model: options.model,
       ...(options.provider === undefined ? {} : { provider: options.provider }),
       files: (placement) => suite.files(placement).map(laidText),
-      fence: options.fence,
-      notice: options.notice,
     }),
   );
   const placement = sandboxPlacement(sandbox);

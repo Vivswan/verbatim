@@ -36,7 +36,7 @@ export interface PrefetchOptions {
   readonly isolate?: FenceChoice;
   readonly notice?: Notice;
 
-  /** Hears each model's outcome as it is settled, before the whole list returns. */
+  /** Hears each model's outcome in the models' order, each once it and the ones before it have settled, a later model that built reported after an earlier one failed, before the whole list returns. */
   readonly each?: (outcome: PrefetchOutcome) => void;
 }
 
@@ -82,11 +82,11 @@ export function modelsOf(models: readonly string[] | undefined): readonly [strin
 }
 
 /**
- * Make the profiles of a reference exist, one per model string, each reported through `each` as it is settled.
- * With no version, the installed binary's. Another version is fetched at the first profile that is to be built and
- * the fetched binary removed once every profile exists; with every wanted profile stored and current (built under
- * the plug-in's probe digest as it is now), nothing is fetched unless `rebuild` or `keep` asks for a build.
- * `latest` means the newest release, which always asks the registry.
+ * Make the profiles of a reference exist, one per model string, built at once and reported through `each` in the
+ * models' order as they settle. With no version, the installed binary's. Another version is fetched at the first
+ * profile that is to be built and the fetched binary removed once every profile exists; with every wanted profile
+ * stored and current (built under the plug-in's probe digest as it is now), nothing is fetched unless `rebuild` or
+ * `keep` asks for a build. `latest` means the newest release, which always asks the registry.
  *
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or a
  * build failed, the latter naming its model string

@@ -41,8 +41,8 @@ export interface LaidDirectory extends PlacementPath {
 /** One path the sandbox lays before the harness starts: a file, a symlink, or an empty directory. */
 export type Laid = LaidFile | LaidLink | LaidDirectory;
 
-/** What a sandbox is opened with. */
-export interface SandboxOptions {
+/** What a sandbox runs under a fence already picked. */
+export interface PickedSandboxOptions {
   /** The plug-in to run. */
   readonly harness: Harness;
 
@@ -60,7 +60,10 @@ export interface SandboxOptions {
 
   /** The entries laid under the placement's roots before the plug-in's seed, given the directories made: files, links, and empty directories. */
   files(placement: Placement): readonly Laid[];
+}
 
+/** What a sandbox runs with when it picks its own fence: the fence to run through, the path the session claims, and where the pick's notice goes. */
+export interface SandboxOptions extends PickedSandboxOptions {
   /** The fence to run through, or the first that works here. */
   readonly fence: FenceChoice;
 

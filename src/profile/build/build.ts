@@ -1,4 +1,5 @@
-// Builds the profile of one harness version under one model string: the plug-in's probe suites run twice through the sandbox asking for that model; the prompt,
+// Builds the profile of one harness version under one model string: the plug-in's probe suites run twice, each in a
+// sandbox of its own and as many at once as the fence's cap admits, asking for that model; the prompt,
 // tools, wrapping, and side calls are read off the first run, the exemplars off its session files through the
 // plug-in, and the unstable spans off the two runs' disagreement; derived_exact is decided by deriving every
 // captured turn, and every trajectory of the writer's suite written through the plug-in, and comparing with the
@@ -10,10 +11,13 @@
 // another order (two tool results of one turn landing as they finish) left out as the check's own reading; the
 // profile keeps the leaves the grammar owned throughout, which the check holds to it instead.
 import { createHash } from "node:crypto";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, partition, uniqBy } from "es-toolkit";
+import { Effect, Semaphore } from "effect";
+import { clamp, difference, memoize, partition, uniqBy } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
+import pMemoize from "p-memoize";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
@@ -30,9 +34,10 @@ import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
 import { type Request, systemText } from "../../request/records.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
-import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
+import { pickFence } from "../../sandbox/fence/select/pick.ts";
+import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
-import { openSandbox } from "../../sandbox/process/run.ts";
+import { openPickedSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { alignRequest, compareRequests } from "../measure/compare.ts";
@@ -81,6 +86,7 @@ import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
 import { underModel } from "../probe/suite/util.ts";
 import {
   type Exemplars,
+  type Fence,
   type Gap,
   type Gaps,
   type NamedSpan,
@@ -102,11 +108,25 @@ const DIGEST_PLACEMENT: Placement = {
   tree: "/workspace",
 };
 
-// The fences whose image this process has pulled.
-const FENCES_PREPARED = new Set<FenceChoice>();
+// The one key every image pull shares, whatever notice the caller gave.
+const IMAGE_PULL_KEY = "image";
+
+// One pull per process, shared while it runs, its result kept, a failure forgotten so the next build tries again.
+const pullImageOnce = pMemoize(pullImage, { cacheKey: () => IMAGE_PULL_KEY });
 
 // The two runs a build takes, whose disagreement is the unstable spans.
 const RUNS = [1, 2] as const;
+
+// Design constants for how many sandboxes this process drives at once under one fence: one per fence-weighted
+// host thread, since a turn runs the harness and the recorder beside this process, and a container turn its
+// runtime's client and shim too; at most MOST_SANDBOXES, past which a shared host's memory runs out before its cores.
+const THREADS_PER_SANDBOX: Readonly<Record<Fence, number>> = {
+  none: 1,
+  bwrap: 1,
+  unshare: 1,
+  container: 2,
+};
+const MOST_SANDBOXES = 8;
 
 // How much of a span's text its row keeps as the excerpt.
 const EXCERPT_CHARS = 40;
@@ -486,29 +506,84 @@ function checkDialect(plugin: Plugin, capture: ProbeCapture): void {
   }
 }
 
+/** The values of `tasks` in their order, as `Promise.all` types them. */
+type Settled<T extends readonly unknown[]> = { -readonly [P in keyof T]: Awaited<T[P]> };
+
+/**
+ * Every task's value in the tasks' order once every task has settled; a failure is thrown only then, and it is the
+ * first in that order, whatever failed first by time. A sandbox leaf still running when its stage threw would have
+ * its temp tree removed under it by the build's disposal stack, and the failure would be whichever leaf lost the race.
+ *
+ * @throws the first rejection in the tasks' order
+ */
+export async function settledInOrder<T extends readonly unknown[] | []>(
+  tasks: T,
+): Promise<Settled<T>> {
+  const settled = await Promise.allSettled(tasks);
+  const values: unknown[] = [];
+  for (const outcome of settled) {
+    if (outcome.status === "rejected") throw outcome.reason;
+
+    values.push(outcome.value);
+  }
+
+  return values as Settled<T>;
+}
+
+/** How many sandboxes this process drives at once under `fence`: one per fence-weighted host thread, at least one, at most eight. */
+export function sandboxCap(fence: Fence): number {
+  return clamp(Math.floor(availableParallelism() / THREADS_PER_SANDBOX[fence]), 1, MOST_SANDBOXES);
+}
+
+// The semaphore of each fence, made at its cap on the first build under it and shared by every build in the process.
+const sandboxSlots = memoize((fence: Fence) => Semaphore.makeUnsafe(sandboxCap(fence)));
+
+// A leaf (one sandbox opened, driven and read) runs under one permit of the picked fence's semaphore, and holds no
+// other while it does, so no leaf waits on a permit a waiting leaf holds. effect's `forEach` and `all` are not used
+// here: a leaf that failed would interrupt its siblings, and an interrupted `Effect.promise` leaves the sibling's
+// sandbox running while the build's disposal stack removes its tree. `runPromise` hands a rejected promise back as
+// the same Error.
+function underPermit<T>(picked: PickedFence, leaf: () => Promise<T>): Promise<T> {
+  const slots = sandboxSlots(picked.backend.name);
+
+  return Effect.runPromise(slots.withPermits(1)(Effect.promise(leaf)));
+}
+
+async function captureSuite(
+  input: BuildInput,
+  picked: PickedFence,
+  suite: ProbeSuite,
+  run: number,
+  sandboxes: AsyncDisposableStack,
+): Promise<ProbeCapture> {
+  const capture = await runProbe(suite, {
+    plugin: input.plugin,
+    binary: input.binary,
+    model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
+    fence: picked,
+    sandboxes,
+    ...(input.evidence === undefined ? {} : { evidence: join(input.evidence, `run-${run}`) }),
+  });
+  checkDialect(input.plugin, capture);
+
+  return capture;
+}
+
 // The base suite is the plug-in's first: its prompt is the bare one, and what a later suite's placement files add
-// is the plug-in's derive to recompute. The sandboxes stay open on the stack until the derive has run against them.
+// is the plug-in's derive to recompute. The suites run at once, as many as the permits admit, and come back in the
+// plug-in's order; the sandboxes stay open on the stack until the derive has run against them.
 async function captureRun(
   input: BuildInput,
   run: number,
+  picked: PickedFence,
   sandboxes: AsyncDisposableStack,
 ): Promise<Run> {
-  const captures: ProbeCapture[] = [];
-  for (const suite of input.plugin.probe) {
-    const capture = await runProbe(suite, {
-      plugin: input.plugin,
-      binary: input.binary,
-      model: input.model,
-      ...(input.provider === undefined ? {} : { provider: input.provider }),
-      fence: input.fence,
-      notice: input.notice,
-      sandboxes,
-      ...(input.evidence === undefined ? {} : { evidence: join(input.evidence, `run-${run}`) }),
-    });
-    checkDialect(input.plugin, capture);
-    captures.push(capture);
-  }
-
+  const captures = await settledInOrder(
+    input.plugin.probe.map((suite) =>
+      underPermit(picked, () => captureSuite(input, picked, suite, run, sandboxes)),
+    ),
+  );
   const base = captures[0];
   if (base === undefined) throw new Error(`${input.plugin.name} declares no probe suite`);
 
@@ -833,18 +908,17 @@ export function inDocumentOrder(document: AtifTrajectory, paths: readonly string
 // compaction where the profile holds no compacted record) is written less that field, the refusal its settled gap.
 async function writerGaps(
   input: BuildInput,
+  picked: PickedFence,
   draft: Profile,
   entry: SuiteTrajectory,
 ): Promise<MemberGaps> {
-  await using sandbox = await openSandbox({
+  await using sandbox = await openPickedSandbox(picked, {
     harness: input.plugin,
     homeLayout: "default",
     binary: input.binary,
     model: input.model,
     ...(input.provider === undefined ? {} : { provider: input.provider }),
     files: () => [],
-    fence: input.fence,
-    notice: input.notice,
   });
   const placement = sandboxPlacement(sandbox);
   // The written session names the provider too, so the harness resumes it under the provider's own table.
@@ -906,32 +980,36 @@ async function writerGaps(
   return { open, settled };
 }
 
-// The writer suite's members, each judged in turn, their gaps gathered by list.
-async function suiteGaps(input: BuildInput, draft: Profile): Promise<MemberGaps> {
-  const open: Gap[] = [];
-  const settled: Gap[] = [];
-  for (const entry of SUITE_TRAJECTORIES) {
-    const member = await writerGaps(input, draft, entry);
-    open.push(...member.open);
-    settled.push(...member.settled);
-  }
+// The writer's members run at once, as many as the permits admit, and their gaps come back in the suite's order.
+async function suiteGaps(
+  input: BuildInput,
+  draft: Profile,
+  picked: PickedFence,
+): Promise<MemberGaps> {
+  const members = await settledInOrder(
+    SUITE_TRAJECTORIES.map((entry) =>
+      underPermit(picked, () => writerGaps(input, picked, draft, entry)),
+    ),
+  );
 
-  return { open, settled };
+  return {
+    open: members.flatMap((member) => member.open),
+    settled: members.flatMap((member) => member.settled),
+  };
 }
 
 /**
  * What a fenced run needs fetched before the fence besides the binary: the container image when the fence is the
- * container, which the fence never pulls itself, once per process; `auto` pulls nothing, a runtime without the
- * image being one reason among others for it to move on.
+ * container, which the fence never pulls itself, once per process, the builds starting at once sharing the one
+ * pull; `auto` pulls nothing, a runtime without the image being one reason among others for it to move on.
  */
 export async function fetchForFence(
   fence: FenceChoice,
   notice: (line: string) => void,
 ): Promise<void> {
-  if (fence !== "container" || FENCES_PREPARED.has(fence)) return;
+  if (fence !== "container") return;
 
-  await pullImage(notice);
-  FENCES_PREPARED.add(fence);
+  await pullImageOnce(notice);
 }
 
 // What a draft's fields are made of: the two runs, the compaction captured, the wrapping read, the paired turns'
@@ -1017,11 +1095,14 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
  */
 export async function measureProfile(input: BuildInput): Promise<Measured> {
   await fetchForFence(input.fence, input.notice);
+  // The one pick of the build, after the pull a container's control needs: it sizes the permits and every sandbox
+  // opens under it.
+  const picked = await pickFence(input.fence, input.notice);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
-  const runs: Run[] = [];
-  for (const run of RUNS) runs.push(await captureRun(input, run, sandboxes));
-  const [first, second] = runs;
+  const [first, second] = await settledInOrder(
+    RUNS.map((run) => captureRun(input, run, picked, sandboxes)),
+  );
   if (first === undefined || second === undefined) throw new Error("two probe runs are needed");
 
   const firstTurn = first.base.turns[0];
@@ -1060,7 +1141,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     settled: [],
   };
   const draft = profileOf(fields, known);
-  const members = await suiteGaps(input, draft);
+  const members = await suiteGaps(input, draft, picked);
 
   return {
     profile: profileOf(fields, {

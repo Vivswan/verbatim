@@ -38,7 +38,7 @@ const TIMEOUT_ARGS: readonly string[] =
   CAP_SCALE === 1 ? [] : ["--timeout", String(scaled(BUN_DEFAULT_TIMEOUT))];
 // The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
 // rmdir through the same PATH, so a host that can mount shows it in the unit tier. mkfifo makes the FIFO destination
-// the staged write's tests hand to a reader.
+// the staged write's tests hand to a reader. taskset pins the CLI to one host thread for the one-permit build.
 const UNIT_TOOLS = [
   "node",
   "git",
@@ -55,6 +55,7 @@ const UNIT_TOOLS = [
   "umount",
   "rmdir",
   "mkfifo",
+  "taskset",
 ];
 const HOME_PREFIX = "verbatim-test-home-";
 const HOME_NAME = new RegExp(`^${HOME_PREFIX}([1-9]\\d*)-[A-Za-z0-9]{6}$`);

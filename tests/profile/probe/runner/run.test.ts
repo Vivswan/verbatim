@@ -18,6 +18,8 @@ import {
   runTurn,
 } from "../../../../src/profile/probe/runner/run.ts";
 import type { Answered } from "../../../../src/recorder/records.ts";
+import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
+import type { PickedFence } from "../../../../src/sandbox/fence/select/records.ts";
 import type { Sandbox } from "../../../../src/sandbox/process/run.ts";
 
 const NOTES = { root: "workspace", path: "notes.txt", text: "Milk, eggs, bread.\n" } as const;
@@ -42,6 +44,7 @@ const CALL: Answered = {
 };
 
 let binary: Binary;
+let picked: PickedFence;
 
 // The stack must outlive the probe, so the probe is awaited inside the scope that owns it.
 async function run(suite: ProbeSuite): Promise<ProbeCapture> {
@@ -50,8 +53,7 @@ async function run(suite: ProbeSuite): Promise<ProbeCapture> {
     plugin: example,
     binary,
     model: "probe-model",
-    fence: "auto",
-    notice: () => {},
+    fence: picked,
     sandboxes,
   };
 
@@ -59,6 +61,7 @@ async function run(suite: ProbeSuite): Promise<ProbeCapture> {
 }
 
 beforeAll(async () => {
+  picked = await pickFence("auto", () => {});
   const found = await example.launch.binary();
   if (found === undefined) throw new Error("the example binary is not installed");
   binary = found;
@@ -125,8 +128,7 @@ test("under a provider that compacts remotely the probe stops before the compact
     binary,
     model: "probe-model",
     provider: "remote",
-    fence: "auto",
-    notice: () => {},
+    fence: picked,
     sandboxes,
   });
 

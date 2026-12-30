@@ -19,12 +19,19 @@ import { IMAGE_BIN_DIRS } from "../fence/backends/container.ts";
 import { fenceHolds, parseNetworkCheck } from "../fence/control/network.ts";
 import { pickFence } from "../fence/select/pick.ts";
 import { planFor, treesFor } from "../fence/select/plan.ts";
-import type { FenceBackend, FenceMounts, FenceProbe, RootPlan } from "../fence/select/records.ts";
+import type {
+  FenceBackend,
+  FenceMounts,
+  FenceProbe,
+  PickedFence,
+  RootPlan,
+} from "../fence/select/records.ts";
 import { makeHome, type SandboxHome } from "./home.ts";
 import type {
   InsideInput,
   InsideRecorder,
   InsideResult,
+  PickedSandboxOptions,
   RunInput,
   SandboxOptions,
   SandboxPaths,
@@ -223,7 +230,7 @@ function planOf(paths: SandboxPaths, backend: FenceBackend, binary: Binary): Roo
 }
 
 async function runOnce(
-  options: SandboxOptions,
+  options: PickedSandboxOptions,
   backend: FenceBackend,
   home: SandboxHome,
   runDir: string,
@@ -286,31 +293,28 @@ async function runOnce(
   };
 }
 
-/**
- * Pick the fence, make and seed the temp tree, and hand back the sandbox to run turns in. A `workspaceAt` is asked
- * of the pick, which refuses when no fence shows the tree there; the workspace is then laid for that path.
- *
- * @throws {Error} the named fence does not work here, no fence shows the tree at `workspaceAt`, the tree could not
- *   be made, or the plug-in's seed failed; nothing is left behind
- */
-export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
-  const binary = { ...options.binary, path: realpathSync(options.binary.path) };
-  const canonical: SandboxOptions = { ...options, binary };
-  const placing =
-    options.workspaceAt === undefined
-      ? undefined
-      : { at: options.workspaceAt, mounts: (root: string) => mountsFor(root, binary) };
-  const picked = await pickFence(options.fence, options.notice, placing);
+// The binary by its real path, which the mounts and the inner program both take, resolved once per sandbox.
+function withCanonicalBinary<O extends PickedSandboxOptions>(options: O): O {
+  return { ...options, binary: { ...options.binary, path: realpathSync(options.binary.path) } };
+}
+
+// The temp tree made and seeded under the picked fence, with the binary already canonical; `claim` is the path the
+// pick was asked to show the tree at, which the workspace is then laid for, and none where no run claimed one.
+async function openCanonicalSandbox(
+  picked: PickedFence,
+  canonical: PickedSandboxOptions,
+  claim: string | undefined,
+): Promise<Sandbox> {
   await using stack = new AsyncDisposableStack();
   const home = stack.use(
     await makeHome(
-      options.homeLayout,
-      options.harness.launch.homeUnder,
-      options.files,
-      options.workspaceAt,
+      canonical.homeLayout,
+      canonical.harness.launch.homeUnder,
+      canonical.files,
+      claim,
     ),
   );
-  await options.harness.launch.seed(home.home);
+  await canonical.harness.launch.seed(home.home);
 
   const kept = stack.move();
   let runs = 0;
@@ -342,4 +346,35 @@ export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
     },
     [Symbol.asyncDispose]: () => kept.disposeAsync(),
   };
+}
+
+/**
+ * Make and seed the temp tree under a fence already picked with no path claimed, and hand back the sandbox to run
+ * turns in; the workspace sits at its own path under the temp root.
+ *
+ * @throws {Error} the tree could not be made, or the plug-in's seed failed; nothing is left behind
+ */
+export function openPickedSandbox(
+  picked: PickedFence,
+  options: PickedSandboxOptions,
+): Promise<Sandbox> {
+  return openCanonicalSandbox(picked, withCanonicalBinary(options), undefined);
+}
+
+/**
+ * Pick the fence, make and seed the temp tree, and hand back the sandbox to run turns in. A `workspaceAt` is asked
+ * of the pick, which refuses when no fence shows the tree there; the workspace is then laid for that path.
+ *
+ * @throws {Error} the named fence does not work here, no fence shows the tree at `workspaceAt`, the tree could not
+ *   be made, or the plug-in's seed failed; nothing is left behind
+ */
+export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
+  const canonical = withCanonicalBinary(options);
+  const placing =
+    options.workspaceAt === undefined
+      ? undefined
+      : { at: options.workspaceAt, mounts: (root: string) => mountsFor(root, canonical.binary) };
+  const picked = await pickFence(options.fence, options.notice, placing);
+
+  return openCanonicalSandbox(picked, canonical, options.workspaceAt);
 }

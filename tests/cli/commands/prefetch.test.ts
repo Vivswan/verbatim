@@ -1,13 +1,20 @@
 // `prefetch` is what the README tells a user to run first: a profile not reported where it was written, a kept
 // binary not reported, or a reference that fetches when the version is installed would each mislead the next step.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import which from "which";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { nonsenseClaude } from "../app/nonsense-claude.ts";
-import { verbatimWith } from "../app/run.ts";
+import { verbatimThrough, verbatimWith } from "../app/run.ts";
+
+// The first CPU of this process's allowed mask, as Linux lists it (`0-3`, `2,4-7`): a restricted cpuset may leave
+// CPU 0 out, so the pin names a CPU the mask allows, or none where the kernel keeps no such list.
+const PINNED_CPU = existsSync("/proc/self/status")
+  ? /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1]
+  : undefined;
 
 let cache: string;
 
@@ -63,6 +70,36 @@ test(
         `example@1.0.0 --model 'b/model:1[1m]': profile built at ${join(under, "b%2Fmodel%3A1%5B1m%5D.json")}\n`,
     );
     expect(existsSync(join(under, "probe-model.json"))).toBe(false);
+  },
+  2 * BUILD_CAP,
+);
+
+// A sandbox leaf holds one permit of the fence's semaphore and nothing else, so a host with one thread, where the
+// cap is one permit, still builds two strings; a leaf waiting on a permit a waiting leaf holds would stall here for
+// good. taskset pins the child to one allowed CPU, and the case's measured premise is that node and bun then report
+// one available thread, which the cap reads; a host without taskset, or with no allowed list, has nothing to pin with.
+test.skipIf(which.sync("taskset", { nothrow: true }) === null || PINNED_CPU === undefined)(
+  "two model strings build under one host thread, where the fence's cap is one permit",
+  async () => {
+    const env = { XDG_CACHE_HOME: cache };
+    const under = join(cache, "verbatim", "profiles", "example@1.0.0");
+
+    const outcome = await verbatimThrough(
+      ["taskset", "-c", PINNED_CPU ?? ""],
+      env,
+      "prefetch",
+      "example",
+      "--model",
+      "a-model",
+      "--model",
+      "b-model",
+    );
+
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toBe(
+      `example@1.0.0 --model a-model: profile built at ${join(under, "a-model.json")}\n` +
+        `example@1.0.0 --model b-model: profile built at ${join(under, "b-model.json")}\n`,
+    );
   },
   2 * BUILD_CAP,
 );

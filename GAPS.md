@@ -82,7 +82,7 @@ A profile is built under the exact model string a request names (`request --mode
 - `device-id` the `device_id` in `metadata.user_id`, generated per config directory at first start; the derive reads it from the config file's `userID`: inside a config directory `CLAUDE_CONFIG_DIR` names, else `.claude.json` beside the default config directory under `HOME`, both measured on 2.1.353 and documented by no page
 - `message-id` the response ids the recorder assigns, stored on every assistant row
 - `request-id` the `api-request` ids and digests
-- `file-reference` the reminders a compaction leaves for the files read before it (`Note: the file ... was read or changed before this conversation was summarized`), which the two builds gave in different orders
+- `file-reference` the reminders a compaction leaves for the files read before it (`Note: the file ... was read or changed before this conversation was summarized`), which the two builds gave in different orders; a build whose two runs run at once records the reorder where a sequential pair agreed by chance, and a named row one build alone holds is the harness's own variation
 
 ### open
 

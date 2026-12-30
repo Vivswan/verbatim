@@ -88,6 +88,7 @@
     "mdast-util-to-string": "4.0.0",
     "munkres": "2.1.1",
     "neotraverse": "1.0.2",
+    "p-memoize": "9.0.0",
     "p-retry": "9.0.0",
     "package-directory": "8.2.0",
     "parse-package-name": "1.0.0",

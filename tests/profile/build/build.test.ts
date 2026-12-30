@@ -4,8 +4,11 @@
 // else to notice, a writer's or a derive's refusal of one turn would abort the build instead of standing as that
 // member's gap, a writer's typed refusal by path would open the member instead of settling the paths dropped from
 // it, and an unstable span named by a kind of the build's own instead of the plug-in's would have no row in
-// GAPS.md to match.
+// GAPS.md to match. The build's sandboxes run at once under the fence's cap; a build that drove them one after
+// another would pass every other test here, slower by the sum.
 import { beforeAll, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { countBy, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
@@ -34,6 +37,8 @@ import {
   probeDigest,
   promptSpans,
   type RunBody,
+  sandboxCap,
+  settledInOrder,
   variedLeaves,
   withinReordered,
 } from "../../../src/profile/build/build.ts";
@@ -48,6 +53,7 @@ import {
   type Profile,
   type Variation,
 } from "../../../src/profile/store/records.ts";
+import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
@@ -70,16 +76,18 @@ const DEFECT_PATH = "steps[0].start_time";
 const DEFECT = `the example writer refused again after dropping what it named, which is a defect of that writer: ${DEFECT_PATH}`;
 const ABSENT_PATH = "steps[99].a";
 const ABSENT = `the example writer refused ${ABSENT_PATH}, which the document does not hold, a defect of that writer`;
-// How the logged writer is asked when nothing of its own refuses: once per member, twice for the one the example
-// refuses, the second time less the count.
-const ASKED = [
-  "fresh",
-  "long",
-  "after-compaction",
-  "after-compaction",
-  "with-image",
-  "with-subagent",
-];
+// How often the logged writer is asked per member when nothing of its own refuses: once each, twice for the one
+// the example refuses, the second time less the count. The members run at once, so their order is nobody's.
+const ASKED = {
+  fresh: 1,
+  long: 1,
+  "after-compaction": 2,
+  "with-image": 1,
+  "with-subagent": 1,
+};
+// How long the first sandboxes of the overlap test hold in their seed for the rest to be seeded: far over any
+// fence pick under load, so the hold expiring reads as the suites running one after another, never as load.
+const OVERLAP_HOLD_MS = 120_000;
 // A plug-in whose one grammar is a clock, built from the production classifier.
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = {
@@ -126,13 +134,13 @@ interface DeriveAsk {
   readonly document: SessionDocument;
 }
 
-/** A writer case: how the logged writer refuses by member name, and what the build then holds. */
+/** A writer case: how the logged writer refuses by member name, and what the build then holds; `asked` counts the writer's calls per member. */
 interface WriterCase {
   readonly case: string;
   readonly refuse: (member: string | undefined) => void;
   readonly exact: boolean;
   readonly open: readonly Gap[];
-  readonly asked: readonly string[];
+  readonly asked: Readonly<Record<string, number>>;
 }
 
 function memberOf(document: SessionDocument): string | undefined {
@@ -382,15 +390,7 @@ const WRITER_CASES: readonly WriterCase[] = [
     },
     exact: false,
     open: [{ kind: "writer", note: `writer long: ${DEFECT}` }],
-    asked: [
-      "fresh",
-      "long",
-      "long",
-      "after-compaction",
-      "after-compaction",
-      "with-image",
-      "with-subagent",
-    ],
+    asked: { ...ASKED, long: 2 },
   },
   {
     case: "a typed refusal naming a path the member does not hold is the writer's defect: that member's open gap, nothing dropped, no second ask",
@@ -427,7 +427,7 @@ test.concurrent.each(WRITER_CASES)(
     expect(profile.derived_exact).toBe(exact);
     expect([...profile.gaps.open]).toEqual([...open]);
     expect(profile.gaps.settled).toEqual([SETTLED]);
-    expect(asked).toEqual([...expected]);
+    expect(countBy(asked, String)).toEqual({ ...expected });
 
     const [userTurn, compaction, ...more] = derived.filter(
       (ask) => ask.id === "probe-after-compaction",
@@ -541,6 +541,83 @@ test.concurrent(
   },
   BUILD_CAP,
 );
+
+// The example with its seed and its session files logged: `seeded` counts the sandboxes seeded so far, `ended` the
+// probe suites that handed their files back, and each of the first seeds holds until as many sandboxes are seeded
+// as the cap admits of the probe stage, so that many are in flight at once, failing the build when the hold
+// expires, which only suites running one after another do. Above one run's suite count only both runs' suites at
+// once reach that many. A writer member's sandbox seeds too, but hands no files back, so the in-flight reading
+// stops at the probe stage. The semaphore is the process's, so the case runs with no sibling build beside it and
+// the peak it reads is its own.
+test(
+  "both runs' suites are measured at once, as many as the fence's cap admits and never more, each in a sandbox of its own, and the build stays exact",
+  async () => {
+    const fence = (await pickFence("auto", () => {})).backend.name;
+    const cap = sandboxCap(fence);
+    const probeLeaves = 2 * example.probe.length;
+    const together = Math.min(cap, probeLeaves);
+    const enoughSeeded = Promise.withResolvers<void>();
+    let seeded = 0;
+    let ended = 0;
+    let mostInFlight = 0;
+    const observed: Harness = {
+      ...example,
+      launch: {
+        ...example.launch,
+        seed: async (home) => {
+          seeded += 1;
+          if (seeded >= together) enoughSeeded.resolve();
+          if (ended < probeLeaves) mostInFlight = Math.max(mostInFlight, seeded - ended);
+          if (seeded <= together) await withTimeout(() => enoughSeeded.promise, OVERLAP_HOLD_MS);
+
+          return example.launch.seed(home);
+        },
+      },
+      session: {
+        ...example.session,
+        files: (home, id) => {
+          ended += 1;
+
+          return example.session.files(home, id);
+        },
+      },
+    };
+
+    const profile = await buildProfile(input(observed));
+
+    expect(profile.derived_exact).toBe(true);
+    expect(mostInFlight).toBe(together);
+    expect(seeded).toBe(probeLeaves + SUITE_TRAJECTORIES.length);
+  },
+  BUILD_CAP,
+);
+
+// The stage join: a sandbox leaf that failed first by time is not the failure the build throws, and no leaf is
+// still running when it is thrown, since the build's stack then removes every sandbox's tree.
+test("settledInOrder hands back every value in the tasks' order once all have settled, and throws the first failure in that order only after the later tasks settled too", async () => {
+  const log: string[] = [];
+  const after = async <T>(ms: number, name: string, value: T, failure?: Error): Promise<T> => {
+    await sleep(ms);
+    log.push(name);
+    if (failure !== undefined) throw failure;
+
+    return value;
+  };
+  const slow = new Error("the slow failure");
+  const fast = new Error("the fast failure");
+
+  await expect(
+    settledInOrder([after(30, "c", "C"), after(1, "a", "A"), after(10, "b", "B")]),
+  ).resolves.toEqual(["C", "A", "B"]);
+  await expect(
+    settledInOrder([
+      after(30, "slow", undefined, slow),
+      after(1, "fast", undefined, fast),
+      after(50, "last", "L"),
+    ]),
+  ).rejects.toBe(slow);
+  expect(log).toEqual(["a", "b", "c", "fast", "slow", "last"]);
+});
 
 // A plug-in whose one grammar is a clock: the token around a span is the run of digits and colons holding it.
 test("the places two texts disagree come back as the tokens the plug-in owns, one token once, the rest as given; a prompt varying where no rule names it refuses quoting both runs", () => {

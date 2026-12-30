@@ -270,7 +270,7 @@ SOFTWARE.
 
 ## Bundled packages
 
-The built programs and library inline every runtime dependency, so a copy of this package carries the packages below, direct dependencies and what they pull in. Each entry is read from the installed package: `package.json` for its name, version, and license identifier, and the license files at its root, reproduced whole. `bun run notices` rewrites the region between the markers, and `tests/scripts/build/third_party_notices.test.ts` fails when it is stale.
+The built programs and library inline every runtime dependency, so a copy of this package carries the packages below, direct dependencies and what they pull in. Each entry is read from the installed package: `package.json` for its name, version, and license identifier, and the license files at its root, reproduced whole. `bun run notices` rewrites the region between the markers, and `tests/scripts/third_party_notices.test.ts` fails when it is stale.
 
 <!-- BEGIN GENERATED: scripts/third_party_notices.ts writes this region from the installed packages, and `bun run notices` rewrites it -->
 
@@ -362,10 +362,12 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `micromark-util-normalize-identifier`               | 2.0.1   | MIT           |
 | `micromark-util-resolve-all`                        | 2.0.1   | MIT           |
 | `micromark-util-subtokenize`                        | 2.1.0   | MIT           |
+| `mimic-function`                                    | 5.0.1   | MIT           |
 | `munkres`                                           | 2.1.1   | MIT           |
 | `neotraverse`                                       | 1.0.2   | MIT           |
 | `npm-run-path`                                      | 6.0.0   | MIT           |
 | `object-keys`                                       | 1.1.1   | MIT           |
+| `p-memoize`                                         | 9.0.0   | MIT           |
 | `package-directory`                                 | 8.2.0   | MIT           |
 | `parse-ms`                                          | 4.0.0   | MIT           |
 | `path-expression-matcher`                           | 1.6.2   | MIT           |
@@ -4116,6 +4118,22 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### mimic-function 5.0.1
+
+`license`:
+
+```text
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### munkres 2.1.1
 
 `LICENSE`:
@@ -4214,6 +4232,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+### p-memoize 9.0.0
+
+`license`:
+
+```text
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### package-directory 8.2.0

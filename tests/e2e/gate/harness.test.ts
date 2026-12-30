@@ -53,6 +53,7 @@ import {
   printProfileKey,
 } from "../../../src/profile/store/records.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
+import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../src/shared/error.ts";
@@ -557,13 +558,12 @@ async function capturedSource(
   const { profile, cli, timings } = run;
   let capture: ProbeCapture;
   try {
-    capture = await timed("cross", timings, () =>
+    capture = await timed("cross", timings, async () =>
       runProbe(openingSuite(source.plugin), {
         plugin: source.plugin,
         binary: source.binary,
         model: PROBE_MODEL,
-        fence: profile.fence,
-        notice: () => {},
+        fence: await pickFence(profile.fence, () => {}),
         sandboxes,
       }),
     );

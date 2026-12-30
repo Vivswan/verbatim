@@ -1,9 +1,10 @@
 // `prefetch`: the profiles of one harness version made to exist, one per model string asked for. The binary is the
-// installed one or fetched once into a directory this module owns, and only when a profile is to be built; each
-// profile is built and written, and a fetched binary is removed once the profiles exist, unless `--keep` moves it
-// and the probe's evidence under the cache's kept folder, under each model's key.
+// installed one or fetched once into a directory this module owns, and only when a profile is to be built; the
+// models' profiles are built at once and written, and a fetched binary is removed once the profiles exist, unless
+// `--keep` moves it and the probe's evidence under the cache's kept folder, under each model's key.
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { once } from "es-toolkit";
 import {
   type Binary,
   type HarnessRef,
@@ -23,7 +24,7 @@ import {
   profilePath,
 } from "../store/records.ts";
 import { storedProfile, writeProfile } from "../store/store.ts";
-import { buildProfile, builtUnder } from "./build.ts";
+import { buildProfile, builtUnder, settledInOrder } from "./build.ts";
 
 const LATEST = "latest";
 const KEPT_BINARY = "binary";
@@ -32,7 +33,8 @@ const KEPT_EVIDENCE = "evidence";
 /**
  * What a prefetch runs with; `models` is each model string to build a profile under, in order, at least one,
  * `provider` the plug-in's provider identity every build runs under (the launcher's own when absent); `each` hears
- * every outcome as it is settled.
+ * every outcome in the models' order, each once it and the ones before it have settled, a later model that built
+ * reported after an earlier one failed.
  */
 export interface PrefetchOptions {
   readonly root: CacheRoot;
@@ -171,7 +173,7 @@ async function mustBuild(
 }
 
 // One model's profile: the stored one when current and no build is asked for, else built from the source; a build that fails
-// names the model it was for, the failure itself its cause. Every outcome is reported as it is settled.
+// names the model it was for, the failure itself its cause.
 async function outcomeOf(
   plugin: Plugin,
   key: ProfileKey,
@@ -179,30 +181,41 @@ async function outcomeOf(
   sourceOf: SourceOf,
 ): Promise<PrefetchOutcome> {
   const path = profilePath(options.root, key);
-  let outcome: PrefetchOutcome;
-  if (await mustBuild(plugin, key, options)) {
-    const source = await sourceOf();
-    let kept: string | undefined;
-    try {
-      kept = await buildAndKeep(plugin, source, key, options);
-    } catch (error) {
-      throw new Error(`${printProfileKey(key)}: ${messageOf(error)}`, { cause: error });
-    }
-    outcome = { key, path, built: true, fetched: source.fetched !== undefined, kept };
-  } else {
-    outcome = { key, path, built: false, fetched: false, kept: undefined };
+  if (!(await mustBuild(plugin, key, options))) {
+    return { key, path, built: false, fetched: false, kept: undefined };
   }
-  options.each?.(outcome);
 
-  return outcome;
+  const source = await sourceOf();
+  let kept: string | undefined;
+  try {
+    kept = await buildAndKeep(plugin, source, key, options);
+  } catch (error) {
+    throw new Error(`${printProfileKey(key)}: ${messageOf(error)}`, { cause: error });
+  }
+
+  return { key, path, built: true, fetched: source.fetched !== undefined, kept };
+}
+
+// Reported once it and the model before it have settled, whichever ended first, so the report reads in the models'
+// order; a model that failed reports nothing and still holds the ones after it until it has settled.
+async function reportedAfter(
+  outcome: Promise<PrefetchOutcome>,
+  earlier: Promise<unknown>,
+  each: PrefetchOptions["each"],
+): Promise<PrefetchOutcome> {
+  await Promise.allSettled([earlier, outcome]);
+  const settled = await outcome;
+  each?.(settled);
+
+  return settled;
 }
 
 /**
  * Make the profiles of a reference exist, one per model string. `--keep` means keep: every build runs even when
  * the profile is present, so there is evidence to keep, and the installed binary is left where it is while a fetched
- * one is copied. The models are settled in order, each reported as it is; a version that is not installed is fetched
- * once, at the first build that needs it, and not at all when every wanted profile is already stored and current
- * and no build is asked for.
+ * one is copied. The models build at once, their sandboxes under the build's own cap, and are reported and handed
+ * back in order; a version that is not installed is fetched once, at the first build that needs it, and not at all
+ * when every wanted profile is already stored and current and no build is asked for.
  *
  * @throws {Error} the reference names no version and no binary is installed, `latest` could not be settled, the
  *   fetch failed, or a build failed, which names its model string with the failure as its cause
@@ -216,26 +229,28 @@ export async function prefetch(
   const wanted = await wantedVersion(plugin, ref, installed);
   const own = installed !== undefined && installed.version === wanted ? installed : undefined;
   const harness = { name: plugin.name, version: wanted };
-  // The fetched binary, when one is needed, lives until every model is settled.
+  // The fetched binary, when one is needed, lives until every model is settled; `once` has the first build that
+  // needs it start the fetch, and every build asking after share that one promise, its rejection included.
   await using stack = new AsyncDisposableStack();
-  let source: Source | undefined =
-    own === undefined ? undefined : { binary: own, fetched: undefined };
-  const sourceOf: SourceOf = async () => {
-    if (source === undefined) {
-      const fetched = stack.use(await temporaryBinary(plugin, wanted));
-      source = { binary: fetched, fetched };
-    }
+  const fetchedSource = async (): Promise<Source> => {
+    const fetched = stack.use(await temporaryBinary(plugin, wanted));
 
-    return source;
+    return { binary: fetched, fetched };
   };
+  const sourceOf: SourceOf =
+    own === undefined ? once(fetchedSource) : async () => ({ binary: own, fetched: undefined });
 
   const provider = options.provider === undefined ? {} : { provider: options.provider };
-  const [first, ...rest] = options.models;
-  const head = await outcomeOf(plugin, { harness, model: first, ...provider }, options, sourceOf);
-  const tail: PrefetchOutcome[] = [];
-  for (const model of rest) {
-    tail.push(await outcomeOf(plugin, { harness, model, ...provider }, options, sourceOf));
-  }
+  let earlier: Promise<unknown> = Promise.resolve();
+  const build = (model: string): Promise<PrefetchOutcome> => {
+    const outcome = outcomeOf(plugin, { harness, model, ...provider }, options, sourceOf);
+    const reported = reportedAfter(outcome, earlier, options.each);
+    earlier = reported;
 
-  return [head, ...tail];
+    return reported;
+  };
+  const [first, ...rest] = options.models;
+
+  // Awaited here, not handed back: the stack holding the fetched binary goes when this body ends.
+  return await settledInOrder([build(first), ...rest.map(build)]);
 }

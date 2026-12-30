@@ -3,12 +3,14 @@
 // would each go unseen by the commands that read the cache.
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, readlinkSync, symlinkSync } from "node:fs";
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
+import { modelOf } from "../../../src/atif/document/model.ts";
 import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
+import { read as readExampleSession } from "../../../src/harnesses/example/session/read.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
 import {
   type PrefetchOptions,
@@ -28,6 +30,12 @@ import { exampleProfile } from "../../helpers/profile/example.ts";
 
 // The name a linking plug-in gives the relative link beside its launcher.
 const LINK = "link";
+// The two strings of the overlap test, and how long the first string's build polls for the second string's
+// profile: far over any sandbox under load, so the poll giving up reads as the strings building one after another,
+// never as load.
+const FIRST_STRING = "first-model";
+const SECOND_STRING = "second-model";
+const OVERLAP_HOLD_MS = 120_000;
 
 function options(root: CacheRoot, overrides: Partial<PrefetchOptions> = {}): PrefetchOptions {
   return {
@@ -313,7 +321,72 @@ test.concurrent(
   4 * BUILD_CAP,
 );
 
-test.concurrent("the models settle in order, each reported as it is: a stored profile of an uninstalled version is reported before the missing one's fetch fails, and the failure is the fetch's own", async () => {
+// The strings' builds run at once: the first string's build holds between its stages, outside any permit, until
+// the second string's profile stands in the cache, so the second string's build ends first by construction, and
+// the outcomes and `each` still read in the strings' order. A poll that gives up fails the build, which only strings
+// building one after another do; a hold inside a permit would starve a one-permit fence, which the CLI test under
+// one host thread covers.
+test.concurrent(
+  "the strings build at once from one fetch, and the outcomes come back and are reported in the strings' order whichever build ended first",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const harness = { name: "example", version: "9.9.4" };
+    const firstProfile = profilePath(root, { harness, model: FIRST_STRING });
+    const secondProfile = profilePath(root, { harness, model: SECOND_STRING });
+    const fetched: string[] = [];
+    const reported: string[] = [];
+    let held = false;
+    const plugin: Harness = {
+      ...example,
+      launch: {
+        ...example.launch,
+        fetch: async (version, into) => {
+          fetched.push(version);
+
+          return example.launch.fetch(version, into);
+        },
+      },
+      session: {
+        ...example.session,
+        exemplars: async (files) => {
+          const [path] = files.paths;
+          const model =
+            path === undefined ? undefined : modelOf((await readExampleSession(path)).trajectory);
+          if (model === FIRST_STRING && !held) {
+            held = true;
+            await expect
+              .poll(() => existsSync(secondProfile), { timeout: OVERLAP_HOLD_MS })
+              .toBe(true);
+          }
+
+          return example.session.exemplars(files);
+        },
+      },
+    };
+
+    const outcomes = await prefetch(
+      plugin,
+      { name: "example", version: "9.9.4" },
+      options(root, {
+        models: [FIRST_STRING, SECOND_STRING],
+        each: (outcome) => reported.push(outcome.key.model),
+      }),
+    );
+    const [first, second] = await Promise.all([stat(firstProfile), stat(secondProfile)]);
+
+    expect(fetched).toEqual(["9.9.4"]);
+    expect(second.mtimeMs).toBeLessThan(first.mtimeMs);
+    expect(outcomes.map((outcome) => [outcome.key.model, outcome.built])).toEqual([
+      [FIRST_STRING, true],
+      [SECOND_STRING, true],
+    ]);
+    expect(reported).toEqual([FIRST_STRING, SECOND_STRING]);
+  },
+  2 * BUILD_CAP,
+);
+
+test.concurrent("the stored profile is reported before prefetch rejects with the fetch error message: a stored profile of an uninstalled version comes through each, the missing one's fetch fails, and the rejection is the fetch's own", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
   const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
   const harness = { name: "example", version: "9.9.5" };
