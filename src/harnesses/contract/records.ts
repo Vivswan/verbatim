@@ -284,6 +284,12 @@ export interface SessionTarget {
   readonly workspace: string;
 }
 
+/** The profiles under the model strings a store's writer names from the document it admitted, by string. */
+export type RecordedProfiles = ReadonlyMap<string, Profile>;
+
+/** The read of `RecordedProfiles` under the model strings a store's writer names, bound by the caller to its store and cache; a store composing no request index never asks. */
+export type ProfilesUnder = (models: readonly string[]) => Promise<RecordedProfiles>;
+
 /**
  * The three roots a run has: the session's home and workspace, and the OS home the harness reads by `HOME` (its
  * `~/...` paths). A harness whose default store hangs from `HOME` has one directory under both names; neither ever
@@ -481,8 +487,18 @@ export interface SessionStore {
    */
   admit(document: SessionDocument, profile: Profile, target: SessionTarget): void;
 
-  /** Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's exemplars. */
-  write(document: SessionDocument, profile: Profile, target: SessionTarget): Promise<SessionFiles>;
+  /**
+   * Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's
+   * exemplars; `profilesUnder` reads the profile under each model string the store's records say a request went out
+   * under, asked once the document is admitted, so a store composing the document's request index composes each
+   * request under the string it records.
+   */
+  write(
+    document: SessionDocument,
+    profile: Profile,
+    target: SessionTarget,
+    profilesUnder: ProfilesUnder,
+  ): Promise<SessionFiles>;
 
   /**
    * Reads the probe's own session files and returns one record of each kind the writer clones, identity fields
@@ -1066,9 +1082,10 @@ export async function writeLessRefused(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
+  profilesUnder: ProfilesUnder,
 ): Promise<DroppedWrite> {
   const { outcome: written, ...reduced } = await lessRefused(plugin, document, (reduced) =>
-    plugin.session.write(reduced, profile, target),
+    plugin.session.write(reduced, profile, target, profilesUnder),
   );
 
   return { ...reduced, written };
@@ -1086,11 +1103,12 @@ export async function writeSession(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
+  profilesUnder: ProfilesUnder,
   drop: boolean,
 ): Promise<DroppedWrite> {
-  if (drop) return writeLessRefused(plugin, document, profile, target);
+  if (drop) return writeLessRefused(plugin, document, profile, target, profilesUnder);
 
-  const written = await plugin.session.write(document, profile, target);
+  const written = await plugin.session.write(document, profile, target, profilesUnder);
 
   return { ...whole(document), written };
 }

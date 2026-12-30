@@ -97,7 +97,12 @@ function options(fence: FenceChoice, notices: string[]): SandboxOptions {
 }
 
 async function seeded(sandbox: Sandbox): Promise<string> {
-  const written = await example.session.write(sessionWith([]), PROFILE, sandboxPlacement(sandbox));
+  const written = await example.session.write(
+    sessionWith([]),
+    PROFILE,
+    sandboxPlacement(sandbox),
+    async () => new Map(),
+  );
 
   return written.sessionId;
 }

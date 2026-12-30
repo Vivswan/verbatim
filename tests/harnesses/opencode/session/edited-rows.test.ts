@@ -750,10 +750,13 @@ async function writtenLessNamed(
   document: SessionDocument,
   root: string,
 ): Promise<{ readonly named: string[]; readonly target: string }> {
-  const { written, dropped } = await writeLessRefused(harness, document, PROFILE, {
-    home: join(root, "target"),
-    workspace: WORKSPACE,
-  });
+  const { written, dropped } = await writeLessRefused(
+    harness,
+    document,
+    PROFILE,
+    { home: join(root, "target"), workspace: WORKSPACE },
+    async () => new Map(),
+  );
 
   return { named: dropped.map((field) => field.path), target: written.paths[0] ?? "" };
 }

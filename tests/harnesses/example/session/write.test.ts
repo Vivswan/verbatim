@@ -237,7 +237,13 @@ test("the file has no place for a compaction's count: a member carrying one is r
   expect(expectOnePass(unsupportedFields, whole.trajectory, "example").paths).toEqual([COUNT_PATH]);
   expect(renderSessionFile({ home: target.home, document: whole })).not.toContain("tokens_before");
 
-  const { written, dropped } = await writeLessRefused(example, whole, exampleProfile(), target);
+  const { written, dropped } = await writeLessRefused(
+    example,
+    whole,
+    exampleProfile(),
+    target,
+    async () => new Map(),
+  );
 
   expect(dropped.map((field) => field.path)).toEqual([COUNT_PATH]);
   expect((await read(written.paths[0] ?? "")).trajectory).toEqual(less);

@@ -44,7 +44,6 @@ import {
   NO_DESTINATION,
   TRAILING_DUPLICATE,
 } from "../../../../src/harnesses/claude-code/session/walk-reasons.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
   callIdsOf,
   recordOf,
@@ -72,6 +71,7 @@ import {
   WORKSPACE,
   withScratch,
   writeChecked,
+  writeUnder,
 } from "../harness/fixtures.ts";
 import { withAction, withStep, withTrajectory } from "../harness/refusal-cases.ts";
 
@@ -1402,9 +1402,9 @@ test.each([
       const edited = edit(document);
       expect(unsupportedFields(edited.trajectory, WORKSPACE, edited.blobs)).toEqual([]);
       await withScratch(async (home) => {
-        await expect(
-          writeSession(edited, profile(), { home, workspace: WORKSPACE }),
-        ).rejects.toThrow(refused);
+        await expect(writeUnder(edited, profile(), { home, workspace: WORKSPACE })).rejects.toThrow(
+          refused,
+        );
         expect(readdirSync(home)).toEqual([]);
         const files = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
         expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
@@ -2296,7 +2296,7 @@ async function expectEditHeld(
   const reduced = { ...edited, trajectory: withoutFields(edited.trajectory, refusal?.paths ?? []) };
   let written: SessionFiles;
   try {
-    written = await writeSession(reduced, profile(), target);
+    written = await writeUnder(reduced, profile(), target);
   } catch (error) {
     expect(error, label).toBeInstanceOf(Error);
     expect((error as Error).message, label).toMatch(

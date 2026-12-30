@@ -20,6 +20,7 @@ import {
   type Notice,
   pluginOf,
   profileFor,
+  profilesUnder,
   type ResolvedHarness,
   SILENT,
 } from "./harnesses.ts";
@@ -88,13 +89,12 @@ export async function to(options: ToOptions): Promise<ToResult> {
   // on every path, a missing profile notwithstanding.
   const session = await sessionOf(options.atif);
   rootTrajectory(session.trajectory);
-  // The profile of the model the document names, as `request` reads it; the probe name when it names none.
-  const profile = await profileFor(
-    options.harness,
-    modelOf(session.trajectory) ?? PROBE_MODEL,
-    options.isolate ?? "auto",
-    notice,
-  );
+  // The profile of the model the document names, as `request` reads it, the probe name when it names none; the
+  // store reads one under each string its request index records through `under`, once it admits the document.
+  const fence = options.isolate ?? "auto";
+  const model = modelOf(session.trajectory) ?? PROBE_MODEL;
+  const profile = await profileFor(options.harness, model, fence, notice);
+  const under = profilesUnder(options.harness, profile, fence, notice);
   const workspace = workspaceOf(options.workspace, session.trajectory);
   const placement = { home: options.home, workspace: workspace.path };
   const { written: files, dropped } = await writeSession(
@@ -102,6 +102,7 @@ export async function to(options: ToOptions): Promise<ToResult> {
     session,
     profile,
     placement,
+    under,
     options.dropUnsupported === true,
   );
 

@@ -27,6 +27,7 @@ import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
+  RecordedProfiles,
   SessionDocument,
   SessionFiles,
   SessionTarget,
@@ -41,7 +42,7 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import type { Message, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
-import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
+import { fixtureProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..", "..", "fixtures", "sessions", "claude-code");
@@ -263,6 +264,26 @@ export const PER_TURN_CONTROL_SESSION = join(
   `${PER_TURN_CONTROL_SESSION_ID}.jsonl`,
 );
 
+/** The example session id the mixed-strings home uses. */
+export const MIXED_STRINGS_SESSION_ID = "99999999-9999-4999-8999-999999999999";
+
+/**
+ * The hand-authored home of a session that switched model strings between its two turns (GAPS `per-turn-control`):
+ * the first turn's request went out under `example-model`, whose body carries no per-turn control, and the second's
+ * under `example-model-next`, whose body does, so the second request's index hashes the opening system turn with
+ * the control and the first's without; every hash in its request index is the hash of the hand-authored message it
+ * names.
+ */
+export const MIXED_STRINGS_HOME = join(ROOT, "mixed-strings", "home");
+
+/** The session file inside the mixed-strings home. */
+export const MIXED_STRINGS_SESSION = join(
+  MIXED_STRINGS_HOME,
+  "projects",
+  "-home-example-project",
+  `${MIXED_STRINGS_SESSION_ID}.jsonl`,
+);
+
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
   return { trajectory: parseAtifV2(readFileSync(FOREIGN_ATIF, "utf8")).document, blobs: new Map() };
@@ -383,13 +404,24 @@ export async function rowsOf<T>(path: string): Promise<T[]> {
   return (await readRows(path)).map(({ row }) => row as unknown as T);
 }
 
-/** Writes `document` and fails the test unless every file written holds together and carries the document. */
-export async function writeChecked(
+/** Writes `document` with every string its request index records read under `profile`, as a single-string session is written. */
+export function writeUnder(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const written = await writeSession(document, profile, target);
+  return writeSession(document, profile, target, underProfile(profile));
+}
+
+/** Writes `document` (as `writeUnder` does, or under `recorded`) and fails the test unless every file written holds together and carries the document. */
+export async function writeChecked(
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+  recorded?: RecordedProfiles,
+): Promise<SessionFiles> {
+  const under = recorded === undefined ? underProfile(profile) : async () => recorded;
+  const written = await writeSession(document, profile, target, under);
   const files = written.paths.filter((file) => SESSION_FILE_SUFFIX.test(file));
   for (const path of files) {
     expect(violationsOf(path, written.paths[0])).toEqual([]);

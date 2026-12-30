@@ -42,7 +42,7 @@ import { messageOf } from "../../../src/shared/error.ts";
 import { type Case, caseFile, conformanceCases } from "../../helpers/atif/conformance.ts";
 import { conversionDefects } from "../../helpers/atif/read_back.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
-import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
 import {
   type ConformanceSummary,
   conformanceBullets,
@@ -133,7 +133,13 @@ async function convert(given: SessionDocument, to: Store, home: string): Promise
   const workspace = workspaceFor(given);
   let outcome: Awaited<ReturnType<typeof writeLessRefused>>;
   try {
-    outcome = await writeLessRefused(to.plugin, given, to.profile, { home, workspace });
+    outcome = await writeLessRefused(
+      to.plugin,
+      given,
+      to.profile,
+      { home, workspace },
+      underProfile(to.profile),
+    );
   } catch (error) {
     if (!(error instanceof UnwritableDocumentError)) throw error;
 
@@ -499,7 +505,17 @@ test.each(STORES.map((store) => [store.plugin.name, store] as const))(
         reduceSession(to.plugin, document, to.profile, target, drop),
       );
       const written = await outcomeOf(async () =>
-        omit(await writeSession(to.plugin, document, to.profile, target, drop), ["written"]),
+        omit(
+          await writeSession(
+            to.plugin,
+            document,
+            to.profile,
+            target,
+            underProfile(to.profile),
+            drop,
+          ),
+          ["written"],
+        ),
       );
 
       expect(reduced, `${to.plugin.name}, ${label}`).toEqual(written);

@@ -16,7 +16,6 @@ import type {
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
   blockIdentities,
   identityBlocksOf,
@@ -28,7 +27,14 @@ import {
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
-import { FULL_SESSION, profile, WORKSPACE, withScratch, writeChecked } from "./fixtures.ts";
+import {
+  FULL_SESSION,
+  profile,
+  WORKSPACE,
+  withScratch,
+  writeChecked,
+  writeUnder,
+} from "./fixtures.ts";
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 /** The version the fixture session's chain rows are stamped with, the rows the reader consults for the version it hands back as the harness's. */
@@ -284,7 +290,7 @@ export async function expectRefused({
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
     const fields = await refusedFields(() =>
-      writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      writeUnder(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
     );
     expect(byPath(fields), name).toEqual(byPath(refused));
 

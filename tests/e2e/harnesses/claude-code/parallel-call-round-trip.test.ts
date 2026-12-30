@@ -11,13 +11,16 @@ import { createCommand } from "commander";
 import { isolateOption } from "../../../../src/cli/app/util.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { printHarnessRef } from "../../../../src/harnesses/contract/records.ts";
 import { fetchForFence } from "../../../../src/profile/build/build.ts";
 import { runProbe } from "../../../../src/profile/probe/runner/run.ts";
 import { PROBE_MODEL } from "../../../../src/profile/store/records.ts";
 import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
-import { profile, withScratch } from "../../../harnesses/claude-code/harness/fixtures.ts";
+import {
+  profile,
+  withScratch,
+  writeUnder,
+} from "../../../harnesses/claude-code/harness/fixtures.ts";
 import { pinsOf } from "../../../helpers/repo/pins.ts";
 import { disposition, resolveBinary, unfetchedTest } from "../../helpers/binary.ts";
 import { openingSuite } from "../../helpers/cross.ts";
@@ -70,7 +73,7 @@ if (RESOLVED === undefined) {
       const read = await readSession(capture.files.paths[0] ?? "");
 
       await withScratch(async (home) => {
-        const written = await writeSession(read, profile(), {
+        const written = await writeUnder(read, profile(), {
           home,
           workspace: capture.workspace,
         });

@@ -82,6 +82,7 @@ import {
   namedProvider,
   pluginOf,
   profileFor,
+  profilesUnder,
   type ResolvedHarness,
   SILENT,
 } from "./harnesses.ts";
@@ -206,6 +207,7 @@ interface Prepared {
   readonly resolved: ResolvedHarness;
   readonly plugin: Plugin;
   readonly profile: Profile;
+  readonly provider: string | undefined;
   readonly settings: Settings;
   readonly fence: FenceChoice;
   readonly notice: Notice;
@@ -344,15 +346,10 @@ async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prep
   // The document comes before the profile, so a document with no trajectory is the unwritable error on every
   // path, a missing profile notwithstanding.
   const settings = await settingsOf(options, date);
-  const profile = await profileFor(
-    resolved,
-    settings.model,
-    fence,
-    notice,
-    writtenProvider(plugin, settings),
-  );
+  const provider = writtenProvider(plugin, settings);
+  const profile = await profileFor(resolved, settings.model, fence, notice, provider);
 
-  return { resolved, plugin, profile, settings, fence, notice };
+  return { resolved, plugin, profile, provider, settings, fence, notice };
 }
 
 function valuesIn(placement: Placement, settings: Settings): SlotValues {
@@ -509,6 +506,9 @@ async function afterDrop<T>(
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
   const { resolved, plugin, settings, fence, notice, profile } = run;
+  // The live run writes the session, whose store reads a profile under every string its request index records; the
+  // derive composes no index and reads none.
+  const under = profilesUnder(resolved, profile, fence, notice, run.provider);
   await fetchForFence(fence, notice);
   const binary = await binaryFor(resolved, notice);
   const claim = claimOf(settings);
@@ -542,6 +542,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     settings.session,
     profile,
     placement,
+    under,
     settings.drop,
   );
   const { dropped } = reduced;

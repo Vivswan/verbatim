@@ -331,15 +331,16 @@ export interface CacheControlPath {
 }
 
 /**
- * One request the harness sent: its parameters, the shape it used, and the messages as hashes. `tail` names the
- * last messages; `base` and `keep` say which earlier request supplied the ones before them.
+ * One request the harness sent: its parameters, the shape it used, and the messages as hashes. `params.model` is
+ * the string the request went out under, the key its profile is stored by; `tail` names the last messages; `base`
+ * and `keep` say which earlier request supplied the ones before them.
  */
 export interface ApiRequestRow extends StoreRow {
   readonly type: "api-request";
   readonly id: string;
   readonly timestamp: string;
   readonly shapeHash: string;
-  readonly params: JsonObject;
+  readonly params: JsonObject & { readonly model: string };
   readonly cacheControl: readonly CacheControlPath[];
   readonly base?: string;
   readonly keep: number;

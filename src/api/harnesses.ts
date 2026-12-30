@@ -11,6 +11,7 @@ import {
   type HarnessRef,
   installedVersion,
   type Harness as Plugin,
+  type ProfilesUnder,
   printHarnessRef,
   verifiedClause,
 } from "../harnesses/contract/records.ts";
@@ -229,6 +230,32 @@ export async function profileFor(
   await writeProfile(root, profile);
 
   return profile;
+}
+
+/**
+ * The read a store's writer asks for the profiles under the model strings its records name, bound to the settled
+ * harness: `own`, the document's own profile, stands for its string, and every other is read or built as
+ * `profileFor` does under the same provider.
+ *
+ * @throws as `profileFor` throws, at the first string with no profile stored and no binary to build one
+ */
+export function profilesUnder(
+  resolved: ResolvedHarness,
+  own: Profile,
+  fence: FenceChoice,
+  notice: Notice,
+  provider?: string,
+): ProfilesUnder {
+  return async (models) => {
+    const recorded = new Map<string, Profile>();
+    for (const model of models) {
+      const profile =
+        model === own.model ? own : await profileFor(resolved, model, fence, notice, provider);
+      recorded.set(model, profile);
+    }
+
+    return recorded;
+  };
 }
 
 // One plug-in's probe never ends the listing: a binary on PATH that fails --version is that row's state.

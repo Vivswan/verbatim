@@ -173,7 +173,7 @@ function loggedPlugin(refuse: WriterCase["refuse"]): {
         asked.push(member);
         refuse(member);
 
-        return example.session.write(document, profile, target);
+        return example.session.write(document, profile, target, async () => new Map());
       },
     },
     deriveRequest: (document, profile, turn, placement, slots) => {
@@ -1114,7 +1114,7 @@ test(
             document.trajectory.trajectories.map((entry) => entry.trajectory.agent?.model?.name),
           );
 
-          return example.session.write(document, profile, target);
+          return example.session.write(document, profile, target, async () => new Map());
         },
       },
     };
@@ -1152,7 +1152,7 @@ test(
             ),
           );
 
-          return example.session.write(document, profile, target);
+          return example.session.write(document, profile, target, async () => new Map());
         },
       },
     };

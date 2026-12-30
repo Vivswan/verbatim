@@ -182,7 +182,7 @@ verbatim prefetch <harness>    builds the profile once per harness version and m
   the harness runs twice in a sandbox, a recorder playing the model
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable
 
-verbatim to                    reads the profile
+verbatim to                    reads the profile, and one per model string the session's request index records
 verbatim request               derived from the profile; served only where the build's derived request equalled
                                the live one after the slots and the unstable spans, else it refuses and names the open kinds
 verbatim request --live        the real binary, exact by construction

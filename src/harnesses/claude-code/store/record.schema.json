@@ -598,7 +598,14 @@
           }
         },
         "params": {
-          "type": "object"
+          "type": "object",
+          "required": ["model"],
+          "properties": {
+            "model": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },

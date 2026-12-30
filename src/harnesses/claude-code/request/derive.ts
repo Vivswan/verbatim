@@ -103,6 +103,7 @@ import {
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   attachmentOf,
+  bodyMessages,
   CONTROL_KEY,
   type ComposedMessage,
   composeMessages,
@@ -781,18 +782,6 @@ function withCache(block: Block): Block {
   return { ...block, cache_control: EPHEMERAL };
 }
 
-function messagesOf(body: JsonObject): WireMessage[] {
-  if (!Array.isArray(body.messages)) return [];
-
-  return body.messages.filter(isJsonObject).map((message) => ({
-    role: message.role as WireMessage["role"],
-    content:
-      typeof message.content === "string"
-        ? [{ type: TEXT, text: message.content }]
-        : ((message.content ?? []) as Block[]),
-  }));
-}
-
 function isReminderOf(block: Block, opening: string): boolean {
   return typeof block.text === "string" && block.text.startsWith(opening);
 }
@@ -1212,7 +1201,7 @@ function openingAttachments(
 }
 
 function promptText(exemplars: LiveRequests, prompts: number): string {
-  const last = messagesOf(exemplars.compact ?? {}).at(-1);
+  const last = bodyMessages(exemplars.compact ?? {}).at(-1);
   const block = last?.content.at(-1);
   if (last?.role !== "user" || block?.type !== TEXT || typeof block.text !== "string") {
     throw new Error("the profile's compaction request does not end in the compaction prompt");
@@ -1878,7 +1867,7 @@ export function deriveRequest(
     placement,
     entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
   };
-  const turnMessages = messagesOf(exemplars.turn);
+  const turnMessages = bodyMessages(exemplars.turn);
   const layout: Layout = layoutOf(turnMessages);
   // The probe's turn body is read once here for every reader: the opening's pieces under its layout, and the
   // deferred listing as the settings leave it.

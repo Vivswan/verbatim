@@ -607,10 +607,13 @@ test(
         written: files,
         document: less,
         dropped: refused,
-      } = await writeLessRefused(harness, document, PROFILE, {
-        home: join(root, "inline"),
-        workspace: WORKSPACE,
-      });
+      } = await writeLessRefused(
+        harness,
+        document,
+        PROFILE,
+        { home: join(root, "inline"), workspace: WORKSPACE },
+        async () => new Map(),
+      );
       expect(refused.map((field) => field.path)).toEqual([
         fieldPath("steps", 4, ...RECORD_KEYS, "files", 0, "uri"),
       ]);

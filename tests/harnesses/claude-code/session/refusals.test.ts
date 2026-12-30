@@ -17,7 +17,6 @@ import type {
 } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
   blockIdentities,
   blockOfPart,
@@ -41,6 +40,7 @@ import {
   WORKSPACE,
   withScratch,
   writeChecked,
+  writeUnder,
 } from "../harness/fixtures.ts";
 import {
   boundaryRow,
@@ -2866,7 +2866,7 @@ test("a system step whose injected kind rides on an image part is refused there 
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
     const refused = await refusedFields(() =>
-      writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      writeUnder(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
     );
     expect(refused).toEqual([
       {
@@ -2992,7 +2992,7 @@ test.each([
     }));
     await withScratch(async (home) => {
       const fields = await refusedFields(() =>
-        writeSession(given, profile(), { home, workspace: WORKSPACE }),
+        writeUnder(given, profile(), { home, workspace: WORKSPACE }),
       );
       expect(fields.map((field) => [field.path, field.why])).toEqual([
         ["steps[8].content[1].data.content", RESULT_CONTENT],

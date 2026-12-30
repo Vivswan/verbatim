@@ -108,9 +108,9 @@ const EXIT_COMMITTED = "exitCommitted";
  * claude-sonnet-5 draws it; `reminders` sends it as a wrapped block of the user message, the way the harness
  * announces context to a model it sends no system turns to.
  */
-export const LAYOUTS = ["system-turns", "wrapped-system-turns", "reminders"] as const;
+const LAYOUTS = ["system-turns", "wrapped-system-turns", "reminders"] as const;
 
-/** One of the three layouts, the roster above being the one list a reader covering them all walks. */
+/** One of the three layouts; `layoutOf` reads a body's, and every composition is under the one its profile shows. */
 export type Layout = (typeof LAYOUTS)[number];
 
 /**
@@ -119,6 +119,19 @@ export type Layout = (typeof LAYOUTS)[number];
  * run had when it wrote its request index.
  */
 export type Tools = ReadonlySet<string> | "all";
+
+/** The messages a captured body holds, a bare string content lifted to one text block as the Messages API reads it. */
+export function bodyMessages(body: JsonObject): WireMessage[] {
+  if (!Array.isArray(body.messages)) return [];
+
+  return body.messages.filter(isJsonObject).map((message) => ({
+    role: message.role as WireMessage["role"],
+    content:
+      typeof message.content === "string"
+        ? [{ type: TEXT, text: message.content }]
+        : ((message.content ?? []) as Block[]),
+  }));
+}
 
 /** The layout a captured turn body's messages show: a `system` message among them means the harness sends system turns under that model, and the first one's first text opening as a reminder means it wraps each piece there. */
 export function layoutOf(messages: readonly WireMessage[]): Layout {

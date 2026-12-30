@@ -18,6 +18,7 @@ import type {
 } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import {
+  type ApiRequestRow,
   type Block,
   COMPACT_BOUNDARY,
   isChainKind,
@@ -27,9 +28,10 @@ import {
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { asWritten } from "../../contract/derived.ts";
@@ -45,6 +47,7 @@ import {
   FULL_SIDECHAIN,
   foreignDocument,
   fullHomeWith,
+  MIXED_STRINGS_SESSION,
   metaPathOf,
   OWN_ROWS_HOME,
   OWN_ROWS_SESSION,
@@ -66,6 +69,7 @@ import {
   withScratch,
   withTextAfterResult,
   writeChecked,
+  writeUnder,
 } from "../harness/fixtures.ts";
 import { fixture, refusedFields, withPart, withStep } from "../harness/refusal-cases.ts";
 
@@ -803,7 +807,7 @@ test("a recorded sidechain path that leaves the session folder, names the folder
     ]) {
       expect(
         await refusedFields(() =>
-          writeSession(withFile(file), profile(), { home, workspace: WORKSPACE }),
+          writeUnder(withFile(file), profile(), { home, workspace: WORKSPACE }),
         ),
       ).toEqual([
         {
@@ -944,11 +948,7 @@ test("a sidechain naming a call the session does not make is refused by its link
   const elsewhere = linked({ ...sidechain.trajectory, parent_action_id: "toolu_nobody" });
   await withScratch(async (home) => {
     expect(
-      (
-        await refusedFields(() =>
-          writeSession(elsewhere, profile(), { home, workspace: WORKSPACE }),
-        )
-      )
+      (await refusedFields(() => writeUnder(elsewhere, profile(), { home, workspace: WORKSPACE })))
         .map((field) => field.path)
         .toSorted(),
     ).toEqual(
@@ -1005,7 +1005,7 @@ test("a response left with no model, its own or its trajectory's, is the unwrita
     },
   };
   await withScratch(async (home) => {
-    const write = () => writeSession(unnamed, profile(), { home, workspace: WORKSPACE });
+    const write = () => writeUnder(unnamed, profile(), { home, workspace: WORKSPACE });
     await expect(write()).rejects.toThrow(UnwritableDocumentError);
     await expect(write()).rejects.toThrow(
       /^claude-code cannot write steps\[1\]: an agent step names no model and the trajectory names none; name one on agent.model$/,
@@ -1156,7 +1156,7 @@ test.each(PARENTED_CASES)(
     await withScratch(async (home) => {
       const refused = (
         await refusedFields(() =>
-          writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+          writeUnder(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
         )
       ).map((field) => field.path);
       expect(refused.toSorted()).toEqual(
@@ -1193,7 +1193,7 @@ test("a subagent alone is the session, its parent links and its retained meta re
   await withScratch(async (home) => {
     const refused = (
       await refusedFields(() =>
-        writeSession(alone, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+        writeUnder(alone, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
       )
     ).map((field) => field.path);
     expect(refused.toSorted()).toEqual(
@@ -1224,7 +1224,7 @@ test("a document with no trajectory is the unwritable-document error", async () 
   const read = await readSession(FULL_SESSION);
   const empty = withTrajectoryList(read, []);
   await withScratch(async (home) => {
-    const write = () => writeSession(empty, profile(), { home, workspace: WORKSPACE });
+    const write = () => writeUnder(empty, profile(), { home, workspace: WORKSPACE });
     await expect(write()).rejects.toThrow(UnwritableDocumentError);
     await expect(write()).rejects.toThrow(
       /^verbatim cannot write the document: the document holds no trajectory$/,
@@ -1245,7 +1245,7 @@ test("a session left with no step is the unwritable-document error with the home
     trajectory: { ...read.trajectory, trajectories: [{ ...main, steps: [] }] },
   };
   await withScratch(async (home) => {
-    const write = () => writeSession(stepless, profile(), { home, workspace: WORKSPACE });
+    const write = () => writeUnder(stepless, profile(), { home, workspace: WORKSPACE });
     await expect(write()).rejects.toThrow(UnwritableDocumentError);
     await expect(write()).rejects.toThrow(
       /^claude-code cannot write steps: a session file holds at least one row, and this trajectory has no step left to write$/,
@@ -1291,7 +1291,7 @@ test("cache counts an input count does not cover are refused by their paths on a
   const agents = theirs.steps.flatMap((step, index) => (step.source === "agent" ? [index] : []));
   await withScratch(async (home) => {
     const read = await refusedFields(() =>
-      writeSession(lowered, profile(), { home, workspace: WORKSPACE }),
+      writeUnder(lowered, profile(), { home, workspace: WORKSPACE }),
     );
     expect(read.map((field) => field.path)).toEqual([
       "steps[7].metrics.cache_read_tokens",
@@ -1300,7 +1300,7 @@ test("cache counts an input count does not cover are refused by their paths on a
     expect(
       (
         await refusedFields(() =>
-          writeSession(foreignLowered, profile(), { home, workspace: WORKSPACE }),
+          writeUnder(foreignLowered, profile(), { home, workspace: WORKSPACE }),
         )
       ).map((field) => field.path),
     ).toEqual(agents.map((index) => `steps[${index}].metrics.cache_read_tokens`));
@@ -1347,7 +1347,7 @@ test.each([
     };
     await withScratch(async (home) => {
       const refused = await refusedFields(() =>
-        writeSession(partial, profile(), { home, workspace: WORKSPACE }),
+        writeUnder(partial, profile(), { home, workspace: WORKSPACE }),
       );
       expect(refused.map((field) => field.path)).toEqual(["steps[1].metrics"]);
       const { reduced } = expectOnePass(
@@ -1388,7 +1388,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
   await withScratch(async (home) => {
     expect(
       await refusedFields(() =>
-        writeSession(
+        writeUnder(
           edit(5, (step) => ({ ...step, content: [image] })),
           profile(),
           { home, workspace: WORKSPACE },
@@ -1403,7 +1403,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
 
     expect(
       await refusedFields(() =>
-        writeSession(
+        writeUnder(
           edit(4, (step) => ({ ...step, content: [] })),
           profile(),
           { home, workspace: WORKSPACE },
@@ -1424,7 +1424,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
     const bare = edit(4, (step) => omit(step, ["content"]));
     const layoutPath = `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
     expect(
-      await refusedFields(() => writeSession(bare, profile(), { home, workspace: WORKSPACE })),
+      await refusedFields(() => writeUnder(bare, profile(), { home, workspace: WORKSPACE })),
     ).toEqual([{ path: layoutPath, why: RENDERED_UNFILLED }]);
     const emptied = await writeChecked(
       { ...bare, trajectory: withoutFields(bare.trajectory, [layoutPath]) },
@@ -1592,7 +1592,7 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
     };
     expect(
       await refusedFields(() =>
-        writeSession(gained, profile(), { home: join(home, "gained"), workspace: WORKSPACE }),
+        writeUnder(gained, profile(), { home: join(home, "gained"), workspace: WORKSPACE }),
       ),
     ).toEqual([
       {
@@ -1988,6 +1988,43 @@ test("to(from(s)) of the per-turn-control home writes the file byte for byte und
     const rows = await rowsOf<Row>(plain.paths[0] ?? "");
     expect(rows.filter((row) => row.type === "api-request")).toHaveLength(0);
     expect(rows).toHaveLength(source.length - indexed);
+  });
+});
+
+// A session that switched model strings between its turns (GAPS per-turn-control): each request row is answered
+// under the profile of the string its params name, so the index comes back whole and the file byte for byte. Under
+// one string's profile for every row, the other string's request goes: the earlier one under the later's profile,
+// which puts the control on the opening system turn the earlier request hashed without it, and the later one under
+// the earlier's, which puts none where the later request hashed one.
+test("to(from(s)) of the mixed-strings home writes the file byte for byte with its index whole under each string's own profile, and loses one string's request under the other's profile", async () => {
+  const read = await readSession(MIXED_STRINGS_SESSION);
+  const source = await rowsOf<Row>(MIXED_STRINGS_SESSION);
+  const requests = source.filter((row): row is ApiRequestRow => row.type === "api-request");
+  const ids = requests.map((row) => row.id);
+  const plain = profile();
+  const controlled = profileWithControl({ effort: "medium" });
+  await withScratch(async (home) => {
+    const own = new Map([
+      ["example-model", plain],
+      ["example-model-next", controlled],
+    ]);
+    const written = await writeChecked(read, controlled, { home, workspace: WORKSPACE }, own);
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(
+      readFileSync(MIXED_STRINGS_SESSION, "utf8"),
+    );
+
+    const kept = async (profileForAll: Profile, under: string) => {
+      const files = await writeChecked(read, profileForAll, {
+        home: join(home, under),
+        workspace: WORKSPACE,
+      });
+
+      return (await rowsOf<Row>(files.paths[0] ?? "")).flatMap((row) =>
+        row.type === "api-request" ? [String(row.id)] : [],
+      );
+    };
+    expect(await kept(controlled, "later")).toEqual(ids.slice(1));
+    expect(await kept(plain, "earlier")).toEqual(ids.slice(0, 1));
   });
 });
 

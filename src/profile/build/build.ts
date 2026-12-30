@@ -1105,7 +1105,8 @@ async function writerGaps(
   };
   let member: DroppedWrite;
   try {
-    member = await writeLessRefused(input.plugin, whole, draft, placement);
+    // A suite member comes from no store, so it records no request strings and no profile stands beside the draft.
+    member = await writeLessRefused(input.plugin, whole, draft, placement, async () => new Map());
   } catch (error) {
     const note = `writer ${entry.name}: ${messageOf(error)}`;
 

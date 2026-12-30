@@ -1616,7 +1616,8 @@ const ATTEMPTS: readonly Attempt[] = [
   [
     "writeLessRefused",
     "write",
-    (stub, document) => writeLessRefused(stub, document, exampleProfile(), TARGET),
+    (stub, document) =>
+      writeLessRefused(stub, document, exampleProfile(), TARGET, async () => new Map()),
   ],
   [
     "reduceSession",

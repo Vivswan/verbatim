@@ -28,7 +28,7 @@ import {
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
-import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
 import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
 import { fixture as claudeCodeFixture } from "../claude-code/harness/refusal-cases.ts";
 import { readFixtureDocument } from "../codex/harness/fixtures.ts";
@@ -125,7 +125,7 @@ function workspaceOf(document: SessionDocument): string {
 async function refusedBy(store: Store, document: SessionDocument, home: string): Promise<string[]> {
   const target = { home, workspace: workspaceOf(document) };
   try {
-    await store.plugin.session.write(document, store.profile, target);
+    await store.plugin.session.write(document, store.profile, target, underProfile(store.profile));
   } catch (error) {
     if (error instanceof UnsupportedFieldsError) return [...error.paths].toSorted();
     throw error;
@@ -141,7 +141,13 @@ async function roundTrip(
   home: string,
 ): Promise<{ readonly dropped: string[]; readonly back: SessionDocument }> {
   const target = { home, workspace: workspaceOf(document) };
-  const outcome = await writeLessRefused(store.plugin, document, store.profile, target);
+  const outcome = await writeLessRefused(
+    store.plugin,
+    document,
+    store.profile,
+    target,
+    underProfile(store.profile),
+  );
   const back = await store.plugin.session.read(home, outcome.written.sessionId);
   if (back === undefined) throw new Error(`${store.plugin.name} reads no session under ${home}`);
 

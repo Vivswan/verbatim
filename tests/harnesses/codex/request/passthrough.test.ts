@@ -280,7 +280,13 @@ test("under openai a trajectory with a compaction step is refused by the writer 
       "paths",
       expect.arrayContaining([expect.stringMatching(/^steps\[\d+\](\.compaction.*)?$/)]),
     );
-    const dropped = await writeLessRefused(harness, document, PROFILE_OPENAI, laid);
+    const dropped = await writeLessRefused(
+      harness,
+      document,
+      PROFILE_OPENAI,
+      laid,
+      async () => new Map(),
+    );
     expect(dropped.dropped.map((field) => field.why).join("\n")).toContain(
       "holds no compacted record",
     );

@@ -12,7 +12,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { pickBy } from "es-toolkit";
+import { memoize, pickBy } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -22,6 +22,8 @@ import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
 import {
   admitByWalk,
+  type ProfilesUnder,
+  type RecordedProfiles,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
@@ -52,8 +54,9 @@ import {
   type SubagentMeta,
 } from "../harness/records.ts";
 import {
+  bodyMessages,
   composeMessages,
-  LAYOUTS,
+  layoutOf,
   type StepEfforts,
   sentForms,
   type TurnControls,
@@ -89,6 +92,7 @@ import {
   resultPlanOf,
   rowKindOf,
   sidechainDestination,
+  sideRowsOf,
   stepGroups,
   type TurnRowKind,
   tailOf,
@@ -1107,11 +1111,11 @@ function joins(run: MessageRun | undefined, row: StoreRow, content: readonly Blo
   return run.role === "user" && content[0]?.type === "tool_result";
 }
 
-// The hashes the written conversation can answer for: each message the composition of the steps sends, which is
-// where a blob's message comes from, and each message row, response, and run of results as the file holds them,
-// each hashed as sent, its role and content (a stored response row's reply fields never went out).
-function answerableHashes(rows: readonly StoreRow[], composed: ReadonlySet<string>): Set<string> {
-  const hashes = new Set<string>(composed);
+// The hashes the written file's own rows answer for: each message row, response, and run of results as the file
+// holds them, each hashed as sent, its role and content (a stored response row's reply fields never went out). The
+// messages the history composes to, where a blob's message comes from, are each string's (composedUnder).
+function fileHashes(rows: readonly StoreRow[]): Set<string> {
+  const hashes = new Set<string>();
   let run: MessageRun | undefined;
   const close = (): void => {
     if (run !== undefined) hashes.add(messageHash({ role: run.role, content: run.content }));
@@ -1142,37 +1146,6 @@ function answerableHashes(rows: readonly StoreRow[], composed: ReadonlySet<strin
   close();
 
   return hashes;
-}
-
-// A request the written conversation cannot answer for, hash by hash and base by base, is dropped, and a response's
-// `requestRef` to it goes with it; shapes and blobs name no row and stay.
-function prunedIndex(rows: readonly StoreRow[], composed: ReadonlySet<string>): StoreRow[] {
-  const hashes = answerableHashes(rows, composed);
-  const kept = new Set<string>();
-  for (const row of rows) {
-    if (row.type !== "api-request") continue;
-
-    const request = row as ApiRequestRow;
-    const answerable =
-      request.tail.every((hash) => hashes.has(hash)) &&
-      (request.base === undefined || kept.has(request.base));
-    if (answerable) kept.add(request.id);
-  }
-
-  return rows.flatMap((row) => {
-    if (row.type === "api-request") return kept.has(String(row.id)) ? [row] : [];
-    if (
-      row.type !== "assistant" ||
-      typeof row.requestRef !== "string" ||
-      kept.has(row.requestRef)
-    ) {
-      return [row];
-    }
-
-    const { requestRef: _dropped, ...rest } = row;
-
-    return [rest];
-  });
 }
 
 // The row that holds each call: the assistant row whose block is that tool_use.
@@ -1271,7 +1244,6 @@ function readsAsIntended(rows: readonly StoreRow[], dead: ReadonlySet<string>): 
 function settled(
   rows: readonly StoreRow[],
   renamed: ReadonlyMap<string, string>,
-  composed: ReadonlySet<string>,
   dead: ReadonlySet<string>,
 ): StoreRow[] {
   const holders = callHolders(rows);
@@ -1287,11 +1259,10 @@ function settled(
   const direct = linked(referenced, dead, renamed, (row) =>
     run.directParent(row, resultHolderOf(row, holders)),
   );
-  const chosen = readsAsIntended(direct, dead)
+
+  return readsAsIntended(direct, dead)
     ? direct
     : linked(referenced, dead, renamed, () => undefined);
-
-  return prunedIndex(chosen, composed);
 }
 
 // The rows as the reader takes them back (store/chain.ts): every chain row a step wrote is on the chain the file
@@ -1349,7 +1320,7 @@ function tailsOf(steps: readonly Step[]): Map<string, Step> {
   );
 }
 
-/** A trajectory's file as the writer lays it out: its rows, settled, and each step's stored effort as its own written rows carry it (one entry per step, none for a step writing no response row). */
+/** A trajectory's file as the writer lays it out, its request index whole: its rows, settled, and each step's stored effort as its own written rows carry it (one entry per step, none for a step writing no response row). */
 interface FileRows {
   readonly rows: readonly StoreRow[];
   readonly efforts: StepEfforts;
@@ -1390,25 +1361,98 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): FileRo
   const rows = [...emitted.flatMap((group) => group.rows), ...after].map((row) =>
     dead.has(String(row.uuid)) ? withIdentity(row, context) : row,
   );
-  // A retained request was made under its own model's layout, which may not be the profile's: the messages the
-  // history composes to under either layout answer its tail, in every form the harness sent them (sentForms), the
-  // per-turn control with each turn's stored effort (the file's last, else the profile's, for rows without one).
-  const control = turnControlOf(context.profile.request.turn);
-  const controls: TurnControls | undefined =
-    control === undefined
-      ? undefined
-      : { control, efforts, fallback: lastPerTurnEffort(rows) ?? control.effort };
-  const composed = new Set(
-    LAYOUTS.flatMap((layout) =>
-      composeMessages(trajectory, context.blobs, layout, "all", undefined, undefined, controls)
-        .seen.flatMap(sentForms)
-        .map(messageHash),
-    ),
-  );
-  const written = settled(rows, renamed, composed, dead);
+  const written = settled(rows, renamed, dead);
   checkResume(written, dead);
 
   return { rows: written, efforts };
+}
+
+// The hashes of the messages the history composes to under `profile`: that profile's layout, every form the harness
+// sent them in (sentForms), the per-turn control with each turn's stored effort (the file's last, else the
+// profile's, for rows without one). A request hashed its messages under the string it went out under, so the forms
+// that answer it are that string's.
+function composedUnder(
+  file: FileRows,
+  trajectory: TrajectoryWithSteps,
+  blobs: Blobs,
+  profile: Profile,
+): Set<string> {
+  const body = profile.request.turn;
+  const control = turnControlOf(body);
+  const controls: TurnControls | undefined =
+    control === undefined
+      ? undefined
+      : {
+          control,
+          efforts: file.efforts,
+          fallback: lastPerTurnEffort(file.rows) ?? control.effort,
+        };
+  const composed = composeMessages(
+    trajectory,
+    blobs,
+    layoutOf(bodyMessages(body)),
+    "all",
+    undefined,
+    undefined,
+    controls,
+  )
+    .seen.flatMap(sentForms)
+    .map(messageHash);
+
+  return new Set(composed);
+}
+
+// The write asked `profilesUnder` for every string `recordedModels` names, so a string without one here is that
+// read's defect, never the session's.
+function profileUnder(recorded: RecordedProfiles, model: string): Profile {
+  const profile = recorded.get(model);
+  if (profile === undefined) {
+    throw new Error(
+      `no profile was read under ${model}, a model string the session's request index records`,
+    );
+  }
+
+  return profile;
+}
+
+// A request the written conversation cannot answer for under the model string its params name (GAPS
+// `per-turn-control`), hash by hash and base by base, is dropped, and a response's `requestRef` to it goes with it;
+// shapes and blobs name no row and stay. The file's own rows hash once; the forms are composed once per string.
+function prunedIndex(
+  file: FileRows,
+  trajectory: TrajectoryWithSteps,
+  blobs: Blobs,
+  recorded: RecordedProfiles,
+): StoreRow[] {
+  const own = fileHashes(file.rows);
+  const composed = memoize((model: string) =>
+    composedUnder(file, trajectory, blobs, profileUnder(recorded, model)),
+  );
+  const kept = new Set<string>();
+  for (const row of file.rows) {
+    if (row.type !== "api-request") continue;
+
+    const request = row as ApiRequestRow;
+    const answered =
+      request.tail.every((hash) => own.has(hash) || composed(request.params.model).has(hash)) &&
+      (request.base === undefined || kept.has(request.base));
+    if (answered) kept.add(request.id);
+  }
+
+  return file.rows.flatMap((row) => {
+    if (row.type === "api-request") return kept.has(String(row.id)) ? [row] : [];
+    if (
+      row.type !== "assistant" ||
+      typeof row.requestRef !== "string" ||
+      kept.has(row.requestRef)
+    ) {
+      return [row];
+    }
+
+    const { requestRef: _dropped, ...rest } = row;
+
+    return [rest];
+  });
 }
 
 // fs-extra's outputFileSync is these two calls behind a name, no input handled differently, so node's own stay.
@@ -1462,9 +1506,19 @@ interface Pending {
 }
 
 // A sidechain's transcript and, where it has one, its meta file, built and not yet written.
-function sidechainFiles(trajectory: TrajectoryWithSteps, dir: string, context: Context): Pending[] {
+function sidechainFiles(
+  trajectory: TrajectoryWithSteps,
+  dir: string,
+  context: Context,
+  recorded: RecordedProfiles,
+): Pending[] {
   const file = sidechainFile(trajectory, dir);
-  const { rows } = trajectoryRows(trajectory, context);
+  const rows = prunedIndex(
+    trajectoryRows(trajectory, context),
+    trajectory,
+    context.blobs,
+    recorded,
+  );
   const pending: Pending[] = [{ path: file, write: () => writeRows(file, rows) }];
   const meta = sidechainMeta(trajectory, context);
   if (meta === undefined) return pending;
@@ -1492,8 +1546,9 @@ function mainContext(document: SessionDocument, profile: Profile, target: Sessio
 
 /**
  * The rows the session's own file holds when `document` is written under `target`, built as `writeSession` builds
- * them and written nowhere: what the harness reads back on resume, which the derive reads the same way (the file's
- * last effort, the first result row for each call). The document is one the walk let through.
+ * them and written nowhere, the request index whole: what the harness reads back on resume, which the derive reads
+ * the same way (the file's last effort, the first result row for each call), and the index neither reads (GAPS
+ * `per-turn-control`). The document is one the walk let through.
  */
 export function mainFileRows(
   document: SessionDocument,
@@ -1504,6 +1559,19 @@ export function mainFileRows(
     rootTrajectory(document.trajectory),
     mainContext(document, profile, target),
   );
+}
+
+// The model strings the request indexes of the admitted trajectories the write lays out record (each request row's
+// `params.model`), each once in document order: the strings the write asks `profilesUnder` for, each request row
+// composed under its own.
+function recordedModels(trajectories: readonly TrajectoryWithSteps[]): readonly string[] {
+  const models = trajectories.flatMap((trajectory) =>
+    sideRowsOf(trajectory).flatMap((row) =>
+      row.type === "api-request" ? [(row as ApiRequestRow).params.model] : [],
+    ),
+  );
+
+  return [...new Set(models)];
 }
 
 /**
@@ -1519,36 +1587,45 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 
 /**
  * Writes `document` as a session under `target.home` for `target.workspace`: the whole document is validated and
- * every file's rows are built before the first file is written.
+ * every file's rows are built before the first file is written. Each request row of the index is kept where the
+ * file answers for it under the profile `profilesUnder` reads for the row's own model string.
  *
  * @returns the session id the harness resumes by and every file written
  * @throws as `admit`, before anything is built
- * @throws {Error} a recorded sidechain names a file outside the session folder, or a step needs an exemplar the
- *   profile lacks
+ * @throws {Error} a recorded sidechain names a file outside the session folder, a step needs an exemplar the
+ *   profile lacks, or a request row's string has no profile in `recorded`
  */
 export async function writeSession(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
+  profilesUnder: ProfilesUnder,
 ): Promise<SessionFiles> {
   admit(document, profile, target);
 
   const main = rootTrajectory(document.trajectory);
+  const sidechains = document.trajectory.trajectories.filter((trajectory) =>
+    isSidechainOf(main, trajectory),
+  );
+  const recorded = await profilesUnder(recordedModels([main, ...sidechains]));
   const context = mainContext(document, profile, target);
   const { sessionId } = context;
   const path = sessionPath(target.home, target.workspace, sessionId);
-  const { rows } = trajectoryRows(main, context);
+  const rows = prunedIndex(trajectoryRows(main, context), main, context.blobs, recorded);
   const pending: Pending[] = [{ path, write: () => writeRows(path, rows) }];
   const sidechainDir = join(dirname(path), sessionId);
-  for (const trajectory of document.trajectory.trajectories) {
-    if (!isSidechainOf(main, trajectory)) continue;
-
+  for (const trajectory of sidechains) {
     pending.push(
-      ...sidechainFiles(trajectory, sidechainDir, {
-        ...context,
-        agentId: trajectory.trajectory_id,
-        model: trajectory.trajectory.agent.model?.name ?? context.model,
-      }),
+      ...sidechainFiles(
+        trajectory,
+        sidechainDir,
+        {
+          ...context,
+          agentId: trajectory.trajectory_id,
+          model: trajectory.trajectory.agent.model?.name ?? context.model,
+        },
+        recorded,
+      ),
     );
   }
 

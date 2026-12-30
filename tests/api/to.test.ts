@@ -15,6 +15,7 @@ import { jsonl } from "js-jsonl";
 import {
   type AtifTrajectory,
   from,
+  MissingProfileError,
   type ResolvedHarness,
   resolveHarness,
   type SessionDocument,
@@ -25,14 +26,23 @@ import {
   WriteAfterDropError,
 } from "../../src/api/index.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
+import { harness as claudeCode } from "../../src/harnesses/claude-code/harness/harness.ts";
+import type { ApiRequestRow } from "../../src/harnesses/claude-code/harness/records.ts";
+import { readSession } from "../../src/harnesses/claude-code/session/read.ts";
+import { readRows } from "../../src/harnesses/claude-code/store/rows.ts";
 import { harness as codex } from "../../src/harnesses/codex/harness/harness.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
+import {
+  MIXED_STRINGS_SESSION,
+  profileWithControl,
+} from "../harnesses/claude-code/harness/fixtures.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { rejection } from "../helpers/atif/refusal.ts";
 import { atifText } from "../helpers/atif/text.ts";
+import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
@@ -329,6 +339,44 @@ test("a store that cannot carry a field refuses by type with every path and writ
     CODEX_REFUSES,
   );
   expect((failed as WriteAfterDropError).cause).toBeInstanceOf(Error);
+});
+
+// `to` reads a profile under each model string the session's request index records, beside the document's own (GAPS
+// per-turn-control): a string with none stored and no binary to build one refuses by name before anything is
+// written; with every string's profile stored, the index is written whole. The plants go in a cache of the test's
+// own, so a rerun meets the missing profile again.
+test("to refuses by name a recorded model string with no profile and no binary, and writes the whole index once every string's profile is stored", async () => {
+  using cache = cacheScope();
+  const read = await readSession(MIXED_STRINGS_SESSION);
+  const atif = join(fx.work, "mixed-strings.atif.jsonl");
+  await writeFile(atif, atifText(read.trajectory));
+  const authored = fixtureProfile(claudeCode);
+  const settled: ResolvedHarness = { ...authored.harness, binary: undefined };
+  const home = join(fx.work, "home-mixed");
+  // The document's own string, the last response's, is stored, its body carrying the control as the second turn's
+  // request hashed it; the first turn's string is not.
+  await writeProfile(cache.root, {
+    ...profileWithControl({ effort: "medium" }),
+    model: "example-model-next",
+  });
+
+  const refusal = await to({ harness: settled, atif, home }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(refusal).toBeInstanceOf(MissingProfileError);
+  expect((refusal as MissingProfileError).key).toEqual({
+    harness: authored.harness,
+    model: "example-model",
+  });
+  expect(existsSync(home)).toBe(false);
+
+  await writeProfile(cache.root, { ...authored, model: "example-model" });
+  const written = await to({ harness: settled, atif, home });
+  const rows = (await readRows(written.paths[0] ?? "")).map(({ row }) => row);
+  expect(
+    rows.flatMap((row) => (row.type === "api-request" ? [(row as ApiRequestRow).id] : [])),
+  ).toEqual(["rrrrrrrr-0000-4000-8000-000000000901", "rrrrrrrr-0000-4000-8000-000000000902"]);
 });
 
 test("a document whose agent names an empty model writes under the probe name's profile, as one naming none does", async () => {

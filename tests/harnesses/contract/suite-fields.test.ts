@@ -153,7 +153,12 @@ test.each(SHIPPED)(
     using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-suite-fields-"));
     for (const [member, pass] of passes) {
       const target = { home: join(dir.path, member), workspace: WORKSPACE };
-      await write({ trajectory: pass.reduced, blobs: new Map() }, profile, target);
+      await write(
+        { trajectory: pass.reduced, blobs: new Map() },
+        profile,
+        target,
+        async () => new Map(),
+      );
     }
   },
 );
