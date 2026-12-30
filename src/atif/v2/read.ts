@@ -1,20 +1,35 @@
 // Reads an ATIF v2.0 trajectories document line by line, enforcing the cross-line rules the record schema cannot
-// say, and refuses on the first break, naming the rule. Line 1's manifest is validated and then dropped: the spec
-// makes the body records authoritative, and the writer rebuilds it. readAtifFile detects the format first.
+// say, and refuses on the first break, naming the rule. Line 1's manifest is held to the body records once they
+// are all read, then dropped: the spec makes the body authoritative, and the writer rebuilds it. readAtifFile
+// detects the format first.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
+import pointer from "json-pointer";
 import { messageOf } from "../../shared/error.ts";
-import { isJsonObject, type JsonObject } from "../../shared/json.ts";
+import { isJsonObject, type JsonObject, ownValue } from "../../shared/json.ts";
 import { type BlobStore, isArchive, openBlobDirectory, readArchive } from "../document/blobs.ts";
 import { type AtifFormat, detectAtifFormat } from "../document/detect.ts";
 import {
+  buildLineage,
+  type EventLists,
+  type Lineage,
+  prefixEnd,
+  type StepIndex,
+  stepIndex,
+} from "../document/lineage.ts";
+import { stepIdAt } from "../document/model.ts";
+import {
+  type Action,
+  type AgentMetadata,
   AtifError,
   type AtifReadResult,
   type AtifRecord,
   type AtifTrajectory,
+  type DocumentManifest,
   type DocumentMeta,
   type ExtensionRecord,
   type Finding,
+  type ManifestTrajectoryRecord,
   type MetaRecord,
   type SessionRecord,
   type Step,
@@ -23,7 +38,8 @@ import {
   type TrajectoryRecord,
   type TrajectoryWithSteps,
 } from "../document/records.ts";
-import { compareTimestamps, parseJson, stripBom } from "../document/util.ts";
+import { compareTimestamps, floatLiteral, parseJson, shown, stripBom } from "../document/util.ts";
+import { DOCUMENT, type Placed, TRAJECTORY_RECORD, typedAt } from "../schema/position.ts";
 import { validateRecord } from "../schema/validate.ts";
 import { parseAtifV1 } from "../v1/read.ts";
 
@@ -35,6 +51,19 @@ const META_FIELDS = new Set([
   "extensions",
 ]);
 const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+// The catalogs a manifest preview must leave to the body record (the spec's manifest preview rules).
+const MANIFEST_CATALOGS: readonly (keyof AgentMetadata)[] = [
+  "system_instructions",
+  "tools",
+  "skills",
+  "mcp_servers",
+  "subagents",
+];
+// The Timestamp fields a preview carries; a string elsewhere is text, whatever it spells.
+const TIMESTAMP_KEYS = new Set(["start_time", "end_time"]);
+// How far two floats may sit apart and agree: the conformance comparator's tolerances.
+const RELATIVE_TOLERANCE = 1e-9;
+const ABSOLUTE_TOLERANCE = 1e-12;
 
 /**
  * A file as read: the document and warnings, the format it was detected as, and the media it references by
@@ -52,24 +81,67 @@ interface Timed {
 
 /**
  * A trajectory as the reader gathers it; firstStepId is the declared first_step_id, 1 for a root without one,
- * and unknown for a Delta child until its first step.
+ * and unknown for a Delta child until its first step; stepLines holds each step record's line, for the checks
+ * that run once every record is read.
  */
 interface TrajectoryState {
   readonly record: TrajectoryRecord;
   readonly line: number;
   firstStepId: number | undefined;
   readonly steps: Step[];
+  readonly stepLines: number[];
   readonly actionIds: Set<string>;
   lastStepStart: Timestamp | undefined;
 }
 
 interface ReaderState {
   meta: DocumentMeta | undefined;
-  readonly sessions: SessionRecord[];
+  manifest: DocumentManifest | undefined;
+  readonly sessions: Map<string, SessionRecord>;
   readonly sessionsOnTrajectories: Set<string>;
   readonly trajectories: Map<string, TrajectoryState>;
   readonly extensions: ExtensionRecord[];
   readonly warnings: Finding[];
+}
+
+/** A populated manifest value the body record does not carry, at its JSON pointer on the record. */
+interface Disagreement {
+  readonly path: string;
+  readonly preview: unknown;
+  readonly body: unknown;
+}
+
+/** One bound of a compaction range: the step it names, and the event that named it, when one did. */
+interface RangeBound {
+  readonly step: number | undefined;
+  readonly event: string | undefined;
+}
+
+/** Where a manifest preview's values sit in the schema: the body record's place, so a payload is told from a field. */
+interface PreviewPlace {
+  readonly root: Placed;
+  readonly prefix: readonly (string | number)[];
+}
+
+/**
+ * How a manifest value is held to the body's: `whole` compares an object's keys both ways (inside a list, or a
+ * map of payloads); `opaque` drops the empty-list leniency and the instant reading (inside a free payload).
+ */
+interface Hold {
+  readonly whole: boolean;
+  readonly opaque: boolean;
+}
+
+/** The objects two compared values sit in, which keep the JSON spelling of their numbers. */
+interface Holders {
+  readonly preview: object;
+  readonly body: object;
+}
+
+/** One descent of the manifest comparison: where the values sit in the schema, and how they are held. */
+interface Walk {
+  readonly place: PreviewPlace;
+  readonly hold: Hold;
 }
 
 function splitLines(text: string, warnings: Finding[]): string[] {
@@ -160,12 +232,13 @@ function takeMeta(state: ReaderState, record: MetaRecord, line: number): void {
     );
   }
 
-  const { manifest: _manifest, ...meta } = record.meta;
+  const { manifest, ...meta } = record.meta;
   state.meta = meta;
+  state.manifest = manifest;
 }
 
 function takeSession(state: ReaderState, record: SessionRecord, line: number): void {
-  if (state.sessions.some((session) => session.session_id === record.session_id)) {
+  if (state.sessions.has(record.session_id)) {
     throw new AtifError("duplicate-record-id", `session "${record.session_id}" repeats`, line);
   }
 
@@ -178,7 +251,7 @@ function takeSession(state: ReaderState, record: SessionRecord, line: number): v
   }
 
   warnChronology(state, record.session, `session "${record.session_id}"`, line);
-  state.sessions.push(record);
+  state.sessions.set(record.session_id, record);
 }
 
 function takeTrajectory(state: ReaderState, record: TrajectoryRecord, line: number): void {
@@ -200,6 +273,14 @@ function takeTrajectory(state: ReaderState, record: TrajectoryRecord, line: numb
     );
   }
 
+  if (!delta && first_step_id !== undefined && first_step_id !== 1) {
+    throw new AtifError(
+      "non-contiguous-step-id",
+      `trajectory "${id}" declares first_step_id ${first_step_id} but is not a Delta trajectory, so its steps start at 1`,
+      line,
+    );
+  }
+
   if (record.session_id !== undefined) state.sessionsOnTrajectories.add(record.session_id);
   warnChronology(state, record.trajectory, `trajectory "${id}"`, line);
   state.trajectories.set(id, {
@@ -207,9 +288,20 @@ function takeTrajectory(state: ReaderState, record: TrajectoryRecord, line: numb
     line,
     firstStepId: first_step_id ?? (delta ? undefined : 1),
     steps: [],
+    stepLines: [],
     actionIds: new Set(),
     lastStepStart: undefined,
   });
+}
+
+/** Why `sessionId` on a record of `trajectory` is wrong, or undefined when it is the trajectory's own. */
+function sessionMismatch(sessionId: string, trajectory: TrajectoryState): string | undefined {
+  const own = trajectory.record.session_id;
+  if (sessionId === own) return undefined;
+
+  return own === undefined
+    ? `session_id "${sessionId}" on a trajectory that has none`
+    : `session_id "${sessionId}" differs from its trajectory's "${own}"`;
 }
 
 function takeActions(
@@ -244,6 +336,41 @@ function takeActions(
   }
 }
 
+// What makes an action errored by the spec's words ("true on tool error or non-zero exit status"): its error,
+// or a non-zero exit code on the canonical variants that carry one.
+function failureOf(action: Action): string | undefined {
+  if (action.error !== undefined) return "an error";
+
+  const canonical = action.canonical;
+  let exit: unknown;
+  if (canonical?.type === "shell_command") exit = canonical.shell_command.exit_code;
+  if (canonical?.type === "script_exec") exit = canonical.script_exec.exit_code;
+
+  return typeof exit === "number" && exit !== 0 ? `exit code ${exit}` : undefined;
+}
+
+// An action's failure implies errored (the spec's sticky flag), so the document holds one error state: an absent
+// flag beside a failure is filled here, and false beside one is refused.
+function withErroredActions(step: Step, line: number): Step {
+  if (step.actions === undefined) return step;
+
+  const actions = step.actions.map((action) => {
+    const failure = failureOf(action);
+    if (failure === undefined || action.errored === true) return action;
+    if (action.errored === false) {
+      throw new AtifError(
+        "schema-violation",
+        `action "${action.action_id}" carries ${failure} but declares errored false`,
+        line,
+      );
+    }
+
+    return { ...action, errored: true };
+  });
+
+  return { ...step, actions };
+}
+
 function takeStep(state: ReaderState, record: StepRecord, line: number): void {
   const trajectory = state.trajectories.get(record.trajectory_id);
   if (trajectory === undefined) {
@@ -254,15 +381,9 @@ function takeStep(state: ReaderState, record: StepRecord, line: number): void {
     );
   }
 
-  if (record.session_id !== undefined && record.session_id !== trajectory.record.session_id) {
-    throw new AtifError(
-      "invalid-envelope-id",
-      trajectory.record.session_id === undefined
-        ? `step session_id "${record.session_id}" on a trajectory that has none`
-        : `step session_id "${record.session_id}" differs from its trajectory's "${trajectory.record.session_id}"`,
-      line,
-    );
-  }
+  const mismatch =
+    record.session_id === undefined ? undefined : sessionMismatch(record.session_id, trajectory);
+  if (mismatch !== undefined) throw new AtifError("invalid-envelope-id", `step ${mismatch}`, line);
 
   // A Delta child without a declared first_step_id starts where its first step record says.
   trajectory.firstStepId ??= record.step.step_id;
@@ -275,7 +396,8 @@ function takeStep(state: ReaderState, record: StepRecord, line: number): void {
     );
   }
 
-  const { step_id: _stepId, ...step } = record.step;
+  const { step_id: _stepId, ...declared } = record.step;
+  const step = withErroredActions(declared, line);
   takeActions(state, trajectory, step, line);
   warnChronology(state, step, `step ${record.step.step_id} of "${record.trajectory_id}"`, line);
 
@@ -290,6 +412,7 @@ function takeStep(state: ReaderState, record: StepRecord, line: number): void {
   if (start !== undefined) trajectory.lastStepStart = start;
 
   trajectory.steps.push(step);
+  trajectory.stepLines.push(line);
 }
 
 function route(state: ReaderState, record: AtifRecord, line: number): void {
@@ -335,72 +458,430 @@ function checkStepCounts(state: ReaderState): void {
   }
 }
 
-/** The step ids a trajectory supplies to a Delta child: its own, plus what its own parent chain supplies to it. */
-function suppliedStepIds(state: ReaderState, id: string, visited: Set<string>): Set<number> {
-  const trajectory = state.trajectories.get(id);
-  const supplied = new Set<number>();
-  if (trajectory === undefined || visited.has(id)) return supplied;
-  visited.add(id);
+/** The trajectories as the document carries them: the first step id hydrated where steps exist, step_count left off. */
+function builtTrajectories(state: ReaderState): TrajectoryWithSteps[] {
+  return [...state.trajectories.values()].map((entry) => {
+    const { step_count: _count, ...trajectory } = entry.record.trajectory;
+    const firstStepId = entry.steps.length === 0 ? undefined : entry.firstStepId;
+    const hydrated =
+      firstStepId === undefined ? trajectory : { ...trajectory, first_step_id: firstStepId };
 
-  const first = trajectory.firstStepId ?? 1;
-  for (let index = 0; index < trajectory.steps.length; index += 1) supplied.add(first + index);
-
-  // The prefix ends where hydrate's prefixEnd says: before the own steps, or at parent_step_id for a Delta
-  // child with no steps and no first_step_id of its own.
-  const { parent_trajectory_id, parent_steps_excluded, parent_step_id } =
-    trajectory.record.trajectory;
-  if (parent_steps_excluded === true && parent_trajectory_id !== undefined) {
-    const own = trajectory.firstStepId !== undefined || trajectory.steps.length > 0;
-    const end = own ? first - 1 : (parent_step_id ?? 0);
-    for (const stepId of suppliedStepIds(state, parent_trajectory_id, visited)) {
-      if (stepId <= end) supplied.add(stepId);
-    }
-  }
-
-  return supplied;
+    return {
+      type: "trajectory",
+      session_id: entry.record.session_id,
+      trajectory_id: entry.record.trajectory_id,
+      trajectory: hydrated,
+      steps: entry.steps,
+    };
+  });
 }
 
-function checkDeltaPrefixes(state: ReaderState): void {
-  for (const trajectory of state.trajectories.values()) {
-    const { parent_trajectory_id, parent_steps_excluded } = trajectory.record.trajectory;
-    if (parent_steps_excluded !== true || parent_trajectory_id === undefined) continue;
+// The cycle a cyclic id's parent chain runs into, in edge order, named at the record opening it.
+function refuseCycle(state: ReaderState, lineage: Lineage): void {
+  const [start] = lineage.cyclic;
+  if (start === undefined) return;
 
-    const first = trajectory.firstStepId ?? 1;
-    const inherited = suppliedStepIds(state, parent_trajectory_id, new Set());
-    for (let stepId = 1; stepId < first; stepId += 1) {
-      if (inherited.has(stepId)) continue;
-      throw new AtifError(
-        "non-contiguous-step-id",
-        `Delta trajectory "${trajectory.record.trajectory_id}" starts at step ${first} but its parent chain supplies no step ${stepId}`,
-        trajectory.line,
-      );
-    }
+  const path: string[] = [];
+  let current: string | undefined = start;
+  while (current !== undefined && !path.includes(current)) {
+    path.push(current);
+    current = lineage.byId.get(current)?.trajectory.parent_trajectory_id;
+  }
+  if (current === undefined) return;
+
+  const cycle = [...path.slice(path.indexOf(current)), current];
+  throw new AtifError(
+    "lineage-cycle",
+    `parent_trajectory_id cycles through ${cycle.join(" -> ")}`,
+    state.trajectories.get(current)?.line,
+  );
+}
+
+// A Delta child's omitted prefix, every step up to where its own begin (or to parent_step_id when it has none),
+// is what its parent chain supplies.
+function checkDeltaPrefix(entry: TrajectoryWithSteps, line: number, lineage: Lineage): void {
+  const { parent_trajectory_id, parent_steps_excluded } = entry.trajectory;
+  if (parent_steps_excluded !== true || parent_trajectory_id === undefined) return;
+
+  const parent = lineage.byId.get(parent_trajectory_id);
+  if (parent === undefined) return;
+
+  const end = prefixEnd(entry);
+  const supplied = stepIndex(lineage, parent).steps;
+  for (let stepId = 1; stepId <= end; stepId += 1) {
+    if (supplied.has(stepId)) continue;
+    throw new AtifError(
+      "non-contiguous-step-id",
+      `Delta trajectory "${entry.trajectory_id}" omits steps 1 to ${end} but its parent chain supplies no step ${stepId}`,
+      line,
+    );
   }
 }
 
-function checkLineage(state: ReaderState): void {
+// parent_action_id names an enclosing action of the same trajectory, one its steps or its inherited prefix
+// declare, and the enclosing chain ends: an action under itself, or two under each other, encloses nothing.
+// Each action is walked up once: a chain that reaches a settled action is settled with it.
+function checkNestedActions(
+  entry: TrajectoryWithSteps,
+  held: TrajectoryState,
+  index: StepIndex,
+): void {
+  const parents = new Map<string, string>();
+  const lines = new Map<string, number>();
+  entry.steps.forEach((step, position) => {
+    for (const action of step.actions ?? []) {
+      if (action.parent_action_id === undefined) continue;
+      parents.set(action.action_id, action.parent_action_id);
+      lines.set(action.action_id, held.stepLines[position] as number);
+    }
+  });
+
   const settled = new Set<string>();
-
-  for (const start of state.trajectories.keys()) {
+  for (const start of parents.keys()) {
     const path: string[] = [];
+    const placed = new Map<string, number>();
     let current: string | undefined = start;
-
     while (current !== undefined && !settled.has(current)) {
-      if (path.includes(current)) {
+      const seen = placed.get(current);
+      if (seen !== undefined) {
         throw new AtifError(
-          "lineage-cycle",
-          `parent_trajectory_id cycles through ${[...path.slice(path.indexOf(current)), current].join(" -> ")}`,
-          state.trajectories.get(current)?.line,
+          "unresolved-parent-action",
+          `actions enclose one another through parent_action_id: ${[...path.slice(seen), current].join(" -> ")}`,
+          lines.get(current),
         );
       }
 
+      placed.set(current, path.length);
       path.push(current);
-      const parent: string | undefined =
-        state.trajectories.get(current)?.record.trajectory.parent_trajectory_id;
-      current = parent !== undefined && state.trajectories.has(parent) ? parent : undefined;
+      const parent: string | undefined = parents.get(current);
+      if (parent !== undefined && !index.actions.has(parent)) {
+        throw new AtifError(
+          "unresolved-parent-action",
+          `action "${current}" names parent_action_id "${parent}", which no action of trajectory "${entry.trajectory_id}" declares`,
+          lines.get(current),
+        );
+      }
+      current = parent;
     }
 
     for (const id of path) settled.add(id);
+  }
+}
+
+// A range bound as hydrate fills it: the step the event id resolves to where the file resolves it, else the id
+// declared.
+function rangeBound(
+  eventId: string | undefined,
+  declared: number | undefined,
+  index: StepIndex,
+): RangeBound {
+  const resolved = eventId === undefined ? undefined : index.events.get(eventId);
+
+  return resolved === undefined
+    ? { step: declared, event: undefined }
+    : { step: resolved, event: eventId };
+}
+
+/** The events the step's lists put after `event`, one list at a time. */
+function following(event: string, lists: EventLists): string[] {
+  return lists.flatMap((list) => {
+    const at = list.indexOf(event);
+
+    return at === -1 ? [] : list.slice(at + 1);
+  });
+}
+
+// Whether the step's lists put `first` before `second`: each list (the step's own event_ids, each action's) is in
+// encounter order, and an event two lists share chains them, so a result follows the declaring event the step and
+// its action both carry, while two parallel actions' results stay unordered.
+function precedes(first: string, second: string, lists: EventLists): boolean {
+  const seen = new Set([first]);
+  const queue = [first];
+  for (const event of queue) {
+    for (const later of following(event, lists)) {
+      if (later === second) return true;
+      if (seen.has(later)) continue;
+      seen.add(later);
+      queue.push(later);
+    }
+  }
+
+  return false;
+}
+
+// Two bounds in one step run backwards only where the step's lists put the end before the start; a range of one
+// event is in order, though a list may repeat the id (the schema asks no uniqueness of event_ids).
+function runsBackwards(start: RangeBound, end: RangeBound, index: StepIndex): boolean {
+  if (start.step === undefined || end.step === undefined) return false;
+  if (start.step !== end.step) return start.step > end.step;
+  if (start.event === undefined || end.event === undefined || start.event === end.event)
+    return false;
+
+  return precedes(end.event, start.event, index.lists.get(start.step) ?? []);
+}
+
+// A compaction's range names steps at or before it, first bound first: a header event before step 1 resolves to
+// step 1 itself.
+function checkCompactionRanges(
+  entry: TrajectoryWithSteps,
+  held: TrajectoryState,
+  index: StepIndex,
+): void {
+  entry.steps.forEach((step, position) => {
+    const compaction = step.compaction;
+    if (compaction === undefined) return;
+
+    const line = held.stepLines[position];
+    const start = rangeBound(compaction.event_id_start, compaction.step_id_start, index);
+    const end = rangeBound(compaction.event_id_end, compaction.step_id_end, index);
+    if (runsBackwards(start, end, index)) {
+      const where =
+        start.step === end.step
+          ? `within step ${start.step}, from event "${compaction.event_id_start}" to event "${compaction.event_id_end}"`
+          : `from step ${start.step} to step ${end.step}`;
+      throw new AtifError("schema-violation", `compaction range runs backwards, ${where}`, line);
+    }
+
+    const own = stepIdAt(entry, position);
+    const last = end.step ?? start.step;
+    if (last !== undefined && last > own) {
+      throw new AtifError(
+        "schema-violation",
+        `compaction range ends at step ${last}, past step ${own} of "${entry.trajectory_id}", the step compacting it`,
+        line,
+      );
+    }
+  });
+}
+
+// No mathjs here: its equal coerces strings and units and reads 1 and 1.0 as one value, where the comparator
+// tells an integer literal from a float literal (scalarsAgree, below).
+/** Whether two floats agree: within the comparator's relative tolerance, or its absolute one near zero. */
+function floatsAgree(preview: number, body: number): boolean {
+  const scale = Math.max(Math.abs(preview), Math.abs(body));
+
+  return Math.abs(preview - body) <= Math.max(RELATIVE_TOLERANCE * scale, ABSOLUTE_TOLERANCE);
+}
+
+/**
+ * Whether two scalars agree: a Timestamp field by its instant, two integer literals exactly, a float literal
+ * within tolerance (the spelling, not the value, tells them apart: 1000000000.0 is a float), anything else as given.
+ */
+function scalarsAgree(
+  preview: unknown,
+  body: unknown,
+  holders: Holders,
+  key: string,
+  hold: Hold,
+): boolean {
+  const instant = !hold.opaque && TIMESTAMP_KEYS.has(key);
+  if (instant && typeof preview === "string" && typeof body === "string") {
+    return compareTimestamps(preview, body) === 0;
+  }
+
+  if (typeof preview === "number" && typeof body === "number") {
+    const integers =
+      floatLiteral(holders.preview, key) === undefined &&
+      floatLiteral(holders.body, key) === undefined;
+
+    return integers ? preview === body : floatsAgree(preview, body);
+  }
+
+  return preview === body;
+}
+
+// The three walkers below recurse into one another, so the entry point cannot sit last.
+function listDisagreement(
+  preview: readonly unknown[],
+  body: readonly unknown[],
+  path: readonly (string | number)[],
+  walk: Walk,
+): Disagreement | undefined {
+  if (preview.length !== body.length) return { path: pointerOf(path), preview, body };
+
+  const holders = { preview, body };
+  const inner = { ...walk, hold: { ...walk.hold, whole: true } };
+  for (const [index, item] of preview.entries()) {
+    const found = valueDisagreement(
+      item,
+      body[index],
+      holders,
+      String(index),
+      [...path, index],
+      inner,
+    );
+    if (found !== undefined) return found;
+  }
+
+  return undefined;
+}
+
+function objectDisagreement(
+  preview: JsonObject,
+  body: JsonObject,
+  path: readonly (string | number)[],
+  walk: Walk,
+): Disagreement | undefined {
+  // A body key the preview lacks fails a whole comparison, unless it holds an empty list outside a payload.
+  const unmatched = (key: string): boolean => {
+    if (Object.hasOwn(preview, key)) return false;
+    const value = body[key];
+
+    return walk.hold.opaque || !Array.isArray(value) || value.length > 0;
+  };
+  if (walk.hold.whole && Object.keys(body).some(unmatched)) {
+    return { path: pointerOf(path), preview, body };
+  }
+
+  const holders = { preview, body };
+  for (const key of Object.keys(preview)) {
+    const found = valueDisagreement(
+      preview[key],
+      ownValue(body, key),
+      holders,
+      key,
+      [...path, key],
+      walk,
+    );
+    if (found !== undefined) return found;
+  }
+
+  return undefined;
+}
+
+/**
+ * The first populated value of `preview` that `body` does not carry, judged as the conformance comparator judges
+ * a manifest: a typed object by the keys the preview carries, a list and a map of payloads whole, a key the body
+ * lacks a disagreement unless the preview's is an empty list outside a payload, scalars as scalarsAgree says.
+ * isDeepStrictEqual cannot give the subset reading, the instants, or the tolerance, so the walk is written here.
+ */
+function valueDisagreement(
+  preview: unknown,
+  body: unknown,
+  holders: Holders,
+  key: string,
+  path: readonly (string | number)[],
+  walk: Walk,
+): Disagreement | undefined {
+  const kind = typedAt(walk.place.root, [...walk.place.prefix, ...path]);
+  const opaque = walk.hold.opaque || kind === "free";
+  const hold = { opaque, whole: walk.hold.whole || opaque || kind === "namespaces" };
+  const inner = { ...walk, hold };
+  if (Array.isArray(preview) && Array.isArray(body)) {
+    return listDisagreement(preview, body, path, inner);
+  }
+  if (isJsonObject(preview) && isJsonObject(body)) {
+    return objectDisagreement(preview, body, path, inner);
+  }
+
+  const emptyList = !opaque && Array.isArray(preview) && preview.length === 0;
+  const agree = body === undefined ? emptyList : scalarsAgree(preview, body, holders, key, hold);
+
+  return agree ? undefined : { path: pointerOf(path), preview, body };
+}
+
+/** The first populated value of the preview object that the body object does not carry. */
+function manifestDisagreement(
+  preview: unknown,
+  body: unknown,
+  place: PreviewPlace,
+): Disagreement | undefined {
+  if (!isJsonObject(preview) || !isJsonObject(body)) return undefined;
+
+  return objectDisagreement(preview, body, [], { place, hold: { whole: false, opaque: false } });
+}
+
+// The record path a disagreement names, in the form the layer's other refusals take (Ajv's instancePath).
+function pointerOf(path: readonly (string | number)[]): string {
+  return pointer.compile(path.map(String));
+}
+
+function refuseManifest(what: string, found: Disagreement): never {
+  throw new AtifError(
+    "invalid-manifest",
+    `manifest ${what} at ${found.path} is ${shown(found.preview)} but the record says ${shown(found.body)}`,
+    1,
+  );
+}
+
+function checkManifestSession(state: ReaderState, preview: SessionRecord): void {
+  const body = state.sessions.get(preview.session_id);
+  if (body === undefined) {
+    throw new AtifError(
+      "invalid-manifest",
+      `manifest names session "${preview.session_id}", which has no session record`,
+      1,
+    );
+  }
+
+  const place: PreviewPlace = { root: DOCUMENT, prefix: ["sessions", 0, "session"] };
+  const found = manifestDisagreement(preview.session, body.session, place);
+  if (found !== undefined) refuseManifest(`session "${preview.session_id}"`, found);
+}
+
+// The body record is compared as written: its own step_count and first_step_id are already held to the step
+// records, so a preview that agrees with the record agrees with the lines.
+function checkManifestTrajectory(state: ReaderState, preview: ManifestTrajectoryRecord): void {
+  const id = preview.trajectory_id;
+  const entry = state.trajectories.get(id);
+  if (entry === undefined) {
+    throw new AtifError(
+      "invalid-manifest",
+      `manifest names trajectory "${id}", which has no trajectory record`,
+      1,
+    );
+  }
+
+  if (preview.session_id !== undefined && preview.session_id !== entry.record.session_id) {
+    const body = entry.record.session_id;
+    refuseManifest(`trajectory "${id}"`, {
+      path: "/session_id",
+      preview: preview.session_id,
+      body,
+    });
+  }
+
+  const catalog = MANIFEST_CATALOGS.find((key) => preview.trajectory.agent?.[key] !== undefined);
+  if (catalog !== undefined) {
+    throw new AtifError(
+      "invalid-manifest",
+      `manifest trajectory "${id}" inlines agent.${catalog}, which the manifest leaves to the body record`,
+      1,
+    );
+  }
+
+  const place: PreviewPlace = { root: TRAJECTORY_RECORD, prefix: ["trajectory"] };
+  const found = manifestDisagreement(preview.trajectory, entry.record.trajectory, place);
+  if (found !== undefined) refuseManifest(`trajectory "${id}"`, found);
+}
+
+// Every populated manifest field agrees with its body record, and a record previewed is previewed once: the
+// spec's manifest preview rules.
+function checkManifest(state: ReaderState): void {
+  const seen = new Set<string>();
+  for (const preview of state.manifest?.sessions ?? []) {
+    if (seen.has(preview.session_id)) {
+      throw new AtifError(
+        "invalid-manifest",
+        `manifest lists session "${preview.session_id}" twice`,
+        1,
+      );
+    }
+    seen.add(preview.session_id);
+    checkManifestSession(state, preview);
+  }
+
+  seen.clear();
+  for (const preview of state.manifest?.trajectories ?? []) {
+    if (seen.has(preview.trajectory_id)) {
+      throw new AtifError(
+        "invalid-manifest",
+        `manifest lists trajectory "${preview.trajectory_id}" twice`,
+        1,
+      );
+    }
+    seen.add(preview.trajectory_id);
+    checkManifestTrajectory(state, preview);
   }
 }
 
@@ -410,26 +891,22 @@ function finish(state: ReaderState): AtifTrajectory {
   }
 
   checkStepCounts(state);
-  checkDeltaPrefixes(state);
-  checkLineage(state);
 
-  const trajectories: TrajectoryWithSteps[] = [...state.trajectories.values()].map((entry) => {
-    const { step_count: _count, ...trajectory } = entry.record.trajectory;
-    const firstStepId = entry.steps.length === 0 ? undefined : entry.firstStepId;
-    const hydrated =
-      firstStepId === undefined ? trajectory : { ...trajectory, first_step_id: firstStepId };
-    return {
-      type: "trajectory",
-      session_id: entry.record.session_id,
-      trajectory_id: entry.record.trajectory_id,
-      trajectory: hydrated,
-      steps: entry.steps,
-    };
-  });
+  const trajectories = builtTrajectories(state);
+  const lineage = buildLineage(trajectories);
+  refuseCycle(state, lineage);
+  for (const entry of trajectories) {
+    const held = state.trajectories.get(entry.trajectory_id) as TrajectoryState;
+    const index = stepIndex(lineage, entry);
+    checkDeltaPrefix(entry, held.line, lineage);
+    checkNestedActions(entry, held, index);
+    checkCompactionRanges(entry, held, index);
+  }
+  checkManifest(state);
 
   return {
     meta: state.meta,
-    sessions: state.sessions,
+    sessions: [...state.sessions.values()],
     trajectories,
     extensions: state.extensions,
   };
@@ -443,7 +920,8 @@ function finish(state: ReaderState): AtifTrajectory {
 export function parseAtifV2(text: string): AtifReadResult {
   const state: ReaderState = {
     meta: undefined,
-    sessions: [],
+    manifest: undefined,
+    sessions: new Map(),
     sessionsOnTrajectories: new Set(),
     trajectories: new Map(),
     extensions: [],

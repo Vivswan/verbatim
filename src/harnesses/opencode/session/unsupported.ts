@@ -50,6 +50,7 @@ import {
   refuseNamespaceKeys,
   refuseNamespaces,
   type SessionWalk,
+  storeSession,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   withoutDescendants,
@@ -948,7 +949,7 @@ function knownHeader(out: Out, header: Trajectory, at: FieldKey[]): void {
 function checkSessionTitle(out: Out, document: AtifTrajectory, root: number): void {
   // A record title the column would not give back (the store's one string rule) is the encoding rule's, and
   // fills nothing.
-  const record = document.sessions[0]?.session.title;
+  const record = storeSession(document)?.session.title;
   const own = document.trajectories[root]?.trajectory.title;
   const carried = record !== undefined && uncarriedValue(record) === undefined;
   if (carried && own !== undefined && own !== record) {

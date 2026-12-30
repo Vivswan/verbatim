@@ -15,7 +15,7 @@ import addFormats from "ajv-formats";
 import pointer from "json-pointer";
 import { isJsonObject, type JsonObject } from "../../shared/json.ts";
 import { AtifError, type AtifRecord, type RuleSlug } from "../document/records.ts";
-import { floatLiteral, isTimestamp } from "../document/util.ts";
+import { floatLiteral, isTimestamp, shown } from "../document/util.ts";
 import atifRecord from "./atif-record.schema.json" with { type: "json" };
 import canonicalActions from "./canonical-actions.schema.json" with { type: "json" };
 import commonDefs from "./common-defs.schema.json" with { type: "json" };
@@ -378,19 +378,17 @@ function checkCanonicalAction(canonical: JsonObject, line?: number): void {
   }
 }
 
-function shown(value: unknown): string {
-  return value === undefined ? "absent" : JSON.stringify(value);
-}
-
 /**
  * Refuses lineage fields that disagree about whether the trajectory is a root: a parent_trajectory_id says
  * it is not, a trajectory_depth of 0 or an empty ancestor_trajectory_ids says it is. A trajectory record
  * without parent_trajectory_id is a root; a manifest preview, every field of it optional, says nothing by
- * omission.
+ * omission. Below the root, trajectory_depth counts the ancestors, the ancestors end at the parent, and none of
+ * them is the trajectory itself or repeated.
  */
 function checkLineageAgreement(
   trajectory: JsonObject,
   kind: "trajectory" | "preview",
+  ownId: string | undefined,
   line?: number,
 ): void {
   const parent = trajectory.parent_trajectory_id;
@@ -405,6 +403,41 @@ function checkLineageAgreement(
     throw new AtifError(
       "schema-violation",
       `lineage fields disagree on whether the trajectory is a root: parent_trajectory_id ${shown(parent)}, trajectory_depth ${shown(depth)}, ancestor_trajectory_ids ${shown(ancestors)}`,
+      line,
+    );
+  }
+
+  if (typeof depth === "number" && Array.isArray(ancestors) && depth !== ancestors.length) {
+    throw new AtifError(
+      "schema-violation",
+      `lineage fields disagree: trajectory_depth ${depth} but ancestor_trajectory_ids lists ${ancestors.length}`,
+      line,
+    );
+  }
+
+  const last = Array.isArray(ancestors) ? ancestors.at(-1) : undefined;
+  if (typeof parent === "string" && last !== undefined && last !== parent) {
+    throw new AtifError(
+      "schema-violation",
+      `lineage fields disagree: ancestor_trajectory_ids ends with ${shown(last)}, not parent_trajectory_id "${parent}"`,
+      line,
+    );
+  }
+
+  if (!Array.isArray(ancestors)) return;
+
+  if (ownId !== undefined && ancestors.includes(ownId)) {
+    throw new AtifError(
+      "schema-violation",
+      `lineage fields disagree: ancestor_trajectory_ids names the trajectory itself, "${ownId}"`,
+      line,
+    );
+  }
+
+  if (new Set(ancestors).size !== ancestors.length) {
+    throw new AtifError(
+      "schema-violation",
+      "lineage fields disagree: ancestor_trajectory_ids repeats an id",
       line,
     );
   }
@@ -436,6 +469,10 @@ export function validateRecord(record: unknown, line?: number): asserts record i
     );
   }
 
+  const ownId =
+    record.type === "trajectory" && typeof record.trajectory_id === "string"
+      ? record.trajectory_id
+      : undefined;
   const check: Check = (object, defs) => {
     checkNamespaces(object, defs, line);
     checkTokenSums(object, line);
@@ -443,9 +480,11 @@ export function validateRecord(record: unknown, line?: number): asserts record i
     if (CONTENT_PART_DEFS.some((def) => defs.has(def))) checkMediaPart(object, line);
     if (CANONICAL_DEFS.some((def) => defs.has(def))) checkCanonicalAction(object, line);
     if (TRAJECTORY_DEFS.some((def) => defs.has(def))) {
-      checkLineageAgreement(object, "trajectory", line);
+      checkLineageAgreement(object, "trajectory", ownId, line);
     }
-    if (PREVIEW_DEFS.some((def) => defs.has(def))) checkLineageAgreement(object, "preview", line);
+    if (PREVIEW_DEFS.some((def) => defs.has(def))) {
+      checkLineageAgreement(object, "preview", undefined, line);
+    }
   };
   walk(record, [RECORD_ROOT], check, line);
 }

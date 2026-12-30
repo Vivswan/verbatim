@@ -205,7 +205,7 @@ function resolveParentStepId(lineage: Lineage, entry: TrajectoryWithSteps): numb
     return undefined;
   }
 
-  const index = stepIndex(lineage, parent, 0);
+  const index = stepIndex(lineage, parent);
   const byEvent = parent_event_id === undefined ? undefined : index.events.get(parent_event_id);
   if (byEvent !== undefined) return byEvent;
 
@@ -220,7 +220,7 @@ function resolveCompactionRanges(lineage: Lineage, entry: TrajectoryWithSteps): 
   );
   if (!unresolved) return entry.steps;
 
-  const events = stepIndex(lineage, entry, 0).events;
+  const events = stepIndex(lineage, entry).events;
 
   return entry.steps.map((step) => {
     if (step.compaction === undefined) return step;
@@ -291,7 +291,7 @@ function lineageFields(
 
   const fields: LineageFields = {};
   const parent = declared.parent_trajectory_id;
-  const ancestors = lineage.ancestors.get(id);
+  const ancestors = lineage.ancestors().get(id);
   if (ancestors !== undefined && (parent === undefined || lineage.byId.has(parent))) {
     fields.ancestor_trajectory_ids = ancestors;
     fields.trajectory_depth = ancestors.length;

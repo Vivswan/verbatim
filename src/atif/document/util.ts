@@ -34,6 +34,11 @@ export interface ParsedTimestamp {
   readonly fraction: string;
 }
 
+/** A value as a refusal spells it: its JSON, or `absent` for undefined. */
+export function shown(value: unknown): string {
+  return value === undefined ? "absent" : JSON.stringify(value);
+}
+
 /** `text` without a leading UTF-8 byte order mark, and whether one was there. */
 export function stripBom(text: string): { readonly text: string; readonly stripped: boolean } {
   const stripped = text.startsWith(BOM);

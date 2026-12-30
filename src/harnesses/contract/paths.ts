@@ -34,9 +34,10 @@ export const TRAJECTORIES = "trajectories";
 export const HEADER = "trajectory";
 /** A trajectory record's key for its steps. */
 export const STEPS = "steps";
-// A trajectory record's keys for its own ids.
+// A trajectory record's key for its own id.
 const TRAJECTORY_ID = "trajectory_id";
-const SESSION_ID = "session_id";
+/** A trajectory record's key for the session it names. */
+export const SESSION_ID = "session_id";
 /** The key of an extensions map, and the document's own key for its extension records. */
 export const EXTENSIONS = "extensions";
 

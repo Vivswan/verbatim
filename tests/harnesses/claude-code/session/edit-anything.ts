@@ -30,6 +30,7 @@ import { type AtifShape, atifPaths, shaped } from "../../contract/atif-schema.ts
 import {
   derivedOf,
   derivedSessionOf,
+  givenSessionIndex,
   sessionFieldPaths,
   sessionMismatches,
 } from "../../contract/derived.ts";
@@ -1124,7 +1125,11 @@ export function ruleRefusals(document: SessionDocument, stated: readonly string[
   const headers = headerRefusals(reduced);
   const left = withoutFields(reduced.trajectory, headers);
   const derived = left.sessions.flatMap((record, index) =>
-    sessionMismatches(record, derivedSessionOf(left, index), index),
+    sessionMismatches(
+      record,
+      derivedSessionOf(left, index),
+      givenSessionIndex(document.trajectory, record),
+    ),
   );
 
   return [...new Set([...stated, ...steps, ...sessions, ...headers, ...derived])];

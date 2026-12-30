@@ -48,6 +48,7 @@ import {
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
+  storeSession,
 } from "../../contract/records.ts";
 import {
   attachmentBytes,
@@ -1254,7 +1255,7 @@ export async function write(
       for (const [index, entry] of trajectory.trajectories.entries()) {
         const base = trajectoryKeys(trajectory, index);
         const row = sessionRow(entry, ids, project, profile, target, base);
-        const session = titled(row, entry === root ? trajectory.sessions[0] : undefined);
+        const session = titled(row, entry === root ? storeSession(trajectory) : undefined);
         // A session already in the store is the destination's state, not a document no drop makes writable,
         // so it is a plain error, raised after the store is opened.
         if (exists.get(session.id) !== undefined) {

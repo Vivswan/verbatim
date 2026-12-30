@@ -2,7 +2,8 @@
 // fixture session: `start_time`, `end_time`, and `final_metrics` are the file's derivation from the trajectories
 // that name the session, so a value equal to it passes (a time by its instant) and another is refused by its path;
 // `title`, `principal`, `tags`, and `extensions` are refused by path where the store has no column for them, and a
-// second session record whole; the drop `to --drop-unsupported` runs (writeLessRefused) lists exactly those paths,
+// session record other than the root's whole; the drop `to --drop-unsupported` runs (writeLessRefused) lists exactly
+// those paths,
 // and the read-back carries none of them. opencode's title column is the one carried field, both of its shapes
 // pinned below. The example carries the record whole (tests/harnesses/example/session/write.test.ts).
 import { expect, test } from "bun:test";
@@ -183,7 +184,7 @@ test.each(CASES)(
 );
 
 test.each(CASES)(
-  "%s: the session record's fields the store has no column for refuse by path and drop with the flag, a second record whole, and the read-back carries none of them",
+  "%s: the session record's fields the store has no column for refuse by path and drop with the flag, a record other than the root's whole, and the read-back carries none of them",
   async (_name, store) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-record-"));
     const given = await hydratedFixture(store);
@@ -259,4 +260,34 @@ test("opencode: a title on the record alone or on the root alone comes back on b
   const less = await roundTrip(store, unspellable, join(scratch.path, "unspellable-back"));
   expect(less.dropped).toEqual(["sessions[0].session.title"]);
   expect(titles(less.back)).toEqual(["From the root", "From the root"]);
+});
+
+// The store's record is the root's wherever it sits: an unrelated titled record first goes whole, the root's title
+// is no second title, and the row keeps it. On its own, so the title test above keeps its margin.
+test("opencode: an unrelated session record first goes whole and the row keeps the root's title", async () => {
+  const store = STORES.find((candidate) => candidate.plugin.name === "opencode");
+  if (store === undefined) throw new Error("no opencode store");
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-record-"));
+  const given = await hydratedFixture(store);
+  const { title: _title, ...untitled } = first(given).session;
+  const stray: SessionRecord = {
+    type: "session",
+    session_id: "a-stray-session",
+    session: { title: "Stray" },
+  };
+  const rooted = withRootTitle(withSession(given, untitled), "From the root");
+  const strayFirst: SessionDocument = {
+    ...rooted,
+    trajectory: { ...rooted.trajectory, sessions: [stray, ...rooted.trajectory.sessions] },
+  };
+
+  expect(await refusedBy(store, strayFirst, join(scratch.path, "stray-first"))).toEqual([
+    "sessions[0]",
+  ]);
+  const kept = await roundTrip(store, strayFirst, join(scratch.path, "stray-first-back"));
+  expect(kept.dropped).toEqual(["sessions[0]"]);
+  expect([
+    first(kept.back).session.title,
+    rootTrajectory(kept.back.trajectory).trajectory.title,
+  ]).toEqual(["From the root", "From the root"]);
 });

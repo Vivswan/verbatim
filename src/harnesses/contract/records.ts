@@ -6,11 +6,13 @@
 import { relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Blobs } from "../../atif/document/blobs.ts";
+import { rootTrajectory } from "../../atif/document/model.ts";
 import {
   type AtifTrajectory,
   type Extensible,
   type ExtensionRecord,
   type Session,
+  type SessionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../atif/document/records.ts";
 import { compareTimestamps, isTimestamp } from "../../atif/document/util.ts";
@@ -45,6 +47,7 @@ import {
   pathUnder,
   type Removed,
   SESSION,
+  SESSION_ID,
   SESSIONS,
   STEPS,
   schemaAt,
@@ -65,7 +68,10 @@ const MAX_PASSES = 100;
 export const OTHER_NAMESPACE = "an extension under a namespace verbatim does not write";
 const HEADER_EXTENSION = "no store writes an extension on the document header";
 const DOCUMENT_RECORD = "an extension record the store does not read";
-const SECOND_SESSION = "a second session record; a store holds one session, the first record's";
+const OTHER_SESSION_RECORD =
+  "a session record other than the root trajectory's; a store holds the root's session";
+const OTHER_SESSION =
+  "a session other than the root trajectory's; a store holds the root's session";
 const SESSION_FIELD = "a session record's field the writer carries nowhere in the store";
 const HARNESS_MARK = "harness";
 const HARNESS_MARK_KEYS = ["name", "version"];
@@ -956,9 +962,11 @@ export function writeSession(
 
 // The document as the ATIF layer derives it from the steps and the lineage alone: each header less the layer's own
 // and derived fields (a declared start_time stays, as hydrate keeps one on every write and the rollup's duration
-// counts from it), each session record less its derived fields, hydrated.
+// counts from it), each session record less its derived fields, hydrated. Every record the store keeps comes back
+// in the root's session, so each child is read in it here, whatever session it named.
 function derivedDocument(document: AtifTrajectory): AtifTrajectory {
   const filled = [...OWN_HEADER, ...DERIVED_HEADER];
+  const root = rootTrajectory(document);
 
   return hydrate({
     ...document,
@@ -968,6 +976,7 @@ function derivedDocument(document: AtifTrajectory): AtifTrajectory {
     })),
     trajectories: document.trajectories.map((entry) => ({
       ...entry,
+      session_id: root.session_id,
       trajectory: withoutKeys(entry.trajectory, filled),
     })),
   });
@@ -1057,16 +1066,29 @@ export interface DocumentRecordsKept {
   readonly session?: readonly SessionStoreField[];
 }
 
-// The session records: every one past the first whole (a store holds one session), and on the first each of
-// SESSION_STORE_FIELDS the store has no column for, an empty extensions map by the shared rule.
+/**
+ * The session record a store holds: the first naming the root trajectory's session, wherever it sits.
+ *
+ * @returns the record, or undefined when the root names no session or no record names the root's
+ */
+export function storeSession(document: AtifTrajectory): SessionRecord | undefined {
+  const root = rootTrajectory(document).session_id;
+  if (root === undefined) return undefined;
+
+  return document.sessions.find((record) => record.session_id === root);
+}
+
+// The session records: on the store's each of SESSION_STORE_FIELDS the store has no column for goes by path, an
+// empty extensions map by the shared rule; every other record goes whole.
 function refuseSessionRecords(
   out: UnsupportedField[],
   document: AtifTrajectory,
   carried: readonly SessionStoreField[],
 ): void {
+  const kept = storeSession(document);
   for (const [index, record] of document.sessions.entries()) {
-    if (index > 0) {
-      refuseField(out, [SESSIONS, index], SECOND_SESSION);
+    if (record !== kept) {
+      refuseField(out, [SESSIONS, index], OTHER_SESSION_RECORD);
       continue;
     }
     for (const key of SESSION_STORE_FIELDS) {
@@ -1078,10 +1100,25 @@ function refuseSessionRecords(
   }
 }
 
+// A trajectory record naming a session other than the root's: the id goes by its path, unless the record is
+// already named whole (the one-pass law); a record the store keeps comes back in the root's session.
+function refuseOtherSessions(out: UnsupportedField[], document: AtifTrajectory): void {
+  const root = rootTrajectory(document);
+  const skip = skipNamed(out, document);
+  for (const [index, entry] of document.trajectories.entries()) {
+    const other =
+      entry !== root && entry.session_id !== undefined && entry.session_id !== root.session_id;
+    if (other && !skip([TRAJECTORIES, index, SESSION_ID])) {
+      refuseField(out, [TRAJECTORIES, index, SESSION_ID], OTHER_SESSION);
+    }
+  }
+}
+
 /**
- * Name the document's own records no store carries: every extension on the header; every session record past
- * the first, whole (a store holds one session), and on the first each of SESSION_STORE_FIELDS the store has no column
- * for (an empty extensions map by the shared rule); and each extension record but the ones `kept.extension` names.
+ * Name the document's own records no store carries: every extension on the header; every session record but the
+ * root trajectory's, whole (a store holds the root's session), and on the root's each of SESSION_STORE_FIELDS the
+ * store has no column for (an empty extensions map by the shared rule); a trajectory record's session other than
+ * the root's, by its id; and each extension record but the ones `kept.extension` names.
  */
 export function refuseDocumentRecords(
   out: UnsupportedField[],
@@ -1094,6 +1131,7 @@ export function refuseDocumentRecords(
     refuseField(out, [META, EXTENSIONS, namespace], HEADER_EXTENSION);
   }
   refuseSessionRecords(out, document, kept.session ?? []);
+  refuseOtherSessions(out, document);
   const keeps = kept.extension ?? (() => false);
   for (const [index, record] of document.extensions.entries()) {
     if (!keeps(record)) refuseField(out, [EXTENSIONS, index], DOCUMENT_RECORD);

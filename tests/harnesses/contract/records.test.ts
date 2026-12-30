@@ -227,6 +227,14 @@ test("the refusal says one field in the singular, and a derived header field is 
   ]);
 });
 
+/** The document with every trajectory record in session `sessionId`. */
+function inSession(document: AtifTrajectory, sessionId: string): AtifTrajectory {
+  return {
+    ...document,
+    trajectories: document.trajectories.map((entry) => ({ ...entry, session_id: sessionId })),
+  };
+}
+
 // A hand-written document: a root with two steps and a subagent child with its own extension record.
 function twoTrajectories(): AtifTrajectory {
   const child: TrajectoryWithSteps = {
@@ -337,7 +345,7 @@ function withUndefinedTitle(document: AtifTrajectory): AtifTrajectory {
 // The document's own records are addressed by their own roots: `meta` for the header, `sessions[i]` and
 // `extensions[i]` for a record by index; `extensions["ns"]` stays the root trajectory's map.
 test("the header's extensions, a session record's field no column holds, and every extension record `kept` does not name are refused by path; the drop takes the record by index, an emptied header map, and the root's map by its quoted key", () => {
-  const given = twoTrajectories();
+  const given = inSession(twoTrajectories(), "s");
   const document: AtifTrajectory = {
     ...given,
     meta: {
@@ -1590,11 +1598,12 @@ test("withDropped puts the dropped fields on an error once and leaves one carryi
   expect(droppedBefore("text")).toEqual([]);
 });
 
-// The session records are the document's own records too: a store holds one session, so every record past the
-// first goes whole; on the first, the fields no column holds go by their path unless the caller's store carries
-// them, an empty extensions map by the rule every own record has, and the drop takes exactly those.
-test("refuseDocumentRecords names every session record past the first whole and the first's uncarried fields by path, an empty extensions map as everywhere, and the drop takes them", () => {
-  const given = twoTrajectories();
+// A store holds one session, the root trajectory's: the session record naming it is the one whose fields are
+// judged (the uncarried ones by path unless the caller's store carries them, an empty extensions map by the rule
+// every own record has), wherever it sits; every other record goes whole; a child naming another session loses
+// the id by path and is read in the root's session from then on, so the session's derivation counts its steps.
+test("refuseDocumentRecords names every session record but the root's whole, the root's uncarried fields by path, a child's session other than the root's by its id, an empty extensions map as everywhere, and the drop takes them", () => {
+  const given = inSession(twoTrajectories(), "s");
   const first: SessionRecord = {
     type: "session",
     session_id: "s",
@@ -1611,15 +1620,14 @@ test("refuseDocumentRecords names every session record past the first whole and 
   const out: UnsupportedField[] = [];
   refuseDocumentRecords(out, document);
 
-  const noPlace = "a session record's field the writer carries nowhere in the store";
-  expect(out.map((field) => [field.path, field.why])).toEqual([
-    ["sessions[0].session.title", noPlace],
-    ["sessions[0].session.principal", noPlace],
-    ["sessions[0].session.tags", noPlace],
-    ["sessions[0].session.extensions", noPlace],
-    ["sessions[1]", "a second session record; a store holds one session, the first record's"],
-    ["extensions[0]", "an extension record the store does not read"],
-    ["extensions[1]", "an extension record the store does not read"],
+  expect(out.map((field) => field.path)).toEqual([
+    "sessions[0].session.title",
+    "sessions[0].session.principal",
+    "sessions[0].session.tags",
+    "sessions[0].session.extensions",
+    "sessions[1]",
+    "extensions[0]",
+    "extensions[1]",
   ]);
   const carried: UnsupportedField[] = [];
   refuseDocumentRecords(carried, document, { session: ["title"] });
@@ -1638,6 +1646,63 @@ test("refuseDocumentRecords names every session record past the first whole and 
   ).toEqual([
     { type: "session", session_id: "s", session: { start_time: "2026-03-05T02:00:00.000Z" } },
   ]);
+
+  // The root's record is the one kept wherever it sits; a root in no session keeps none.
+  const rootSecond: UnsupportedField[] = [];
+  refuseDocumentRecords(rootSecond, { ...given, sessions: [second, first] });
+  expect(rootSecond.map((field) => field.path).slice(0, 2)).toEqual([
+    "sessions[0]",
+    "sessions[1].session.title",
+  ]);
+  const sessionless: UnsupportedField[] = [];
+  refuseDocumentRecords(sessionless, { ...twoTrajectories(), sessions: [first] });
+  expect(sessionless.map((field) => field.path)[0]).toBe("sessions[0]");
+
+  // The child is trajectories[0]; its session goes by the id's path, and the drop leaves it session-less.
+  const strayChild: AtifTrajectory = {
+    ...document,
+    trajectories: document.trajectories.map((entry) =>
+      entry.trajectory_id === "child" ? { ...entry, session_id: "other" } : entry,
+    ),
+  };
+  const stray: UnsupportedField[] = [];
+  refuseDocumentRecords(stray, strayChild);
+  expect(stray.map((field) => field.path)).toContain("trajectories[0].session_id");
+  const landed = withoutFields(strayChild, ["trajectories[0].session_id"]);
+  expect(landed.trajectories.map((entry) => entry.session_id)).toEqual([undefined, "s"]);
+  const none: UnsupportedField[] = [];
+  refuseDocumentRecords(none, landed);
+  expect(none.map((field) => field.path)).not.toContain("trajectories[0].session_id");
+
+  // A child a store refuses whole before this rule runs (codex, antigravity, claude-code) is not named beneath.
+  const whole: UnsupportedField[] = [{ path: "trajectories[0]", why: "a record the store drops" }];
+  refuseDocumentRecords(whole, strayChild);
+  expect(whole.map((field) => field.path)).not.toContain("trajectories[0].session_id");
+
+  // The stores read every kept record in the root's session, so the session derives over the child's steps too: an
+  // end at the root's last step is refused as derived, one at the child's later step passes.
+  const timed = (end: string): AtifTrajectory => ({
+    ...strayChild,
+    sessions: [{ type: "session", session_id: "s", session: { end_time: end } }],
+    trajectories: strayChild.trajectories.map((entry) => ({
+      ...entry,
+      steps: entry.steps.map((step) => ({
+        ...step,
+        start_time: "2026-03-05T02:00:00Z",
+        end_time: entry.trajectory_id === "child" ? "2026-03-05T03:00:00Z" : "2026-03-05T02:00:02Z",
+      })),
+    })),
+  });
+  const early: UnsupportedField[] = [];
+  refuseDocumentRecords(early, timed("2026-03-05T02:00:02Z"));
+  refuseDerived(early, timed("2026-03-05T02:00:02Z"));
+  expect(early.map((field) => field.path)).toEqual(
+    expect.arrayContaining(["trajectories[0].session_id", "sessions[0].session.end_time"]),
+  );
+  const late: UnsupportedField[] = [];
+  refuseDocumentRecords(late, timed("2026-03-05T03:00:00Z"));
+  refuseDerived(late, timed("2026-03-05T03:00:00Z"));
+  expect(late.map((field) => field.path)).not.toContain("sessions[0].session.end_time");
 });
 
 // A session record's start, end, and rollup are the file's from the trajectories that name the session, as a

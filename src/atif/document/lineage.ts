@@ -1,33 +1,44 @@
 // The trajectory graph of an in-memory document, as hydrate and the reader walk it: entries by id and file
 // order, the children of each, the ids whose parent chain cycles, the ancestor chain of each anchored in the file,
 // and the step index of a trajectory (event ids and action ids to the step carrying them, the prefix a Delta child
-// inherits included), computed as the spec's reference implementation computes them.
+// inherits included), computed as the spec's reference implementation computes them, with one difference: an id
+// declared both in the inherited prefix and in the child's own steps resolves to the earliest step here, where the
+// reference keeps the child's own, so a grandchild cutting the prefix shorter still finds the prefix's.
 
 import { stepIdAt } from "./model.ts";
 import type { Step, TrajectoryWithSteps } from "./records.ts";
 
-const MAX_DELTA_DEPTH = 64;
-
 /**
  * The trajectory graph of a document: entries by id, file order, children, the ids whose parent chain cycles,
- * `[root, ..., parent]` per trajectory where the chain anchors in the file, and the hydrated copies as they are
- * produced, so a child reads the derived fields of its parent.
+ * `[root, ..., parent]` per trajectory where the chain anchors in the file, the hydrated copies as they are
+ * produced, so a child reads the derived fields of its parent, and each copy's step index once folded.
  */
 export interface Lineage {
   readonly byId: ReadonlyMap<string, TrajectoryWithSteps>;
   readonly order: ReadonlyMap<string, number>;
   readonly children: ReadonlyMap<string, readonly TrajectoryWithSteps[]>;
   readonly cyclic: ReadonlySet<string>;
-  readonly ancestors: ReadonlyMap<string, readonly string[]>;
+  readonly ancestors: () => ReadonlyMap<string, readonly string[]>;
   readonly hydrated: Map<string, TrajectoryWithSteps>;
+  readonly indices: Map<TrajectoryWithSteps, StepIndex>;
 }
 
-/** Event ids and action ids to the step id that carries them, the inherited Delta prefix included. */
+/** A step's ordered event lists: its own event_ids first, then each action's, in the step's order. */
+export type EventLists = readonly (readonly string[])[];
+
+/**
+ * The step ids a trajectory has, its event ids and action ids to the step id carrying them (the earliest step to
+ * carry an id keeps it, the inherited Delta prefix's before the trajectory's own), and each step's event lists.
+ */
 export interface StepIndex {
+  readonly steps: Set<number>;
   readonly events: Map<string, number>;
+  readonly lists: Map<number, EventLists>;
   readonly actions: Map<string, number>;
 }
 
+// No graph library here: graphlib's findCycles yields strongly connected components, not the ordered edge path
+// and the record line the reader's refusal names from this walk.
 function cyclicIds(byId: ReadonlyMap<string, TrajectoryWithSteps>): Set<string> {
   const cyclic = new Set<string>();
   const settled = new Set<string>();
@@ -52,30 +63,53 @@ function cyclicIds(byId: ReadonlyMap<string, TrajectoryWithSteps>): Set<string> 
   return cyclic;
 }
 
+/** Where a climb from one id stops: the ids passed, and the chain the top one hangs from, or none to hang from. */
+interface Climb {
+  readonly path: string[];
+  readonly base: readonly string[] | undefined;
+}
+
+// Up from `start` to the first id whose chain is known (its chain plus itself is the base), a root (an empty
+// base), or an external parent's child (its declared ancestors, or none).
+function climb(
+  byId: ReadonlyMap<string, TrajectoryWithSteps>,
+  chains: ReadonlyMap<string, readonly string[]>,
+  start: string,
+): Climb {
+  const path: string[] = [];
+  let current: string = start;
+  for (;;) {
+    const known = chains.get(current);
+    if (known !== undefined) return { path, base: [...known, current] };
+
+    path.push(current);
+    const trajectory = byId.get(current)?.trajectory;
+    const parent: string | undefined = trajectory?.parent_trajectory_id;
+    if (parent === undefined) return { path, base: [] };
+    if (!byId.has(parent)) return { path, base: trajectory?.ancestor_trajectory_ids };
+
+    current = parent;
+  }
+}
+
+// Each id's chain, found by climbing to a known chain, a root, or an external parent and filling down, so a deep
+// tree never recurses.
 function ancestorChains(
   byId: ReadonlyMap<string, TrajectoryWithSteps>,
   cyclic: ReadonlySet<string>,
 ): Map<string, readonly string[]> {
   const chains = new Map<string, readonly string[]>();
-  const chainOf = (id: string): readonly string[] | undefined => {
-    const known = chains.get(id);
-    if (known !== undefined) return known;
 
-    const trajectory = byId.get(id)?.trajectory;
-    const parent = trajectory?.parent_trajectory_id;
-    let chain: readonly string[] | undefined;
-    if (parent === undefined) chain = [];
-    else if (byId.has(parent)) {
-      const above = chainOf(parent);
-      chain = above === undefined ? undefined : [...above, parent];
-    } else chain = trajectory?.ancestor_trajectory_ids;
+  for (const start of byId.keys()) {
+    if (cyclic.has(start) || chains.has(start)) continue;
 
-    if (chain !== undefined) chains.set(id, chain);
-    return chain;
-  };
-
-  for (const id of byId.keys()) {
-    if (!cyclic.has(id)) chainOf(id);
+    const { path, base } = climb(byId, chains, start);
+    let chain = base;
+    for (let index = path.length - 1; index >= 0 && chain !== undefined; index -= 1) {
+      const id = path[index] as string;
+      chains.set(id, chain);
+      chain = [...chain, id];
+    }
   }
 
   return chains;
@@ -99,14 +133,17 @@ export function buildLineage(trajectories: readonly TrajectoryWithSteps[]): Line
   }
 
   const cyclic = cyclicIds(byId);
+  // The chains are hydration's alone, and a deep tree's are large, so they are built on the first ask.
+  let chains: Map<string, readonly string[]> | undefined;
 
   return {
     byId,
     order,
     children,
     cyclic,
-    ancestors: ancestorChains(byId, cyclic),
+    ancestors: () => (chains ??= ancestorChains(byId, cyclic)),
     hydrated: new Map(),
+    indices: new Map(),
   };
 }
 
@@ -117,11 +154,13 @@ export function current(lineage: Lineage, id: string): TrajectoryWithSteps | und
 
 /** Records the ids one step carries; the first step to carry an id keeps it. */
 function indexStep(step: Step, stepId: number, index: StepIndex): void {
-  const eventIds = [
-    ...(step.event_ids ?? []),
-    ...(step.actions ?? []).flatMap((action) => action.event_ids ?? []),
+  index.steps.add(stepId);
+  const lists: EventLists = [
+    step.event_ids ?? [],
+    ...(step.actions ?? []).map((action) => action.event_ids ?? []),
   ];
-  for (const eventId of eventIds) {
+  index.lists.set(stepId, lists);
+  for (const eventId of lists.flat()) {
     if (!index.events.has(eventId)) index.events.set(eventId, stepId);
   }
   for (const action of step.actions ?? []) {
@@ -142,7 +181,7 @@ function deltaParent(
 }
 
 /** Where a Delta child's own steps begin, so the inherited prefix is everything the parent has before it. */
-function prefixEnd(entry: TrajectoryWithSteps): number {
+export function prefixEnd(entry: TrajectoryWithSteps): number {
   if (entry.steps.length > 0 || entry.trajectory.first_step_id !== undefined) {
     return (entry.trajectory.first_step_id ?? 1) - 1;
   }
@@ -150,23 +189,72 @@ function prefixEnd(entry: TrajectoryWithSteps): number {
   return entry.trajectory.parent_step_id ?? 0;
 }
 
-export function stepIndex(lineage: Lineage, entry: TrajectoryWithSteps, depth: number): StepIndex {
-  const index: StepIndex = { events: new Map(), actions: new Map() };
+/** The index of `entry`'s own steps: their ids, and their event ids and action ids to the step carrying them. */
+function ownIndex(entry: TrajectoryWithSteps): StepIndex {
+  const index: StepIndex = {
+    steps: new Set(),
+    events: new Map(),
+    lists: new Map(),
+    actions: new Map(),
+  };
   entry.steps.forEach((step, position) => {
     indexStep(step, stepIdAt(entry, position), index);
   });
 
-  const parent = deltaParent(lineage, entry);
-  if (parent === undefined || depth >= MAX_DELTA_DEPTH) return index;
-
-  const inherited = stepIndex(lineage, parent, depth + 1);
-  const end = prefixEnd(entry);
-  for (const [eventId, stepId] of inherited.events) {
-    if (stepId <= end && !index.events.has(eventId)) index.events.set(eventId, stepId);
-  }
-  for (const [actionId, stepId] of inherited.actions) {
-    if (stepId <= end && !index.actions.has(actionId)) index.actions.set(actionId, stepId);
-  }
-
   return index;
+}
+
+// An inherited binding at or before the prefix end replaces the child's own later one, so a grandchild cutting the
+// prefix shorter still finds it.
+function takeEarlier(
+  own: Map<string, number>,
+  inherited: ReadonlyMap<string, number>,
+  end: number,
+): void {
+  for (const [id, stepId] of inherited) {
+    const current = own.get(id);
+    if (stepId <= end && (current === undefined || stepId < current)) own.set(id, stepId);
+  }
+}
+
+// What a Delta child inherits from its parent's index: the steps up to its prefix end, their event lists, and
+// their ids.
+function takeInherited(index: StepIndex, inherited: StepIndex, end: number): void {
+  for (const stepId of inherited.steps) {
+    if (stepId <= end) index.steps.add(stepId);
+  }
+  for (const [stepId, lists] of inherited.lists) {
+    if (stepId <= end && !index.lists.has(stepId)) index.lists.set(stepId, lists);
+  }
+  takeEarlier(index.events, inherited.events, end);
+  takeEarlier(index.actions, inherited.actions, end);
+}
+
+/**
+ * The step index of `entry`: its own steps, plus the prefix a Delta child inherits from its parent chain, each
+ * link cut at that child's prefix end. The chain is folded from its top down and each link's index kept on the
+ * lineage, so a chain of any depth never recurses and is folded once however many children read it.
+ */
+export function stepIndex(lineage: Lineage, entry: TrajectoryWithSteps): StepIndex {
+  const cached = lineage.indices.get(entry);
+  if (cached !== undefined) return cached;
+
+  const chain = [entry];
+  const seen = new Set([entry.trajectory_id]);
+  let parent = deltaParent(lineage, entry);
+  while (parent !== undefined && !lineage.indices.has(parent) && !seen.has(parent.trajectory_id)) {
+    chain.push(parent);
+    seen.add(parent.trajectory_id);
+    parent = deltaParent(lineage, parent);
+  }
+
+  let inherited = parent === undefined ? undefined : lineage.indices.get(parent);
+  for (const link of chain.toReversed()) {
+    const index = ownIndex(link);
+    if (inherited !== undefined) takeInherited(index, inherited, prefixEnd(link));
+    lineage.indices.set(link, index);
+    inherited = index;
+  }
+
+  return inherited as StepIndex;
 }

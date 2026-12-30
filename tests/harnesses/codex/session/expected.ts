@@ -54,6 +54,7 @@ import {
   derivedMismatches,
   derivedOf,
   derivedSessionOf,
+  givenSessionIndex,
   sessionFieldPaths,
   sessionMismatches,
 } from "../../contract/derived.ts";
@@ -1489,7 +1490,7 @@ function expectedDocumentPaths(document: AtifTrajectory, rootId: string): string
     document.meta.extensions !== undefined && namespaces.length === 0
       ? ["meta.extensions"]
       : namespaces.map((namespace) => fieldPath("meta", "extensions", namespace));
-  // The session records: the first's fields no field of the rollout holds, every record past the first whole.
+  // The session records: the root's fields no field of the rollout holds, every other record whole.
   const sessions = sessionFieldPaths(document);
   const read = keptRecordIndex(document, rootId);
   const records = document.extensions.flatMap((_record, index) =>
@@ -2285,7 +2286,11 @@ export function expectedUnsupported(document: SessionDocument): string[] {
     ...paths,
     ...derivedMismatches(header, derivedOf(left, root.trajectory_id), ""),
     ...left.sessions.flatMap((record, index) =>
-      sessionMismatches(record, derivedSessionOf(left, index), index),
+      sessionMismatches(
+        record,
+        derivedSessionOf(left, index),
+        givenSessionIndex(document.trajectory, record),
+      ),
     ),
   ];
   const folded = foldEmptied(

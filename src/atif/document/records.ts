@@ -37,9 +37,10 @@ export type MediaPartType = "image" | "audio" | "video" | "document";
 export type TruncationStrategy = "head" | "tail" | "head_tail";
 
 /**
- * The conformance registry's slugs this module names in a refusal or a warning, plus three of verbatim's own
- * the registry does not cover: `unsafe-archive-entry` and `blob-digest-mismatch` for the archive layer, and
- * `migration-unpromoted-non-integer` for a v1 value an integer field cannot take.
+ * The conformance registry's slugs this module names in a refusal or a warning, plus five of verbatim's own
+ * the registry does not cover: `unsafe-archive-entry` and `blob-digest-mismatch` for the archive layer,
+ * `migration-unpromoted-non-integer` for a v1 value an integer field cannot take, `invalid-manifest` for a header
+ * manifest that is no preview of the body records, and `unresolved-parent-action` for an action nested under none.
  */
 export type RuleSlug =
   | "blob-digest-mismatch"
@@ -57,6 +58,7 @@ export type RuleSlug =
   | "invalid-record-type"
   | "invalid-schema-version"
   | "invalid-sha256-urn"
+  | "invalid-manifest"
   | "lineage-cycle"
   | "migration-continuation-cycle"
   | "migration-naive-timestamp"
@@ -74,6 +76,7 @@ export type RuleSlug =
   | "unknown-enum-value"
   | "unknown-field"
   | "unresolved-action-ref"
+  | "unresolved-parent-action"
   | "unsafe-archive-entry"
   | "v1-invalid-content-part"
   | "v1-invalid-llm-call-count"
@@ -583,18 +586,10 @@ export interface AtifTrajectory {
   readonly extensions: readonly ExtensionRecord[];
 }
 
-/** A trajectory as the manifest previews it; every field optional. */
-export interface ManifestTrajectory {
-  readonly parent_trajectory_id?: string;
-  readonly parent_reason?: string;
-  readonly parent_step_id?: number;
-  readonly parent_steps_excluded?: boolean;
-  readonly agent?: { readonly name?: string; readonly model?: { readonly name?: string } };
-  readonly status?: string;
+/** A trajectory as the manifest previews it: every field of the record optional, the agent's included. */
+export interface ManifestTrajectory extends Partial<Omit<Trajectory, "agent">> {
   readonly step_count?: number;
-  readonly first_step_id?: number;
-  readonly start_time?: Timestamp;
-  readonly end_time?: Timestamp;
+  readonly agent?: Partial<AgentMetadata>;
 }
 
 /** A trajectory entry of the manifest. */

@@ -7,6 +7,7 @@
 // spec's values are pinned by hand in tests/harnesses/contract/records.test.ts, which is where a wrong header
 // choice would show.
 import { isDeepStrictEqual } from "node:util";
+import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
   Session,
@@ -22,14 +23,17 @@ import {
   OWN_HEADER,
   SESSION_DERIVED,
   SESSION_STORE_FIELDS,
+  storeSession,
 } from "../../../src/harnesses/contract/records.ts";
 import { withoutKeys } from "../../../src/shared/json.ts";
 
 const FILLED = [...OWN_HEADER, ...DERIVED_HEADER];
 
 // The document as the file derives it from the steps and the lineage alone, every header's and every session
-// record's derived fields taken off first.
+// record's derived fields taken off first, and every record read in the root's session, as the stores give it back.
 function derivedFile(document: AtifTrajectory): AtifTrajectory {
+  const root = rootTrajectory(document);
+
   return hydrate({
     ...document,
     sessions: document.sessions.map((record) => ({
@@ -38,6 +42,7 @@ function derivedFile(document: AtifTrajectory): AtifTrajectory {
     })),
     trajectories: document.trajectories.map((entry) => ({
       ...entry,
+      session_id: root.session_id,
       trajectory: withoutKeys(entry.trajectory, FILLED),
     })),
   });
@@ -90,17 +95,24 @@ export function sessionMismatches(
   ).map((key) => `sessions[${index}].session.${key}`);
 }
 
+/** The index of the session record with `record`'s id on the document as given, where the walk spells its paths. */
+export function givenSessionIndex(given: AtifTrajectory, record: SessionRecord): number {
+  return given.sessions.findIndex((candidate) => candidate.session_id === record.session_id);
+}
+
 /**
- * The session records as the shared by-path rule names them: every record past the first whole, and the first's
- * store fields (none of these writers carries one) by their paths.
+ * The session records as the shared by-path rule names them: the store's (the first naming the root trajectory's
+ * session) by its store fields (none of these writers carries one), every other record whole.
  */
 export function sessionFieldPaths(document: AtifTrajectory): string[] {
+  const kept = storeSession(document);
+
   return document.sessions.flatMap((record, index) =>
-    index > 0
-      ? [`sessions[${index}]`]
-      : SESSION_STORE_FIELDS.filter((key) => record.session[key] !== undefined).map(
+    record === kept
+      ? SESSION_STORE_FIELDS.filter((key) => record.session[key] !== undefined).map(
           (key) => `sessions[${index}].session.${key}`,
-        ),
+        )
+      : [`sessions[${index}]`],
   );
 }
 
