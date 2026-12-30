@@ -6,14 +6,16 @@
 // headers on the command line, nothing read from the environment or a file; the key reaches the harness through
 // its own knob and never a line this script prints, and a line names the endpoint by its host at most.
 //
-// The wiring per harness is the harness's own provider knobs as a field pass against a real provider measured
-// them, the base URL as given and each harness appending its own route to it; the plug-ins spell the same knobs
-// for the recorder in their launch env().
-import { mkdir, writeFile } from "node:fs/promises";
+// The wiring per harness is its own command for the turn with its permissions narrowed. The endpoint reaches the
+// harness through the plug-in's launch env(), the one spelling of each harness's provider knobs, which the sandbox
+// feeds the recorder through too; the base URL is the provider's in the harness dialect's own convention (where
+// /v1/messages hangs for the Anthropic dialect, where /responses and /chat/completions hang for the OpenAI ones),
+// as given, and each plug-in derives its harness's own knob from it; a gateway serving both conventions off one
+// root takes that root for every harness. A field run passes env() no probe window, so the harness keeps its own
+// compaction limits.
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
 import { Command, CommanderError, InvalidArgumentError } from "commander";
-import { stringify as stringifyToml } from "smol-toml";
 import {
   parseHarnessRef,
   type Request,
@@ -37,14 +39,17 @@ import {
   type VerdictRow,
   verifyOptions,
 } from "../src/cli/session/verify.ts";
-import { sessionMetaOf } from "../src/harnesses/codex/session/locate.ts";
-import type { Harness } from "../src/harnesses/contract/records.ts";
+import { headerLines } from "../src/harnesses/contract/launch.ts";
+import type { Endpoint, Harness, Header, Roots } from "../src/harnesses/contract/records.ts";
+import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
 import { DIALECTS } from "../src/request/dialects.ts";
+import { requestHeaders } from "../src/request/records.ts";
+import { runtimeRoot } from "../src/sandbox/process/home.ts";
 import { firstLine, runCollected } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
-import { isJsonObject } from "../src/shared/json.ts";
-import { tempRoot } from "../src/shared/temp.ts";
+import { isJsonObject, ownValue } from "../src/shared/json.ts";
+import { tempRoot, tempVariables } from "../src/shared/temp.ts";
 
 const LABEL = "test_field";
 const EXIT_OK = 0;
@@ -53,16 +58,9 @@ const EXIT_USAGE = 2;
 // The routes the dialects post to; a base URL that already ends in one would have the harness append its own route
 // after it.
 const PROVIDER_ROUTES = Object.values(DIALECTS).map((dialect) => dialect.path);
-// The one variable the key rides in where a harness reads its key from its environment through its config.
-const KEY_VARIABLE = "VERBATIM_FIELD_API_KEY";
-// Codex's own openai provider, which no model_providers entry may override: it moves by openai_base_url and
-// authenticates by CODEX_API_KEY.
-const CODEX_OPENAI = "openai";
-// Codex's other built-in providers, each wired to its own place; a generated entry under one of their ids is ignored
-// or refused, so a rollout recorded under one takes no endpoint of ours.
-const CODEX_BUILT_IN = ["amazon-bedrock", "amazon-bedrock-runtime", "gcp", "ollama", "lmstudio"];
 const RESUME_MS = 300_000;
 const POST_MS = 60_000;
+const FIELD_TEMP_PREFIX = "verbatim-field-";
 const KEY_MASK = "<api-key>";
 const URL_MASK = "<base-url>";
 
@@ -76,59 +74,26 @@ const OWNED_HEADERS: Readonly<Record<string, string>> = {
 
 // One reply's worth of output: the Responses API's floor for max_output_tokens, enough under every dialect.
 const MINIMUM_BUDGET = 16;
-// What a harness keeps of this process's environment beside the wiring's own variables.
-const TEMP_VARIABLES = ["TMPDIR", "TMP", "TEMP"] as const;
-// What keeps Claude Code from pulling anything beside the turn, as its plug-in sets for the recorder.
-const CLAUDE_QUIET: Readonly<Record<string, string>> = {
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-  DISABLE_TELEMETRY: "1",
-  DISABLE_ERROR_REPORTING: "1",
-  DISABLE_AUTOUPDATER: "1",
-  CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1",
-  CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
-  DO_NOT_TRACK: "1",
-};
 
-/** One extra request header, as given. */
-type Header = readonly [name: string, value: string];
-
-/** The endpoint the real-provider step runs against: the base URL as given, its host for the lines, the key, the extra headers. */
-interface Endpoint {
-  readonly baseUrl: string;
-  readonly host: string;
-  readonly apiKey: string;
-  readonly headers: readonly Header[];
-}
-
-/** The written session as the harness is pointed at it: the user's HOME, the harness home under it, the cwd. */
-interface Placement {
-  readonly userHome: string;
-  readonly home: string;
-  readonly workspace: string;
-}
-
-/** What one resume needs: the binary, the endpoint, the model, where the session is, its id and files, the turn. */
+/** What one resume's command line needs: the binary, the model, the session's id and files, the turn. */
 interface ResumeInput {
   readonly binary: string;
-  readonly endpoint: Endpoint;
   readonly model: string;
-  readonly placement: Placement;
   readonly sessionId: string;
   readonly files: readonly string[];
   readonly turn: string;
 }
 
-/** The harness's own command for the turn and the environment it reads the provider from. */
-interface Resume {
-  readonly argv: readonly string[];
-  readonly env: Readonly<Record<string, string>>;
-}
-
-/** One harness's field wiring: the route it appends to the base URL, and its resume with the provider in its knobs. */
+/** One harness's field wiring: its own command for the turn with its permissions narrowed, and the variables a field run sets beside the plug-in's env(). */
 interface Wiring {
   /** The reason a turn cannot reach the harness on its command line, or nothing; settled before anything runs. */
   readonly turnRule?: (turn: string) => string | undefined;
-  resume(input: ResumeInput): Promise<Resume>;
+
+  /** The harness's command for the turn. */
+  argv(input: ResumeInput): string[];
+
+  /** The variables a field run sets beside the plug-in's own, none for most harnesses. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** The two verdicts of the real-provider step. */
@@ -143,174 +108,59 @@ type FileRecord = VerifyResult | (VerifyResult & { readonly real: RealVerdicts }
 /** A refusal of the command line, before anything runs; the entry prints it and exits 2. */
 class UsageRefusal extends Error {}
 
-// The extra headers as one set: a name given twice is one line of both values, as the provider reads a repeated
-// header (two anthropic-beta lines name two betas).
-function headerLines(endpoint: Endpoint): Readonly<Record<string, string>> {
-  return Object.fromEntries(new Headers(endpoint.headers.map(([name, value]) => [name, value])));
-}
-
 const WIRINGS: Readonly<Record<string, Wiring>> = {
   "claude-code": {
-    async resume({ binary, endpoint, model, placement, sessionId, turn }) {
-      const env: Record<string, string> = {
-        ...CLAUDE_QUIET,
-        HOME: placement.userHome,
-        CLAUDE_CONFIG_DIR: placement.home,
-        ANTHROPIC_BASE_URL: endpoint.baseUrl,
-        ANTHROPIC_AUTH_TOKEN: endpoint.apiKey,
-        ANTHROPIC_MODEL: model,
-      };
-      if (endpoint.headers.length > 0) {
-        env.ANTHROPIC_CUSTOM_HEADERS = Object.entries(headerLines(endpoint))
-          .map(([name, value]) => `${name}: ${value}`)
-          .join("\n");
-      }
-
-      return {
-        argv: [
-          binary,
-          "-p",
-          "--resume",
-          sessionId,
-          "--permission-mode",
-          "plan",
-          "--output-format",
-          "json",
-          "--model",
-          model,
-          "--",
-          turn,
-        ],
-        env,
-      };
-    },
+    argv: ({ binary, model, sessionId, turn }) => [
+      binary,
+      "-p",
+      "--resume",
+      sessionId,
+      "--permission-mode",
+      "plan",
+      "--output-format",
+      "json",
+      "--model",
+      model,
+      "--",
+      turn,
+    ],
   },
   codex: {
-    // The provider table entry is named after the rollout's recorded model_provider: codex resumes a thread only
-    // under a provider of that name.
-    async resume({ binary, endpoint, model, placement, sessionId, files, turn }) {
-      const provider = (await sessionMetaOf(files[0] ?? "")).model_provider;
-      if (typeof provider !== "string" || provider === "") {
-        throw new Error("the written rollout's session_meta names no model_provider");
-      }
-
-      const env: Record<string, string> = { HOME: placement.userHome, CODEX_HOME: placement.home };
-      const settings = {
-        model,
-        model_provider: provider,
-        web_search: "disabled",
-        analytics: { enabled: false },
-      };
-      let config: Record<string, unknown>;
-      if (CODEX_BUILT_IN.includes(provider)) {
-        throw new Error(
-          `the field script wires no endpoint onto codex's built-in ${provider} provider, which the rollout records as its model_provider`,
-        );
-      }
-      if (provider === CODEX_OPENAI) {
-        if (endpoint.headers.length > 0) {
-          throw new Error(
-            "a rollout recorded under codex's own openai provider takes no extra headers",
-          );
-        }
-        config = { ...settings, openai_base_url: endpoint.baseUrl };
-        env.CODEX_API_KEY = endpoint.apiKey;
-      } else {
-        const extra = endpoint.headers.length === 0 ? {} : { http_headers: headerLines(endpoint) };
-        config = {
-          ...settings,
-          model_providers: {
-            [provider]: {
-              name: provider,
-              base_url: endpoint.baseUrl,
-              env_key: KEY_VARIABLE,
-              wire_api: "responses",
-              ...extra,
-            },
-          },
-        };
-        env[KEY_VARIABLE] = endpoint.apiKey;
-      }
-      await writeFile(join(placement.home, "config.toml"), stringifyToml(config));
-
-      return {
-        argv: [
-          binary,
-          "exec",
-          "--json",
-          "--skip-git-repo-check",
-          "--sandbox",
-          "read-only",
-          // Named on the line: on resume codex restores the rollout's own model over a config.toml `model`.
-          "--model",
-          model,
-          "resume",
-          sessionId,
-          "--",
-          turn,
-        ],
-        env,
-      };
-    },
+    // Named on the line: on resume codex restores the rollout's own model over a config.toml `model`.
+    argv: ({ binary, model, sessionId, turn }) => [
+      binary,
+      "exec",
+      "--json",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "--model",
+      model,
+      "resume",
+      sessionId,
+      "--",
+      turn,
+    ],
   },
   opencode: {
-    async resume({ binary, endpoint, model, placement, sessionId, turn }) {
-      const configDir = join(placement.userHome, ".config", "opencode");
-      const config = join(configDir, "opencode.json");
-      const pinned = `anthropic/${model}`;
-      await mkdir(configDir, { recursive: true });
-      await writeFile(
-        config,
-        `${JSON.stringify(
-          {
-            update: "disable",
-            share: "disabled",
-            model: pinned,
-            providers: {
-              anthropic: {
-                settings: { baseURL: `${endpoint.baseUrl}/v1` },
-                headers: {
-                  Authorization: `Bearer {env:${KEY_VARIABLE}}`,
-                  ...headerLines(endpoint),
-                },
-                models: { [model]: { name: model } },
-              },
-            },
-          },
-          null,
-          2,
-        )}\n`,
-      );
-
-      return {
-        argv: [
-          binary,
-          "run",
-          "--standalone",
-          "--format",
-          "json",
-          "--agent",
-          "plan",
-          "--session",
-          sessionId,
-          "--model",
-          pinned,
-          "--",
-          turn,
-        ],
-        env: {
-          HOME: placement.userHome,
-          XDG_CONFIG_HOME: join(placement.userHome, ".config"),
-          XDG_DATA_HOME: join(placement.home, ".local", "share"),
-          XDG_CACHE_HOME: join(placement.userHome, ".cache"),
-          XDG_STATE_HOME: join(placement.userHome, ".local", "state"),
-          OPENCODE_CONFIG: config,
-          OPENCODE_DISABLE_AUTOUPDATE: "1",
-          OPENCODE_CONFIG_PROJECT_DISABLE: "1",
-          [KEY_VARIABLE]: endpoint.apiKey,
-        },
-      };
-    },
+    // The pin names the model's family's provider entry, as the plug-in's env() writes it.
+    argv: ({ binary, model, sessionId, turn }) => [
+      binary,
+      "run",
+      "--standalone",
+      "--format",
+      "json",
+      "--agent",
+      "plan",
+      "--session",
+      sessionId,
+      "--model",
+      `${wireOf(model).provider}/${model}`,
+      "--",
+      turn,
+    ],
+    // A field run resumes in the session's real cwd, whose own opencode.json stays out of it.
+    env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1" },
   },
   antigravity: {
     // Measured on 1.6.4: agy's -p is a bare flag and the prompt a positional it reads as a flag when it starts
@@ -319,45 +169,27 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
       turn.startsWith("-")
         ? "agy reads a turn starting with a dash as a flag; give antigravity a turn that starts otherwise"
         : undefined,
-    async resume({ binary, endpoint, model, placement, sessionId, turn }) {
-      const env: Record<string, string> = {
-        HOME: placement.home,
-        // agy appends /v1/chat/completions to the URL whatever it carries; behind the hash it lands in the fragment.
-        AGY_LLM_GATEWAY_URL: `${endpoint.baseUrl}/chat/completions#`,
-        AGY_LLM_GATEWAY_API_KEY: endpoint.apiKey,
-        AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
-        AGY_LLM_GATEWAY_MODELS: model,
-        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-      };
-      if (endpoint.headers.length > 0) {
-        env.AGY_LLM_GATEWAY_HEADERS = JSON.stringify(headerLines(endpoint));
-      }
-
-      return {
-        argv: [
-          binary,
-          "--conversation",
-          sessionId,
-          "--mode",
-          "plan",
-          "--output-format",
-          "json",
-          "--model",
-          model,
-          "-p",
-          turn,
-        ],
-        env,
-      };
-    },
+    argv: ({ binary, model, sessionId, turn }) => [
+      binary,
+      "--conversation",
+      sessionId,
+      "--mode",
+      "plan",
+      "--output-format",
+      "json",
+      "--model",
+      model,
+      "-p",
+      turn,
+    ],
   },
   example: {
-    async resume({ binary, endpoint, model, files, turn }) {
-      return {
-        argv: [process.execPath, binary, `--session=${files[0] ?? ""}`, `--text=${turn}`],
-        env: { EXAMPLE_ENDPOINT: endpoint.baseUrl, EXAMPLE_MODEL: model },
-      };
-    },
+    argv: ({ binary, files, turn }) => [
+      process.execPath,
+      binary,
+      `--session=${files[0] ?? ""}`,
+      `--text=${turn}`,
+    ],
   },
 };
 
@@ -440,8 +272,10 @@ function headerOf(text: string, previous: readonly Header[]): Header[] {
   } catch (error) {
     throw new InvalidArgumentError(messageOf(error));
   }
-  const owner = OWNED_HEADERS[name.toLowerCase()];
-  if (owner !== undefined) throw new InvalidArgumentError(`${name} is ${owner}, not a --header`);
+  const owner = ownValue(OWNED_HEADERS, name.toLowerCase());
+  if (typeof owner === "string") {
+    throw new InvalidArgumentError(`${name} is ${owner}, not a --header`);
+  }
 
   return [...previous, [name, value]];
 }
@@ -485,7 +319,7 @@ function endpointOf(flags: Flags): Endpoint | undefined {
     );
   }
 
-  return { baseUrl: baseUrl.replace(/\/+$/, ""), host: url.host, apiKey, headers: flags.header };
+  return { url: baseUrl.replace(/\/+$/, ""), key: apiKey, headers: flags.header };
 }
 
 // Where a harness puts its reason: the last line it printed, after any frame or trace above it.
@@ -493,21 +327,11 @@ function lastLine(text: string): string {
   return text.split("\n").findLast((line) => line.trim() !== "") ?? "";
 }
 
-// The harness sees this machine's PATH and temp directory, the wiring's variables, and nothing else of this
-// process: an exported knob of the same harness (a database path, a base URL) would steer the run off the
-// scratch placement.
+// The harness sees this machine's PATH, the step's own temp directory, the plug-in's and the wiring's variables, and
+// nothing else of this process: an exported knob of the same harness (a database path, a base URL) would steer the
+// run off the scratch placement.
 function childEnvironment(own: Readonly<Record<string, string>>): Record<string, string> {
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "",
-    LANG: "C.UTF-8",
-    TERM: "dumb",
-  };
-  for (const name of TEMP_VARIABLES) {
-    const value = process.env[name];
-    if (value !== undefined) env[name] = value;
-  }
-
-  return { ...env, ...own };
+  return { PATH: process.env.PATH ?? "", LANG: "C.UTF-8", TERM: "dumb", ...own };
 }
 
 // The steps a session has, none when the store holds no such session.
@@ -536,21 +360,39 @@ async function errorClassOf(response: Response): Promise<string> {
 async function resumeVerdict(
   plugin: Harness,
   wiring: Wiring,
+  endpoint: Endpoint,
+  placement: Roots,
   input: ResumeInput,
 ): Promise<Verdict<"resume">> {
-  const { home } = input.placement;
-  if (!isPresent(input.placement.workspace)) {
-    return failedVerdict(
-      "resume",
-      new Error("the session claims a cwd that is not on this machine"),
-    );
+  const { home } = placement;
+  if (!isPresent(placement.workspace)) {
+    // Honest, and named as its own class: the tester's runner resumes such a session elsewhere.
+    return {
+      step: "resume",
+      outcome: "failed",
+      class: "cwd absent",
+      detail: "the session claims a cwd that is not on this machine",
+      dropped: [],
+    };
   }
 
   const before = await stepsHeld(plugin, home, input.sessionId);
-  const { argv, env } = await wiring.resume(input);
-  const run = await runCollected(argv, {
-    cwd: input.placement.workspace,
-    env: childEnvironment(env),
+  // No probe window: the harness keeps its own limits, so the turn runs as the user's own would. Its scratch and
+  // socket go under a temp root and a runtime root of the step's own, gone when the step ends.
+  await using temp = tempRoot(FIELD_TEMP_PREFIX);
+  using runtime = runtimeRoot();
+  const env = await plugin.launch.env({
+    ...placement,
+    endpoint,
+    window: undefined,
+    tempDir: temp.path,
+    runtimeDir: runtime.path,
+    model: input.model,
+    sessionId: input.sessionId,
+  });
+  const run = await runCollected(wiring.argv(input), {
+    cwd: placement.workspace,
+    env: childEnvironment({ ...tempVariables(temp.path), ...env, ...wiring.env }),
     timeout: RESUME_MS,
   });
   if (run.code !== 0) {
@@ -602,17 +444,15 @@ async function shapeVerdict(
     request: { ...made, params: { ...made.params, max_tokens: budgetOf(made) } },
     dialect,
   });
-  // The request's own headers as the derive filled them, a user's line over one of the same name, the key last.
-  const headers: Record<string, string> = {
-    ...rendered.headers,
-    ...headerLines(endpoint),
-    authorization: `Bearer ${endpoint.apiKey}`,
-  };
+  // The request's own headers as the derive filled them, a user's line over one of the same name, the key last
+  // (`requestHeaders`); the route is the rendered path less the part the dialect's base already carries.
+  const headers = requestHeaders(rendered, endpoint.key, headerLines(endpoint));
   const query = rendered.query === "" ? "" : `?${rendered.query}`;
+  const route = rendered.path.slice(DIALECTS[dialect].base.length);
 
   let response: Response;
   try {
-    response = await fetch(`${endpoint.baseUrl}${rendered.path}${query}`, {
+    response = await fetch(`${endpoint.url}${route}${query}`, {
       method: "POST",
       headers,
       body: JSON.stringify(rendered.body),
@@ -673,11 +513,15 @@ async function realVerdicts(
   let resume: Verdict<"resume">;
   try {
     const binary = await binaryFor(harness, SILENT);
-    resume = await resumeVerdict(plugin, wiring, {
+    const { target } = result.layout;
+    const placement = {
+      home: target.home,
+      userHome: target.userHome,
+      workspace: written.workspace.path,
+    };
+    resume = await resumeVerdict(plugin, wiring, endpoint, placement, {
       binary: binary.path,
-      endpoint,
       model,
-      placement: { ...result.layout.target, workspace: written.workspace.path },
       sessionId: written.sessionId,
       files: written.paths,
       turn: flags.turn,
@@ -721,7 +565,7 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
   const refused =
     endpoint === undefined ? undefined : WIRINGS[bound.plugin.name]?.turnRule?.(flags.turn);
   if (refused !== undefined) usage(refused);
-  await using scratch = tempRoot("verbatim-field-");
+  await using scratch = tempRoot(FIELD_TEMP_PREFIX);
   const records: FileRecord[] = [];
   let failed = false;
   for (const [index, file] of files.entries()) {
@@ -765,7 +609,10 @@ function program() {
     ),
   )
     .optionsGroup("Provider:")
-    .option("--base-url <url>", "the provider's base URL, as given; the harness appends its route")
+    .option(
+      "--base-url <url>",
+      "the provider's base URL as the harness's dialect takes it, as given: where /v1/messages hangs (Anthropic), where /responses and /chat/completions hang (OpenAI); each harness appends its route",
+    )
     .option("--api-key <key>", "the provider's key, a value; it appears in no line printed")
     .option(
       "--header <line>",

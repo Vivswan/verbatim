@@ -1,0 +1,23 @@
+// The endpoints every plug-in's env() test spells: the recorder's, as the sandbox passes it to a harness of each
+// dialect, and a real provider's, hand-written behind a gateway path with a key and three headers, one name twice,
+// so a knob that drops the path, the key, or a repeated name's second value shows in one assertion.
+import type { Endpoint, Harness } from "../../../src/harnesses/contract/records.ts";
+import { recorderEndpoint } from "../../../src/sandbox/process/inside.ts";
+
+const RECORDER_ORIGIN = "http://127.0.0.1:4242";
+
+/** The recorder as the sandbox passes it to `plugin` under `model`: the origin with the dialect's base, the one key, no headers. */
+export function recorderEndpointOf(plugin: Pick<Harness, "dialect">, model: string): Endpoint {
+  return recorderEndpoint(RECORDER_ORIGIN, plugin.dialect(model));
+}
+
+/** A real provider behind a gateway path, with a key and a repeated header; every value is an example. */
+export const REAL_ENDPOINT: Endpoint = {
+  url: "https://gateway.example.com/llm",
+  key: "sk-example-field-key",
+  headers: [
+    ["X-Test", "1"],
+    ["anthropic-beta", "feature-one"],
+    ["anthropic-beta", "feature-two"],
+  ],
+};

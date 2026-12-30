@@ -1,9 +1,9 @@
 // The example harness's binary: a script that reads a session file, posts one Anthropic-dialect request per model
-// call to the endpoint its environment names, offering its own tool and the home's tools file's and running the
-// one it can (read_file; any other call comes back as an errored result), appends what happened to the session,
-// and exits. It renders the same assembly the derivation uses, so the two agree by construction, but for the tools
-// file under its home, which the script offers as a harness's plugins add tools and the derivation leaves to the
-// live side (the harness record's `homeOwned`).
+// call to the endpoint its environment names, with the key and the extra headers it names, offering its own tool and
+// the home's tools file's and running the one it can (read_file; any other call comes back as an errored result),
+// appends what happened to the session, and exits. It renders the same assembly the derivation uses, so the two
+// agree by construction, but for the tools file under its home, which the script offers as a harness's plugins add
+// tools and the derivation leaves to the live side (the harness record's `homeOwned`).
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
@@ -12,6 +12,7 @@ import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import Ajv2020 from "ajv/dist/2020.js";
+import Ajv from "ajv/dist/jtd.js";
 import addFormats from "ajv-formats";
 import writeFileAtomic from "write-file-atomic";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
@@ -23,7 +24,7 @@ import {
 } from "../../../atif/document/records.ts";
 import profileSchema from "../../../profile/store/profile.schema.json" with { type: "json" };
 import { anthropic } from "../../../request/anthropic.ts";
-import type { FunctionTool } from "../../../request/records.ts";
+import { type FunctionTool, requestHeaders } from "../../../request/records.ts";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent, realInside } from "../../../shared/fs.ts";
@@ -41,6 +42,8 @@ import {
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
   type Framing,
+  HEADERS_VAR,
+  KEY_VAR,
   LOCAL_COMMAND_PREFIX,
   MODEL_VAR,
   READ_FILE_TOOL,
@@ -53,7 +56,6 @@ import { placedAs } from "../session/locate.ts";
 import { parseSessionFile } from "../session/read.ts";
 import { renderSessionFile } from "../session/write.ts";
 
-const PLACEHOLDER_KEY = "example";
 const TOOL_USE_STOP = "tool_use";
 const COMPACTION_TRIGGER = "manual";
 const COMPACTION_BOUNDARY = "replace";
@@ -129,16 +131,24 @@ const FLAGS = {
 // What `--turns` prints after each turn it took, the line a driver waits for.
 const TURN_DONE = "done";
 
+// The extra headers as the launch writes them: one JSON object of lines, parsed and held to string values at once.
+const parseHeaderLines = new Ajv().compileParser<Record<string, string>>({
+  values: { type: "string" },
+});
+
 type Flags = ReturnType<typeof parseArgs<{ options: typeof FLAGS }>>["values"];
 
 /**
- * What one invocation does: which session, which turn, against which endpoint, as which version, and the model
- * its environment names, which every request asks for over the session's own; none means the session's.
+ * What one invocation does: which session, which turn, against which endpoint with which key and extra headers,
+ * as which version, and the model its environment names, which every request asks for over the session's own;
+ * none means the session's.
  */
 export interface ScriptRun {
   readonly session: string;
   readonly turn: Turn;
   readonly endpoint: string;
+  readonly key: string;
+  readonly headers: Readonly<Record<string, string>>;
   readonly model: string | undefined;
   readonly workspace: string;
   readonly version: string;
@@ -282,10 +292,12 @@ export const sendOverHttp: Send = async (url, headers, body) => {
   return { status: response.statusCode ?? 0, text: await text(response) };
 };
 
-async function post(endpoint: string, body: JsonObject, send: Send): Promise<Reply> {
+// The head as measured, a given line over one of the same name, and the key as the bearer token, as the real
+// Anthropic-dialect harness sends its auth token (`requestHeaders`).
+async function post(run: ScriptRun, body: JsonObject, send: Send): Promise<Reply> {
   // The route goes after the endpoint as given, path and all, as a harness appends its own.
-  const url = new URL(`${endpoint.replace(/\/+$/, "")}${anthropic.path}`);
-  const headers = { ...EXAMPLE_HEAD.headers, "x-api-key": PLACEHOLDER_KEY };
+  const url = new URL(`${run.endpoint.replace(/\/+$/, "")}${anthropic.path}`);
+  const headers = requestHeaders(EXAMPLE_HEAD, run.key, run.headers);
   const answer = await send(url, headers, JSON.stringify(body));
   if (answer.status < 200 || answer.status >= 300) {
     throw new Error(`${answer.status} from ${url}: ${answer.text}`);
@@ -442,6 +454,20 @@ function turnTextOf(line: string): string {
 // What one process's requests carry on the wire that a resume's do not, so the two tell apart in a capture.
 const TURNS_WIRE: JsonObject = { metadata: { user_id: TURNS_MODE } };
 
+// Absent or empty is none.
+function headersOf(text: string | undefined): Record<string, string> {
+  if (text === undefined || text === "") return {};
+
+  const lines = parseHeaderLines(text);
+  if (lines === undefined) {
+    throw new Error(
+      `${HEADERS_VAR} is not a JSON object of header lines: ${parseHeaderLines.message}`,
+    );
+  }
+
+  return lines;
+}
+
 function parseRun(
   { session, text, compact, turns }: Flags,
   env: Readonly<Record<string, string | undefined>>,
@@ -455,6 +481,9 @@ function parseRun(
   const endpoint = env[ENDPOINT_VAR];
   if (endpoint === undefined || endpoint === "") throw new Error(`${ENDPOINT_VAR} is unset`);
 
+  const key = env[KEY_VAR];
+  if (key === undefined || key === "") throw new Error(`${KEY_VAR} is unset`);
+
   const model = env[MODEL_VAR];
   let turn: Invocation["turns"] = "stdin";
   if (text !== undefined) turn = { type: "user", text };
@@ -464,6 +493,8 @@ function parseRun(
     run: {
       session,
       endpoint,
+      key,
+      headers: headersOf(env[HEADERS_VAR]),
       model: model === "" ? undefined : model,
       workspace,
       version,
@@ -496,14 +527,14 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
   let document = withModel(file.document.trajectory, model);
 
   let reply = await post(
-    run.endpoint,
+    run,
     anthropic.render(requestOf(document, framing, run.turn, model, run.wire)),
     send,
   );
   document = withSteps(document, turnSteps(run.turn, reply, run.workspace));
   while (run.turn.type === "user" && reply.stop === TOOL_USE_STOP) {
     reply = await post(
-      run.endpoint,
+      run,
       anthropic.render(requestOf(document, framing, undefined, model, run.wire)),
       send,
     );
@@ -521,7 +552,7 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
  * the transport, the script's own unless a test double passes another; `--turns` takes one user text per line of
  * stdin in one process, JSON-encoded, printing `done` after each, until the input ends.
  *
- * @throws {Error} the flags are not one session with one of a text, a compaction, or the turns, or `--version` beside them, or the endpoint is unset
+ * @throws {Error} the flags are not one session with one of a text, a compaction, or the turns, or `--version` beside them, or the endpoint or the key is unset, or the headers are not a JSON object of lines
  */
 export async function main(
   argv: readonly string[],

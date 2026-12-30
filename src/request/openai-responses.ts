@@ -51,7 +51,8 @@ import {
 } from "./util.ts";
 
 const NAME = "openai-responses";
-const PATH = "/v1/responses";
+const BASE = "/v1";
+const PATH = `${BASE}/responses`;
 const CONTENT_TYPE = "application/json";
 const INPUT_SLOT = "input";
 const TEXT_PART_TYPES = new Set(["input_text", "output_text"]);
@@ -492,6 +493,7 @@ function renderUsage(metrics: Metrics): JsonObject {
 /** The OpenAI Responses dialect. */
 export const openaiResponses: Dialect<typeof NAME> = {
   name: NAME,
+  base: BASE,
   path: PATH,
   contentType: CONTENT_TYPE,
   parse,

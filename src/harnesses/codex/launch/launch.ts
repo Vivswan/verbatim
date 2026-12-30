@@ -8,10 +8,11 @@
 //
 // `latest` is the package's `latest` tag, which names the platform build's version. `env` writes the config.toml
 // a private CODEX_HOME reads: the home's own config.toml where the placement laid one, and over its keys the
-// launcher's: the endpoint under the provider id the thread's rollout records (for a thread not yet written, the
-// provider the run asks for, else the launcher's own name; `openai_base_url` for the built-in `openai`), the
-// model, analytics and web search off, and a low auto-compact limit for a home with no config.toml, which has run
-// Codex under the launcher's alone; it names HOME too, which the binary's host roots come from.
+// launcher's: the endpoint, with its headers, under the provider id the thread's rollout records (for a thread not
+// yet written, the provider the run asks for, else the launcher's own name; `openai_base_url` for the built-in
+// `openai`), the model, analytics and web search off, and the probe's auto-compact limit for a home with no
+// config.toml, which has run Codex under the launcher's alone; it names HOME too, which the binary's host roots
+// come from.
 //
 // `resume` runs one more turn headless under the model the config names, passed as `--model` since `exec resume`
 // keeps the thread's recorded model over a config.toml `model` (`launch_value` in `exec/src/lib.rs` at the tag:
@@ -23,11 +24,24 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { identity } from "es-toolkit";
 import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
-import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
-import type { CompactInput, EnvInput, Launch, ResumeInput, Roots } from "../../contract/records.ts";
+import {
+  headerLines,
+  hostPlatform,
+  npmLaunch,
+  type PlatformPackage,
+} from "../../contract/launch.ts";
+import type {
+  CompactInput,
+  EnvInput,
+  Launch,
+  ProbeWindow,
+  ResumeInput,
+  Roots,
+} from "../../contract/records.ts";
 import { pastLimit } from "../../contract/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
@@ -46,12 +60,12 @@ const VERSION_LINE = /codex-cli (\S+)/;
 const LAUNCHER_PACKAGE = "@openai/codex";
 const UNFENCED_PLATFORM = "win32";
 const API_KEY_VARIABLE = "OPENAI_API_KEY";
-const API_KEY = "verbatim";
 const DEFAULT_HOME_DIR = ".codex";
 const HOME_VARIABLE = "CODEX_HOME";
 const BIN_DIR = "bin";
 const PACKAGE_METADATA = "codex-package.json";
-const TOKENS_BEFORE_COMPACT = pastLimit(95_000, AUTO_COMPACT_TOKEN_LIMIT);
+const PROBE_WINDOW: ProbeWindow = { kind: "threshold", tokens: AUTO_COMPACT_TOKEN_LIMIT };
+const TOKENS_BEFORE_COMPACT = pastLimit(95_000, PROBE_WINDOW.tokens);
 const RESUME_FLAGS = [
   "--skip-git-repo-check",
   "--dangerously-bypass-approvals-and-sandbox",
@@ -68,6 +82,8 @@ const RESERVED_PROVIDERS = [
   "ollama",
   "lmstudio",
 ];
+// The binary appends `/responses` to base_url, the OpenAI convention, so the knob takes the base itself.
+const providerBase: Launch["providerBase"] = identity;
 
 /** What codex publishes for a host: the tarball's platform suffix, and the target triple its vendor directory is named by. */
 interface Published {
@@ -136,31 +152,41 @@ async function configuredProvider(
 }
 
 /**
- * The launcher's own keys of the fence's config.toml: the model, the provider, web search off, the recorder as
- * the provider's endpoint (`openai_base_url` for the built-in provider, whose `model_providers` entry takes a
- * catalog URL alone, no endpoint, `merge_configured_model_providers`; a table under the id for any other, its
- * display name the launcher's own since Codex tells its built-in by the display name, `is_openai` compares it
- * with "OpenAI", `client.rs`), and analytics off; the derivation holds a resumed home's config.toml to them.
+ * The launcher's own keys of the fence's config.toml: the model, the provider, web search off, the endpoint `base`
+ * (the OpenAI base as given, which the binary appends `/responses` to) as the provider's (`openai_base_url` for
+ * the built-in provider, whose `model_providers` entry takes a catalog URL alone, no endpoint and no headers,
+ * `merge_configured_model_providers`; a table under the id for any other, the endpoint's `headers` as its
+ * `http_headers`, its display name the launcher's own since Codex tells its built-in by the display name,
+ * `is_openai` compares it with "OpenAI", `client.rs`), and analytics off; the derivation holds a resumed home's
+ * config.toml to them.
+ *
+ * @throws {Error} extra headers under the built-in provider, whose entry carries none
  */
 export function laidConfig(
   model: string,
   provider: string,
-  recorderUrl: string,
+  base: string,
+  headers: Readonly<Record<string, string>> = {},
 ): Record<string, unknown> {
-  const endpoint = `${recorderUrl}/v1`;
+  const given = Object.keys(headers).length > 0;
+  if (provider === OPENAI_PROVIDER && given) {
+    throw new Error(
+      `the thread records codex's built-in ${OPENAI_PROVIDER} provider, whose entry takes no extra headers`,
+    );
+  }
+
+  const table: Record<string, unknown> = {
+    name: MODEL_PROVIDER,
+    base_url: base,
+    env_key: API_KEY_VARIABLE,
+    wire_api: "responses",
+  };
+  if (given) table.http_headers = headers;
+
   const recorder =
     provider === OPENAI_PROVIDER
-      ? { openai_base_url: endpoint }
-      : {
-          model_providers: {
-            [provider]: {
-              name: MODEL_PROVIDER,
-              base_url: endpoint,
-              env_key: API_KEY_VARIABLE,
-              wire_api: "responses",
-            },
-          },
-        };
+      ? { openai_base_url: base }
+      : { model_providers: { [provider]: table } };
 
   return {
     model,
@@ -171,25 +197,38 @@ export function laidConfig(
   };
 }
 
+// The auto-compact limit is the probe's window, and the launcher's for a home with no config.toml alone: one with
+// a config.toml settles the thresholds itself, as the derivation reads them (`compactionLimits`); a field run
+// passes no window, so the binary keeps its own.
+function probeLimit(
+  window: ProbeWindow | undefined,
+  laid: Record<string, unknown> | undefined,
+): Record<string, bigint> {
+  if (window === undefined || laid !== undefined) return {};
+  if (window.kind !== "threshold") {
+    throw new Error(`codex compacts past a threshold; it has no knob for a ${window.kind} window`);
+  }
+
+  return { model_auto_compact_token_limit: BigInt(window.tokens) };
+}
+
 // The home's forwarded keys (`forwardedConfig`: the ones the derivation reads or refuses by name, never the inert
-// rest) under the launcher's own (`laidConfig`). The auto-compact limit is the launcher's for a home with no
-// config.toml alone: one with a config.toml settles the thresholds itself, as the derivation reads them
-// (`compactionLimits`). The home's integers come as bigint and its floats as numbers, and the writer keeps each
-// its kind (`numbersAsFloat`), so `10000.0` stays the float Codex's integer keys refuse; the TOML writer escapes
-// what a basic string cannot carry raw, a DEL among them, which JSON's escaping leaves as is.
+// rest) under the launcher's own (`laidConfig`). The home's integers come as bigint and its floats as numbers, and
+// the writer keeps each its kind (`numbersAsFloat`), so `10000.0` stays the float Codex's integer keys refuse; the
+// TOML writer escapes what a basic string cannot carry raw, a DEL among them, which JSON's escaping leaves as is.
 function configText(
   input: EnvInput,
   provider: string,
   laid: Record<string, unknown> | undefined,
 ): string {
-  const limit =
-    laid === undefined ? { model_auto_compact_token_limit: BigInt(AUTO_COMPACT_TOKEN_LIMIT) } : {};
+  const { endpoint, window } = input;
+  const lines = endpoint.headers.length === 0 ? {} : headerLines(endpoint);
 
   return stringifyToml(
     {
       ...(laid === undefined ? {} : forwardedConfig(laid)),
-      ...laidConfig(input.model, provider, input.recorderUrl),
-      ...limit,
+      ...laidConfig(input.model, provider, providerBase(endpoint.url, input.model), lines),
+      ...probeLimit(window, laid),
     },
     { numbersAsFloat: true },
   );
@@ -237,11 +276,12 @@ function installRoot(path: string): string | undefined {
   return isFileSync(join(root, PACKAGE_METADATA)) ? root : undefined;
 }
 
-// Every turn of the binary sees this process's environment, the homes given over it, and the key the config names.
+// Every turn of the binary sees this process's environment, which carries the key `env` set, and the homes given
+// over it.
 function run(path: string, args: readonly string[], placement: Roots): Promise<Collected> {
   return runCollected([path, ...args], {
     cwd: placement.workspace,
-    env: { ...process.env, ...homesOf(placement), [API_KEY_VARIABLE]: API_KEY },
+    env: { ...process.env, ...homesOf(placement) },
   });
 }
 
@@ -301,6 +341,8 @@ export const launch: Launch = {
     await mkdir(home, { recursive: true });
   },
 
+  providerBase,
+
   async env(input: EnvInput): Promise<Record<string, string>> {
     await mkdir(input.home, { recursive: true });
     // The home's config.toml as the placement laid it, read as the derivation reads it (`homeConfig`), so a file
@@ -311,7 +353,7 @@ export const launch: Launch = {
       configText(input, provider, homeConfig(input).table),
     );
 
-    return { ...homesOf(input), [API_KEY_VARIABLE]: API_KEY };
+    return { ...homesOf(input), [API_KEY_VARIABLE]: input.endpoint.key };
   },
 
   resume: turn,
@@ -321,4 +363,5 @@ export const launch: Launch = {
   },
 
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
+  probeWindow: PROBE_WINDOW,
 };

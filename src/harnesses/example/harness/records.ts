@@ -18,8 +18,14 @@ export const EXAMPLE_VERSION = verified.version;
 /** The shipped script, named by its path under src/ without the extension, as the sandbox resolves one. */
 export const EXAMPLE_SCRIPT = "harnesses/example/launch/script";
 
-/** The environment variable naming the model endpoint's origin. */
+/** The environment variable naming the endpoint's base URL, which the script appends `/v1/messages` to. */
 export const ENDPOINT_VAR = "EXAMPLE_ENDPOINT";
+
+/** The environment variable carrying the endpoint's key, which every request sends as its bearer token. */
+export const KEY_VAR = "EXAMPLE_KEY";
+
+/** The environment variable carrying the endpoint's extra headers as one JSON object of lines; absent is none. */
+export const HEADERS_VAR = "EXAMPLE_HEADERS";
 
 /** The environment variable naming the model every request asks for, over the session's own; a session naming none keeps it. */
 export const MODEL_VAR = "EXAMPLE_MODEL";

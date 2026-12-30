@@ -43,14 +43,14 @@ function written(provider: string, endpoint: string): Record<string, unknown> {
 // The table under comparison is the one the launcher writes, read back through the parser the home's own goes
 // through, so launch.ts, settings.ts and this comparison cannot drift apart.
 test("the laid configuration as its TOML spells it, a forwarded key at any value and an inert key are no difference; each of the launcher's own keys away from its laid value is, named", () => {
-  const spelled = written("verbatim", "http://127.0.0.1:43121");
+  const spelled = written("verbatim", "http://127.0.0.1:43121/v1");
   expect(difference(undefined).unmeasured).toEqual([]);
   expect(difference(LAID).unmeasured).toEqual([]);
   expect(difference(spelled).unmeasured).toEqual([]);
   // The recorder's endpoint is minted per run, so it compares by shape, a loopback URL ending in /v1, under either
   // provider; another host, another path, or a hostname differs, and so does the rest of the block.
   expect(
-    difference(written("openai", "http://127.0.0.1:2"), laidTable("gpt-example", "openai"))
+    difference(written("openai", "http://127.0.0.1:2/v1"), laidTable("gpt-example", "openai"))
       .unmeasured,
   ).toEqual([]);
   for (const endpoint of [

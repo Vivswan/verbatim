@@ -52,7 +52,8 @@ import {
 } from "./util.ts";
 
 const NAME = "openai-chat";
-const PATH = "/v1/chat/completions";
+const BASE = "/v1";
+const PATH = `${BASE}/chat/completions`;
 const CONTENT_TYPE = "application/json";
 const TOOL_CALLS_SLOT = "tool_calls";
 const USAGE_KEYS: UsageKeys = {
@@ -517,6 +518,7 @@ function renderUsage(metrics: Metrics): JsonObject {
 /** The OpenAI Chat Completions dialect. */
 export const openaiChat: Dialect<typeof NAME> = {
   name: NAME,
+  base: BASE,
   path: PATH,
   contentType: CONTENT_TYPE,
   parse,

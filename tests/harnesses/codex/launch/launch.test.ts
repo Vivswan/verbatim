@@ -26,12 +26,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { jsonl } from "js-jsonl";
 import { parse as parseToml } from "smol-toml";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf, withRegistry } from "../../../helpers/host/npm.ts";
+import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 
 const SESSION = "00000000-0000-4000-8000-000000000001";
 // The directory the platform package names for each platform: the spec the launcher's selection must meet.
@@ -47,6 +49,7 @@ const PLATFORM = hostPlatform().replace(/-musl$/, "");
 const FETCHED = "9.9.9";
 const LATEST_PATH = "/@openai%2Fcodex/latest";
 const TARBALL_PATH = `/@openai/codex/-/codex-${FETCHED}-${PLATFORM}.tgz`;
+const RECORDER = recorderEndpointOf(harness, "probe-model");
 
 // The provider fields of a written config.toml: a type literal, which the parser's table converts to; an interface,
 // with no implicit index signature, does not.
@@ -145,7 +148,8 @@ async function configOf(home: string, rollout: string): Promise<ProviderConfig> 
     home,
     userHome: home,
     workspace: home,
-    recorderUrl: "http://127.0.0.1:4242",
+    endpoint: RECORDER,
+    window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
     model: "example-model",
@@ -162,14 +166,15 @@ function headerOf(provider: string | undefined): string {
   return `${jsonl.stringify([{ timestamp: HEADER.timestamp, ordinal: 0, type: "session_meta", payload }])}\n`;
 }
 
-test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, and names both homes", async () => {
+test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, the recorder's key in the variable env_key names, and names both homes", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
   const home = scratch.path;
   const env = await launch.env({
     home,
     userHome: home,
     workspace: join(home, "ws"),
-    recorderUrl: "http://127.0.0.1:4242",
+    endpoint: RECORDER,
+    window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
     model: "example-model",
@@ -177,7 +182,7 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
   });
   const config = readFileSync(join(home, "config.toml"), "utf8");
 
-  expect(env).toEqual({ HOME: home, CODEX_HOME: home, OPENAI_API_KEY: expect.any(String) });
+  expect(env).toEqual({ HOME: home, CODEX_HOME: home, OPENAI_API_KEY: RECORDER.key });
   expect(config).toContain('model = "example-model"');
   expect(config).toContain('model_provider = "verbatim"');
   expect(config).toContain('base_url = "http://127.0.0.1:4242/v1"');
@@ -191,6 +196,39 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
   expect(Number(autoCompact)).toBeGreaterThan(0);
   expect(launch.tokensBeforeCompact).toBeGreaterThan(Number(autoCompact));
   expect(config).not.toContain("preferred_auth_method");
+  expect(config).not.toContain("http_headers");
+});
+
+// A real provider's endpoint: codex appends /responses to base_url, so the URL goes as given, path included; the
+// key rides in the variable env_key names; the headers are the table's http_headers, a repeated name's values
+// joined; and no compaction limit is written, so the binary keeps its own.
+test("env spells a real endpoint: base_url is the URL as given, the key is in the env_key variable, the headers are http_headers, and no compaction limit is written", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const home = scratch.path;
+  const env = await launch.env({
+    home,
+    userHome: home,
+    workspace: join(home, "ws"),
+    endpoint: REAL_ENDPOINT,
+    window: undefined,
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
+    model: "example-model",
+    sessionId: SESSION,
+  });
+  const config = parseToml(readFileSync(join(home, "config.toml"), "utf8"));
+
+  expect(env.OPENAI_API_KEY).toBe(REAL_ENDPOINT.key);
+  expect(config.model_providers).toEqual({
+    verbatim: {
+      name: "verbatim",
+      base_url: "https://gateway.example.com/llm",
+      env_key: "OPENAI_API_KEY",
+      wire_api: "responses",
+      http_headers: { "anthropic-beta": "feature-one, feature-two", "x-test": "1" },
+    },
+  });
+  expect(config).not.toHaveProperty("model_auto_compact_token_limit");
 });
 
 // A caller's home lays its config.toml into the sandbox, so a fenced run meets the home's own settings (measured on
@@ -239,7 +277,8 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
     home,
     userHome: home,
     workspace: join(home, "ws"),
-    recorderUrl: "http://127.0.0.1:4242",
+    endpoint: RECORDER,
+    window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
     model: "example-model",
@@ -295,7 +334,8 @@ test("env refuses a laid config.toml that is not TOML by its path and position, 
       home,
       userHome: home,
       workspace: join(home, "ws"),
-      recorderUrl: "http://127.0.0.1:4242",
+      endpoint: RECORDER,
+      window: launch.probeWindow,
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
       model: "example-model",
@@ -319,7 +359,8 @@ test("env writes a config a TOML parser reads back whole, a model name carrying 
     home,
     userHome: home,
     workspace: home,
-    recorderUrl: "http://127.0.0.1:1",
+    endpoint: RECORDER,
+    window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
     model,
@@ -456,7 +497,8 @@ test("resume runs the given binary in the workspace: the headless flags, the con
     home,
     userHome: dir,
     workspace,
-    recorderUrl: "http://127.0.0.1:1",
+    endpoint: RECORDER,
+    window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
     model: "m",
@@ -502,7 +544,8 @@ test("env on a home without the thread names the asked provider, and resume seed
       home,
       userHome: dir,
       workspace: dir,
-      recorderUrl: "http://127.0.0.1:4242",
+      endpoint: RECORDER,
+      window: launch.probeWindow,
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
       model: "example-model",

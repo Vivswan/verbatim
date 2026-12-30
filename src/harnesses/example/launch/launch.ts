@@ -5,13 +5,14 @@
 
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { identity } from "es-toolkit";
 import {
   driveLines,
   findShippedScript,
   runCollected,
   shippedCopy,
 } from "../../../sandbox/process/util.ts";
-import { versionRun } from "../../contract/launch.ts";
+import { headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
@@ -27,6 +28,8 @@ import {
   EXAMPLE_NAME,
   EXAMPLE_SCRIPT,
   EXAMPLE_VERSION,
+  HEADERS_VAR,
+  KEY_VAR,
   MODEL_VAR,
 } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
@@ -40,6 +43,8 @@ const BUNDLE_FLAGS = ["build", "--target=node", "--format=esm"];
 const TOKENS_BEFORE_COMPACT = unlimited(1200);
 // The launcher, named after the script, .mjs for the same reason as the program beside it.
 const LAUNCHER = `${basename(EXAMPLE_SCRIPT)}.mjs`;
+// The script appends `/v1/messages` itself, the Anthropic convention, so the knob takes the base.
+const providerBase: Launch["providerBase"] = identity;
 
 function launcherFor(version: string): string {
   const call = `main(process.argv.slice(2), process.env, process.cwd(), ${JSON.stringify(version)})`;
@@ -101,8 +106,16 @@ function homeUnder(userHome: string): string {
 
 async function seed(): Promise<void> {}
 
+// The example configures no compaction window, so the probe's window is not read.
 async function env(input: EnvInput): Promise<Record<string, string>> {
-  return { [ENDPOINT_VAR]: input.recorderUrl, [MODEL_VAR]: input.model };
+  const { endpoint } = input;
+
+  return {
+    [ENDPOINT_VAR]: providerBase(endpoint.url, input.model),
+    [MODEL_VAR]: input.model,
+    [KEY_VAR]: endpoint.key,
+    ...headerVariable(endpoint, HEADERS_VAR, headerJson),
+  };
 }
 
 async function runBinary(
@@ -154,8 +167,10 @@ export const launch: Launch = {
   fetch,
   homeUnder,
   seed,
+  providerBase,
   env,
   resume,
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
+  probeWindow: undefined,
 };

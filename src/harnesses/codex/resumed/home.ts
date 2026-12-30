@@ -34,7 +34,7 @@ const PROVIDER_KEY = "model_provider";
 const PROVIDERS_KEY = "model_providers";
 const ENDPOINT_SHAPE = /^http:\/\/127\.0\.0\.1:\d+\/v1$/;
 const ENDPOINT_MARK = Symbol("the recorder's endpoint");
-const LAID_RECORDER = "http://127.0.0.1:0";
+const LAID_RECORDER = "http://127.0.0.1:0/v1";
 const LAID_NAME = "the launcher's configuration";
 
 /** What a resumed home's config.toml at `path` sets away from the launcher's own keys of the laid configuration, each named, or none; and the provider it names while the thread records none, which Codex follows. */

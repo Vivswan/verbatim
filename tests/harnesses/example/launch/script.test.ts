@@ -43,7 +43,7 @@ const ASK: { readonly type: "user"; readonly text: string } = {
   type: "user",
   text: "What is in notes.txt?",
 };
-const ENV = { EXAMPLE_ENDPOINT: "http://127.0.0.1:1" };
+const ENV = { EXAMPLE_ENDPOINT: "http://127.0.0.1:1", EXAMPLE_KEY: "example" };
 // A tool whose schema reaches a definition through an encoded pointer: a valid URI reference, which the draft passes.
 const REF_TOOL: FunctionTool = {
   type: "function",
@@ -103,6 +103,8 @@ async function resumed(
     wire: {},
     turn: ASK,
     endpoint: recorder.url,
+    key: ENV.EXAMPLE_KEY,
+    headers: {},
     model: "env-model",
     workspace,
     version: EXAMPLE_VERSION,
@@ -307,6 +309,8 @@ test.each(REFUSED_TOOLS_FILES)(
         wire: {},
         turn: ASK,
         endpoint: ENV.EXAMPLE_ENDPOINT,
+        key: ENV.EXAMPLE_KEY,
+        headers: {},
         model: "env-model",
         workspace,
         version: EXAMPLE_VERSION,
@@ -501,6 +505,8 @@ test("a refused post leaves the session file as it was", async () => {
       wire: {},
       turn: ASK,
       endpoint: ENV.EXAMPLE_ENDPOINT,
+      key: ENV.EXAMPLE_KEY,
+      headers: {},
       model: undefined,
       workspace,
       version: EXAMPLE_VERSION,
@@ -524,6 +530,18 @@ const EMPTY_VALUES: readonly [
     ["--session=/none.json", "--text=hi"],
     { EXAMPLE_ENDPOINT: "" },
     "EXAMPLE_ENDPOINT is unset",
+  ],
+  [
+    "an unset EXAMPLE_KEY",
+    ["--session=/none.json", "--text=hi"],
+    { EXAMPLE_ENDPOINT: ENV.EXAMPLE_ENDPOINT },
+    "EXAMPLE_KEY is unset",
+  ],
+  [
+    "EXAMPLE_HEADERS that is not an object of lines",
+    ["--session=/none.json", "--text=hi"],
+    { ...ENV, EXAMPLE_HEADERS: '["x-test", "1"]' },
+    "EXAMPLE_HEADERS is not a JSON object of header lines",
   ],
 ];
 
@@ -566,6 +584,8 @@ test("a user text opening with a slash is answered by the script itself: no call
     wire: {},
     turn: { type: "user", text: "/help" },
     endpoint: "http://127.0.0.1:1",
+    key: ENV.EXAMPLE_KEY,
+    headers: {},
     model: "env-model",
     workspace,
     version: EXAMPLE_VERSION,

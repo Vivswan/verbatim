@@ -1,7 +1,7 @@
 // How agy is started: found on PATH or fetched from the vendor's release manifest into the directory given (the
-// download's digest checked, then its archive unpacked from memory), its home left empty, pointed at the recorder
-// through its gateway variables with its updater off and HOME at its one home, resumed headless, and compacted by
-// the `/compact` turn.
+// download's digest checked, then its archive unpacked from memory), its home left empty, pointed at its endpoint
+// through its gateway variables (the URL, the key, and the headers as one JSON object) with its updater off and
+// HOME at its one home, resumed headless, and compacted by the `/compact` turn.
 //
 // agy refuses to resume an id it never saw, so a session the home lacks is first written empty under that id. The
 // installer takes no version pin, so `latest` is the version the manifest names and `fetch` serves only that one,
@@ -17,7 +17,7 @@ import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { UnservedVersionError } from "../../../shared/error.ts";
 import { EXECUTABLE_MODE } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { versionRun } from "../../contract/launch.ts";
+import { headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
@@ -37,7 +37,9 @@ const MANIFEST_BASE_URL =
 const OS_NAMES: Readonly<Record<string, string>> = { linux: "linux", darwin: "darwin" };
 const ARCH_NAMES: Readonly<Record<string, string>> = { x64: "amd64", arm64: "arm64" };
 const GATEWAY_WIRE_PROTOCOL = "openai";
-const GATEWAY_API_KEY = "verbatim";
+const GATEWAY_ROUTE = "/chat/completions";
+const GATEWAY_BASE_SUFFIX = "/v1";
+const GATEWAY_HEADERS_VARIABLE = "AGY_LLM_GATEWAY_HEADERS";
 const PRINT_ARGS = ["--output-format", "json", "--dangerously-skip-permissions"];
 const TOKENS_BEFORE_COMPACT = unlimited(PROBE_INPUT_TOKENS);
 
@@ -193,16 +195,30 @@ function homeUnder(userHome: string): string {
 // agy pulls nothing at start: a run in an empty home inside the fence completes without a seed.
 async function seed(): Promise<void> {}
 
+// agy posts to `/v1/chat/completions` relative to the gateway URL, or to `/chat/completions` when the URL ends with
+// `/v1` (Google's deploy page), so an OpenAI base ending in `/v1` goes as given. Any other base takes its
+// `/chat/completions` route and a `#`: what agy appends falls in the fragment (GAPS `gateway-url`).
+function providerBase(base: string): string {
+  if (base.endsWith(GATEWAY_BASE_SUFFIX)) return base;
+
+  return `${base}${GATEWAY_ROUTE}#`;
+}
+
 // The gateway list names the id under a measured label (GAPS `model-labels`): a label handed back is a name agy does
-// not know, stored under a hash placeholder and sent as the body's model.
+// not know, stored under a hash placeholder and sent as the body's model. The headers go as the JSON object Google
+// documents beside `KEY: VALUE` pairs separated by commas or line breaks, since the object keeps a comma inside a
+// value (GAPS `gateway-headers`). The plug-in configures no compaction window, so the probe's window is not read.
 async function env(input: EnvInput): Promise<Record<string, string>> {
+  const { endpoint } = input;
+
   return {
     HOME: homeOf(input),
-    AGY_LLM_GATEWAY_URL: input.recorderUrl,
-    AGY_LLM_GATEWAY_API_KEY: GATEWAY_API_KEY,
+    AGY_LLM_GATEWAY_URL: providerBase(endpoint.url),
+    AGY_LLM_GATEWAY_API_KEY: endpoint.key,
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: GATEWAY_WIRE_PROTOCOL,
     AGY_LLM_GATEWAY_MODELS: modelIdOf(input.model),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    ...headerVariable(endpoint, GATEWAY_HEADERS_VARIABLE, headerJson),
   };
 }
 
@@ -258,8 +274,10 @@ export const launch: Launch = {
   fetch: fetchBinary,
   homeUnder,
   seed,
+  providerBase,
   env,
   resume,
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
+  probeWindow: undefined,
 };

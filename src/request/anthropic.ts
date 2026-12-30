@@ -38,7 +38,8 @@ import {
 } from "./util.ts";
 
 const NAME = "anthropic";
-const PATH = "/v1/messages";
+const BASE = "";
+const PATH = `${BASE}/v1/messages`;
 const CONTENT_TYPE = "application/json";
 const BASE64_SOURCE_KEYS = "data,media_type,type";
 const URL_SOURCE_KEYS = "type,url";
@@ -446,6 +447,7 @@ function sites(request: Request): SiteFinder {
 /** The Anthropic Messages dialect. */
 export const anthropic: Dialect<typeof NAME> = {
   name: NAME,
+  base: BASE,
   path: PATH,
   contentType: CONTENT_TYPE,
   parse,

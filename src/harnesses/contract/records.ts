@@ -180,19 +180,59 @@ export interface HarnessProvider {
   readonly compaction: "local" | "remote";
 }
 
+/** One extra request header the harness sends on every call, as given; a repeated name is one entry per value. */
+export type Header = readonly [name: string, value: string];
+
 /**
- * What the harness's environment must point at: the recorder's URL and the model id to ask for, the id of the
- * thread the turn resumes, for a launcher whose configuration follows the thread's own record, the provider
- * identity a thread not yet written starts under, and the sandbox's temp and runtime directories, for a harness
- * whose scratch or socket follows a variable of its own.
+ * The provider the harness is pointed at: its base URL in the harness dialect's own convention (where `/v1/messages`
+ * hangs for the Anthropic dialect, where `/responses` and `/chat/completions` hang for the OpenAI ones; the
+ * recorder's origin with the dialect's `base`, or a real provider's as given, path included), the key, and the
+ * extra headers in the list form `Headers` takes. The key reaches the harness through its own knob and is printed
+ * by no line.
+ */
+export interface Endpoint {
+  readonly url: string;
+  readonly key: string;
+  readonly headers: readonly Header[];
+}
+
+/** A compaction that fires on overflow: the reported total it fires past, a harness's auto-compact token limit. */
+export interface ThresholdWindow {
+  readonly kind: "threshold";
+  readonly tokens: number;
+}
+
+/** A compaction under the model's window: its input capacity and the output one reply may carry, a harness's model limits. */
+export interface CapacityWindow {
+  readonly kind: "capacity";
+  readonly context: number;
+  readonly output: number;
+}
+
+/** The window the probe has a harness configure, so its own compaction fires where `tokensBeforeCompact` says; the kind is the one the harness's compaction has a knob for. */
+export type ProbeWindow = ThresholdWindow | CapacityWindow;
+
+/**
+ * What the harness's environment must point at: the endpoint and the model to ask for, the id of the thread the
+ * turn resumes, for a launcher whose configuration follows the thread's own record, the provider identity a thread
+ * not yet written starts under, the probe's window when the run is a probe, and the sandbox's temp and runtime
+ * directories, for a harness whose scratch or socket follows a variable of its own.
  */
 export interface EnvInput extends Roots {
-  readonly recorderUrl: string;
+  /** The provider the harness is pointed at, its base URL in the harness dialect's convention. */
+  readonly endpoint: Endpoint;
+
+  /** The model id to ask for. */
   readonly model: string;
+
+  /** The id of the thread the turn resumes, for a launcher whose configuration follows the thread's own record. */
   readonly sessionId: string;
 
   /** The harness's own provider identity the run goes under where the thread is not yet written, one of the plug-in's `providers`; absent, the launcher's own. */
   readonly provider?: string;
+
+  /** The probe's compaction window; `undefined` leaves the harness its own limits, as a field run against a real provider does. */
+  readonly window: ProbeWindow | undefined;
 
   /** The sandbox's temp directory, which a harness whose scratch follows a variable of its own names there. */
   readonly tempDir: string;
@@ -279,7 +319,14 @@ export interface Launch {
   /** Whatever the harness needs in a home before its first run, fetched before the fence closes. */
   seed(home: string): Promise<void>;
 
-  /** The environment that points the harness at the recorder and the model, and confines it to the placement's homes. */
+  /**
+   * The URL the harness's endpoint knob takes for the dialect's base URL `base` under `model` (the model's family
+   * picks the dialect where the harness picks its provider by the model): `base` itself when the binary appends the
+   * dialect's route to it, else what makes the binary's own appending land there.
+   */
+  providerBase(base: string, model: string): string;
+
+  /** The environment that points the harness at the endpoint and the model, configures the probe's window when given one, and confines it to the placement's homes. */
   env(input: EnvInput): Promise<Record<string, string>>;
 
   /** Continues the session under `sessionId`, or starts one under that id when the home holds none. */
@@ -295,6 +342,9 @@ export interface Launch {
    * for one compacted through its own command with no limit configured.
    */
   readonly tokensBeforeCompact: TokensBeforeCompact;
+
+  /** The window `env` configures for a probe so `compact` draws exactly one compaction; `undefined` for a plug-in that configures no window and compacts through the harness's own command. */
+  readonly probeWindow: ProbeWindow | undefined;
 }
 
 /** A session as ATIF: the document, and the bytes its media parts name by digest. */

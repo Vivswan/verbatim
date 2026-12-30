@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { omit } from "es-toolkit";
+import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   binary,
@@ -25,6 +26,7 @@ import { writeRows } from "../../../../src/harnesses/claude-code/session/write.t
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
+import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import {
   FULL_SESSION,
   rowsOf,
@@ -37,6 +39,7 @@ const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";
 const LATEST_PATH = `/@anthropic-ai%2Fclaude-code-${PLATFORM}/latest`;
 const TARBALL_PATH = `/@anthropic-ai/claude-code-${PLATFORM}/-/claude-code-${PLATFORM}-${FETCHED}.tgz`;
+const RECORDER = recorderEndpointOf(harness, "probe-model");
 
 test("the binary's environment drops an inherited CLAUDE_CONFIG_DIR in the default layout and sets the harness home apart from it; a shell spawned with it sees the same", () => {
   onTestFinished(vi.unstubAllEnvs);
@@ -69,7 +72,8 @@ test("env sets CLAUDE_CONFIG_DIR only off the default layout: a config directory
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
   const userHome = join(scratch.path, "user-home");
   const variables = await env({
-    recorderUrl: "http://127.0.0.1:4242",
+    endpoint: RECORDER,
+    window: undefined,
     tempDir: join(scratch.path, "tmp"),
     runtimeDir: "/tmp/example-runtime",
     home: join(userHome, ".claude"),
@@ -107,7 +111,8 @@ test("a managed settings file, or one under managed-settings.d, setting CLAUDE_C
   const { placement, files, set } = settingsPlacement(scratch.path);
   set(files.user, { env: { CLAUDE_CODE_TMPDIR: "/tmp" } });
   const variables = await env({
-    recorderUrl: "http://127.0.0.1:4242",
+    endpoint: RECORDER,
+    window: undefined,
     tempDir: join(scratch.path, "tmp"),
     runtimeDir: "/tmp/example-runtime",
     home: placement.home,
@@ -119,13 +124,14 @@ test("a managed settings file, or one under managed-settings.d, setting CLAUDE_C
   expect(variables.CLAUDE_CODE_TMPDIR).toBe(join(scratch.path, "tmp"));
 });
 
-test("env points every model variable at the probe model, the endpoint at the recorder, HOME at the user home, the config dir at the harness home, and the binary's temp directory at the sandbox's", async () => {
+test("env points every model variable at the probe model, the endpoint at the recorder with its key as the auth token, HOME at the user home, the config dir at the harness home, and the binary's temp directory at the sandbox's; no header line rides in it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
   const home = join(scratch.path, "home");
   const userHome = join(scratch.path, "user-home");
   const temp = join(scratch.path, "tmp");
   const variables = await env({
-    recorderUrl: "http://127.0.0.1:4242",
+    endpoint: RECORDER,
+    window: undefined,
     tempDir: temp,
     runtimeDir: "/tmp/example-runtime",
     home,
@@ -134,8 +140,9 @@ test("env points every model variable at the probe model, the endpoint at the re
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   });
-  expect(variables).toMatchObject({
+  expect(variables).toEqual({
     ANTHROPIC_BASE_URL: "http://127.0.0.1:4242",
+    ANTHROPIC_AUTH_TOKEN: RECORDER.key,
     CLAUDE_CONFIG_DIR: home,
     CLAUDE_CODE_TMPDIR: temp,
     HOME: userHome,
@@ -155,7 +162,29 @@ test("env points every model variable at the probe model, the endpoint at the re
     DO_NOT_TRACK: "1",
     IS_SANDBOX: "1",
   });
-  expect(variables.ANTHROPIC_AUTH_TOKEN).toMatch(/./);
+});
+
+// A real provider's endpoint through the same knobs: the binary appends /v1/messages to ANTHROPIC_BASE_URL, so the
+// URL goes as given, path included; the key is the auth token; the headers are ANTHROPIC_CUSTOM_HEADERS, one
+// `name: value` line per name with a repeated name's values joined, as the binary reads the variable.
+test("env spells a real endpoint as given: the URL with its path, the key as the auth token, the headers as one line per name with a repeated name's values joined", async () => {
+  const variables = await env({
+    endpoint: REAL_ENDPOINT,
+    window: undefined,
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
+    home: "/tmp/example-home",
+    userHome: "/tmp/example-os-home",
+    workspace: "/tmp/example-work",
+    model: "probe-model",
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+  });
+
+  expect(variables).toMatchObject({
+    ANTHROPIC_BASE_URL: "https://gateway.example.com/llm",
+    ANTHROPIC_AUTH_TOKEN: REAL_ENDPOINT.key,
+    ANTHROPIC_CUSTOM_HEADERS: "anthropic-beta: feature-one, feature-two\nx-test: 1",
+  });
 });
 
 test("a turn resumes a session the home holds and starts one under the id when it does not", async () => {
@@ -194,7 +223,8 @@ test("every turn, fresh or resumed, pins the recorder's URL and token, the quiet
     const workspace = "/tmp/example-work";
     const sessionId = "44444444-4444-4444-8444-444444444444";
     const variables = await env({
-      recorderUrl: "http://127.0.0.1:4242",
+      endpoint: RECORDER,
+      window: undefined,
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
       home,

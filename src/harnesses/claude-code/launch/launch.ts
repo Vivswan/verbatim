@@ -1,5 +1,5 @@
-// How Claude Code is started: found on PATH or fetched from npm, pointed at the recorder through its environment,
-// and driven headless through `claude -p`. Nothing is seeded: with the quiet switches below the binary pulls nothing
+// How Claude Code is started: found on PATH or fetched from npm, pointed at its endpoint (the recorder, or a real
+// provider) through its environment, and driven headless through `claude -p`. Nothing is seeded: with the quiet switches below the binary pulls nothing
 // at start, which the fenced probe showed.
 //
 // The platform package on npm holds the binary; the wrapper package only holds a launcher, so the fetch takes the
@@ -7,16 +7,18 @@
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { pick } from "es-toolkit";
+import { identity, pick } from "es-toolkit";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { hostPlatform, npmLaunch } from "../../contract/launch.ts";
+import { headerLines, headerVariable, hostPlatform, npmLaunch } from "../../contract/launch.ts";
 import type {
   CompactInput,
   ContinuousInput,
   ContinuousProcess,
+  Endpoint,
   EnvInput,
+  Launch,
   ResumeInput,
   Roots,
 } from "../../contract/records.ts";
@@ -29,7 +31,7 @@ import { lastRowEffort, readRows } from "../store/rows.ts";
 const BINARY_NAME = "claude";
 const PLATFORM_PACKAGE_PREFIX = "@anthropic-ai/claude-code-";
 const VERSION_LINE = /^(\d+\.\d+\.\d+\S*)/;
-const PROBE_MODEL_VARIABLES = [
+const MODEL_VARIABLES = [
   "ANTHROPIC_MODEL",
   "ANTHROPIC_DEFAULT_OPUS_MODEL",
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -54,12 +56,15 @@ const SANDBOX_MARKER: Readonly<Record<string, string>> = { IS_SANDBOX: "1" };
 const BASE_URL_VARIABLE = "ANTHROPIC_BASE_URL";
 const AUTH_TOKEN_VARIABLE = "ANTHROPIC_AUTH_TOKEN";
 const TEMP_VARIABLE = "CLAUDE_CODE_TMPDIR";
-const AUTH_TOKEN = "verbatim-probe";
-const CONNECTION_VARIABLES = [BASE_URL_VARIABLE, AUTH_TOKEN_VARIABLE];
+const CUSTOM_HEADERS_VARIABLE = "ANTHROPIC_CUSTOM_HEADERS";
+const CONNECTION_VARIABLES = [BASE_URL_VARIABLE, AUTH_TOKEN_VARIABLE, CUSTOM_HEADERS_VARIABLE];
 const SETTINGS_FLAG = "--settings";
 
 /** The pinned variables whose values are the run's own, not fixed words: what the derive's reader accepts at any string, since the pin keeps a settings file's value from the run. */
 export const PINNED_AT_ANY_STRING = [...CONNECTION_VARIABLES, TEMP_VARIABLE] as const;
+
+/** The binary appends `/v1/messages` to its base URL, the Anthropic convention, so the knob takes the base itself. */
+export const providerBase: Launch["providerBase"] = identity;
 // What `--settings` pins on every turn; the model variables stay a file's to move, which the request reader judges by name.
 const PINNED_VARIABLES = [
   ...Object.keys(QUIET_VARIABLES),
@@ -210,6 +215,14 @@ export function refuseManagedConnection(root: string | undefined): void {
   }
 }
 
+// The binary reads its extra headers as `Name: Value` lines, newline-separated, so a repeated name goes as one
+// line with its values joined.
+function customHeaderLines(endpoint: Endpoint): string {
+  return Object.entries(headerLines(endpoint))
+    .map(([name, value]) => `${name}: ${value}`)
+    .join("\n");
+}
+
 /**
  * Refuses a managed settings file under `root` whose `env` block sets the binary's temp directory: a managed file
  * sits above `--settings`, so the pin would not hold and the binary's scratch would leave the sandbox. A user or
@@ -230,8 +243,9 @@ export function refuseManagedTemp(root: string | undefined): void {
 }
 
 /**
- * The environment that points the binary at the recorder and the placement's homes, asks for the model, keeps it
- * quiet, and puts its temp directory under the sandbox's.
+ * The environment that points the binary at the endpoint and the placement's homes, asks for the model, carries the
+ * endpoint's headers, keeps it quiet, and puts its temp directory under the sandbox's. The plug-in sets no compaction
+ * window (CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset), so the probe's window is not read.
  *
  * @throws {Error} a managed settings file on this machine sets a connection variable or the temp directory
  */
@@ -239,15 +253,17 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
   const managedRoot = MANAGED_SETTINGS_ROOTS[process.platform];
   refuseManagedConnection(managedRoot);
   refuseManagedTemp(managedRoot);
-  const models = Object.fromEntries(PROBE_MODEL_VARIABLES.map((name) => [name, input.model]));
+  const { endpoint } = input;
+  const models = Object.fromEntries(MODEL_VARIABLES.map((name) => [name, input.model]));
 
   return {
     ...QUIET_VARIABLES,
     ...SANDBOX_MARKER,
     ...models,
     ...homeVariables(input),
-    [BASE_URL_VARIABLE]: input.recorderUrl,
-    [AUTH_TOKEN_VARIABLE]: AUTH_TOKEN,
+    [BASE_URL_VARIABLE]: providerBase(endpoint.url, input.model),
+    [AUTH_TOKEN_VARIABLE]: endpoint.key,
+    ...headerVariable(endpoint, CUSTOM_HEADERS_VARIABLE, customHeaderLines),
     // The binary's own temp directory (`claude-<uid>` under it on Unix, `claude` on Windows) follows this variable on
     // every platform; its macOS default is /tmp whatever TMPDIR says (https://code.claude.com/docs/en/env-vars,
     // CLAUDE_CODE_TMPDIR). Pinned through --settings with the connection variables, so no user or project file moves it.

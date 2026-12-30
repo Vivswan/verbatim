@@ -246,9 +246,15 @@ export type WireSite =
 /** Where a path into a rendered body lands, for one request. */
 export type SiteFinder = (keys: readonly (string | number)[]) => WireSite | undefined;
 
-/** One provider wire format: its name, where its requests go, and both directions of the body and of usage. */
+/**
+ * One provider wire format: its name, where its requests go, and both directions of the body and of usage. `path`
+ * is the route under a provider's origin; `base` is the part of it a base URL in this dialect's convention already
+ * carries, which its SDKs append the rest to (`/v1` for the OpenAI dialects, nothing for Anthropic's, whose base
+ * URL excludes `/v1`), so a harness's endpoint knob is derived from that base, never from the origin.
+ */
 export interface Dialect<N extends DialectName = DialectName> {
   readonly name: N;
+  readonly base: string;
   readonly path: string;
   readonly contentType: string;
 
@@ -424,4 +430,17 @@ export function originsOf(request: Request): Origins {
   );
 
   return { system, messages, parts };
+}
+
+/**
+ * The headers a request goes out with: the head's own as measured or declared (the content type and the dialect's
+ * version and beta headers), a caller's extra line over one of the same name, and the key as a bearer token last,
+ * as the harnesses send theirs; a caller's line naming the key or the content type is refused where it enters.
+ */
+export function requestHeaders(
+  head: Head,
+  key: string,
+  extra: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return { ...head.headers, ...extra, authorization: `Bearer ${key}` };
 }

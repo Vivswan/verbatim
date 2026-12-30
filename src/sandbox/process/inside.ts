@@ -8,11 +8,13 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { platform, release } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Harness, SlotInputs } from "../../harnesses/contract/records.ts";
+import type { Endpoint, Harness, SlotInputs } from "../../harnesses/contract/records.ts";
 import { harnessNamed } from "../../harnesses/contract/registry.ts";
 import { localDate, rulesOf, slotValues } from "../../profile/measure/slots.ts";
 import { readLog } from "../../recorder/log.ts";
 import { startRecorder } from "../../recorder/server.ts";
+import { DIALECTS } from "../../request/dialects.ts";
+import type { DialectName } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { tempVariables } from "../../shared/temp.ts";
 import { checkNetwork, describeCheck, fenceHolds } from "../fence/control/network.ts";
@@ -39,6 +41,8 @@ const TERMINAL = "dumb";
 const MACHINE_VARIABLES = ["SHELL"] as const;
 // Where a process run copies the session's files after each turn, under the log directory, one folder per turn.
 const TURN_DIR = "turn";
+// The key the harness sends the recorder, which reads none of it: a value, so every harness's own knob is filled.
+const RECORDER_KEY = "verbatim";
 
 /** The environment the harness process starts from: the machine's PATH and SHELL, the sandbox's paths and temp directory with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
 export function harnessEnvironment(
@@ -120,6 +124,11 @@ function datedSlots(
   } catch (error) {
     return { refusal: messageOf(error) };
   }
+}
+
+/** The recorder at `origin` as a harness of `dialect` is pointed at it: the base URL in the dialect's convention, the one key, no headers. */
+export function recorderEndpoint(origin: string, dialect: DialectName): Endpoint {
+  return { url: `${origin}${DIALECTS[dialect].base}`, key: RECORDER_KEY, headers: [] };
 }
 
 // The launchers spawn with process.env, so it is replaced whole rather than handed to each.
@@ -206,7 +215,8 @@ async function drive(
 
   try {
     const env = await harness.launch.env({
-      recorderUrl: recorder.url,
+      endpoint: recorderEndpoint(recorder.url, harness.dialect(input.model)),
+      window: harness.launch.probeWindow,
       home,
       userHome,
       workspace,

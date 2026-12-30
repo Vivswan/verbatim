@@ -1,7 +1,8 @@
 // One launch for a harness whose binary npm publishes as a platform package: `binary` finds it on PATH and reads
 // the version it prints, `latest` is the version npm's tag names for the package, and `fetch` unpacks the package
 // the registry serves, puts the binary at the folder's top, and holds it to the version fetched. The plug-in says
-// only what differs between harnesses, in `NpmLaunchSpec`.
+// only what differs between harnesses, in `NpmLaunchSpec`. Beside it, what every plug-in's env shares: the
+// endpoint's extra headers in the one-line-per-name form each harness's header knob takes.
 
 import { realpathSync } from "node:fs";
 import { chmod, glob, rename, rm, symlink } from "node:fs/promises";
@@ -14,7 +15,7 @@ import { type Collected, runCollected } from "../../sandbox/process/util.ts";
 import { EXECUTABLE_MODE, isFile } from "../../shared/fs.ts";
 import { extractTarball, latestVersion, npmRegistry } from "../../shared/npm.ts";
 import { tempRoot, tempVariables } from "../../shared/temp.ts";
-import type { Binary, Launch } from "./records.ts";
+import type { Binary, Endpoint, Launch } from "./records.ts";
 
 const PACKAGE_DIR = "package";
 const VERSION_FLAG = "--version";
@@ -58,6 +59,31 @@ export interface NpmLaunchSpec {
 
 /** The launch methods an npm-published binary shares. */
 export type NpmLaunch = Pick<Launch, "binary" | "latest" | "fetch">;
+
+/**
+ * The endpoint's extra headers as one line per name, as a harness's header table takes them: the names lowercase in
+ * the order `Headers` lists them, a repeated name's values joined with a comma (set-cookie, a response header
+ * `Headers` lists once per value, keeps its last).
+ */
+export function headerLines(endpoint: Endpoint): Record<string, string> {
+  return Object.fromEntries(new Headers(endpoint.headers.map(([name, value]) => [name, value])));
+}
+
+/** The endpoint's header lines as one JSON object, the form a harness's JSON header knob takes. */
+export function headerJson(endpoint: Endpoint): string {
+  return JSON.stringify(headerLines(endpoint));
+}
+
+/** One environment variable, `name`, carrying the endpoint's extra headers as `spell` writes them; no variable at all when the endpoint has none. */
+export function headerVariable(
+  endpoint: Endpoint,
+  name: string,
+  spell: (endpoint: Endpoint) => string,
+): Record<string, string> {
+  if (endpoint.headers.length === 0) return {};
+
+  return { [name]: spell(endpoint) };
+}
 
 // An x64 node under Rosetta 2 runs on arm64 hardware, which the arm64 build is for. sysctl is asked by its own
 // path, since the caller's PATH may lack /usr/sbin; on an Intel Mac the key is unknown, which reads as x64.

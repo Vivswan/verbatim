@@ -42,6 +42,12 @@ let raw: string;
 let server: Server | undefined;
 // The endpoint behind a path prefix, as a gateway has one: every route hangs under it.
 let base: string;
+// What a case's flags stand for once the fixture and the stub exist: the session file, and the stub's base, so a
+// request a refusal failed to stop would reach the stub and count.
+const STAND_INS = new Map<string, () => string>([
+  ["RAW", () => raw],
+  ["BASE", () => base],
+]);
 const seen: Seen[] = [];
 // Whether the stub refuses the shape post with an error of its own.
 let refusesShape = false;
@@ -173,24 +179,17 @@ test.each([
   ["--id with two files", ["--id", "probe-fresh", "RAW"], /--id names one session/],
   [
     "a --header naming authorization",
-    ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "Authorization: Bearer x"],
+    ["--base-url", "BASE", "--api-key", KEY, "--header", "Authorization: Bearer x"],
     /Authorization is --api-key's/,
   ],
   [
     "a --header naming content-type",
-    ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "content-type: text/plain"],
+    ["--base-url", "BASE", "--api-key", KEY, "--header", "content-type: text/plain"],
     /content-type is the request's/,
   ],
   [
     "a --header naming anthropic-version",
-    [
-      "--base-url",
-      "http://127.0.0.1:1",
-      "--api-key",
-      KEY,
-      "--header",
-      "ANTHROPIC-VERSION: 2023-01-01",
-    ],
+    ["--base-url", "BASE", "--api-key", KEY, "--header", "ANTHROPIC-VERSION: 2023-01-01"],
     /ANTHROPIC-VERSION is the request's/,
   ],
 ])(
@@ -201,7 +200,7 @@ test.each([
     const outcome = await run([
       "example",
       raw,
-      ...flags.map((flag) => (flag === "RAW" ? raw : flag)),
+      ...flags.map((flag) => STAND_INS.get(flag)?.() ?? flag),
     ]);
 
     expect(outcome.code).toBe(2);
@@ -375,7 +374,7 @@ test(
 // The documented launcher is what the owner types; the plain form is the control that the echo it suppresses is
 // real, so the silent form's clean stderr is evidence and not an idle assertion.
 test(
-  "through the documented launcher the example resumes against the stub behind its path prefix and the derived request is posted with a one-reply budget, the key in the headers and in no line printed; the plain launcher echoes the key",
+  "through the documented launcher the example resumes against the stub behind its path prefix with the key and headers its plug-in's env hands it, the derived request is posted with a one-reply budget, and no line prints the key; plain, it echoes",
   async () => {
     using scope = tmpdirScope("verbatim-field-tmp-");
     seen.length = 0;
@@ -404,6 +403,10 @@ test(
     expect(more).toEqual([]);
     expect(resumed?.path).toBe("/gateway/v1/messages");
     expect(resumed?.body.max_tokens).not.toBe(SHAPE_BUDGET);
+    expect(resumed?.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(resumed?.headers["x-api-key"]).toBeUndefined();
+    expect(resumed?.headers["anthropic-beta"]).toBe("feature-one, feature-two");
+    expect(resumed?.headers["x-test"]).toBe("1");
     expect(shape?.path).toBe("/gateway/v1/messages");
     expect(shape?.body.max_tokens).toBe(SHAPE_BUDGET);
     expect(shape?.headers.authorization).toBe(`Bearer ${KEY}`);

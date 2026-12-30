@@ -3,10 +3,14 @@
 // and its store kept under the harness home's XDG data directory, then run headless for one more turn, or asked
 // over its own HTTP API for a compaction.
 //
+// The config's provider entry carries the endpoint's URL and headers, and names the key through a variable in its
+// Authorization header, so the key is in no file; a field run against a real provider measured that form.
+//
 // Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced request
 // equalled the unfenced one byte for byte. The probe's context limit sits above the input tokens the plug-in has
 // the recorder report on the reply before a compaction, plus the output limit, so only the probe's own compaction
-// runs. A new session is started with `--title`, which keeps the harness from naming it through a model call; the
+// runs; a field run writes no limit and keeps the harness's own. A new session is started with `--title`, which
+// keeps the harness from naming it through a model call; the
 // writer titles every session it writes for the same reason.
 //
 // Every run turn goes to the config's model pin; the compact route follows the stored model instead (GAPS
@@ -27,7 +31,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { execa, type Result } from "execa";
 import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
 import { rootWriter } from "../../../shared/temp.ts";
-import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
+import {
+  headerLines,
+  hostPlatform,
+  npmLaunch,
+  type PlatformPackage,
+} from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
@@ -56,7 +65,7 @@ const TARGETS: ReadonlySet<string> = new Set([
   "darwin-x64",
   "darwin-arm64",
 ]);
-const API_KEY = "sk-none";
+const KEY_VARIABLE = "VERBATIM_API_KEY";
 const CONFIG_DIR = [".config", "opencode"] as const;
 const CONFIG_FILE = "opencode.json";
 const MODEL_SEPARATOR = "/";
@@ -97,16 +106,34 @@ function homeEnv(placement: Roots): HomeEnv {
     XDG_CACHE_HOME: join(placement.userHome, ".cache"),
     XDG_STATE_HOME: join(placement.userHome, ".local", "state"),
     OPENCODE_CONFIG: join(placement.userHome, ...CONFIG_DIR, CONFIG_FILE),
-    ANTHROPIC_API_KEY: API_KEY,
   };
 }
 
-// The model's limits are the probe's window. The model is pinned under its family's provider entry, which names the
-// entrypoint speaking the family's dialect, so no built-in provider plug-in of the harness runs; every entry's base is
-// the recorder's origin with `/v1`, where its SDK appends `/messages`, `/responses` or `/chat/completions`.
-function config(recorderUrl: string, model: string): Record<string, unknown> {
+// The provider's SDKs append the route alone to baseURL: `/messages` for the anthropic family, whose Anthropic base
+// then takes `/v1`; `/responses` or `/chat/completions` for the OpenAI families, whose base goes as given.
+function providerBase(base: string, model: string): string {
+  return wireOf(model).dialect === "anthropic" ? `${base}/v1` : base;
+}
+
+// The model is pinned under its family's provider entry, which names the entrypoint speaking the family's dialect,
+// so no built-in provider plug-in of the harness runs; the entry's base follows the endpoint in the family's
+// dialect's convention (`providerBase`). The harness reads `{env:NAME}` in a config value from its environment at
+// load, so the authorization header names the variable `env` sets and the key is in no file; it follows the
+// endpoint's lines, as `requestHeaders` orders them. The model's limits are the probe's window alone.
+function config(input: EnvInput): Record<string, unknown> {
+  const { endpoint, model, window } = input;
   const wire = wireOf(model);
   const pinned = `${wire.provider}${MODEL_SEPARATOR}${model}`;
+  const entry: Record<string, unknown> = { name: model };
+  if (window !== undefined) {
+    if (window.kind !== "capacity") {
+      throw new Error(
+        `opencode compacts under its model's window; it has no knob for a ${window.kind} one`,
+      );
+    }
+
+    entry.limit = { context: window.context, output: window.output };
+  }
 
   return {
     update: "disable",
@@ -115,10 +142,9 @@ function config(recorderUrl: string, model: string): Record<string, unknown> {
     providers: {
       [wire.provider]: {
         ...(wire.entrypoint === undefined ? {} : { package: wire.entrypoint }),
-        settings: { baseURL: `${recorderUrl}/v1`, apiKey: API_KEY },
-        models: {
-          [model]: { name: model, limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT } },
-        },
+        settings: { baseURL: providerBase(endpoint.url, model) },
+        headers: { ...headerLines(endpoint), authorization: `Bearer {env:${KEY_VARIABLE}}` },
+        models: { [model]: entry },
       },
     },
     agents: {
@@ -271,16 +297,15 @@ export const launch: Launch = {
 
   async seed(): Promise<void> {},
 
+  providerBase,
+
   async env(input: EnvInput): Promise<Record<string, string>> {
     const socket = socketDir(input.runtimeDir);
     const env = homeEnv(input);
     mkdirSync(join(input.userHome, ...CONFIG_DIR), { recursive: true });
-    writeFileSync(
-      env.OPENCODE_CONFIG,
-      `${JSON.stringify(config(input.recorderUrl, input.model), null, 2)}\n`,
-    );
+    writeFileSync(env.OPENCODE_CONFIG, `${JSON.stringify(config(input), null, 2)}\n`);
 
-    return { ...env, [SOCKET_DIR_VARIABLE]: socket };
+    return { ...env, [KEY_VARIABLE]: input.endpoint.key, [SOCKET_DIR_VARIABLE]: socket };
   },
 
   async resume(input: ResumeInput): Promise<void> {
@@ -321,4 +346,5 @@ export const launch: Launch = {
   },
 
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
+  probeWindow: { kind: "capacity", context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
 };

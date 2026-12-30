@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import type { Binary } from "../../../../src/harnesses/contract/records.ts";
+import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   type MessageModel,
   SESSION_TITLE,
@@ -37,6 +38,7 @@ import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
+import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import {
   buildStore,
   fixture,
@@ -45,6 +47,7 @@ import {
   seedMessage,
 } from "../harness/store.ts";
 
+const RECORDER = recorderEndpointOf(harness, "probe-model");
 const BINARY = "opencode";
 const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";
@@ -115,7 +118,8 @@ async function resumed(
     home,
     userHome,
     workspace,
-    recorderUrl: "http://127.0.0.1:1",
+    endpoint: RECORDER,
+    window: launch.probeWindow,
     tempDir: join(dir, "tmp"),
     runtimeDir: "/tmp/vs-example",
     model: "probe-model",
@@ -246,7 +250,8 @@ test("env refuses a runtime directory whose socket path would not fit a Unix soc
       home: join(scratch.path, "home"),
       userHome,
       workspace: join(scratch.path, "ws"),
-      recorderUrl: "http://127.0.0.1:4242",
+      endpoint: RECORDER,
+      window: launch.probeWindow,
       tempDir: join(scratch.path, "tmp"),
       runtimeDir,
       model: "probe-model",
@@ -258,7 +263,7 @@ test("env refuses a runtime directory whose socket path would not fit a Unix soc
   expect(existsSync(userHome)).toBe(false);
 });
 
-test("env writes the config into the user home's config directory, points the harness at the recorder, names the runtime directory for the daemon's socket, and confines it: the store under the harness home, the rest under the user home", async () => {
+test("env writes the config into the user home's config directory, points the harness at the recorder, names the key's variable in its authorization header and the runtime directory for the daemon's socket, and confines it: the store under the harness home, the rest under the user home", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
   const root = scratch.path;
   const home = join(root, "home");
@@ -267,7 +272,8 @@ test("env writes the config into the user home's config directory, points the ha
     home,
     userHome,
     workspace: join(root, "ws"),
-    recorderUrl: "http://127.0.0.1:4242",
+    endpoint: RECORDER,
+    window: launch.probeWindow,
     tempDir: join(root, "tmp"),
     runtimeDir: "/tmp/vs-example",
     model: "probe-model",
@@ -280,12 +286,15 @@ test("env writes the config into the user home's config directory, points the ha
 
   expect(env.HOME).toBe(userHome);
   expect(env.OPENCODE_PTY_SOCKET_DIR).toBe("/tmp/vs-example");
+  expect(env.VERBATIM_API_KEY).toBe(RECORDER.key);
+  expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
   const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
     model: string;
     providers: Record<
       string,
       {
-        settings: { baseURL: string; apiKey: string };
+        settings: Record<string, unknown>;
+        headers: Record<string, string>;
         models: Record<string, { limit: { context: number; output: number } }>;
       }
     >;
@@ -295,10 +304,8 @@ test("env writes the config into the user home's config directory, points the ha
   };
   const [provider] = Object.keys(config.providers);
   const settings = config.providers[provider ?? ""];
-  expect(settings?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
-  // The credential the environment carries is the one the provider config names, and neither is empty.
-  expect(env.ANTHROPIC_API_KEY).toMatch(/^\S+$/);
-  expect(settings?.settings.apiKey).toBe(env.ANTHROPIC_API_KEY);
+  expect(settings?.settings).toEqual({ baseURL: "http://127.0.0.1:4242/v1" });
+  expect(settings?.headers).toEqual({ authorization: "Bearer {env:VERBATIM_API_KEY}" });
   expect(Object.keys(settings?.models ?? {})).toEqual(["probe-model"]);
   expect(config.model).toBe(`${provider}/probe-model`);
   for (const agent of ["title", "summary", "compaction"]) {
@@ -310,6 +317,42 @@ test("env writes the config into the user home's config directory, points the ha
   expect(launch.tokensBeforeCompact).toBeGreaterThan(MEASURED_NOT_COMPACTED);
   expect(launch.tokensBeforeCompact).toBeLessThan(limit?.context ?? 0);
   expect([config.update, config.share]).toEqual(["disable", "disabled"]);
+});
+
+// A real provider's endpoint: the SDK appends /messages alone to baseURL, so the Anthropic base takes /v1; the key
+// stays out of the file behind the variable the authorization header names, which follows the given headers (a
+// repeated name's values joined); and the model carries no limit, so the harness keeps its own window.
+test("env spells a real endpoint: baseURL is the URL with /v1 appended, the authorization header names the key's variable after the given headers, and the model carries no limit", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+  const root = scratch.path;
+  const home = join(root, "home");
+  const userHome = join(root, "os-home");
+
+  const env = await launch.env({
+    home,
+    userHome,
+    workspace: join(root, "ws"),
+    endpoint: REAL_ENDPOINT,
+    window: undefined,
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/vs-example",
+    model: "probe-model",
+    sessionId: SESSION,
+  });
+  const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as JsonObject;
+
+  expect(env.VERBATIM_API_KEY).toBe(REAL_ENDPOINT.key);
+  expect(config.providers).toEqual({
+    anthropic: {
+      settings: { baseURL: "https://gateway.example.com/llm/v1" },
+      headers: {
+        "anthropic-beta": "feature-one, feature-two",
+        "x-test": "1",
+        authorization: "Bearer {env:VERBATIM_API_KEY}",
+      },
+      models: { "probe-model": { name: "probe-model" } },
+    },
+  });
 });
 
 test("binary reports nothing when PATH has no opencode, and the version line otherwise", async () => {
@@ -401,7 +444,8 @@ test.each([
       home: join(root, "home"),
       userHome: join(root, "user-home"),
       workspace: join(root, "ws"),
-      recorderUrl: "http://127.0.0.1:4242",
+      endpoint: recorderEndpointOf(harness, model),
+      window: launch.probeWindow,
       tempDir: join(root, "tmp"),
       runtimeDir: "/tmp/vs-example",
       model,
@@ -428,7 +472,8 @@ test("env refuses a model string the endpoint serves as an embedding, image, or 
         home: join(root, "home"),
         userHome: join(root, "user-home"),
         workspace: join(root, "ws"),
-        recorderUrl: "http://127.0.0.1:4242",
+        endpoint: RECORDER,
+        window: launch.probeWindow,
         tempDir: join(root, "tmp"),
         runtimeDir: "/tmp/vs-example",
         model,
