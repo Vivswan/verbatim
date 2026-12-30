@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import manifest from "../../../package.json" with { type: "json" };
 import { labelOf, tree } from "../../../src/cli/app/help.ts";
 import { program } from "../../../src/cli/app/program.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { nonsenseClaude } from "./nonsense-claude.ts";
 import { verbatim, verbatimWith } from "./run.ts";
@@ -82,29 +83,33 @@ test("a bare branch prints its own help on stderr and exits 2", async () => {
 });
 
 // The page is the tree's own `--help` pages, so each is compared with what that command prints by itself.
-test("--full-help prints the root's --help, then every command's --help under its label, in the tree's order", async () => {
-  const commands = tree(program()).slice(1);
-  const page = await verbatim("--full-help");
-  const own = await Promise.all(
-    commands.map((command) => verbatim(...labelOf(command).split(" ").slice(1), "--help")),
-  );
-  const root = await verbatim("--help");
-  let at = 0;
+test(
+  "--full-help prints the root's --help, then every command's --help under its label, in the tree's order",
+  async () => {
+    const commands = tree(program()).slice(1);
+    const page = await verbatim("--full-help");
+    const own = await Promise.all(
+      commands.map((command) => verbatim(...labelOf(command).split(" ").slice(1), "--help")),
+    );
+    const root = await verbatim("--help");
+    let at = 0;
 
-  expect(page.code).toBe(0);
-  expect(page.stderr).toBe("");
-  expect(root.code).toBe(0);
-  expect(page.stdout).toStartWith(root.stdout);
-  commands.forEach((command, index) => {
-    const label = `\n${labelOf(command)}\n`;
-    const found = page.stdout.indexOf(label, at);
-    const after = page.stdout.slice(found + label.length).replace(/^-+\n/, "");
+    expect(page.code).toBe(0);
+    expect(page.stderr).toBe("");
+    expect(root.code).toBe(0);
+    expect(page.stdout).toStartWith(root.stdout);
+    commands.forEach((command, index) => {
+      const label = `\n${labelOf(command)}\n`;
+      const found = page.stdout.indexOf(label, at);
+      const after = page.stdout.slice(found + label.length).replace(/^-+\n/, "");
 
-    expect([labelOf(command), own[index]?.code, found > at]).toEqual([labelOf(command), 0, true]);
-    expect(after.startsWith(own[index]?.stdout ?? "?")).toBe(true);
-    at = found + label.length;
-  });
-});
+      expect([labelOf(command), own[index]?.code, found > at]).toEqual([labelOf(command), 0, true]);
+      expect(after.startsWith(own[index]?.stdout ?? "?")).toBe(true);
+      at = found + label.length;
+    });
+  },
+  CLI_CAP,
+);
 
 test.each(REFUSALS)("%s exits 2 and says why on stderr", async (_name, args, stderr) => {
   const outcome = await verbatim(...args);
