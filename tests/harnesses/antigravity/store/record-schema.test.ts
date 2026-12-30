@@ -9,6 +9,7 @@ import type {
   TaskDetails,
   WorkspaceEntry,
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
+import { STEP_STATUS } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import {
   recordFault,
@@ -124,11 +125,7 @@ test("the fields the plug-in's types name are fields of the proto messages, and 
   expect(zeros).toEqual([]);
   expect(properties("gemini_coder.Step").status).toEqual({
     type: "string",
-    enum: expect.arrayContaining([
-      "CORTEX_STEP_STATUS_DONE",
-      "CORTEX_STEP_STATUS_ERROR",
-      "CORTEX_STEP_STATUS_CANCELED",
-    ]),
+    enum: expect.arrayContaining(Object.values(STEP_STATUS)),
   });
 });
 

@@ -352,7 +352,9 @@ test("the git slot is not declared: agy writes no git state, so the word false a
   });
 });
 
-test("an action with no output and no error gets no tool result message, as the writer writes none", async () => {
+// Measured on 1.6.5 in the fence: a DONE result step holding no result replays as `{"output":""}`; the writer writes
+// such a step for an action that ran (its times kept) without an output, so the derive answers the call so.
+test("an action that ran without an output derives its call with an empty output result, as the writer writes a result step without one", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
@@ -381,7 +383,101 @@ test("an action with no output and no error gets no tool result message, as the 
     );
     const kinds = (request.messages ?? []).map((message) => message.parts[0]?.type);
 
-    expect(kinds.slice(0, 4)).toEqual(["text", "text", "text", "tool_result"]);
+    expect(kinds.slice(0, 4)).toEqual(["text", "text", "tool_result", "text"]);
+    expect(request.messages?.[2]?.parts[0]).toEqual({
+      type: "tool_result",
+      call_id: "call_1",
+      parts: [{ type: "text", text: '{"output":""}' }],
+    });
+  });
+});
+
+// Measured on 1.6.5 in the fence, one resume per stored shape, `read_file` and `run_command` alike: agy answers a
+// replayed call whose result step holds no result with a tool message of its own, by the step's status, re-runs
+// nothing, adds no step, and rewrites a running step to canceled; a failed call replays its `short_error` alone,
+// where the reader's message is the `full_error` first. Real stores end so: a `run_command` canceled before it
+// ran, with no `task_details`, which the derive answered with nothing and the provider refused.
+test("a call whose kept result step holds no result derives the message agy replays for its status: the canceled error for canceled and running, an empty output for done, a failed call's short error alone", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const shaped = (
+    status: string,
+    generic: StepPayload["generic"],
+    error?: StepPayload["error"],
+  ): Conversation =>
+    updateInUnsafe(fixture, ["steps", 2, "payload"], (payload: StepPayload) => ({
+      ...payload,
+      status,
+      generic: { args: payload.generic?.args, ...generic },
+      ...(error === undefined ? {} : { error }),
+    })) as Conversation;
+  const message = (text: string) => ({
+    type: "tool_result" as const,
+    call_id: "call_1",
+    parts: [{ type: "text" as const, text }],
+  });
+  const canceled = message('{"error":"Tool execution was canceled"}');
+  const cases = [
+    { name: "canceled", status: "CORTEX_STEP_STATUS_CANCELED", expected: canceled },
+    {
+      name: "canceled with its termination text",
+      status: "CORTEX_STEP_STATUS_CANCELED",
+      generic: { result: { result: "Command was terminated by signal or canceled." } },
+      expected: canceled,
+    },
+    { name: "running", status: "CORTEX_STEP_STATUS_RUNNING", expected: canceled },
+    {
+      name: "running with the text so far",
+      status: "CORTEX_STEP_STATUS_RUNNING",
+      generic: { result: { result: "partial output so far" } },
+      expected: canceled,
+    },
+    { name: "done", status: "CORTEX_STEP_STATUS_DONE", expected: message('{"output":""}') },
+    {
+      name: "error with a short and a full text",
+      status: "CORTEX_STEP_STATUS_ERROR",
+      error: {
+        short_error: "short: refused",
+        full_error: "full: refused by the check",
+        error_code: 7,
+      },
+      expected: message('{"error":"Encountered error in tool execution: short: refused"}'),
+    },
+    {
+      name: "error with a full text alone",
+      status: "CORTEX_STEP_STATUS_ERROR",
+      error: { full_error: "full: refused by the check", error_code: 7 },
+      expected: message('{"error":"Encountered error in tool execution: "}'),
+    },
+  ];
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const fixtureProfile = profileFixture();
+    const derived = async (conversation: Conversation, name: string) => {
+      const path = join(dir, `${name.replaceAll(" ", "-")}.db`);
+      writeConversation(path, conversation);
+      const document = await readTrajectory(path);
+      const { profile, values } = filledFor(fixtureProfile, document, placement);
+      const messages =
+        deriveRequest(document, profile, SAY_HELLO, placement, values).messages ?? [];
+
+      return {
+        name,
+        kinds: messages.slice(0, 3).map((entry) => entry.parts.map((part) => part.type)),
+        result: messages[2]?.parts[0],
+      };
+    };
+
+    for (const { name, status, generic, error, expected } of cases) {
+      expect(await derived(shaped(status, generic ?? {}, error), name)).toEqual({
+        name,
+        kinds: [["text"], ["text", "tool_call"], ["tool_result"]],
+        result: expected,
+      });
+    }
+    // The control: the fixture's answered call replays its output.
+    expect((await derived(fixture, "answered")).result).toEqual(
+      message('{"output":"Showing lines 1-1 of 1\\nalpha line"}'),
+    );
   });
 });
 

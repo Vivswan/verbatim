@@ -67,11 +67,12 @@ export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** A UUID as agy spells its ids, as a pattern source for the writer's whole-string test and the derive's text search. */
 export const UUID_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
-/** The step statuses the probes produced; `canceled` is a background task's, agy stopped by a signal it handles. */
+/** The step statuses the probes produced; `canceled` is a call agy was stopped in, a background task's among them, and `running` one still running when it stopped, which its resume rewrites to canceled (`unanswered-call`). */
 export const STEP_STATUS = {
   done: "CORTEX_STEP_STATUS_DONE",
   error: "CORTEX_STEP_STATUS_ERROR",
   canceled: "CORTEX_STEP_STATUS_CANCELED",
+  running: "CORTEX_STEP_STATUS_RUNNING",
 } as const;
 
 /** Who produced a step, by the enum names the `.proto` gives them. */

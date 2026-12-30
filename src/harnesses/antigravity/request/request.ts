@@ -65,7 +65,7 @@ import {
   resultRecordOf,
   writesResultStep,
 } from "../session/retained.ts";
-import { answered, instantOf, textOf, tokensOf } from "../session/util.ts";
+import { instantOf, textOf, tokensOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
 import {
   HOME_PATHS,
@@ -113,7 +113,12 @@ const CONTEXT_BOUND = 27_050;
 
 // The display of a model that is not the one the gateway serves now: agy prints the name only for the current one.
 const OTHER_MODEL = "";
+
+// What agy opens a failed call's replayed result with, the stored `short_error` after it (`unanswered-call`).
 const TOOL_ERROR_PREFIX = "Encountered error in tool execution: ";
+
+// agy's answer for a replayed call whose result step was canceled or still running, a text or none (1.6.5).
+const CANCELED_RESULT = "Tool execution was canceled";
 
 // What a compaction body opens with once agy trimmed the first user message before a tool-calling assistant message.
 const TRIMMED_OPENING = "Continue";
@@ -171,16 +176,19 @@ interface Snapshot {
   readonly last: string | undefined;
 }
 
+/** A call agy sends, with the result record the written step keeps for it on a step kept as read; a rendered step keeps none. */
+interface SentCall {
+  readonly action: Action;
+  readonly record: StoredStep | undefined;
+}
+
 /** A step as the writer writes it, from the writer's own retention decision: kept as read, or rendered anew from the ATIF. */
 interface WrittenStep {
   /** The ATIF step itself. */
   readonly step: Step;
 
   /** The calls agy sends, in order: one per stored id on a kept step (the first under a repeated id), each call that ran on a rendered one. */
-  readonly calls: readonly Action[];
-
-  /** The background task behind a sent call, where its record keeps one. */
-  readonly tasks: ReadonlyMap<Action, BackgroundTask>;
+  readonly calls: readonly SentCall[];
 
   /** A canceled task among every record the written step keeps, its own and its calls', sent or not. */
   readonly canceled: BackgroundTask | undefined;
@@ -459,17 +467,13 @@ function sentActions(step: Step, records: readonly StoredStep[] | undefined): Ac
 // of two records the written conversation holds later is their steps' order.
 function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
   const records = place?.retained;
-  const calls = sentActions(step, records).filter((action) => writesResultStep(action, records));
-  const tasks = new Map<Action, BackgroundTask>();
-  for (const action of calls) {
-    const task = taskOf(resultRecordOf(action, records));
-    if (task !== undefined) tasks.set(action, task);
-  }
+  const calls = sentActions(step, records)
+    .filter((action) => writesResultStep(action, records))
+    .map((action) => ({ action, record: resultRecordOf(action, records) }));
 
   return {
     step,
     calls,
-    tasks,
     canceled: (records ?? []).map((record) => taskOf(record)).find((task) => task?.canceled),
     snapshot: snapshotOf(step, place),
   };
@@ -664,18 +668,36 @@ function refuseCanceled(written: WrittenStep): void {
   );
 }
 
-// What a result's message says: the task notice for a background task, the error line for a failed call, the text.
-function resultBody(action: Action, task: BackgroundTask | undefined): JsonObject {
+// A call agy was stopped in: its result step canceled, or still running, which the resume rewrites to canceled.
+function stopped(record: StoredStep | undefined): boolean {
+  const status = record?.payload.status;
+
+  return status === STEP_STATUS.canceled || status === STEP_STATUS.running;
+}
+
+// agy replays a failed call's `short_error` alone (measured on 1.6.5: a record holding `full_error` or
+// `model_error_message` alone replayed an empty text). The reader's message is the full text first, so a kept
+// record is read for its own. A rendered step writes the action's message as both.
+function shortErrorOf(action: Action, record: StoredStep | undefined): string {
+  if (record !== undefined) return record.payload.error?.short_error ?? "";
+
+  return action.error?.message ?? "";
+}
+
+// What a result's message says, each as agy replays it from the written step (`background-task`, `unanswered-call`).
+function resultBody(action: Action, record: StoredStep | undefined): JsonObject {
+  const task = taskOf(record);
   if (task !== undefined) return { output: taskOutput(task) };
+  if (stopped(record)) return { error: CANCELED_RESULT };
   if (action.errored === true)
-    return { error: `${TOOL_ERROR_PREFIX}${action.error?.message ?? ""}` };
+    return { error: `${TOOL_ERROR_PREFIX}${shortErrorOf(action, record)}` };
 
   return { output: textOf(action.output) };
 }
 
 // Each result is a user message of its own, the call's.
-function toolResult(action: Action, stepId: number, task: BackgroundTask | undefined): Message {
-  const body = resultBody(action, task);
+function toolResult(action: Action, stepId: number, record: StoredStep | undefined): Message {
+  const body = resultBody(action, record);
 
   return {
     role: "user",
@@ -703,11 +725,11 @@ function assistantMessages(
   stepId: number,
   callExtras: CallExtras,
 ): Message[] {
-  const { step, calls: actions, tasks } = written;
+  const { step, calls } = written;
   const parts: Message["parts"][number][] = [];
   const reply = textOf(step.content);
   if (reply !== "") parts.push({ type: "text", text: reply });
-  for (const [index, action] of actions.entries()) {
+  for (const [index, { action }] of calls.entries()) {
     const call: ToolCallPart = {
       type: "tool_call",
       id: action.action_id,
@@ -717,16 +739,12 @@ function assistantMessages(
     parts.push(withExtras(call, index === 0 ? callExtras.first : callExtras.rest));
   }
 
-  const calls = actions.map((action) => action.action_id);
-  // A background task's call has a result message whatever its step stores (a running task stores none).
-  const results: Message[] = [];
-  for (const action of actions) {
-    const task = tasks.get(action);
-    if (task !== undefined || answered(action)) results.push(toolResult(action, stepId, task));
-  }
+  const ids = calls.map(({ action }) => action.action_id);
+  // Every sent call has its result step, and agy answers each with a message (`unanswered-call`).
+  const results = calls.map(({ action, record }) => toolResult(action, stepId, record));
 
   return [
-    { role: "assistant", parts, origin: callsOrigin(stepId, calls, reply === "" ? 0 : 1) },
+    { role: "assistant", parts, origin: callsOrigin(stepId, ids, reply === "" ? 0 : 1) },
     ...results,
   ];
 }

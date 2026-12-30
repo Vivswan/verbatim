@@ -101,8 +101,8 @@ export function reasoningOf(content: readonly ContentPart[] | undefined): string
   return texts.length === 0 ? undefined : texts.join("\n");
 }
 
-/** True when the action has a result to send back: an output, or a failure; one still running has neither. */
-export function answered(action: Action): boolean {
+// An action with a result: an output, or a failure; one still running has neither.
+function answered(action: Action): boolean {
   return action.output !== undefined || action.errored === true;
 }
 
