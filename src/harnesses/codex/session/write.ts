@@ -10,10 +10,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { difference, omit } from "es-toolkit";
 import { v7 } from "uuid";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   refusalOf,
@@ -322,13 +324,6 @@ interface Settled {
   readonly client_authored?: boolean;
 }
 
-// A metadata object without the keys left undefined: an absent sequence stays absent, never invented.
-function settled<T extends object>(metadata: T): T {
-  return Object.fromEntries(
-    Object.entries(metadata).filter(([, value]) => value !== undefined),
-  ) as T;
-}
-
 /**
  * One entry of a compaction's replacement history with its number: fresh (numbered next; its id, where one item
  * alone carries it, is what a later history may retain by), retaining an item line of the file, or retaining an
@@ -386,7 +381,7 @@ function metadataOf(placed: Placed): ResponseItemMetadata {
   const number = (value: JsonValue | undefined) =>
     value === undefined ? undefined : Number(value);
 
-  return settled({
+  return compact({
     ...metadata,
     history_sequence: number(metadata.history_sequence),
     sampled_through_sequence: number(metadata.sampled_through_sequence),
@@ -455,12 +450,9 @@ function retainingId(item: unknown): string | undefined {
 // carries it; an id two items share is ambiguous, so neither retains by it.
 function retainingIds(items: readonly unknown[]): (string | undefined)[] {
   const ids = items.map(retainingId);
-  const counts = new Map<string, number>();
-  for (const id of ids) {
-    if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
-  }
+  const groups = Map.groupBy(ids, (id) => id);
 
-  return ids.map((id) => (id !== undefined && counts.get(id) === 1 ? id : undefined));
+  return ids.map((id) => (id !== undefined && groups.get(id)?.length === 1 ? id : undefined));
 }
 
 // A kept compaction's history metadata entries by the id of the item each described, for a history rebuilt
@@ -569,7 +561,7 @@ function settledEntry(
   const prior = entry?.kind === "prior" ? settledEntries.get(entry.id) : undefined;
   const retained = entry?.kind === "line" ? metadataOf(entry.retained) : prior;
   if (retained !== undefined) {
-    return settled({
+    return compact({
       history_sequence: entry?.number ?? 0,
       sampled_through_sequence: retained.sampled_through_sequence,
       client_authored: retained.client_authored,
@@ -587,7 +579,7 @@ function settledEntry(
     };
   }
 
-  return settled({
+  return compact({
     history_sequence: own,
     sampled_through_sequence: sampledFrom(found, placed, own, base.sampled_through_sequence),
     client_authored: base.client_authored === undefined ? undefined : base.client_authored === true,
@@ -613,9 +605,9 @@ function historyEntry(
   const merged: JsonObject = { ...base, ...settled };
   if (entry === undefined || entry.kind === "fresh") return merged;
 
-  const absent = ["sampled_through_sequence", "client_authored"].filter((key) => !(key in settled));
+  const absent = difference(["sampled_through_sequence", "client_authored"], Object.keys(settled));
 
-  return Object.fromEntries(Object.entries(merged).filter(([key]) => !absent.includes(key)));
+  return omit(merged, absent);
 }
 
 // A kept sampled_through_sequence followed to its new number; an absent one stays absent, never invented.
@@ -662,7 +654,7 @@ function numberHistory(sorted: readonly Placed[], _pass: FinalPass): void {
       : sampledFrom(found, placed, own, metadata.sampled_through_sequence);
     // A kept line whose metadata names no number keeps naming none (absence carried, never defaulted).
     const numbered = placed.fresh || metadata.history_sequence !== undefined;
-    placed.line.metadata = settled({
+    placed.line.metadata = compact({
       ...metadata,
       history_sequence: numbered ? own : undefined,
       sampled_through_sequence: sampled,

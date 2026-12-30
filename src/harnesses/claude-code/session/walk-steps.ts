@@ -4,6 +4,7 @@
 // unsupported.ts. Every path named is one the CLI can drop, and none under a record refused whole.
 
 import { isDeepStrictEqual } from "node:util";
+import { difference, intersection, isEmptyObject, pick, takeWhile } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
   Action,
@@ -381,7 +382,7 @@ function ownPayloadOf(part: ContentPart): JsonObject | undefined {
 
   const { keys } = PART_PAYLOADS[part.type];
 
-  return Object.fromEntries(Object.entries(payload).filter(([key]) => keys.includes(key)));
+  return pick(payload, keys);
 }
 
 // A field of a part's retained payload out of the reader's shape, among the keys its kind carries back,
@@ -400,9 +401,7 @@ function refusePayloadKeys(out: Out, part: ContentPart, at: readonly FieldKey[])
   if (!isJsonObject(payload)) return;
 
   const { keys } = PART_PAYLOADS[part.type];
-  for (const key of Object.keys(payload)) {
-    if (keys.includes(key)) continue;
-
+  for (const key of difference(Object.keys(payload), keys)) {
     refuseField(
       out,
       [...at, "extensions", NAMESPACE, key],
@@ -480,7 +479,7 @@ function checkPartPayload(
     refuseField(out, [...payloadAt, "extras"], STRING_FRAGMENT);
     return;
   }
-  if (Object.keys(extras).length === 0) {
+  if (isEmptyObject(extras)) {
     refuseField(out, [...payloadAt, "extras"], EMPTY_EXTRAS);
     return;
   }
@@ -509,7 +508,7 @@ function checkBuiltExtras(
   if (!(part.type === "image" || part.type === "document") || extras.source === undefined) return;
 
   const { source } = extras;
-  if (!isJsonObject(source) || Object.keys(source).length === 0) {
+  if (!isJsonObject(source) || isEmptyObject(source)) {
     refuseField(out, [...at, "source"], SOURCE_EXTRAS);
     return;
   }
@@ -593,7 +592,7 @@ function checkAction(
   refuseKeys(out, action, KEPT.action, at, NO_FIELD);
   refuseNamespaces(out, action, at);
   refuseNamespaceKeys(out, action, at, NAMESPACE_KEYS.record, NAMESPACE_WORDS);
-  if (action.arguments !== undefined && Object.keys(action.arguments).length === 0) {
+  if (action.arguments !== undefined && isEmptyObject(action.arguments)) {
     refuseField(out, [...at, "arguments"], EMPTY_ARGUMENTS);
   }
   // An output every part of which goes is folded away, the call then unanswered and its record never written: no
@@ -1045,15 +1044,11 @@ function turnPart(
 // The result blocks at the head of a person's content, among the parts the drops leave: each opens a result row,
 // so each goes whole in turn.
 function openingResults(parts: readonly ContentPart[], standing: readonly number[]): number[] {
-  const openers: number[] = [];
-  for (const index of standing) {
+  return takeWhile(standing, (index) => {
     const part = parts[index];
-    if (part?.type !== "data" || part.data.type !== RESULT_BLOCK) break;
 
-    openers.push(index);
-  }
-
-  return openers;
+    return part?.type === "data" && part.data.type === RESULT_BLOCK;
+  });
 }
 
 // Whether the record's rows would be restored in place: as many as the step's blocks, with the same identities in
@@ -1062,7 +1057,7 @@ function restoredInPlace(parts: readonly ContentPart[], record: RowRecord | unde
   if (record === undefined) return false;
 
   const live = blockIdentities(identityBlocksOf(parts));
-  const ordered = [...record.entries].sort(
+  const ordered = record.entries.toSorted(
     (a, b) => Number(a.row.apiBlockIndex ?? 0) - Number(b.row.apiBlockIndex ?? 0),
   );
   const recorded = blockIdentities(
@@ -1074,7 +1069,7 @@ function restoredInPlace(parts: readonly ContentPart[], record: RowRecord | unde
     }),
   );
 
-  return live.length === recorded.length && live.every((identity, at) => identity === recorded[at]);
+  return isDeepStrictEqual(live, recorded);
 }
 
 // The end a response reads back with (EndSource): its start, when its one row is all there is; the time of the
@@ -1134,13 +1129,13 @@ function markersInOrder(
   markers: readonly number[],
   actions: readonly Action[],
 ): boolean {
-  const named = new Set(markers.map((index) => (parts[index] as { action_id: string }).action_id));
-  const listed = actions.filter((action) => named.has(action.action_id));
-
-  return isDeepStrictEqual(
-    listed.map((action) => action.action_id),
-    markers.map((index) => (parts[index] as { action_id: string }).action_id),
+  const named = markers.map((index) => (parts[index] as { action_id: string }).action_id);
+  const listed = intersection(
+    actions.map((action) => action.action_id),
+    named,
   );
+
+  return isDeepStrictEqual(listed, named);
 }
 
 // The parts of a response that survive their own rules, and the calls the surviving markers name.
@@ -1208,9 +1203,7 @@ function checkResponseContent(
     for (const index of markers) refuseField(out, [...at, "content", index], ACTION_ORDER);
 
     return {
-      parts: survivors
-        .filter((index) => !markers.includes(index))
-        .map((index) => parts[index] as ContentPart),
+      parts: difference(survivors, markers).map((index) => parts[index] as ContentPart),
       calls: [],
     };
   }

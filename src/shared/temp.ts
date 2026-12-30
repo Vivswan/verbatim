@@ -15,7 +15,9 @@ const SIGNAL_EXIT_BASE = 128;
 // spends a bound of its own inside this one.
 const STOP_MS = 500;
 const POLL_MS = 10;
-// A write in flight when its writer was stopped lands after the first attempt: a few attempts a pause apart.
+// A write in flight when its writer was stopped lands after the first attempt: a few attempts a pause apart. Not
+// rmSync's own maxRetries: on POSIX node sleeps i * retryDelay / 1000 whole seconds between its tries
+// (node_file.cc), so a 20 ms pause there is none.
 const REMOVAL_ATTEMPTS = 5;
 const REMOVAL_PAUSE_MS = 20;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
@@ -43,7 +45,7 @@ export interface Writer {
 /**
  * Whether a process is running: ESRCH alone says none has the pid, and a child of this process is reaped only when
  * the loop turns, so a dead one still answers kill(pid, 0) as a zombie, which /proc tells apart where it exists;
- * elsewhere a zombie reads as running.
+ * elsewhere, and under the is-running package, which asks kill(pid, 0) alone, a zombie reads as running.
  */
 export function isRunning(pid: number | undefined): boolean {
   if (pid === undefined) return false;
@@ -133,6 +135,9 @@ function cleanUp(): void {
 // The handler re-raises whatever else listens: a listener that acts only when alone (execa's around a subprocess)
 // gets its turn, where each waiting on the other would swallow the signal; a persistent listener sees the signal
 // twice and decides, PID 1 apart. A listener that calls process.exit first reaches the exit handler.
+//
+// Not signal-exit: its re-raise is process.kill(pid, signal), which PID 1 ignores, so the container's driver would
+// outlive its SIGTERM. It also adds no exit listener, patching process.emit and process.reallyExit instead.
 function onSignal(signal: NodeJS.Signals): void {
   unwatch();
   try {

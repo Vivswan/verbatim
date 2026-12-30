@@ -5,6 +5,8 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
+import { omit } from "es-toolkit";
+import { some } from "es-toolkit/map";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import {
   type Action,
@@ -111,14 +113,10 @@ interface Built {
   readonly cwd: string | undefined;
 }
 
-function without(object: object, key: string): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(object).filter(([name]) => name !== key));
-}
-
 // A user row's content is the step's; a response row keeps the kind of its one block, and a call's id, so the
 // writer can tell which recorded row stood for which block when the blocks change.
 function withoutContent(row: UserRow | AssistantRow): StoreRow {
-  if (row.type === "user") return { ...row, message: without(row.message, "content") };
+  if (row.type === "user") return { ...row, message: omit(row.message, ["content"]) };
 
   return { ...row, message: { ...row.message, content: row.message.content.map(identityOf) } };
 }
@@ -132,7 +130,7 @@ function withoutFragments(row: AttachmentRow): StoreRow {
 }
 
 function withoutResultContent(row: UserRow, block: Block): StoreRow {
-  return { ...row, message: { ...row.message, content: [without(block, "content")] } };
+  return { ...row, message: { ...row.message, content: [omit(block, ["content"])] } };
 }
 
 // The payload is JSON by construction, parsed from the file; the store's own row shapes carry an open index.
@@ -378,16 +376,10 @@ class Builder {
   }
 
   #agentDraftWithAction(id: string): AgentDraft | undefined {
-    for (let index = this.#drafts.length - 1; index >= 0; index -= 1) {
-      const draft = this.#drafts[index];
-      if (draft?.kind !== "agent") continue;
-
-      for (const { action } of draft.blocks.values()) {
-        if (action?.action_id === id) return draft;
-      }
-    }
-
-    return undefined;
+    return this.#drafts.findLast(
+      (draft): draft is AgentDraft =>
+        draft.kind === "agent" && some(draft.blocks, ({ action }) => action?.action_id === id),
+    );
   }
 
   #addAssistant(row: AssistantRow, line: number): void {
@@ -430,12 +422,10 @@ class Builder {
   }
 
   #agentDraftOf(messageId: string): AgentDraft | undefined {
-    for (let index = this.#drafts.length - 1; index >= 0; index -= 1) {
-      const draft = this.#drafts[index];
-      if (draft?.kind === "agent" && draft.first.message.id === messageId) return draft;
-    }
-
-    return undefined;
+    return this.#drafts.findLast(
+      (draft): draft is AgentDraft =>
+        draft.kind === "agent" && draft.first.message.id === messageId,
+    );
   }
 
   #addSystem(row: SystemRow, line: number): void {

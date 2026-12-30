@@ -15,6 +15,7 @@
 import { Buffer } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { isEmptyObject, omit, pick, without } from "es-toolkit";
 import { documentBlobs } from "../../../src/api/atif.ts";
 import { type Blobs, sha256Urn } from "../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../src/atif/document/data-url.ts";
@@ -85,7 +86,7 @@ const INSIDE: ReadonlySet<SchemaKind> = new Set(["free", "namespaces", "keyed"])
 
 // The rollup keys the ATIF layer derives from the steps (src/atif/v2/hydrate.ts); the duration counts from timestamps,
 // which are identity, so it is no part of any comparison here.
-const DERIVED_ROLLUP: ReadonlySet<string> = new Set([
+const DERIVED_ROLLUP: readonly string[] = [
   "total_steps",
   "total_llm_calls",
   "total_input_tokens",
@@ -96,7 +97,7 @@ const DERIVED_ROLLUP: ReadonlySet<string> = new Set([
   "total_cost_usd",
   "cost_source",
   "granular",
-]);
+];
 
 // The envelope list of trajectory records, which names no record kind: a record's header sits under `trajectory`.
 const ENVELOPE = "trajectories";
@@ -106,10 +107,10 @@ type Keys = readonly (string | number)[];
 
 // A record's extensions without verbatim's namespace, the other namespaces' payloads as they are; nothing when none
 // is left.
-function ownExtensions(extensions: JsonObject): JsonObject | undefined {
+function foreignExtensions(extensions: JsonObject): JsonObject | undefined {
   const { [VERBATIM_EXTENSION_NAMESPACE]: _own, ...others } = extensions;
 
-  return Object.keys(others).length === 0 ? undefined : others;
+  return isEmptyObject(others) ? undefined : others;
 }
 
 function isOwnRecord(record: ExtensionRecord): boolean {
@@ -131,9 +132,7 @@ function canonicalSource(source: JsonObject): JsonObject {
   if (url?.bytes === undefined) return source;
 
   const { uri: _url, ...rest } = source;
-  const declared = Object.fromEntries(
-    Object.entries(rest).filter(([, value]) => value !== undefined),
-  );
+  const declared = compact(rest);
 
   return {
     digest: sha256Urn(url.bytes),
@@ -141,13 +140,6 @@ function canonicalSource(source: JsonObject): JsonObject {
     size_bytes: url.bytes.byteLength,
     ...declared,
   };
-}
-
-// The agent record without the harness's own name and version.
-function withoutHarnessIdentity(agent: JsonObject): JsonObject {
-  return Object.fromEntries(
-    Object.entries(agent).filter(([own]) => own !== "name" && own !== "version"),
-  );
 }
 
 // A value by what the schema types at its position: a free payload as it is, an extensions map without verbatim's
@@ -158,7 +150,7 @@ function clean(value: unknown, keys: Keys): unknown {
 
   const kind = schemaAt(keys);
   if (kind === "free") return value;
-  if (kind === "namespaces") return ownExtensions(value);
+  if (kind === "namespaces") return foreignExtensions(value);
 
   // A map's keys are names, never fields: a modification keyed like an identity field stays.
   const keyed = kind === "keyed";
@@ -168,7 +160,7 @@ function clean(value: unknown, keys: Keys): unknown {
     if (!keyed && (IDENTITY_FIELDS.has(key) || DURATION_FIELDS.has(key))) continue;
 
     const agent = !keyed && key === AGENT_FIELD && isJsonObject(inner);
-    const kept = clean(agent ? withoutHarnessIdentity(inner) : inner, [...keys, key]);
+    const kept = clean(agent ? omit(inner, ["name", "version"]) : inner, [...keys, key]);
     if (kept !== undefined) entries.push([key, kept]);
   }
 
@@ -202,7 +194,7 @@ function ownNameAt(keys: Keys): string | undefined {
   const records = keys[0] === EXTENSIONS_FIELD;
   if (records || names.length < 2 || typeof keys.at(-1) !== "string" || inside) return undefined;
 
-  return ownNameOf(names.filter((key) => key !== ENVELOPE).join("."));
+  return ownNameOf(without(names, ENVELOPE).join("."));
 }
 
 // A value at `keys` is the store's own when the rows name it, or when it is a record with fields, each of them
@@ -244,9 +236,7 @@ function underived(document: AtifTrajectory): AtifTrajectory {
 }
 
 function derivedTotals(rollup: JsonObject | undefined): JsonObject {
-  return Object.fromEntries(
-    Object.entries(rollup ?? {}).filter(([key]) => DERIVED_ROLLUP.has(key)),
-  );
+  return pick(rollup ?? {}, DERIVED_ROLLUP);
 }
 
 // A declared rollup as the reading must contain it once the own additions moved the derivation. A rollup the
@@ -263,7 +253,7 @@ function followedRollup(
   }
 
   return {
-    ...Object.fromEntries(Object.entries(declared).filter(([key]) => !DERIVED_ROLLUP.has(key))),
+    ...omit(declared, DERIVED_ROLLUP),
     ...derivedTotals(fresh),
   };
 }

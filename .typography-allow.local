@@ -1,0 +1,4 @@
+# Path prefixes exempt from the check-typography action, read beside .typography-allow.
+# scripts/third_party_notices.ts reproduces each bundled package's license file as the file holds it, and a
+# license text is not ASCII-guaranteed (rfc4648's carries curly quotes and a copyright sign).
+THIRD_PARTY_NOTICES.md

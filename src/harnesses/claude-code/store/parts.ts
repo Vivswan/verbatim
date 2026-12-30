@@ -4,6 +4,8 @@
 // as the request dialects do, so a lone text written as a bare string and one written as a block read back to the
 // forms they had.
 
+import { isDeepStrictEqual } from "node:util";
+import { differenceBy, isEmptyObject, omit, pickBy } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import {
   type Action,
@@ -45,20 +47,9 @@ interface PartExtension {
 // The keys a part's payload is written with are the ones the walk allows there.
 const PART_KEYS: readonly (keyof PartExtension)[] = NAMESPACE_KEYS.part;
 
-// The keys of a block beyond the ones the part carries; a block is parsed JSON, so its values are JSON values.
-function rest(block: Block, keys: readonly string[]): JsonObject {
-  return Object.fromEntries(
-    Object.entries(block).filter(([key]) => !keys.includes(key)),
-  ) as JsonObject;
-}
-
 function extensionOf(payload: PartExtension): Extensions | undefined {
-  const present = Object.fromEntries(
-    Object.entries(payload).filter(
-      ([key, value]) => PART_KEYS.includes(key as keyof PartExtension) && value !== undefined,
-    ),
-  );
-  if (Object.keys(present).length === 0) return undefined;
+  const present = pickBy(payload, (value, key) => PART_KEYS.includes(key) && value !== undefined);
+  if (isEmptyObject(present)) return undefined;
 
   return { [VERBATIM_EXTENSION_NAMESPACE]: present as unknown as JsonObject };
 }
@@ -75,9 +66,9 @@ function withExtension(part: ContentPart, payload: PartExtension): ContentPart {
 }
 
 function extrasOf(block: Block, keys: readonly string[]): JsonObject | undefined {
-  const extras = rest(block, keys);
+  const extras = omit(block as JsonObject, keys);
 
-  return Object.keys(extras).length === 0 ? undefined : extras;
+  return isEmptyObject(extras) ? undefined : extras;
 }
 
 function textPartOf(block: Block, text: string, injected: string | undefined): ContentPart {
@@ -114,14 +105,14 @@ function mediaPartOf(
     source: { media_type: source.media_type, digest, size_bytes: bytes.length },
   };
 
-  const sourceExtras = rest(source as Block, BUILT_KEYS.source);
+  const sourceExtras = omit(source, BUILT_KEYS.source);
   const extras = {
     ...extrasOf(block, [...BUILT_KEYS[type], "source"]),
-    ...(Object.keys(sourceExtras).length === 0 ? {} : { source: sourceExtras }),
+    ...(isEmptyObject(sourceExtras) ? {} : { source: sourceExtras }),
   };
 
   return {
-    part: withExtension(part, { extras: Object.keys(extras).length === 0 ? undefined : extras }),
+    part: withExtension(part, { extras: isEmptyObject(extras) ? undefined : extras }),
     blob: [digest, bytes],
   };
 }
@@ -135,7 +126,7 @@ function toolUsePartOf(block: Block): ReadPart | undefined {
   const action: Action = {
     action_id: block.id,
     name: block.name,
-    ...(Object.keys(block.input).length === 0 ? {} : { arguments: block.input }),
+    ...(isEmptyObject(block.input) ? {} : { arguments: block.input }),
   };
 
   return {
@@ -248,7 +239,7 @@ export function fitsFragments(
   const live = blockIdentities(identityBlocksOf(parts));
   const same = blockIdentities(slots.map((slot) => slot.identity));
 
-  return live.every((identity, at) => identity === same[at]);
+  return isDeepStrictEqual(live, same);
 }
 
 /** The kind of part the reader gives a block back as: a typed part's, or `data` for a block it keeps whole. */
@@ -376,8 +367,11 @@ export function injectedOf(step: Step): string | undefined {
 export function responseBlocks(step: Step, blobs: Blobs): Block[] {
   const actions = step.actions ?? [];
   const parts = step.content ?? [];
-  const named = new Set(parts.flatMap((part) => (part.type === "action" ? [part.action_id] : [])));
-  const unnamed = actions.filter((action) => !named.has(action.action_id));
+  const unnamed = differenceBy(
+    actions,
+    parts.filter((part) => part.type === "action"),
+    (item) => item.action_id,
+  );
 
   return [
     ...parts.map((part) => blockOfPart(part, actions, blobs)),

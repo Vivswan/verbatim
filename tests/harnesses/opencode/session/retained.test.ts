@@ -3,9 +3,10 @@
 // one, a call's error as the provider gave it, the reader's own copies of what a record shares with the
 // trajectory, and the walk's one pass over a compaction that empties and a call doomed by its name.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { intersection, omit } from "es-toolkit";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
@@ -81,12 +82,9 @@ const RATE_LIMITED = {
 };
 
 async function inScratch<T>(label: string, run: (root: string) => Promise<T>): Promise<T> {
-  const root = mkdtempSync(join(tmpdir(), `verbatim-opencode-${label}-`));
-  try {
-    return await run(root);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  using scratch = mkdtempDisposableSync(join(tmpdir(), `verbatim-opencode-${label}-`));
+
+  return await run(scratch.path);
 }
 
 function recordOf(step: Step): JsonObject {
@@ -1089,14 +1087,12 @@ function unfinished(action: Action, state: JsonObject): Action {
 // identity is kept), and each part's record (an action's for a marker) less a row's ordinal and times or an
 // inline index.
 function retainedOf(step: Step | undefined): { message: JsonObject; parts: JsonObject[] } {
-  const without = (record: JsonObject, keys: readonly string[]): JsonObject =>
-    Object.fromEntries(Object.entries(record).filter(([key]) => !keys.includes(key)));
   const actions = new Map((step?.actions ?? []).map((action) => [action.action_id, action]));
   const parts = (step?.content ?? []).map((part) => {
     const owner = part.type === "action" ? actions.get(part.action_id) : undefined;
     const payload = (owner ?? part).extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
 
-    return without(isJsonObject(payload.record) ? payload.record : {}, [
+    return omit(isJsonObject(payload.record) ? payload.record : {}, [
       "ordinal",
       "time_created",
       "time_updated",
@@ -1231,7 +1227,7 @@ test("an unedited step mixing one row part with one inline part reads back lossl
     const target = files.paths[0] ?? "";
     const message = writtenData(target, "session_message", (row) => row.id === A1);
     expect(message.content).toEqual([]);
-    expect(Object.keys(message).filter((key) => key in RESPONSE_BOUND)).toEqual([]);
+    expect(intersection(Object.keys(message), Object.keys(RESPONSE_BOUND))).toEqual([]);
     expect(
       tableRows(target, "session_part", "message_id, ordinal")
         .filter((row) => row.message_id === A1)
@@ -1246,13 +1242,7 @@ test("an unedited step mixing one row part with one inline part reads back lossl
     // read, the call's state included.
     const givenRetained = retainedOf(rootSteps(given)[at]);
     const backRetained = retainedOf(rootSteps(back)[at]);
-    const {
-      credentialID: _c,
-      native: _n,
-      snapshot: _s,
-      retry: _r,
-      ...unbound
-    } = givenRetained.message;
+    const unbound = omit(givenRetained.message, Object.keys(RESPONSE_BOUND));
     expect(backRetained.message).toEqual({ ...unbound, content: [] });
     expect(backRetained.parts).toEqual(givenRetained.parts);
     expect(backRetained.parts).toHaveLength(2);

@@ -9,6 +9,7 @@
 // document, hand back the same items, ids included.
 
 import { isDeepStrictEqual } from "node:util";
+import { omit } from "es-toolkit";
 import { v5 } from "uuid";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Action, MediaPart, ReasoningPart, Step } from "../../../atif/document/records.ts";
@@ -51,7 +52,7 @@ const ITEM_EXEMPLAR = "response_item";
 const PARAGRAPH = "\n\n";
 // The reader keeps summary and content inside the kept item (read.ts, reasoningPart) and derives the part's text
 // from them; the builder strips all three from a kept item it re-renders so the part alone supplies them.
-const REASONING_FIELDS: ReadonlySet<string> = new Set(["summary", "content", "encrypted_content"]);
+const REASONING_FIELDS: readonly string[] = ["summary", "content", "encrypted_content"];
 const OUTPUT_KIND_BY_CALL = {
   function_call: { kind: "function_call_output", prefix: "fco" },
   custom_tool_call: { kind: "custom_tool_call_output", prefix: "ctco" },
@@ -214,9 +215,7 @@ function reasoningFields(part: ReasoningPart): JsonObject {
 }
 
 function reasoningItem(base: JsonObject, part: ReasoningPart): JsonObject {
-  const kept = Object.fromEntries(
-    Object.entries(base).filter(([key]) => !REASONING_FIELDS.has(key)),
-  );
+  const kept = omit(base, REASONING_FIELDS);
   const signature: JsonObject =
     part.reasoning.signature === undefined ? {} : { encrypted_content: part.reasoning.signature };
 

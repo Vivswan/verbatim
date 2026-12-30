@@ -1,8 +1,12 @@
 // The npm registry as the plug-ins read it: one root, npm's own unless a variable names a mirror or a test's
 // server, the version a tag names for a package, and a tarball extracted as its response streams in, so no archive
 // is staged on disk.
+//
+// Not the package-json package: it reads the whole packument at /<name>, where this route reads /<name>/latest
+// alone, and it sends the npmrc's token for that registry.
 
 import { mkdir } from "node:fs/promises";
+import { trimEnd } from "es-toolkit";
 import { extract } from "tar";
 import { UnservedVersionError } from "./error.ts";
 import { isJsonObject } from "./json.ts";
@@ -18,7 +22,7 @@ export const NPM_REGISTRY_VARIABLE = "VERBATIM_NPM_REGISTRY";
 
 /** The registry root every fetch reads from, with no trailing slash. */
 export function npmRegistry(): string {
-  return (process.env[NPM_REGISTRY_VARIABLE] || REGISTRY).replace(/\/+$/, "");
+  return trimEnd(process.env[NPM_REGISTRY_VARIABLE] || REGISTRY, "/");
 }
 
 /**

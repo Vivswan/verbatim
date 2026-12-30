@@ -9,11 +9,12 @@
 // list, replay data the parts' own records outrank), a planted value is named or comes back as the store's own.
 // The three documents together reach every object the schema declares, so no declared object goes unmutated.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import {
   type AtifTrajectory,
   type Step,
@@ -193,14 +194,10 @@ function retainedOf(document: AtifTrajectory): Retained[] {
 
 // The document as the store gives it back, its records the reader's.
 async function stored(document: SessionDocument): Promise<SessionDocument> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-record-census-"));
-  try {
-    const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-record-census-"));
+  const files = await write(document, PROFILE, { home: scratch.path, workspace: WORKSPACE });
 
-    return await read(locate(home, files.sessionId));
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  return await read(locate(scratch.path, files.sessionId));
 }
 
 type Row = Readonly<Record<string, unknown>>;
@@ -384,39 +381,35 @@ function coverageRows(): RowsFixture {
 // The coverage document: the coverage rows read through the plug-in, then a result file item (which the reader
 // refuses on read, so no store gives it back) planted under the failed call's record.
 async function coverageDocument(): Promise<SessionDocument> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-record-coverage-"));
-  try {
-    buildStore(home, fixture<SchemaFixture>("schema.json"), coverageRows());
-    const document = await read(locate(home));
-    const steps = document.trajectory.trajectories[0]?.steps ?? [];
-    const failed = steps.findIndex((step) =>
-      (step.actions ?? []).some((action) => action.action_id === "call_read_2"),
-    );
-    const call =
-      steps[failed]?.actions?.findIndex((action) => action.action_id === "call_read_2") ?? -1;
-    const keys: FieldKey[] = [
-      "trajectories",
-      0,
-      "steps",
-      failed,
-      "actions",
-      call,
-      "extensions",
-      VERBATIM_EXTENSION_NAMESPACE,
-      "record",
-      "state",
-    ];
-    const trajectory = replacedAt(document.trajectory as unknown as JsonValue, keys, (state) => ({
-      ...state,
-      content: [
-        { type: "file", mime: "image/png", uri: "file:///home/example/dot.png", name: "dot.png" },
-      ],
-    })) as unknown as AtifTrajectory;
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-record-coverage-"));
+  buildStore(scratch.path, fixture<SchemaFixture>("schema.json"), coverageRows());
+  const document = await read(locate(scratch.path));
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const failed = steps.findIndex((step) =>
+    (step.actions ?? []).some((action) => action.action_id === "call_read_2"),
+  );
+  const call =
+    steps[failed]?.actions?.findIndex((action) => action.action_id === "call_read_2") ?? -1;
+  const keys: FieldKey[] = [
+    "trajectories",
+    0,
+    "steps",
+    failed,
+    "actions",
+    call,
+    "extensions",
+    VERBATIM_EXTENSION_NAMESPACE,
+    "record",
+    "state",
+  ];
+  const trajectory = replacedAt(document.trajectory as unknown as JsonValue, keys, (state) => ({
+    ...state,
+    content: [
+      { type: "file", mime: "image/png", uri: "file:///home/example/dot.png", name: "dot.png" },
+    ],
+  })) as unknown as AtifTrajectory;
 
-    return { trajectory, blobs: document.blobs };
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  return { trajectory, blobs: document.blobs };
 }
 
 // The mutations that are values at an object: every one under a free object (its whole subtree is the store's
@@ -445,15 +438,7 @@ function partRecordAt(
   const record = payloadOf(holder).record;
   if (!isJsonObject(record)) return undefined;
 
-  const {
-    ordinal: _ordinal,
-    time_created: _created,
-    time_updated: _updated,
-    inline: _inline,
-    ...fields
-  } = record;
-
-  return fields;
+  return omit(record, PART_IDENTITY);
 }
 
 // What the read-back must hold for a mutation that is a value or the store's own, or the line where it does not.
@@ -481,9 +466,7 @@ function readBackVerdict(
   // A part's identity is the writer's to mint (a part read inline takes a row once its record changed), so a
   // whole part record is compared less it.
   const lessIdentity = (value: unknown): unknown =>
-    !own && retained.kind !== "session" && isJsonObject(value)
-      ? Object.fromEntries(Object.entries(value).filter(([key]) => !PART_IDENTITY.includes(key)))
-      : value;
+    !own && retained.kind !== "session" && isJsonObject(value) ? omit(value, PART_IDENTITY) : value;
   const expected = lessIdentity(
     own ? getInUnsafe(document.trajectory, at) : getInUnsafe(trajectory, at),
   );

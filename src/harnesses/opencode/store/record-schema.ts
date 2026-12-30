@@ -3,6 +3,9 @@
 // shapes 2.6.7 declares). The walk validates every retained record against it before anything dereferences one,
 // so a record that is not the reader's shape is refused whole at its path, its error nearest the value's own shape
 // (src/shared/ajv.ts) the reason.
+//
+// Hand-written: @opencode/schema 2.6.7 types the API's objects (Session.Info, SessionMessage.User), not these records,
+// which carry the row's columns (seq, time_created) and the reader's own keys; UserFile names the input it refuses.
 
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
 import { deepestError } from "../../../shared/ajv.ts";
@@ -173,7 +176,8 @@ export const RECORD_SCHEMA = {
       additionalProperties: false,
     },
     // An attachment as the reader keeps it: the row's entry with the bytes' digest in the bytes' place, or the
-    // media reference with the digest of the bytes it resolved beside it.
+    // media reference with the digest of the bytes it resolved beside it. @opencode/schema's SessionMessage.User
+    // requires a file's data, so a record whose file is {mime, source, digest} fails it.
     UserFile: {
       type: "object",
       properties: {

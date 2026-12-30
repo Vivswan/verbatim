@@ -5,7 +5,7 @@
 // Actions cache. GitHub answers a bad minute with a 504, so a 5xx or a network failure is asked again.
 import { existsSync, mkdirSync, mkdtempDisposableSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import pRetry, { AbortError, type RetryContext } from "p-retry";
 import { extract } from "tar";
 import { messageOf } from "../src/shared/error.ts";
 
@@ -40,6 +40,9 @@ interface Retry {
   readonly report: (line: string) => void;
 }
 
+/** A failure asked again: a 5xx, or the network failing before or during the body. */
+class TransientFailure extends Error {}
+
 // GitHub archives wrap the tree in one top-level directory; the filter sees the path before `strip` removes it.
 function kept(path: string): boolean {
   const inner = path.split("/").slice(1).join("/");
@@ -47,27 +50,48 @@ function kept(path: string): boolean {
   return KEPT_PREFIXES.some((prefix) => inner.startsWith(prefix));
 }
 
-// One request: the bytes, or the transient failure to ask again, a 5xx or the network failing before or during the
-// body. Any other status is refused at once: a 404 says the pin is wrong, not that GitHub is busy.
-async function request(url: string): Promise<Uint8Array | string> {
-  const response = await fetch(url).catch(messageOf);
-  if (typeof response === "string") return response;
-  if (response.status >= 500) return `HTTP ${response.status}`;
-  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+function transient(error: unknown): never {
+  throw new TransientFailure(messageOf(error));
+}
 
-  return response.bytes().catch(messageOf);
+// One request: the bytes, or the transient failure to ask again. Any other status ends the asking at once: a 404
+// says the pin is wrong, not that GitHub is busy.
+async function request(url: string): Promise<Uint8Array> {
+  const response = await fetch(url).catch(transient);
+  if (response.status >= 500) throw new TransientFailure(`HTTP ${response.status}`);
+  if (!response.ok) throw new AbortError(`${url}: HTTP ${response.status}`);
+
+  return response.bytes().catch(transient);
 }
 
 /** The tarball's bytes, asked for up to ATTEMPTS times; the last failure is thrown naming the URL and the status. */
 async function tarballBytes(url: string, retry: Retry): Promise<Uint8Array> {
-  for (let attempt = 1; ; attempt++) {
-    const answer = await request(url);
-    if (typeof answer !== "string") return answer;
-    if (attempt === ATTEMPTS) throw new Error(`${url}: ${answer} after ${ATTEMPTS} attempts`);
+  const onFailedAttempt = ({
+    error,
+    attemptNumber,
+    retriesLeft,
+    retryDelay,
+  }: RetryContext): void => {
+    if (retriesLeft === 0) return;
 
-    const wait = retry.backoffMs * 2 ** (attempt - 1);
-    retry.report(`${url}: ${answer}; attempt ${attempt} of ${ATTEMPTS}, the next in ${wait} ms`);
-    await sleep(wait);
+    retry.report(
+      `${url}: ${error.message}; attempt ${attemptNumber} of ${ATTEMPTS}, the next in ${retryDelay} ms`,
+    );
+  };
+
+  try {
+    return await pRetry(() => request(url), {
+      retries: ATTEMPTS - 1,
+      minTimeout: retry.backoffMs,
+      factor: 2,
+      onFailedAttempt,
+    });
+  } catch (error) {
+    if (error instanceof TransientFailure) {
+      throw new Error(`${url}: ${error.message} after ${ATTEMPTS} attempts`, { cause: error });
+    }
+
+    throw error;
   }
 }
 
