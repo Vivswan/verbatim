@@ -481,9 +481,13 @@ test("a call whose kept result step holds no result derives the message agy repl
   });
 });
 
-// Measured on 1.6.5 with a written conversation: agy spelled a three-key call's arguments with the keys sorted, and
-// sent the assistant message of a call with no result step without the call.
-test("a call's arguments spell with the top-level keys sorted, and a call the store holds no result step for is not sent", async () => {
+// Measured on 1.6.5: agy stores and replays a call's arguments as Go marshals the parsed object, keys in UTF-8
+// byte order at every level (`"10"` before `"2"`, where JavaScript enumerates `"2"` before `"10"`; U+FF5E before
+// U+1F600, where UTF-16 orders U+1F600 before U+FF5E), compact, `&`, `<`, `>`, U+2028 and U+2029 as `\u` escapes
+// (a hand-authored text with nested unsorted keys and the five characters came back so, and a text agy itself
+// stored replays byte for byte); Go's decoder reads a lone surrogate as U+FFFD, in a nested key as in a value (the
+// walk admits one there alone). And agy sent the assistant message of a call with no result step without the call.
+test("a call's arguments spell as Go marshals them, keys in UTF-8 byte order at every level, the HTML characters escaped and a lone surrogate replaced, and a call the store holds no result step for is not sent", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
@@ -512,9 +516,35 @@ test("a call's arguments spell with the top-level keys sorted, and a call the st
     } = missing;
     steps[1] = {
       ...reading,
-      actions: [{ ...read, arguments: { path: "notes.txt", old: "beta", new: "beta\ngamma" } }],
+      actions: [
+        {
+          ...read,
+          arguments: {
+            path: "notes.txt & more",
+            old: {
+              z: 1,
+              a: "<beta>",
+              rows: { "10": "a", "2": "b" },
+              deep: { "\ud800": "a\ud800" },
+            },
+            new: "beta\ngamma\u2028\u2029",
+            "\uff5e": "wide",
+            "\u{1f600}": "emoji",
+          },
+        },
+      ],
     };
     steps[2] = { ...failing, actions: [bare] };
+    const pairAt = steps.findIndex((step) => (step.actions ?? []).length === 2);
+    const pair = steps[pairAt];
+    const [pairFirst, pairSecond] = pair?.actions ?? [];
+    if (pair === undefined || pairFirst === undefined || pairSecond === undefined) {
+      throw new Error("the fixture changed shape");
+    }
+    steps[pairAt] = {
+      ...pair,
+      actions: [pairFirst, { ...pairSecond, arguments: { ...pairSecond.arguments, Start: 1 } }],
+    };
     const edited = {
       ...document,
       trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
@@ -528,20 +558,19 @@ test("a call's arguments spell with the top-level keys sorted, and a call the st
       placement,
       values,
     );
-    const call = request.messages?.[1]?.parts.find((part) => part.type === "tool_call");
     const kinds = (request.messages ?? []).map((message) => message.parts.map((part) => part.type));
     const results = (request.messages ?? [])
       .flatMap((message) => message.parts)
       .flatMap((part) => (part.type === "tool_result" ? [part.call_id] : []));
 
-    expect(call?.type === "tool_call" ? Object.keys(call.arguments ?? {}) : []).toEqual([
-      "new",
-      "old",
-      "path",
-    ]);
-    expect(JSON.stringify(openaiChat.render(request))).toContain(
-      JSON.stringify('{"new":"beta\\ngamma","old":"beta","path":"notes.txt"}'),
+    const spelled = (openaiChat.render(request).messages as JsonObject[])
+      .flatMap((message) => (message.tool_calls as JsonObject[] | undefined) ?? [])
+      .map((entry) => (entry.function as JsonObject).arguments);
+    expect(spelled[0]).toBe(
+      '{"new":"beta\\ngamma\\u2028\\u2029","old":{"a":"\\u003cbeta\\u003e","deep":{"\ufffd":"a\ufffd"},"rows":{"10":"a","2":"b"},"z":1},"path":"notes.txt \\u0026 more","\uff5e":"wide","\u{1f600}":"emoji"}',
     );
+    // The control: an already ordered object with none of the five characters spells as JSON.stringify does.
+    expect(spelled.at(-1)).toBe('{"Path":"/home/user/project/AGENTS.md","Start":1}');
     expect(kinds[3]).toEqual(["text"]);
     expect(results).toEqual(["call_1", "call_5", "call_6"]);
     expect(request.messages?.[3]?.origin).toEqual({ from: "step", step: 3 });
@@ -1023,6 +1052,172 @@ test("a user step with no start time derives without the local time line, one wi
   });
 });
 
+// Measured on 1.6.5 in the fence with hand-authored stores: agy prints the stored `user_response` inside
+// <USER_REQUEST>, and after the time line a mentions block naming each scope item in order, a slash command by its
+// name with its `model_facing_text`; the block stands with no time line too; `argument_values`, the command's type,
+// display name and definition path leave no trace. A file mention printed its path, every other item kind is
+// unmeasured, so an item that is no slash command refuses by name. Control: a text-only step has no block, and a
+// step rendered anew from ATIF (its text edited) loses the record and its block with it.
+test("a kept user step's slash-command items render agy's mentions block after the time line, and another item kind refuses by name", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const TEMPLATE = "TPL-START <harness> MID <plan_name> TPL-END";
+  const slash = (
+    name: string,
+    text: string,
+    info: JsonObject = {},
+    item: JsonObject = {},
+  ): JsonObject => ({
+    item: {
+      slash_command: {
+        info: { name, model_facing_text: text, type: "SLASH_COMMAND_TYPE_SKILL", ...info },
+        ...item,
+      },
+      scope_item: "slash_command",
+    },
+    chunk: "item",
+  });
+  // Argument values, the command's type, display name and definition path left no trace in the measured block.
+  const dressed = slash(
+    "plan",
+    TEMPLATE,
+    {
+      type: "SLASH_COMMAND_TYPE_SYSTEM",
+      display_name: "Plan It",
+      definition_path: "/home/user/.gemini/antigravity-cli/skills/plan/SKILL.md",
+    },
+    { argument_values: { topic: "ARGV" } },
+  );
+  const chunk = (text: string): JsonObject => ({ text, chunk: "text" });
+  const withItems = (items: readonly JsonObject[], response: string, timed = true): Conversation =>
+    updateInUnsafe(fixture, ["steps", 0, "payload"], (payload: StepPayload) => {
+      const { created_at: _time, ...untimed } = payload.metadata ?? {};
+
+      return {
+        ...payload,
+        metadata: timed ? payload.metadata : untimed,
+        user_input: { ...payload.user_input, items, user_response: response },
+      };
+    }) as Conversation;
+  const MENTIONS =
+    "\nThe user has mentioned some items in the form @[ITEM]. Here is extra information about the items that were mentioned by the user, in the order that they appear:\n\n";
+  const request = (response: string, metadata: string) =>
+    `<USER_REQUEST>\n${response}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n${metadata}</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>`;
+  const cases = [
+    {
+      name: "one command and a text chunk, with a time",
+      conversation: withItems([slash("plan", TEMPLATE), chunk(" TEXT-CHUNK")], "/plan TEXT-CHUNK"),
+      expected: request(
+        "/plan TEXT-CHUNK",
+        `The current local time is: {time}.\n${MENTIONS}/plan is a [Slash Command]:\n${TEMPLATE}\n`,
+      ),
+    },
+    {
+      name: "the response field, not the chunks, is the request's text; the item's other fields leave no trace",
+      conversation: withItems([dressed, chunk(" TEXT-CHUNK")], "USER-RESPONSE-FIELD"),
+      expected: request(
+        "USER-RESPONSE-FIELD",
+        `The current local time is: {time}.\n${MENTIONS}/plan is a [Slash Command]:\n${TEMPLATE}\n`,
+      ),
+    },
+    {
+      name: "two commands in order, no time",
+      conversation: withItems(
+        [slash("plan", TEMPLATE), chunk(" and "), slash("ship", "SHIP-TPL"), chunk(" TEXT-CHUNK")],
+        "/plan and /ship TEXT-CHUNK",
+        false,
+      ),
+      expected: request(
+        "/plan and /ship TEXT-CHUNK",
+        `${MENTIONS}/plan is a [Slash Command]:\n${TEMPLATE}\n/ship is a [Slash Command]:\nSHIP-TPL\n`,
+      ),
+    },
+  ];
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const fixtureProfile = profileFixture();
+    const firstText = async (conversation: Conversation, name: string): Promise<string> => {
+      const path = join(dir, `${name.replaceAll(/[^a-z]+/g, "-")}.db`);
+      writeConversation(path, conversation);
+      const document = await readTrajectory(path);
+      const { profile, values } = filledFor(fixtureProfile, document, placement);
+      const part = deriveRequest(document, profile, SAY_HELLO, placement, values).messages?.[0]
+        ?.parts[0];
+
+      return (part?.type === "text" ? part.text : "").replaceAll(
+        LOCAL_TIME,
+        "The current local time is: {time}.",
+      );
+    };
+
+    for (const { name, conversation, expected } of cases) {
+      expect(await firstText(conversation, name), name).toStartWith(expected);
+    }
+
+    // A file mention is another item kind: refused by its path on the document, the item of the step's retained
+    // record, under the default step ids and a first_step_id of its own alike (the path counts steps, not ids).
+    const file: JsonObject = {
+      item: { file: { absolute_uri: "file:///home/user/project/notes.txt" }, scope_item: "file" },
+      chunk: "item",
+    };
+    const mentioning = withItems([chunk("Look at "), file], "Look at @notes.txt");
+    const ITEM_PATH =
+      'steps[0].extensions["com.github.vivswan.verbatim"].record.payload.user_input.items[1]';
+    const refused = {
+      name: "UnwritableDocumentError",
+      path: ITEM_PATH,
+      message: `antigravity cannot write ${ITEM_PATH}: the user step's item is a "file" item, which agy renders at resume by a rule no probe has measured; a slash command alone renders`,
+    };
+    await expect(firstText(mentioning, "file")).rejects.toMatchObject(refused);
+    const numbered = join(dir, "numbered.db");
+    writeConversation(numbered, mentioning);
+    const read = await readTrajectory(numbered);
+    const [own] = read.trajectory.trajectories;
+    if (own === undefined) throw new Error("the fixture has no trajectory");
+    const renumbered = {
+      ...read,
+      trajectory: {
+        ...read.trajectory,
+        trajectories: [{ ...own, trajectory: { ...own.trajectory, first_step_id: 5 } }],
+      },
+    };
+    const numberedFill = filledFor(fixtureProfile, renumbered, placement);
+    expect(() =>
+      deriveRequest(renumbered, numberedFill.profile, SAY_HELLO, placement, numberedFill.values),
+    ).toThrow(expect.objectContaining(refused));
+
+    // The controls: the fixture's text-only step has no block, and the same step edited in ATIF is rendered anew
+    // from its text, so the block goes with the record.
+    expect(await firstText(fixture, "text only")).toStartWith(
+      request("Read notes.txt, then the missing one.", "The current local time is: {time}.\n"),
+    );
+    const edited = join(dir, "edited.db");
+    writeConversation(edited, cases[0]?.conversation as Conversation);
+    const document = await readTrajectory(edited);
+    const [trajectory] = document.trajectory.trajectories;
+    const [first, ...rest] = trajectory?.steps ?? [];
+    if (trajectory === undefined || first === undefined) throw new Error("the fixture has no step");
+    const changed = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: [
+          {
+            ...trajectory,
+            steps: [{ ...first, content: [{ type: "text" as const, text: "Edited." }] }, ...rest],
+          },
+        ],
+      },
+    };
+    const { profile, values } = filledFor(fixtureProfile, changed, placement);
+    const part = deriveRequest(changed, profile, SAY_HELLO, placement, values).messages?.[0]
+      ?.parts[0];
+    expect(part?.type === "text" ? part.text : "").toStartWith(
+      "<USER_REQUEST>\nEdited.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: ",
+    );
+    expect(part?.type === "text" ? part.text : "").not.toContain("mentioned");
+  });
+});
+
 /** The fixture conversation with every generator row and every step's placeholder naming `model`, as a conversation agy ran under one model stores it. */
 function underRowModel(fixture: Conversation, model: RowModel): Conversation {
   const steps = cloneDeepWith(fixture.steps, (value) =>
@@ -1309,10 +1504,16 @@ test("a replayed call carries what the profile's own calls carry at its position
       const { profile, values } = filledFor(profileValue, document, placement);
       const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
 
+      // Every call carries agy's spelling of its arguments under `function`; what rides beside it is the position's.
       return (request.messages ?? [])
         .filter((message) => message.role === "assistant")
         .map((message) =>
-          message.parts.flatMap((part) => (part.type === "tool_call" ? [part.extras] : [])),
+          message.parts.flatMap((part) => {
+            if (part.type !== "tool_call") return [];
+            const { function: _spelling, ...beside } = part.extras ?? {};
+
+            return [Object.keys(beside).length === 0 ? undefined : beside];
+          }),
         )
         .filter((calls) => calls.length > 0);
     };
@@ -1353,7 +1554,10 @@ test("a replayed call carries what the profile's own calls carry at its position
       .filter((calls) => calls.length > 0)
       .at(-1);
     expect(pairCalls?.map((part) => [part.id, part.extras])).toEqual([
-      [secondCall.action_id, stamp],
+      [
+        secondCall.action_id,
+        { ...stamp, function: { arguments: JSON.stringify(secondCall.arguments) } },
+      ],
     ]);
     // On the wire the signature sits beside the call's id and function, as agy sends it.
     const { profile, values } = filledFor(stamped, document, placement);

@@ -5,8 +5,9 @@
 // history behind the compaction body's opening message, that turn, the notice, and agy's summary instruction, both
 // taken from the profile's compaction body.
 
+import { Buffer } from "node:buffer";
 import { resolve, sep } from "node:path";
-import sortKeys from "sort-keys";
+import stableStringify from "json-stable-stringify";
 import {
   modelOf,
   rootTrajectory,
@@ -38,12 +39,14 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { splitExtras } from "../../../request/util.ts";
-import type { JsonObject } from "../../../shared/json.ts";
+import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { fieldPath } from "../../contract/paths.ts";
 import {
   claimedPath,
   type HomePath,
   type Placement,
+  RECORD_KEYS,
   type SessionDocument,
   type Turn,
 } from "../../contract/records.ts";
@@ -57,6 +60,7 @@ import {
   PROBE_INPUT_TOKENS,
   STEP_STATUS,
   type StoredStep,
+  type UserInput,
   UUID_SOURCE,
 } from "../harness/records.ts";
 import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
@@ -123,6 +127,15 @@ const CANCELED_RESULT = "Tool execution was canceled";
 
 // What a compaction body opens with once agy trimmed the first user message before a tool-calling assistant message.
 const TRIMMED_OPENING = "Continue";
+
+// agy lists the scope items a user step's record mentions beside its text, in the item order; a slash command is
+// listed by its name with the text agy shows the model for it (measured on 1.6.5 with one and two commands).
+const MENTIONS_HEADER =
+  "\nThe user has mentioned some items in the form @[ITEM]. Here is extra information about the items that were mentioned by the user, in the order that they appear:\n\n";
+const SLASH_COMMAND_ITEM = "slash_command";
+
+// What Go's encoding/json escapes beyond JSON's own set: the HTML characters, and the two line separators.
+const GO_ESCAPED = /[<>&\u2028\u2029]/g;
 
 // The blocks agy puts in that no step holds, by the names GAPS.md gives them.
 const RESUME_NOTICE_KIND = "resume-notice";
@@ -194,8 +207,8 @@ interface WrittenStep {
   /** A canceled task among every record the written step keeps, its own and its calls', sent or not. */
   readonly canceled: BackgroundTask | undefined;
 
-  /** The configuration pair of a user step. */
-  readonly snapshot: Snapshot;
+  /** The user input the written record carries, on a user step: its response text, its items, its configuration pair. */
+  readonly input: UserInput | undefined;
 }
 
 /** What the history walk carries from step to step, and what its first message came from once one is there. */
@@ -285,12 +298,63 @@ function utcSeconds(date: Date): string {
 }
 
 // agy prints the local time of a user step from the step's own creation time: a step written without one, as a
-// document from elsewhere may give it, is replayed without the line (measured on 1.6.5).
-function userRequest(text: string, time: Date | undefined): string {
+// document from elsewhere may give it, is replayed without the line (measured on 1.6.5). The mentions follow the
+// time line, and stand alone without one; neither leaves no metadata block.
+function userRequest(text: string, time: Date | undefined, mentions: readonly string[]): string {
   const request = `<USER_REQUEST>\n${text}\n</USER_REQUEST>`;
-  if (time === undefined) return request;
+  if (time === undefined && mentions.length === 0) return request;
 
-  return `${request}\n<ADDITIONAL_METADATA>\nThe current local time is: ${localTime(time)}.\n</ADDITIONAL_METADATA>`;
+  const clock = time === undefined ? "" : `The current local time is: ${localTime(time)}.\n`;
+  const listed = mentions.length === 0 ? "" : `${MENTIONS_HEADER}${mentions.join("")}`;
+
+  return `${request}\n<ADDITIONAL_METADATA>\n${clock}${listed}</ADDITIONAL_METADATA>`;
+}
+
+// A scope item as agy lists it: a slash command alone is measured (`/name is a [Slash Command]:` and its
+// model-facing text; its argument values, type, display name and definition path leave no trace); nothing for
+// another kind, since a file mention printed its path in one probe and every other kind is unmeasured.
+function slashCommandLine(item: JsonObject): string | undefined {
+  const command = isJsonObject(item.slash_command) ? item.slash_command : undefined;
+  const info = isJsonObject(command?.info) ? command.info : undefined;
+  if (item.scope_item !== SLASH_COMMAND_ITEM || info === undefined) return undefined;
+
+  const name = typeof info.name === "string" ? info.name : "";
+  const text = typeof info.model_facing_text === "string" ? info.model_facing_text : "";
+
+  return `/${name} is a [Slash Command]:\n${text}\n`;
+}
+
+// The record's scope items in order, each as agy lists it; one of an unmeasured kind refuses by its path on the
+// document, the record's item under the step at `index`.
+function mentionsOf(input: UserInput | undefined, index: number): string[] {
+  const mentions: string[] = [];
+  for (const [position, entry] of (input?.items ?? []).entries()) {
+    if (!isJsonObject(entry.item)) continue;
+
+    const line = slashCommandLine(entry.item);
+    if (line === undefined) {
+      const kind = JSON.stringify(entry.item.scope_item ?? "scope");
+      throw new UnwritableDocumentError(
+        `the user step's item is a ${kind} item, which agy renders at resume by a rule no probe has measured; a slash command alone renders`,
+        {
+          harness: HARNESS_NAME,
+          path: fieldPath(
+            "steps",
+            index,
+            ...RECORD_KEYS,
+            "payload",
+            "user_input",
+            "items",
+            position,
+          ),
+        },
+      );
+    }
+
+    mentions.push(line);
+  }
+
+  return mentions;
 }
 
 function settingsChange(from: string, to: string): string {
@@ -414,11 +478,7 @@ function exemplarPlaceholder(profile: Profile): string | undefined {
 
 // The pair the writer wrote a user step with, off its written record (render.ts decides it: a kept step's own, a
 // rendered step the exemplar's, with no last on the first user step); a step that is no user step has none.
-function snapshotOf(step: Step, place: WrittenPlace | undefined): Snapshot {
-  if (step.source !== "user") return { model: undefined, last: undefined };
-
-  const input = place?.records[0]?.payload.user_input;
-
+function snapshotOf(input: UserInput | undefined): Snapshot {
   return { model: placeholderOf(input?.user_config), last: placeholderOf(input?.last_user_config) };
 }
 
@@ -476,7 +536,7 @@ function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
     step,
     calls,
     canceled: (records ?? []).map((record) => taskOf(record)).find((task) => task?.canceled),
-    snapshot: snapshotOf(step, place),
+    input: step.source === "user" ? place?.records[0]?.payload.user_input : undefined,
   };
 }
 
@@ -715,10 +775,48 @@ function toolResult(action: Action, stepId: number, record: StoredStep | undefin
   };
 }
 
-// agy spells a call's arguments with the top-level keys sorted (measured on 1.6.5 with a three-key `edit_file` call
-// verbatim wrote: `new`, `old`, `path`); each value keeps its own spelling.
-function sortedArguments(arguments_: JsonObject): JsonObject {
-  return sortKeys(arguments_);
+// Go's encoding/json writes a map's keys in byte order; the comparator hands that order to json-stable-stringify.
+function byUtf8Bytes(a: { readonly key: string }, b: { readonly key: string }): number {
+  return Buffer.compare(Buffer.from(a.key), Buffer.from(b.key));
+}
+
+// Go's decoder reads a lone surrogate as U+FFFD, in a key as in a value.
+function toWellFormedJson(value: JsonValue): JsonValue {
+  if (typeof value === "string") return value.toWellFormed();
+  if (Array.isArray(value)) return value.map(toWellFormedJson);
+  if (!isJsonObject(value)) return value;
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key.toWellFormed(), toWellFormedJson(item)]),
+  );
+}
+
+// A call's arguments as agy stores and replays them, Go's marshal of the parsed object (measured on 1.6.5 against
+// a store agy wrote and a hand-authored text): keys in UTF-8 byte order at every level, compact, `&`, `<`, `>`,
+// U+2028 and U+2029 as `\u` escapes. The order and the escapes are Go's alone, so the comparator and the escape
+// ride on json-stable-stringify. A JSON.rawJSON literal it would spell as the object `{"rawJSON":"..."}`; the
+// arguments arrive through JSON.parse alone, so none reaches it.
+function goMarshaled(arguments_: JsonObject): string {
+  const text = stableStringify(arguments_, { cmp: byUtf8Bytes }) ?? "{}";
+
+  return text.replace(
+    GO_ESCAPED,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+// The call as the wire spells it: the arguments as Go's decoder reads them, and agy's text beside them, which the
+// chat dialect writes back as it is (`argumentsText`).
+function toolCall(action: Action, extras: Extras): ToolCallPart {
+  const arguments_ = toWellFormedJson(action.arguments ?? {}) as JsonObject;
+  const call: ToolCallPart = {
+    type: "tool_call",
+    id: action.action_id,
+    name: action.name,
+    arguments: arguments_,
+  };
+
+  return withExtras(call, { ...extras, function: { arguments: goMarshaled(arguments_) } });
 }
 
 // agy sends a call only where the written step holds its result step (measured on 1.6.5: the call whose image
@@ -733,13 +831,7 @@ function assistantMessages(
   const reply = textOf(step.content);
   if (reply !== "") parts.push({ type: "text", text: reply });
   for (const [index, { action }] of calls.entries()) {
-    const call: ToolCallPart = {
-      type: "tool_call",
-      id: action.action_id,
-      name: action.name,
-      arguments: sortedArguments(action.arguments ?? {}),
-    };
-    parts.push(withExtras(call, index === 0 ? callExtras.first : callExtras.rest));
+    parts.push(toolCall(action, index === 0 ? callExtras.first : callExtras.rest));
   }
 
   const ids = calls.map(({ action }) => action.action_id);
@@ -814,8 +906,12 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
   const added: Message[] = [];
   if (step.source === "user") {
     const userText = textOf(step.content);
-    const change = settingsChangeOf(history, written.snapshot);
-    added.push(text(`${userRequest(userText, ownTime(step))}${change}`, origin));
+    // agy prints the record's response text (measured on 1.6.5 against its items: the response stood), which the
+    // writer spells from the ATIF text on a rendered step; a record without one is read for its text.
+    const response = written.input?.user_response ?? userText;
+    const change = settingsChangeOf(history, snapshotOf(written.input));
+    const mentions = mentionsOf(written.input, index);
+    added.push(text(`${userRequest(response, ownTime(step), mentions)}${change}`, origin));
     history.requests.push(userText);
   } else if (step.source === "agent") {
     added.push(...assistantMessages(written, stepId, history.callExtras));
@@ -997,6 +1093,8 @@ function baseOf(bodies: LiveBodies, turn: Turn): Request {
 /**
  * The request agy would send for `turn` on the document's trajectory, in the neutral shape.
  *
+ * @throws {UnwritableDocumentError} the document holds more than one trajectory, or a kept user step's record
+ *   holds a scope item that is no slash command, named by the item's path
  * @throws {Error} the placement's harness home is not its OS home, the trajectory names no model and the slots give
  *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, the profile holds no
  *   compaction request for a compaction turn, the last reply reported more input tokens than the build measured
@@ -1060,7 +1158,7 @@ export function deriveRequest(
     frame?.opening !== undefined && over ? trimmed(history, frame.opening) : history.messages;
   const messages = [
     ...kept,
-    text(`${userRequest(turnText, now)}${change}`, { from: "turn" }),
+    text(`${userRequest(turnText, now, [])}${change}`, { from: "turn" }),
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
