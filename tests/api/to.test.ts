@@ -16,12 +16,12 @@ import {
   WriteAfterDropError,
 } from "../../src/api/index.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../src/atif/v2/write.ts";
 import { harness as codex } from "../../src/harnesses/codex/harness/harness.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
+import { atifText } from "../helpers/atif/text.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
@@ -47,7 +47,7 @@ afterAll(async () => {
 test("the result names the settled version, the session's files, and the workspace by its source", async () => {
   const home = join(fx.work, "home");
   const cwdPath = join(fx.work, "with-cwd.atif.jsonl");
-  await writeFile(cwdPath, writeAtifV2(withRecordedCwd(FRESH.trajectory, "/from/atif/")));
+  await writeFile(cwdPath, atifText(withRecordedCwd(FRESH.trajectory, "/from/atif/")));
 
   const given = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w" });
   const fromTrajectory = await to({ harness: example, atif: cwdPath, home });
@@ -55,7 +55,7 @@ test("the result names the settled version, the session's files, and the workspa
   // names no directory and claims nothing.
   const both = await to({ harness: example, atif: cwdPath, home, workspace: "/w" });
   const emptyPath = join(fx.work, "empty-cwd.atif.jsonl");
-  await writeFile(emptyPath, writeAtifV2(withRecordedCwd(FRESH.trajectory, "")));
+  await writeFile(emptyPath, atifText(withRecordedCwd(FRESH.trajectory, "")));
   const emptied = await to({ harness: example, atif: emptyPath, home, workspace: "/w" });
   const fromProcess = await to({ harness: example, atif: fx.atif("fresh"), home });
   // The caller's spelling reaches `to`'s writer as it is: nothing is resolved on its way (`request` resolves the
@@ -110,11 +110,11 @@ test("a store that cannot carry a field refuses by type with every path and writ
 });
 
 test("a document whose agent names an empty model writes under the probe name's profile, as one naming none does", async () => {
-  const document = readAtifFile(fx.atif("fresh")).document;
+  const document = (await readAtifFile(fx.atif("fresh"))).document;
   const unnamed = join(fx.work, "to-unnamed.atif.jsonl");
   await writeFile(
     unnamed,
-    writeAtifV2(
+    atifText(
       setInUnsafe(document, ["trajectories", 0, "trajectory", "agent", "model", "name"], ""),
     ),
   );

@@ -3,7 +3,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 import { type SuiteFixture, suiteFixture } from "../../helpers/profile/example.ts";
 import { verbatimWith } from "../app/run.ts";
 
@@ -32,13 +32,13 @@ export async function nestedRootFile(
   member: string,
   tag: string,
 ): Promise<string> {
-  const given = readAtifFile(fx.atif(member)).document;
+  const given = (await readAtifFile(fx.atif(member))).document;
   const [root, ...rest] = given.trajectories;
   if (root === undefined) throw new Error(`the ${member} fixture has no trajectory`);
 
   const nested = { ...given, trajectories: [{ ...root, trajectory_id: "team/run" }, ...rest] };
   const path = join(fx.work, `nested-${tag}.atif.jsonl`);
-  await writeFile(path, writeAtifV2(nested));
+  await writeFile(path, atifText(nested));
 
   return path;
 }

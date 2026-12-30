@@ -13,7 +13,6 @@ import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import { writeLessRefused } from "../../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
@@ -25,6 +24,7 @@ import {
   write,
 } from "../../../../src/harnesses/example/session/write.ts";
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
+import { atifText } from "../../../helpers/atif/text.ts";
 import { asWritten } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { documentWith, exampleProfile, SESSION_ID, sessionWith } from "../harness/fixtures.ts";
@@ -49,7 +49,7 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
   });
   const stored = JSON.parse(readFileSync(written.paths[0] ?? "", "utf8"));
   expect(stored.home).toBe(target.home);
-  expect(stored.atif).toBe(writeAtifV2(document.trajectory));
+  expect(stored.atif).toBe(atifText(document.trajectory));
 });
 
 // The file holds the document as the ATIF writer spells it, so the session record goes whole: every field the
@@ -241,10 +241,10 @@ test("the file has no place for a compaction's count: a member carrying one is r
   // a file spelled that way reads back in the file's shape all the same, the count gone.
   const kept = JSON.stringify({
     home: target.home,
-    atif: writeAtifV2(whole.trajectory),
+    atif: atifText(whole.trajectory),
     blobs: {},
   });
 
-  expect(writeAtifV2(whole.trajectory)).toContain("tokens_before");
+  expect(atifText(whole.trajectory)).toContain("tokens_before");
   expect(parseSessionFile(kept, "kept").document.trajectory).toEqual(less);
 });

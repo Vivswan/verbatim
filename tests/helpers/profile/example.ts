@@ -113,15 +113,16 @@ export function buildInput(plugin: Harness, binary: Binary): BuildInput {
 }
 
 /** The suite's trajectories as ATIF files under `dir`, made as needed. */
-export function suiteFiles(dir: string): SuiteFile[] {
+export async function suiteFiles(dir: string): Promise<SuiteFile[]> {
   mkdirSync(dir, { recursive: true });
-
-  return SUITE_TRAJECTORIES.map((entry) => {
+  const files: SuiteFile[] = [];
+  for (const entry of SUITE_TRAJECTORIES) {
     const path = join(dir, `${entry.name}.atif.jsonl`);
-    writeAtifFile(path, entry.trajectory);
+    await writeAtifFile(path, entry.trajectory);
+    files.push({ entry, path });
+  }
 
-    return { entry, path };
-  });
+  return files;
 }
 
 /**
@@ -136,7 +137,7 @@ export async function suiteFixture(
 ): Promise<SuiteFixture> {
   await using stack = new AsyncDisposableStack();
   const work = stack.use(await mkdtempDisposable(join(tmpdir(), prefix)));
-  const files = suiteFiles(join(work.path, "atif"));
+  const files = await suiteFiles(join(work.path, "atif"));
   await build();
 
   const kept = stack.move();

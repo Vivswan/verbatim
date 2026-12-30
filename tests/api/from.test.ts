@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { readFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
+import { buffer } from "node:stream/consumers";
 import { from, resolveHarness, serializeAtif, to, writeAtif } from "../../src/api/index.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
@@ -37,10 +38,10 @@ test("by id, or the newest without one, the document serializes to the file it w
   const byId = await from({ harness: EXAMPLE, home, id: "probe-fresh" });
   const newest = await from({ harness: EXAMPLE, home });
 
-  expect(new TextDecoder().decode(serializeAtif({ document: byId, archive: false }))).toBe(
+  expect((await buffer(serializeAtif({ document: byId, archive: false }))).toString()).toBe(
     await readFile(fx.atif("fresh"), "utf8"),
   );
-  expect(new TextDecoder().decode(serializeAtif({ document: newest, archive: false }))).toBe(
+  expect((await buffer(serializeAtif({ document: newest, archive: false }))).toString()).toBe(
     await readFile(fx.atif("long"), "utf8"),
   );
 });
@@ -50,19 +51,19 @@ test("writeAtif writes the text at a .atif.jsonl path and the archive at a .atif
   const text = join(fx.work, "long.atif.jsonl");
   const archive = join(fx.work, "long.atif.tar.zst");
 
-  writeAtif({ document, path: text });
-  writeAtif({ document, path: archive });
+  await writeAtif({ document, path: text });
+  await writeAtif({ document, path: archive });
 
   expect(readFileSync(text, "utf8")).toBe(await readFile(fx.atif("long"), "utf8"));
-  expect(Buffer.from(serializeAtif({ document, archive: true }))).toEqual(readFileSync(archive));
-  expect(readAtifFile(archive).document).toEqual(document.trajectory);
+  expect(await buffer(serializeAtif({ document, archive: true }))).toEqual(readFileSync(archive));
+  expect((await readAtifFile(archive)).document).toEqual(document.trajectory);
 });
 
 // `from` is where a reader's version stamp meets the plug-in's verified one: the line goes to `notice` once per
 // read, and a session at the verified version draws none. Both arms are written through `to` from one document,
 // its agent version set by hand, since the example store carries the version as given.
 test("from gives notice one line naming a session's version against the verified one, and none at the verified version", async () => {
-  const read = readAtifFile(fx.atif("fresh"));
+  const read = await readAtifFile(fx.atif("fresh"));
   const example = await resolveHarness({ harness: EXAMPLE });
   const linesAt = async (version: string): Promise<string[]> => {
     const document = {
@@ -74,7 +75,7 @@ test("from gives notice one line naming a session's version against the verified
     };
     const path = join(fx.work, `at-${version}.atif.jsonl`);
     const versionHome = join(fx.work, `home-at-${version}`);
-    writeAtif({ document: { trajectory: document, blobs: new Map() }, path });
+    await writeAtif({ document: { trajectory: document, blobs: new Map() }, path });
     await to({ harness: example, atif: path, home: versionHome });
     const lines: string[] = [];
     await from({ harness: EXAMPLE, home: versionHome, notice: (line) => lines.push(line) });

@@ -4,9 +4,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createSync, entriesSync, WriteEntry } from "tar";
+import { create, entriesSync, WriteEntry } from "tar";
 import { messageOf } from "../../shared/error.ts";
-import { AtifError, type Sha256Urn } from "./records.ts";
+import { AtifError, type AtifText, type Sha256Urn } from "./records.ts";
+import { utf8Lines } from "./util.ts";
 
 const DIGEST = /^urn:sha256:([0-9a-f]{64})$/;
 const BLOB_ENTRY = /^blobs\/sha256\/([0-9a-f]{2})\/([0-9a-f]{64})$/;
@@ -19,6 +20,9 @@ const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
 // One fixed mtime and mode: the same document and blobs give the same archive bytes on every run.
 const ARCHIVE_MTIME = new Date("1980-01-01T00:00:00Z");
 const ENTRY_MODE = 0o644;
+
+/** How many leading bytes isArchive reads: the Zstandard frame magic. */
+export const ARCHIVE_MAGIC_BYTES = ZSTD_MAGIC.length;
 
 /** Blobs in memory, keyed by the digest of their bytes. */
 export type Blobs = ReadonlyMap<Sha256Urn, Uint8Array>;
@@ -195,18 +199,24 @@ function byPath(a: { readonly path: string }, b: { readonly path: string }): num
   return 0;
 }
 
-/** The bytes of a .atif.tar.zst archive holding `text` as atif.jsonl first, then `blobs` in path order. */
-export function writeArchive(text: string, blobs: Blobs): Uint8Array {
-  const entries = [new WriteEntry({ path: DOCUMENT_ENTRY, mode: ENTRY_MODE }, text)];
+/**
+ * A .atif.tar.zst archive holding `text` as atif.jsonl first, then `blobs` in path order, as a stream of its bytes;
+ * the document entry is sized by the text's byte count and its lines are spelled again as tar reads them.
+ *
+ * @throws {AtifError} a blob does not hash to its digest; thrown before the stream exists
+ */
+export function writeArchive(text: AtifText, blobs: Blobs): ReadableStream<Uint8Array> {
+  const document = new WriteEntry(
+    { path: DOCUMENT_ENTRY, mode: ENTRY_MODE, size: text.byteLength },
+    utf8Lines(text),
+  );
   const paths = [...blobs.keys()].map((digest) => ({ digest, path: blobPath(digest) }));
   paths.sort(byPath);
-  for (const { digest, path } of paths) {
+  const entries = paths.map(({ digest, path }) => {
     const bytes = verified(blobs.get(digest) as Uint8Array, digest, "the blob to archive");
-    entries.push(new WriteEntry({ path, mode: ENTRY_MODE }, bytes));
-  }
 
-  const chunks = createSync({ zstd: true, portable: true, mtime: ARCHIVE_MTIME }, entries);
-  if (chunks === undefined) throw new Error("tar.createSync returned no archive bytes");
+    return new WriteEntry({ path, mode: ENTRY_MODE }, bytes);
+  });
 
-  return Buffer.concat([...chunks]);
+  return create({ zstd: true, portable: true, mtime: ARCHIVE_MTIME }, [document, ...entries]);
 }

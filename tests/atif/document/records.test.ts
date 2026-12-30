@@ -7,7 +7,7 @@ import {
   verbatimExtension,
 } from "../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 
 const HARNESS = { harness: { name: "example-harness", version: "1.2.3" } };
 const DOCUMENT: AtifTrajectory = {
@@ -28,7 +28,7 @@ const DOCUMENT: AtifTrajectory = {
 };
 
 test("the reserved namespace passes the spec's grammar and the accessor reads the payload back", () => {
-  const { document } = parseAtifV2(writeAtifV2(DOCUMENT));
+  const { document } = parseAtifV2(atifText(DOCUMENT));
   const trajectory = document.trajectories[0]?.trajectory;
 
   expect(

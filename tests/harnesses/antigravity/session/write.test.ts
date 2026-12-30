@@ -2,7 +2,7 @@
 // record said: a writer that kept a removed action, dropped a usage, or invented a result for an unanswered call
 // would still produce a database that opens.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type Action,
@@ -10,7 +10,7 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
@@ -55,7 +55,10 @@ const WORKSPACE = "/home/user/project";
 const SHAPES = join(FIXTURES, "conversation-shapes.json");
 
 function fromAtifFixture(name: string): SessionDocument {
-  return { trajectory: readAtifFile(join(ATIF_FIXTURES, name)).document, blobs: new Map() };
+  return {
+    trajectory: parseAtifV2(readFileSync(join(ATIF_FIXTURES, name), "utf8")).document,
+    blobs: new Map(),
+  };
 }
 
 /** A trajectory from elsewhere, less what the store has no home for: what the CLI's --drop-unsupported leaves. */

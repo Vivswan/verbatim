@@ -1,6 +1,7 @@
 // ATIF files as the operations take and give them: a file read into a document with the blobs it names, and a
 // document written as a file or serialized as one. The blob walk is here because the reader's store holds every
 // blob beside the file, and only the ones the document names by digest travel with it.
+import { Readable } from "node:stream";
 import { type Blobs, writeArchive } from "../atif/document/blobs.ts";
 import type {
   AtifTrajectory,
@@ -10,6 +11,7 @@ import type {
   Modifiable,
   Sha256Urn,
 } from "../atif/document/records.ts";
+import { utf8Lines } from "../atif/document/util.ts";
 import type { AtifFile } from "../atif/v2/read.ts";
 import { writeAtifFile, writeAtifV2 } from "../atif/v2/write.ts";
 import type { SessionDocument } from "../harnesses/contract/records.ts";
@@ -97,23 +99,28 @@ export function sessionOf(file: AtifFile): SessionDocument {
 }
 
 /**
- * Write the document as an ATIF v2 file; nothing is written unless the document and every blob check out.
+ * Write the document as an ATIF v2 file, line by line; nothing is written unless the document and every blob check
+ * out.
  *
  * @throws {AtifError} the document would not read back as valid ATIF, or a blob does not hash to its digest
  */
-export function writeAtif({ document, path }: WriteAtifOptions): void {
-  writeAtifFile(path, document.trajectory, document.blobs);
+export async function writeAtif({ document, path }: WriteAtifOptions): Promise<void> {
+  await writeAtifFile(path, document.trajectory, document.blobs);
 }
 
 /**
- * The document as the bytes of an ATIF v2 file.
+ * The document as the bytes of an ATIF v2 file, given as they are spelled, so a document's text is never one
+ * string; the document and its blobs are read as the bytes are consumed and stay as given until the last.
  *
- * @returns the NDJSON text as UTF-8, or the archive bytes
+ * @returns the NDJSON text as UTF-8, one line per chunk, or the archive's bytes
  * @throws {AtifError} the document would not read back as valid ATIF, or, for the archive, a blob does not hash to
- * its digest; the text carries no blob and reads none
+ * its digest; thrown before anything is given back; the text carries no blob and reads none
  */
-export function serializeAtif({ document, archive }: SerializeAtifOptions): Uint8Array {
+export function serializeAtif({
+  document,
+  archive,
+}: SerializeAtifOptions): AsyncIterable<Uint8Array> {
   const text = writeAtifV2(document.trajectory);
 
-  return archive ? writeArchive(text, document.blobs) : new TextEncoder().encode(text);
+  return archive ? writeArchive(text, document.blobs) : Readable.from(utf8Lines(text));
 }

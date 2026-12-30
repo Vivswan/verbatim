@@ -3,13 +3,22 @@
 // does not read are refused by name. A cross-line refusal the conformance suite has a case for is the suite's;
 // the ones it has none for are pinned at the end, each with the control that differs by the least that is valid.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { RuleSlug } from "../../../src/atif/document/records.ts";
+import { join, resolve } from "node:path";
+import type { AtifTrajectory, RuleSlug, Step } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const V2_FIXTURES = readdirSync(FIXTURES)
@@ -17,19 +26,64 @@ const V2_FIXTURES = readdirSync(FIXTURES)
   .sort();
 const SVG_DIGEST = "urn:sha256:5773e4fc1ba216be1edbc6a0d78bba2d92445ef700ebcb1f3c285df9e031194f";
 const SVG_PATH = "blobs/sha256/57/5773e4fc1ba216be1edbc6a0d78bba2d92445ef700ebcb1f3c285df9e031194f";
+const READ_MODULE = resolve(import.meta.dir, "../../../src/atif/v2/read.ts");
+const META_LINE =
+  '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}';
+// A pipe's producer: node writes the file named to stdout, since cat is not on the unit tier's PATH.
+const WRITE_OUT = 'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))';
+// A child reading its own stdin through the reader, and whether that stdin is a pipe.
+const PIPE_PROBE = `
+  const { fstatSync } = await import("node:fs");
+  const { readAtifFile } = await import(${JSON.stringify(READ_MODULE)});
+  const { document } = await readAtifFile("/dev/stdin");
+  process.stdout.write(JSON.stringify({ fifo: fstatSync(0).isFIFO(), steps: document.trajectories[0].steps.length }));
+`;
+// The reader's probe: a file of PADDED_RECORDS step records padded to PADDED_LINE_BYTES with whitespace outside
+// their strings, which the parse drops, read through the reader or as one string in a node process (the shipped
+// runtime), with the process's peak resident memory over the read, so a string built and dropped on the way still
+// counts. A heap cap would not do: node keeps a large decoded string outside the V8 heap.
+const PADDED_RECORDS = 500;
+const PADDED_LINE_BYTES = 100 * 1024;
+const READ_PROBE = `
+  const [, file, mode] = process.argv;
+  const { readFileSync } = await import("node:fs");
+  const { readAtifFile } = await import(${JSON.stringify(READ_MODULE)});
+  const base = process.resourceUsage().maxRSS * 1024;
+  const held = mode === "whole" ? readFileSync(file, "utf8") : await readAtifFile(file);
+  const peak = process.resourceUsage().maxRSS * 1024;
+  const steps = typeof held === "string" ? 0 : held.document.trajectories[0].steps.length;
+  process.stdout.write(JSON.stringify({ steps, growth: peak - base }));
+`;
 
 function fixture(name: string): string {
   return readFileSync(join(FIXTURES, name), "utf8");
 }
 
+/** A record's line padded with spaces before its closing brace to `bytes`, which the parse drops. */
+function padded(line: string, bytes: number): string {
+  return `${line.slice(0, -1)}${" ".repeat(bytes - line.length)}}`;
+}
+
+// A process's peak starts at the size of the process it was forked from (Linux records the forked copy's high-water
+// mark at the exec), so the probe is forked from a shell of a few megabytes, never from this suite.
+function peakGrowth(file: string, mode: "reader" | "whole"): { steps: number; growth: number } {
+  const child = Bun.spawnSync(
+    ["sh", "-c", 'node --input-type=module -e "$0" "$1" "$2"', READ_PROBE, file, mode],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  if (child.exitCode !== 0) throw new Error(child.stderr.toString());
+
+  return JSON.parse(child.stdout.toString()) as { steps: number; growth: number };
+}
+
 test.each(V2_FIXTURES)("%s reads and writes back byte for byte", (name) => {
   const text = fixture(name);
 
-  expect(writeAtifV2(parseAtifV2(text).document)).toBe(text);
+  expect(atifText(parseAtifV2(text).document)).toBe(text);
 });
 
-test("the file reader resolves a blob beside the file by digest and refuses a tampered one", () => {
-  const read = readAtifFile(join(FIXTURES, "image-by-digest.atif.jsonl"));
+test("the file reader resolves a blob beside the file by digest and refuses a tampered one", async () => {
+  const read = await readAtifFile(join(FIXTURES, "image-by-digest.atif.jsonl"));
   const svg = read.blobs.get(SVG_DIGEST);
 
   expect(read.format).toBe("v2-trajectories");
@@ -46,7 +100,7 @@ test("the file reader resolves a blob beside the file by digest and refuses a ta
     mkdirSync(join(scratch, "blobs", "sha256", "57"), { recursive: true });
     writeFileSync(join(scratch, SVG_PATH), "not the bytes the digest names");
 
-    const tampered = readAtifFile(join(scratch, "image.atif.jsonl"));
+    const tampered = await readAtifFile(join(scratch, "image.atif.jsonl"));
     expect(refusal(() => tampered.blobs.get(SVG_DIGEST)).rule).toBe("blob-digest-mismatch");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -66,16 +120,18 @@ test("the reader keeps the spec's two leniencies, each with a warning: a byte or
     ["unknown-field", 1],
   ]);
   expect(document.meta).toEqual({ schema_version: "ATIF-v2.0", document_type: "trajectories" });
-  expect(writeAtifV2(document)).toBe(fixture("text-turn.atif.jsonl"));
+  expect(atifText(document)).toBe(fixture("text-turn.atif.jsonl"));
 });
 
 test.each([
   ["events.atif-e.jsonl", "invalid-record-type", /events document/],
   ["headerless-events.atif-e.jsonl", "invalid-meta-header", /headerless ATIF events stream/],
-])("%s is refused as %s, naming what it is", (name, rule, message) => {
-  const error = refusal(() => readAtifFile(join(FIXTURES, name)));
-
-  expect([error.rule, error.message]).toEqual([rule, expect.stringMatching(message)]);
+])("%s is refused as %s, naming what it is", async (name, rule, message) => {
+  await expect(readAtifFile(join(FIXTURES, name))).rejects.toMatchObject({
+    name: "AtifError",
+    rule,
+    message: expect.stringMatching(message),
+  });
 });
 
 // JSON.parse rounds the integer literal 9007199254740993 to ...992 and 2^63 to a float, so an integer literal
@@ -137,7 +193,7 @@ test("an integer field refuses a fractional spelling; float fields and opaque pa
   expect(refusal(() => parseAtifV2(fractionalStep)).message).toBe(
     "line 4: step_id is written as 1.00000000000000001, not an integer [schema-violation]",
   );
-  expect(writeAtifV2(parseAtifV2(fractionalDuration).document)).toBe(original);
+  expect(atifText(parseAtifV2(fractionalDuration).document)).toBe(original);
   expect(
     parseAtifV2(avogadro).document.trajectories[0]?.steps[0]?.extensions?.["com.harborframework.v1"]
       ?.count,
@@ -749,7 +805,7 @@ test("an action's error fills an absent errored flag on read, and reads the same
 
   expect(implied.document.trajectories[0]?.steps[1]?.actions?.[0]?.errored).toBe(true);
   expect(implied.document).toEqual(declared.document);
-  expect(writeAtifV2(implied.document)).toBe(withError(true));
+  expect(atifText(implied.document)).toBe(withError(true));
 
   const exited = parseAtifV2(
     edited("tool-action.atif.jsonl", (records) => {
@@ -860,4 +916,137 @@ test.each(CROSS_LINE_RULES)("$rule: $name", (row) => {
     expect.stringMatching(row.detail),
   ]);
   expect(parseAtifV2(edited(row.fixture, row.control)).warnings).toEqual([]);
+});
+
+// The reader walks a file line by line, so its memory follows the records, not the file: a 50 MB file of records
+// padded with whitespace outside their strings peaks a process below the file, where the whole-file read (the
+// control) peaks at the file or more. Each read runs in its own process, so the measure is the read's and not this
+// suite's; a file past the runtime's string limit is tests/scripts/large-session.test.ts.
+test("the reader's memory follows the records, not the file: a 50 MB padded file read line by line peaks below the file, read whole at the file or more", () => {
+  const step: Step = {
+    source: "user",
+    start_time: "2026-03-04T09:00:00Z",
+    end_time: "2026-03-04T09:00:00Z",
+    content: [{ type: "text", text: "x" }],
+  };
+  const document: AtifTrajectory = {
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions: [],
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "root",
+        trajectory: { agent: { name: "probe" } },
+        steps: Array.from({ length: PADDED_RECORDS }, () => step),
+      },
+    ],
+    extensions: [],
+  };
+  const lines = atifText(document)
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => (line.startsWith('{"type":"step"') ? padded(line, PADDED_LINE_BYTES) : line));
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-read-"));
+  const path = join(scratch.path, "padded.atif.jsonl");
+  writeFileSync(path, `${lines.join("\n")}\n`);
+  const { size } = statSync(path);
+
+  const whole = peakGrowth(path, "whole");
+  const streamed = peakGrowth(path, "reader");
+
+  expect(size).toBeGreaterThan(PADDED_RECORDS * PADDED_LINE_BYTES);
+  expect(whole.growth).toBeGreaterThanOrEqual(size);
+  expect(streamed.steps).toBe(PADDED_RECORDS);
+  expect(streamed.growth).toBeLessThan(size);
+}, 60_000);
+
+// JSON leaves U+2028 and U+2029 unescaped inside a string, and a splitter that takes them for line endings (node's
+// readline does) cuts the record in two; the file holds them raw, which the control checks.
+test("a text holding U+2028 and U+2029 reads back from a file in one piece", async () => {
+  const separators = "one\u2028two\u2029three";
+  const { document } = parseAtifV2(fixture("text-turn.atif.jsonl"));
+  const [entry] = document.trajectories;
+  const [step] = entry?.steps ?? [];
+  if (entry === undefined || step === undefined) throw new Error("the fixture has no step");
+  const written = atifText({
+    ...document,
+    trajectories: [
+      { ...entry, steps: [{ ...step, content: [{ type: "text", text: separators }] }] },
+    ],
+  });
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-read-"));
+  const path = join(scratch.path, "separators.atif.jsonl");
+  writeFileSync(path, written);
+
+  const read = await readAtifFile(path);
+
+  expect(written).toContain(separators);
+  expect(read.document.trajectories[0]?.steps[0]?.content).toEqual([
+    { type: "text", text: separators },
+  ]);
+});
+
+// A pipe has no position to read back from (a positioned read answers ESPIPE), so the reader takes the file as a
+// stream from its first byte; the fixture reaches the child through a shell pipe, and the control is that the
+// child's stdin is one.
+test("the reader takes a pipe: a fixture piped to a child's stdin reads back through /dev/stdin", async () => {
+  const text = fixture("text-turn.atif.jsonl");
+  const child = Bun.spawnSync(
+    [
+      "sh",
+      "-c",
+      'node -e "$0" "$1" | node --input-type=module -e "$2"',
+      WRITE_OUT,
+      join(FIXTURES, "text-turn.atif.jsonl"),
+      PIPE_PROBE,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+
+  expect([child.exitCode, child.stderr.toString()]).toEqual([0, ""]);
+  expect(JSON.parse(child.stdout.toString())).toEqual({
+    fifo: true,
+    steps: parseAtifV2(text).document.trajectories[0]?.steps.length,
+  });
+});
+
+// A refusal ends the read before the stream's loop (the opening record), inside it (the second record), or after
+// the first chunk is behind (the second record past a 64 KiB first line), and the refusal is the one named with
+// its line, not the stream's abort, and the descriptor closes all the same: five refused reads leave the process
+// the descriptors it had, counted through /proc (the unit tier runs on Linux).
+test.each([
+  ["the opening record", '{"type":"meta"}\n', 1],
+  ["the second record", `${META_LINE}\n{"type":"step"}\n`, 2],
+  [
+    "the second record past a 64 KiB first line",
+    `${padded(META_LINE, 65_536)}\n{"type":"step"}\n`,
+    2,
+  ],
+])("five reads refused at %s leave no descriptor open", async (_name, text, line) => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-read-"));
+  const path = join(scratch.path, "refused.atif.jsonl");
+  writeFileSync(path, text);
+  const descriptors = () => readdirSync("/proc/self/fd").length;
+  const before = descriptors();
+
+  for (let round = 0; round < 5; round += 1) {
+    await expect(readAtifFile(path)).rejects.toMatchObject({
+      name: "AtifError",
+      rule: "schema-violation",
+      line,
+    });
+  }
+
+  expect(descriptors()).toBe(before);
+});
+
+// A document holding a byte order mark alone, with or without a newline after it, is empty to the v2 parser, as the
+// document with no characters is: the mark is no content, so the refusal is the empty document's and not an empty
+// first line's. (A file of the mark alone has no JSON object on its first line and reads as a v1 document, refused
+// by that parser as before.)
+test.each(["\uFEFF", "\uFEFF\n"])("%j is an empty document to the v2 parser", (text) => {
+  expect(refusal(() => parseAtifV2(text))).toMatchObject({
+    rule: "invalid-document-framing",
+    detail: "the document is empty",
+  });
 });

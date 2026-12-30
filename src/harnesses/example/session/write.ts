@@ -102,7 +102,9 @@ export function renderSessionFile(file: SessionFile): string {
       return [digest, Buffer.from(bytes).toString("base64")];
     }),
   );
-  const atif = writeAtifV2(storedTrajectory(file.document.trajectory));
+  // The file holds the text as one JSON string, so the writer's lines are joined: the limit on a session's size is
+  // the format's own.
+  const atif = [...writeAtifV2(storedTrajectory(file.document.trajectory))].join("");
 
   return `${JSON.stringify({ home: file.home, atif, blobs }, null, 2)}\n`;
 }

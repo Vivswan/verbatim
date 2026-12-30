@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const V1_FIXTURES = readdirSync(FIXTURES)
@@ -30,7 +30,7 @@ test.each(V1_FIXTURES)("%s reads to its hand-written v2 twin, byte for byte", (n
   const read = parseAtifV1(readFileSync(join(FIXTURES, name), "utf8"));
 
   expect(read.warnings).toEqual([]);
-  expect(writeAtifV2(read.document)).toBe(twin);
+  expect(atifText(read.document)).toBe(twin);
 });
 
 // v1 integer fields are held to an integer spelling for the same reason the v2 reader is: JSON.parse has already
@@ -81,14 +81,14 @@ test("a v1 document with a byte order mark reads, with the warning the v2 reader
   expect(read.warnings).toEqual([
     { rule: "reader-stripped-bom", message: "stripped a UTF-8 byte order mark from the document" },
   ]);
-  expect(writeAtifV2(read.document)).toBe(
+  expect(atifText(read.document)).toBe(
     readFileSync(join(FIXTURES, "text-turn.atif.jsonl"), "utf8"),
   );
 });
 
 // outside.json sits one level above the two segments, so a resolver without the parent-segment check would
 // find it: the test is red with that check removed and green with it.
-test("a continuation resolves beside the file, BOM and all; a path that leaves the directory stays unresolved", () => {
+test("a continuation resolves beside the file, BOM and all; a path that leaves the directory stays unresolved", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "verbatim-atif-v1-"));
 
   try {
@@ -100,7 +100,7 @@ test("a continuation resolves beside the file, BOM and all; a path that leaves t
     );
     writeFileSync(join(scratch, "outside.json"), segment("seg-outside", undefined));
 
-    const read = readAtifFile(join(scratch, "run", "first.json"));
+    const read = await readAtifFile(join(scratch, "run", "first.json"));
 
     expect(read.format).toBe("v1-minified");
     expect(
@@ -149,7 +149,7 @@ test("a compaction token count spelled as a float is not promoted; the copy keep
         "skipped promoting compaction-step step 3 extra.context_management.tokens_before=1e18 to compaction.tokens_before because it is not a non-negative integer literal",
     },
   ]);
-  expect(writeAtifV2(read.document)).toBe(
+  expect(atifText(read.document)).toBe(
     readFileSync(join(FIXTURES, "compaction-step.atif.jsonl"), "utf8")
       .replace('kept working.","tokens_before":905,', 'kept working.",')
       .replace(
@@ -192,7 +192,7 @@ test('an observation extra keyed "__proto__" survives the merge into observation
     '"extra": { "exit_code": 0, "__proto__": { "planted": true } }',
   );
 
-  const written = writeAtifV2(parseAtifV1(text).document);
+  const written = atifText(parseAtifV1(text).document);
 
   expect(written).toContain('"observation_extra":{"exit_code":0,"__proto__":{"planted":true}}');
 });

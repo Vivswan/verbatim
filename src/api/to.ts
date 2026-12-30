@@ -79,7 +79,7 @@ export async function to(options: ToOptions): Promise<ToResult> {
   const plugin = pluginOf(options.harness);
   // The document and its root come before the profile, so a document with no trajectory is the unwritable error
   // on every path, a missing profile notwithstanding.
-  const session = sessionOf(readAtifFile(options.atif));
+  const session = sessionOf(await readAtifFile(options.atif));
   rootTrajectory(session.trajectory);
   // The profile of the model the document names, as `request` reads it; the probe name when it names none.
   const profile = await profileFor(

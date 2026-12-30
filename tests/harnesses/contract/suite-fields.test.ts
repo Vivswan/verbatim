@@ -3,11 +3,11 @@
 // file `to` reads it (hydrated); the end-to-end tier drops these paths and round-trips the rest, and the member
 // less them must write. The table is a snapshot against the writers' tables: a change to either moves it.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { profileSlots } from "../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
@@ -205,7 +205,7 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
 const FIXTURES = join(import.meta.dir, "../../fixtures/atif");
 
 function fixtureDocument(name: string): AtifTrajectory {
-  return readAtifFile(join(FIXTURES, `${name}.atif.jsonl`)).document;
+  return parseAtifV2(readFileSync(join(FIXTURES, `${name}.atif.jsonl`), "utf8")).document;
 }
 
 test.each(SHIPPED)(

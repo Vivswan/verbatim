@@ -12,10 +12,10 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
 
@@ -71,7 +71,7 @@ test("locate names the only root session, places any id without opening the stor
 test("the document validates and carries the root and the child as sibling trajectories", async () => {
   const { document, home } = await readFixture();
   try {
-    expect(parseAtifV2(writeAtifV2(document)).warnings).toEqual([]);
+    expect(parseAtifV2(atifText(document)).warnings).toEqual([]);
     expect(document.sessions.map((session) => session.session_id)).toEqual([ROOT]);
     expect(document.trajectories.map((entry) => entry.trajectory_id)).toEqual([ROOT, CHILD]);
     const child = document.trajectories[1]?.trajectory;

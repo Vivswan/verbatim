@@ -7,9 +7,9 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { blockOfPart, partsOfContent } from "../../../../src/harnesses/claude-code/store/parts.ts";
+import { atifText } from "../../../helpers/atif/text.ts";
 import { AGENT_ID, FULL_SESSION, SESSION_ID, WORKSPACE } from "../harness/fixtures.ts";
 
 const HELLO_DIGEST = "urn:sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
@@ -34,7 +34,7 @@ function injectedKind(
 }
 
 test("the document is valid ATIF v2 with one session, the main trajectory, and the sidechain", () => {
-  expect(() => writeAtifV2(document)).not.toThrow();
+  expect(() => atifText(document)).not.toThrow();
   expect(document.sessions.map((session) => session.session_id)).toEqual([SESSION_ID]);
   expect(document.trajectories.map((trajectory) => trajectory.trajectory_id)).toEqual([
     SESSION_ID,

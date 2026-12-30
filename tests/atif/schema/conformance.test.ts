@@ -15,9 +15,9 @@ import { V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 
 if (!existsSync(ATIF_SPEC_CACHE)) {
   throw new Error(
@@ -137,19 +137,19 @@ test("the spec's example trajectories document reads, and writes back to itself 
     join(ATIF_SPEC_CACHE, "spec", "v2.0", "examples", "session.atif.jsonl"),
     "utf8",
   );
-  const written = writeAtifV2(parseAtifV2(text).document);
+  const written = atifText(parseAtifV2(text).document);
 
-  expect(writeAtifV2(parseAtifV2(written).document)).toBe(written);
+  expect(atifText(parseAtifV2(written).document)).toBe(written);
 });
 
 test.each(cases("v2/trajectories/valid"))(
   "$id reads, writes back to itself, and warns as expected",
   (kase) => {
     const read = parseAtifV2(input(kase, "input.atif.jsonl"));
-    const written = writeAtifV2(read.document);
+    const written = atifText(read.document);
     const warned = new Set<string>(read.warnings.map((warning) => warning.rule));
 
-    expect(writeAtifV2(parseAtifV2(written).document)).toBe(written);
+    expect(atifText(parseAtifV2(written).document)).toBe(written);
     expect(kase.rules.filter((rule) => !warned.has(rule))).toEqual([]);
     if (kase.rules.length === 0) expect(read.warnings).toEqual([]);
   },
@@ -159,7 +159,7 @@ test.each(cases("v2/hydration"))("$id hydrates to its golden output", (kase) => 
   const read = parseAtifV2(input(kase, "input.atif.jsonl"));
   const hydrated = hydrate(read.document, { recompute: kase.meta.recompute === true });
 
-  expect(records(writeAtifV2(hydrated))).toEqual(records(input(kase, "expected.atif.jsonl")));
+  expect(records(atifText(hydrated))).toEqual(records(input(kase, "expected.atif.jsonl")));
 });
 
 test.each(cases("v2/trajectories/invalid"))("$id is refused naming one of its rules", (kase) => {
@@ -191,9 +191,7 @@ test.each(cases("v2/migration").filter((kase) => existsSync(join(kase.dir, "inpu
     });
     const warned = new Set<string>(read.warnings.map((warning) => warning.rule));
 
-    expect(records(writeAtifV2(read.document))).toEqual(
-      records(input(kase, "expected.atif.jsonl")),
-    );
+    expect(records(atifText(read.document))).toEqual(records(input(kase, "expected.atif.jsonl")));
     expect(kase.rules.filter((rule) => !warned.has(rule))).toEqual([]);
     if (kase.rules.length === 0) expect(read.warnings).toEqual([]);
   },
@@ -202,7 +200,7 @@ test.each(cases("v2/migration").filter((kase) => existsSync(join(kase.dir, "inpu
 test.each(cases("v1/valid"))("$id upgrades to a document the writer accepts", (kase) => {
   const read = parseAtifV1(input(kase, "input.json"));
 
-  expect(parseAtifV2(writeAtifV2(read.document)).document.trajectories.length).toBeGreaterThan(0);
+  expect(parseAtifV2(atifText(read.document)).document.trajectories.length).toBeGreaterThan(0);
 });
 
 test.each(cases("v1/invalid"))("$id is refused naming one of its rules", (kase) => {

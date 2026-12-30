@@ -1,5 +1,6 @@
 // `from`: a session in a harness home in, ATIF out, as NDJSON or, with --tar, as the archive, to a file or to
 // stdout. The flag decides the format; a file name whose suffix disagrees with it is refused rather than guessed.
+import { pipeline } from "node:stream/promises";
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   from,
@@ -33,11 +34,26 @@ function line() {
     .option("--tar", `the ${ARCHIVE_SUFFIX} archive instead of NDJSON`);
 }
 
-// To stdout when no file is named; a named file takes the format the flag says, and a suffix that disagrees with
-// it is refused rather than guessed.
-function emit(out: string | undefined, archive: boolean, document: SessionDocument): void {
+// A reader that closes early (`verbatim from ... | head`) is the reader's business, as main.ts holds for stdout's
+// own errors; the pipeline reports that closure as its failure, EPIPE. stdout is not ended: a pipeline ends its
+// destination by default, after which a write to a piped stdout fails.
+async function toStdout(bytes: AsyncIterable<Uint8Array>): Promise<void> {
+  try {
+    await pipeline(bytes, process.stdout, { end: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+  }
+}
+
+// To stdout when no file is named, line by line as the reader of the pipe takes them; a named file takes the format
+// the flag says, and a suffix that disagrees with it is refused rather than guessed.
+async function emit(
+  out: string | undefined,
+  archive: boolean,
+  document: SessionDocument,
+): Promise<void> {
   if (out === undefined) {
-    process.stdout.write(serializeAtif({ document, archive }));
+    await toStdout(serializeAtif({ document, archive }));
     return;
   }
 
@@ -49,7 +65,7 @@ function emit(out: string | undefined, archive: boolean, document: SessionDocume
     );
   }
 
-  writeAtif({ document, path: out });
+  await writeAtif({ document, path: out });
   process.stdout.write(`${out}\n`);
 }
 
@@ -60,7 +76,7 @@ async function runFrom(text: string, flags: FlagsOf<typeof line>): Promise<numbe
     id: flags.id,
     notice,
   });
-  emit(flags.out, flags.tar === true, document);
+  await emit(flags.out, flags.tar === true, document);
 
   return EXIT_OK;
 }

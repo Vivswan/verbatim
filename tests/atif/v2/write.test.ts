@@ -2,9 +2,17 @@
 // invalid in-memory documents it refuses instead of writing, and the two on-disk shapes, a file with a blobs/
 // tree and a .atif.tar.zst archive, each reading back to the same document and bytes.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempDisposableSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { blobPath, sha256Urn } from "../../../src/atif/document/blobs.ts";
 import type {
   AtifTrajectory,
@@ -15,6 +23,7 @@ import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 
 const META = { schema_version: "ATIF-v2.0", document_type: "trajectories" } as const;
 const USER_STEP: Step = {
@@ -104,20 +113,73 @@ const SESSION_FINAL_METRICS = {
   total_cost_usd: 0.75,
   total_duration_ms: 4000,
 };
+const PNG = new TextEncoder().encode("example image bytes");
+// The memory probe's document: PROBE_STEPS steps of PROBE_TEXT_BYTES of text each, spelled, written to a file,
+// and held whole, under node (the shipped runtime) with the collector exposed, so each reading is the heap the
+// process holds and not what it has yet to collect. Each text is decoded from a buffer, so it is one flat string:
+// V8 builds a padEnd or a repeat as a rope and flattens it in place on its first stringify, which would read as
+// the writer holding a copy.
+const PROBE_STEPS = 320;
+const PROBE_TEXT_BYTES = 100 * 1024;
+const WRITE_PROBE = `
+  const [, path] = process.argv;
+  const { writeAtifFile, writeAtifV2 } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/write.ts"))});
+  const steps = Array.from({ length: ${PROBE_STEPS} }, (_, index) => ({
+    source: "user",
+    start_time: "2026-03-04T09:00:00Z",
+    end_time: "2026-03-04T09:00:00Z",
+    content: [{ type: "text", text: Buffer.alloc(${PROBE_TEXT_BYTES}, 97 + (index % 26)).toString("latin1") }],
+  }));
+  const document = {
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions: [],
+    trajectories: [{ type: "trajectory", trajectory_id: "root", trajectory: { agent: { name: "probe" } }, steps }],
+    extensions: [],
+  };
+  const heapUsed = () => {
+    gc();
+    return process.memoryUsage().heapUsed;
+  };
+  const before = heapUsed();
+  const text = writeAtifV2(document);
+  const made = heapUsed() - before;
+  await writeAtifFile(path, document);
+  const written = heapUsed() - before;
+  const held = [...text].join("");
+  const whole = heapUsed() - before;
+  process.stdout.write(JSON.stringify({ made, written, whole, length: held.length }));
+`;
+
+interface HeapGrowth {
+  readonly made: number;
+  readonly written: number;
+  readonly whole: number;
+  readonly length: number;
+}
 
 function withSteps(entry: TrajectoryWithSteps, steps: readonly Step[]): AtifTrajectory {
   return { ...BARE, trajectories: [{ ...entry, steps }] };
 }
 
+function heapGrowth(path: string): HeapGrowth {
+  const child = Bun.spawnSync(
+    ["node", "--expose-gc", "--input-type=module", "-e", WRITE_PROBE, path],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  if (child.exitCode !== 0) throw new Error(child.stderr.toString());
+
+  return JSON.parse(child.stdout.toString()) as HeapGrowth;
+}
+
 test("the writer derives every field the spec marks derived, and the result is the same bytes each time", () => {
-  const text = writeAtifV2(BARE);
+  const text = atifText(BARE);
   const { document, warnings } = parseAtifV2(text);
   const [root, helper] = document.trajectories;
   const meta = JSON.parse(text.split("\n")[0] as string);
 
   expect(warnings).toEqual([]);
-  expect(writeAtifV2(BARE)).toBe(text);
-  expect(writeAtifV2(document)).toBe(text);
+  expect(atifText(BARE)).toBe(text);
+  expect(atifText(document)).toBe(text);
   expect(root?.trajectory).toEqual({
     ancestor_trajectory_ids: [],
     child_trajectory_ids: ["helper"],
@@ -212,28 +274,27 @@ test.each([
 ] as const)("the writer refuses %s instead of writing it", (_name, steps, rule) => {
   const root = BARE.trajectories[0] as TrajectoryWithSteps;
 
-  expect(refusal(() => writeAtifV2(withSteps(root, steps))).rule).toBe(rule);
+  expect(refusal(() => atifText(withSteps(root, steps))).rule).toBe(rule);
 });
 
-test("a .atif.jsonl with a blobs/ tree and a .atif.tar.zst read back to the same document and blob bytes", () => {
-  const png = new TextEncoder().encode("example image bytes");
-  const blobs = new Map([[sha256Urn(png), png]]);
+test("a .atif.jsonl with a blobs/ tree and a .atif.tar.zst read back to the same document and blob bytes", async () => {
+  const blobs = new Map([[sha256Urn(PNG), PNG]]);
   const scratch = mkdtempSync(join(tmpdir(), "verbatim-atif-write-"));
 
   try {
     const plain = join(scratch, "run.atif.jsonl");
     const archive = join(scratch, "run.atif.tar.zst");
-    writeAtifFile(plain, BARE, blobs);
-    writeAtifFile(archive, BARE, blobs);
+    await writeAtifFile(plain, BARE, blobs);
+    await writeAtifFile(archive, BARE, blobs);
 
-    const fromPlain = readAtifFile(plain);
-    const fromArchive = readAtifFile(archive);
-    const digest = sha256Urn(png);
+    const fromPlain = await readAtifFile(plain);
+    const fromArchive = await readAtifFile(archive);
+    const digest = sha256Urn(PNG);
 
-    expect(readFileSync(join(scratch, blobPath(digest)))).toEqual(Buffer.from(png));
+    expect(readFileSync(join(scratch, blobPath(digest)))).toEqual(Buffer.from(PNG));
     expect(fromPlain.document).toEqual(fromArchive.document);
-    expect(writeAtifV2(fromArchive.document)).toBe(readFileSync(plain, "utf8"));
-    expect([fromPlain.blobs.get(digest), fromArchive.blobs.get(digest)]).toEqual([png, png]);
+    expect(atifText(fromArchive.document)).toBe(readFileSync(plain, "utf8"));
+    expect([fromPlain.blobs.get(digest), fromArchive.blobs.get(digest)]).toEqual([PNG, PNG]);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -249,14 +310,14 @@ test("a float of 1e20 in an opaque payload and in an extension record survives r
   )}{"type":"extension","trajectory_id":"sess-text-turn","extension":{"namespace":"com.example.big","data":{"count":1e20}}}\n`;
 
   const first = parseAtifV2(text);
-  const written = writeAtifV2(first.document);
+  const written = atifText(first.document);
   const second = parseAtifV2(written);
   const step = first.document.trajectories[0]?.steps[0];
 
   expect(step?.extensions?.["com.harborframework.v1"]?.count).toBe(1e20);
   expect(written.match(/1e\+20/g)).toHaveLength(2);
   expect(second.document).toEqual(first.document);
-  expect(writeAtifV2(second.document)).toBe(written);
+  expect(atifText(second.document)).toBe(written);
 });
 
 // Two children a nanosecond apart tie on epoch milliseconds; the writer orders child_trajectory_ids by the
@@ -282,7 +343,7 @@ test("child_trajectory_ids follow the children's start times to the nanosecond, 
     ],
   };
 
-  const { document: read } = parseAtifV2(writeAtifV2(document));
+  const { document: read } = parseAtifV2(atifText(document));
   const earlier = read.trajectories.find((entry) => entry.trajectory_id === "earlier");
 
   expect(read.trajectories[0]?.trajectory.child_trajectory_ids).toEqual(["earlier", "later"]);
@@ -300,7 +361,7 @@ test("a step at 23:59:60.5Z precedes the next midnight: the derived start, end, 
     { ...AGENT_STEP, start_time: midnight, end_time: midnight },
   ];
 
-  const { document, warnings } = parseAtifV2(writeAtifV2(withSteps(root, steps)));
+  const { document, warnings } = parseAtifV2(atifText(withSteps(root, steps)));
   const trajectory = document.trajectories[0]?.trajectory;
 
   expect(warnings).toEqual([]);
@@ -308,24 +369,88 @@ test("a step at 23:59:60.5Z precedes the next midnight: the derived start, end, 
   expect(trajectory?.final_metrics?.total_duration_ms).toBe(500);
 });
 
-// A blob that does not hash to its digest is refused before anything is written, so the document already at
-// the destination survives the attempt.
-test("a refused blob leaves the destination document untouched and writes no blobs/ tree", () => {
-  const png = new TextEncoder().encode("example image bytes");
-  const scratch = mkdtempSync(join(tmpdir(), "verbatim-atif-write-"));
-
-  try {
-    const plain = join(scratch, "run.atif.jsonl");
+// The document and every blob are checked before the first byte is written, so a refusal leaves the document
+// already at the destination as it was: a blob that does not hash to its digest, and a document the reader would
+// refuse, caught on the pass before the one that writes.
+test.each([
+  [
+    "a blob that does not hash to its digest",
+    BARE,
+    new Map([[sha256Urn(PNG), new TextEncoder().encode("other bytes")]]),
+    "blob-digest-mismatch",
+  ],
+  [
+    "an action id reused across steps",
+    withSteps(BARE.trajectories[0] as TrajectoryWithSteps, [
+      USER_STEP,
+      AGENT_STEP,
+      { ...AGENT_STEP, content: [{ type: "action", action_id: "call-1" }] },
+    ]),
+    new Map(),
+    "duplicate-action-id",
+  ],
+] as const)(
+  "%s leaves the destination document untouched and writes no blobs/ tree",
+  async (_name, document, blobs, rule) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const plain = join(scratch.path, "run.atif.jsonl");
     writeFileSync(plain, "the previous document\n");
-    const mislabeled = new Map([[sha256Urn(png), new TextEncoder().encode("other bytes")]]);
 
-    expect(refusal(() => writeAtifFile(plain, BARE, mislabeled)).rule).toBe("blob-digest-mismatch");
+    await expect(writeAtifFile(plain, document, blobs)).rejects.toMatchObject({
+      name: "AtifError",
+      rule,
+    });
     expect(readFileSync(plain, "utf8")).toBe("the previous document\n");
-    expect(readdirSync(scratch)).toEqual(["run.atif.jsonl"]);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+    expect(readdirSync(scratch.path)).toEqual(["run.atif.jsonl"]);
+  },
+);
+
+// A document's text can outgrow one string, so the writer gives its lines, one per record with its newline and the
+// same on a second pass, and its byte count is what the second pass writes: tar sizes the document entry by it. A
+// step text outside ASCII keeps the byte count apart from the character count.
+test("the writer gives one line per record, the same lines on a second pass, and the byte count the written file has", async () => {
+  const accented: Step = {
+    ...USER_STEP,
+    content: [{ type: "text", text: "Fix the failing test \u2713 \u00e9\u00e8" }],
+  };
+  const document = withSteps(BARE.trajectories[0] as TrajectoryWithSteps, [accented, AGENT_STEP]);
+  const text = writeAtifV2(document);
+  const lines = [...text];
+  const joined = lines.join("");
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+  const path = join(scratch.path, "run.atif.jsonl");
+
+  await writeAtifFile(path, document);
+
+  expect(lines).toHaveLength(5);
+  expect(lines.every((line) => line.endsWith("\n") && !line.slice(0, -1).includes("\n"))).toBe(
+    true,
+  );
+  expect([...text]).toEqual(lines);
+  expect(text.byteLength).toBe(Buffer.byteLength(joined));
+  expect(text.byteLength).toBeGreaterThan(joined.length);
+  expect(readFileSync(path, "utf8")).toBe(joined);
+  expect(statSync(path).size).toBe(text.byteLength);
+  expect(parseAtifV2(joined).warnings).toEqual([]);
 });
+
+// The writer spells a line as it is pulled and keeps none: what writeAtifV2 holds is the records' shells, a fraction
+// of the text, and a write to a file leaves no more behind, where the text held whole (the control) is the file's
+// size at least. Each reading follows a forced collection in a fresh process, so it is what is held and not what is
+// yet to be collected; a document past the runtime's string limit is tests/scripts/large-session.test.ts.
+test("the writer holds the records' shells, not the text: a 32 MB document spelled and written grows the heap by a fraction of the file, held whole by the file or more", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+  const path = join(scratch.path, "probe.atif.jsonl");
+
+  const growth = heapGrowth(path);
+  const { size } = statSync(path);
+
+  expect(size).toBeGreaterThan(PROBE_STEPS * PROBE_TEXT_BYTES);
+  expect(growth.length).toBe(size);
+  expect(growth.made).toBeLessThan(size / 4);
+  expect(growth.written).toBeLessThan(size / 4);
+  expect(growth.whole).toBeGreaterThanOrEqual(size);
+}, 60_000);
 
 // A Delta child with no steps of its own inherits up to its parent_step_id, which may itself be derived; a
 // grandchild resolving through it needs the hydrated child, or the first write lacks the grandchild's
@@ -359,14 +484,14 @@ test("a Delta grandchild through an empty Delta child gets its parent step on th
     ],
   };
 
-  const first = writeAtifV2(document);
+  const first = atifText(document);
   const read = parseAtifV2(first);
   const grandchild = read.document.trajectories.find(
     (entry) => entry.trajectory_id === "grandchild",
   );
 
   expect(grandchild?.trajectory.parent_step_id).toBe(2);
-  expect(writeAtifV2(read.document)).toBe(first);
+  expect(atifText(read.document)).toBe(first);
 });
 
 // A fraction of 320 digits is still a fraction; converting its remainder through doubles overflowed to NaN,
@@ -379,7 +504,7 @@ test.each([
   const late = `2026-03-04T09:00:00.${digits.padEnd(320, "0")}Z`;
   const steps = [USER_STEP, { ...CHILD_STEP, start_time: late, end_time: late }];
 
-  const { document } = parseAtifV2(writeAtifV2(withSteps(root, steps)));
+  const { document } = parseAtifV2(atifText(withSteps(root, steps)));
 
   expect(document.trajectories[0]?.trajectory.final_metrics?.total_duration_ms).toBe(ms);
 });

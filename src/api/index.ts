@@ -1,7 +1,7 @@
 // The library entry, shipped as dist/index.js: the operations the CLI offers and the records they take and give.
 // Each operation takes one options record and returns one result record; the two listings take none, `harnesses`
 // returns the list itself, `prefetch` returns one result per model string (at least one), `serializeAtif` returns
-// bytes, and `writeAtif` returns nothing. The plug-ins, the profile
+// a stream of bytes, and `writeAtif` resolves to nothing. The plug-ins, the profile
 // store, the sandbox, and the recorder stay behind this file; a path under those folders is reached from here only
 // through an operation. The values from outside this folder are the operations' own contract: the reference grammar
 // a caller spells a harness in, and the errors a caller catches by type. Every type a public record's field names is

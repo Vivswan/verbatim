@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
-import { verbatim } from "../app/run.ts";
+import { verbatim, verbatimUnread } from "../app/run.ts";
 import { fixture } from "./commands.ts";
 
 let fx: SuiteFixture;
@@ -99,7 +99,7 @@ test("--out writes the file and prints its path; --tar writes an archive the rea
   });
   expect(await readFile(out, "utf8")).toBe(await readFile(fx.atif("long"), "utf8"));
   expect(archived.code).toBe(0);
-  expect(readAtifFile(tar).document.trajectories[0]?.steps.length).toBe(7);
+  expect((await readAtifFile(tar)).document.trajectories[0]?.steps.length).toBe(7);
 });
 
 test("from reads through the plug-in alone: a version with no binary and no profile works", async () => {
@@ -136,4 +136,16 @@ test("without --id the newest session is read, and a missing --home is a usage r
   expect(newest.stdout).toBe(await readFile(fx.atif("long"), "utf8"));
   expect(usage.code).toBe(2);
   expect(usage.stderr).toMatch(/^verbatim from: required option '--home <dir>' not specified/);
+});
+
+// A reader that closes the pipe before the tool writes (`verbatim from ... | head`, done early) is the reader's
+// business: the tool exits 0 with the one notice line a full read prints, where the pipeline's EPIPE alone would
+// exit 2 with the error.
+test("a reader closing stdout early leaves from at exit 0 with its one notice line", async () => {
+  const outcome = await verbatimUnread("from", "example", "--home", home, "--id", "probe-long");
+
+  expect(outcome).toEqual({
+    code: 0,
+    stderr: "verbatim: example session written by 0; this plug-in is verified at 1.0.0\n",
+  });
 });

@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
@@ -32,6 +31,7 @@ import { cacheRoot, profileOf } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
@@ -374,7 +374,7 @@ test("--home fills the home slot as given, and without it the harness home sits 
 
 test("a marker the document itself spells, in a turn or a tool result, survives derive, and --check agrees", async () => {
   const path = join(fx.work, "spelled.atif.jsonl");
-  await writeFile(path, writeAtifV2(SPELLED));
+  await writeFile(path, atifText(SPELLED));
 
   const derived = await verbatim(
     "request",
@@ -744,9 +744,9 @@ test.each(FIRST_ERRORS)("two faults at once: %s", async (_name, args, stderr) =>
 
 // The library's refusal for a trajectory naming no model, with the flag that answers it added by the command.
 test("a trajectory naming no model is refused with the flag that names one", async () => {
-  const nameless = withoutFields(readAtifFile(fx.atif("fresh")).document, ["agent.model"]);
+  const nameless = withoutFields((await readAtifFile(fx.atif("fresh"))).document, ["agent.model"]);
   const path = join(fx.work, "nameless.atif.jsonl");
-  await writeFile(path, writeAtifV2(nameless));
+  await writeFile(path, atifText(nameless));
 
   const outcome = await verbatim("request", "example", "--atif", path, "--turn", "x");
 
@@ -823,9 +823,9 @@ test.each([
 // The same error from `request`: --model passes over the model lookup, and the derivation then asks for the root
 // trajectory, so a document with no trajectory exits 1 with the shared message through the one command runner.
 test("request on a document with no trajectory exits 1 with the unwritable message, --model given", async () => {
-  const given = readAtifFile(fx.atif("fresh")).document;
+  const given = (await readAtifFile(fx.atif("fresh"))).document;
   const path = join(fx.work, "request-no-trajectory.atif.jsonl");
-  await writeFile(path, writeAtifV2({ ...given, trajectories: [] }));
+  await writeFile(path, atifText({ ...given, trajectories: [] }));
 
   const expected =
     "verbatim request: verbatim cannot write the document: the document holds no trajectory\n";
@@ -844,7 +844,7 @@ test("request on a document with no trajectory exits 1 with the unwritable messa
   const sessionOnly = join(fx.work, "request-session-only.atif.jsonl");
   await writeFile(
     sessionOnly,
-    writeAtifV2({
+    atifText({
       ...given,
       sessions: [{ type: "session", session_id: "sess-only", session: {} }],
       trajectories: [],

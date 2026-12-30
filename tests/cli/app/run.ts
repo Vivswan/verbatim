@@ -5,22 +5,50 @@ import { type Collected, runCollected } from "../../../src/sandbox/process/util.
 
 const ENTRY = resolve(import.meta.dir, "..", "..", "..", "src", "cli", "app", "main.ts");
 
+/** The launch of `verbatim <args>`: the entry under bun, with `env` laid over the launcher's environment. */
+interface Launch {
+  readonly command: string[];
+  readonly cwd: string;
+  readonly env: Record<string, string | undefined>;
+}
+
+// Colors are the terminal's; a test reads plain text whatever the launcher's shell set, and bun warns when both
+// variables stand, so the forcing one goes.
+function launch(env: Readonly<Record<string, string>>, args: readonly string[]): Launch {
+  const { FORCE_COLOR: _forced, ...inherited } = process.env;
+
+  return {
+    command: ["bun", ENTRY, ...args],
+    cwd: process.cwd(),
+    env: { ...inherited, NO_COLOR: "1", ...env },
+  };
+}
+
 /** Run `verbatim <args>` with the given variables added to the environment. */
 export function verbatimWith(
   env: Readonly<Record<string, string>>,
   ...args: string[]
 ): Promise<Collected> {
-  // Colors are the terminal's; a test reads plain text whatever the launcher's shell set, and bun warns when both
-  // variables stand, so the forcing one goes.
-  const { FORCE_COLOR: _forced, ...inherited } = process.env;
+  const { command, cwd, env: whole } = launch(env, args);
 
-  return runCollected(["bun", ENTRY, ...args], {
-    cwd: process.cwd(),
-    env: { ...inherited, NO_COLOR: "1", ...env },
-  });
+  return runCollected(command, { cwd, env: whole });
 }
 
 /** Run `verbatim <args>` in the launcher's environment. */
 export function verbatim(...args: string[]): Promise<Collected> {
   return verbatimWith({}, ...args);
+}
+
+/**
+ * Run `verbatim <args>` with its stdout closed by the reader before the tool's first write, what `| head` leaves
+ * the tool with once it has read its fill; stderr and the exit code come back.
+ */
+export async function verbatimUnread(
+  ...args: string[]
+): Promise<{ readonly code: number; readonly stderr: string }> {
+  const { command, cwd, env } = launch({}, args);
+  const child = Bun.spawn(command, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  await child.stdout.cancel();
+
+  return { code: await child.exited, stderr: await new Response(child.stderr).text() };
 }

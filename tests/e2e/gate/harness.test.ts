@@ -277,7 +277,7 @@ async function probeRoundTrips(
     // and the request checks then hold the request's own drop to what `to` reported either way.
     const to = await cli("to", ref, "--atif", path, "--home", home, "--drop-unsupported");
     const dropped = droppedPaths(to.stderr);
-    const reduced = withoutFields(readAtifFile(path).document, dropped);
+    const reduced = withoutFields((await readAtifFile(path)).document, dropped);
     carried.push({ file, dropped, reduced });
     const refusedTo = refusal("to", to);
     if (refusedTo !== undefined) {
@@ -290,7 +290,7 @@ async function probeRoundTrips(
     const from = await cli("from", ref, "--home", home, "--out", back);
     const differs =
       refusal("from", from) ??
-      readBackDiffers(reduced, readAtifFile(back).document, READ_BACK_LABELS, own);
+      readBackDiffers(reduced, (await readAtifFile(back)).document, READ_BACK_LABELS, own);
     const outcome = verdict(label, differs);
     verdicts.push(
       outcome.ok && dropped.length > 0 ? { ...outcome, detail: dropped.join("\n") } : outcome,
@@ -344,7 +344,12 @@ async function sessionRoundTrip(
 
   return verdict(
     label,
-    readBackDiffers(readAtifFile(first).document, readAtifFile(second).document, READINGS, own),
+    readBackDiffers(
+      (await readAtifFile(first)).document,
+      (await readAtifFile(second)).document,
+      READINGS,
+      own,
+    ),
   );
 }
 
@@ -524,7 +529,7 @@ async function crossConversion(
   const outcome = verdict(
     label,
     refusal("from", back) ??
-      conversionDefects(given, dropped, sessionOf(readAtifFile(second)), run.own),
+      conversionDefects(given, dropped, sessionOf(await readAtifFile(second)), run.own),
   );
 
   return {
@@ -570,7 +575,7 @@ async function capturedSource(
   const read = refusal("from", await cli("from", name, "--home", capture.home, "--out", first));
   if (read !== undefined) return { failure: read };
 
-  const given = sessionOf(readAtifFile(first));
+  const given = sessionOf(await readAtifFile(first));
   const incomplete = incompleteSession(given.trajectory);
 
   return incomplete === undefined ? { first, given } : { failure: incomplete };
@@ -676,7 +681,7 @@ async function listedCheck(
   const model = printModel(profile.model);
   mkdirSync(work, { recursive: true });
   const path = join(work, `${member.file.entry.name}.atif.jsonl`);
-  writeAtifFile(path, underModel(member.file.entry.trajectory, profile.model));
+  await writeAtifFile(path, underModel(member.file.entry.trajectory, profile.model));
   const turn = ["--turn", member.file.entry.turn.text];
   const check = await requestCheck(cli, ref, path, turn, profile.fence);
 
@@ -774,7 +779,7 @@ for (const subject of RUNS) {
         if (profile !== undefined) {
           profiles.push(profile);
           verdicts.push(profileCheckVerdict(ref, await rebuilt(subject, profile, timings)));
-          const files = suiteFiles(join(work, "atif"));
+          const files = await suiteFiles(join(work, "atif"));
           const own = ownFieldsOf(subject.plugin.name);
           const probe = await probeRoundTrips(cli, ref, own, files, join(work, "probe"));
           verdicts.push(...probe.verdicts);

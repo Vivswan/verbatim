@@ -8,7 +8,15 @@
 // that does not follow the placement's files the way Codex reads them.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
@@ -19,7 +27,7 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import {
   deriveRequest,
@@ -1275,7 +1283,8 @@ test("a base instructions step is sent as history as written, behind the prefix 
 
 test("a trajectory from another harness derives: Codex sends its own base text and injects every block, the trajectory's steps between", () => {
   const foreign: SessionDocument = {
-    trajectory: readAtifFile(join(ATIF_FIXTURES, "compaction-step.atif.jsonl")).document,
+    trajectory: parseAtifV2(readFileSync(join(ATIF_FIXTURES, "compaction-step.atif.jsonl"), "utf8"))
+      .document,
     blobs: new Map(),
   };
   const request = deriveRequest(foreign, PROFILE, { type: "user", text: "x" }, PLACEMENT, {});

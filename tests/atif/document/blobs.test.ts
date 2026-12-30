@@ -1,6 +1,7 @@
 // The archive rules the spec's Security Considerations set for every reader of a .atif.tar.zst: the entries that
 // are refused, the layout that is accepted, and the same bytes out of the same input every time.
 import { expect, test } from "bun:test";
+import { buffer } from "node:stream/consumers";
 import { createSync, entriesSync, WriteEntry } from "tar";
 import {
   blobPath,
@@ -8,6 +9,7 @@ import {
   sha256Urn,
   writeArchive,
 } from "../../../src/atif/document/blobs.ts";
+import type { AtifText } from "../../../src/atif/document/records.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 
 const TEXT =
@@ -97,6 +99,16 @@ const UNSAFE: readonly [name: string, entries: WriteEntry[], rule: string, reaso
   ],
 ];
 
+/** A one-line document as the writer would give it. */
+function textOf(line: string): AtifText {
+  return {
+    byteLength: Buffer.byteLength(line),
+    *[Symbol.iterator]() {
+      yield line;
+    },
+  };
+}
+
 function tar(entries: WriteEntry[]): Uint8Array {
   const chunks = createSync({ preservePaths: true }, entries);
   if (chunks === undefined) throw new Error("no archive");
@@ -105,7 +117,7 @@ function tar(entries: WriteEntry[]): Uint8Array {
 }
 
 // The two blobs go in with the later path first, so an archive that kept insertion order would fail here.
-test("an archive carries atif.jsonl first, then the blobs by path, and the same input gives the same bytes", () => {
+test("an archive carries atif.jsonl first, then the blobs by path, and the same input gives the same bytes", async () => {
   const [first, second] = [BLOB_PATH, OTHER_PATH].sort() as [string, string];
   const later = first === BLOB_PATH ? OTHER : BLOB;
   const earlier = first === BLOB_PATH ? BLOB : OTHER;
@@ -113,10 +125,10 @@ test("an archive carries atif.jsonl first, then the blobs by path, and the same 
     [sha256Urn(later), later],
     [sha256Urn(earlier), earlier],
   ]);
-  const bytes = writeArchive(TEXT, blobs);
+  const bytes = await buffer(writeArchive(textOf(TEXT), blobs));
   const archive = readArchive(bytes);
 
-  expect(writeArchive(TEXT, blobs)).toEqual(bytes);
+  expect(await buffer(writeArchive(textOf(TEXT), blobs))).toEqual(bytes);
   expect([...entriesSync(bytes)].map((entry) => entry.path)).toEqual(["atif.jsonl", first, second]);
   expect(archive.text).toBe(TEXT);
   expect([archive.blobs.get(sha256Urn(BLOB)), archive.blobs.get(sha256Urn(OTHER))]).toEqual([

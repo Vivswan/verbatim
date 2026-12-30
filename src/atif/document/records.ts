@@ -100,6 +100,14 @@ export interface AtifReadResult {
   readonly warnings: readonly Finding[];
 }
 
+/**
+ * A document spelled as ATIF v2.0 NDJSON: its lines, each with its newline, iterable more than once since the writer
+ * spells them again on every pass, and their UTF-8 size, which an archive entry is sized by.
+ */
+export interface AtifText extends Iterable<string> {
+  readonly byteLength: number;
+}
+
 /** Anything that carries namespaced extensions. */
 export interface Extensible {
   readonly extensions?: Extensions;

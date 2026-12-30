@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { parseHarnessRef } from "../../../src/harnesses/contract/records.ts";
@@ -21,6 +20,7 @@ import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
@@ -82,7 +82,7 @@ test(
       ],
     };
     const path = join(fx.work, "with-cwd.atif.jsonl");
-    await writeFile(path, writeAtifV2(withCwd as typeof FRESH.trajectory));
+    await writeFile(path, atifText(withCwd as typeof FRESH.trajectory));
 
     const named = await verbatim(
       "to",
@@ -219,7 +219,7 @@ test(
 
     const back = await verbatim("from", "codex", "--home", home);
     expect(back.code).toBe(0);
-    const given = readAtifFile(fx.atif("fresh")).document;
+    const given = (await readAtifFile(fx.atif("fresh"))).document;
     expect(contentOf(parseAtifV2(back.stdout).document)).toEqual(
       contentOf(withoutFields(given, unsupported)),
     );
@@ -254,7 +254,7 @@ test(
       ],
     } as typeof FRESH.trajectory;
     const path = join(fx.work, "acting.atif.jsonl");
-    await writeFile(path, writeAtifV2(acting));
+    await writeFile(path, atifText(acting));
     const home = join(fx.work, "home-twice");
 
     const dropped = await verbatim(
@@ -348,7 +348,7 @@ test("a printed path is read in the grammar, a quoted key holding a colon includ
 // as it does for a refusal, with the writer's message, since the input is at fault and not the invocation.
 test("a document no drop makes writable exits 1 with the writer's message, nothing written", async () => {
   await writeProfile(cacheRoot(process.env), fixtureProfile(opencode));
-  const given = readAtifFile(fx.atif("fresh")).document;
+  const given = (await readAtifFile(fx.atif("fresh"))).document;
   const [root, ...rest] = given.trajectories;
   if (root === undefined) throw new Error("the fresh fixture has no trajectory");
 
@@ -357,7 +357,7 @@ test("a document no drop makes writable exits 1 with the writer's message, nothi
     trajectories: [{ ...root, trajectory_id: `${root.trajectory_id}\ud800` }, ...rest],
   };
   const path = join(fx.work, "unspelled-root.atif.jsonl");
-  await writeFile(path, writeAtifV2(unwritable));
+  await writeFile(path, atifText(unwritable));
   const home = join(fx.work, "home-unwritable");
 
   const outcome = await verbatim("to", OPENCODE, "--atif", path, "--home", home);
@@ -384,7 +384,8 @@ test.each([
     const path = await nestedRootFile(fx, member, `root-${tag}`);
     const home = join(fx.work, `home-nested-${tag}`);
     // What the example drops of the member when asked (after-compaction's count, nothing of fresh), listed first.
-    const dropped = flags.length === 0 ? [] : unsupportedFields(readAtifFile(path).document);
+    const dropped =
+      flags.length === 0 ? [] : unsupportedFields((await readAtifFile(path)).document);
 
     const listed = dropped.map((field) => `verbatim to: dropped ${field.path}: ${field.why}\n`);
     const message =
@@ -404,9 +405,9 @@ test.each([
 // The document is read before the harness's profile is looked up, so the unwritable document is the refusal
 // even where no profile has been fetched for the harness: the run gets an empty cache of its own.
 test("a document with no trajectory exits 1 before a missing profile is reported", async () => {
-  const given = readAtifFile(fx.atif("fresh")).document;
+  const given = (await readAtifFile(fx.atif("fresh"))).document;
   const path = join(fx.work, "no-trajectory-no-profile.atif.jsonl");
-  await writeFile(path, writeAtifV2({ ...given, trajectories: [] }));
+  await writeFile(path, atifText({ ...given, trajectories: [] }));
   const cache = join(fx.work, "empty-cache");
   await mkdir(cache, { recursive: true });
 
@@ -440,7 +441,7 @@ test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.5
     const { name } = parseHarnessRef(harness);
     if (name !== "example")
       await writeProfile(cacheRoot(process.env), fixtureProfile(harnessNamed(name)));
-    const given = readAtifFile(fx.atif("fresh")).document;
+    const given = (await readAtifFile(fx.atif("fresh"))).document;
     const tag = harness.replace(/[@.]/g, "-");
     const documents = {
       "meta-only": { ...given, trajectories: [] },
@@ -448,7 +449,7 @@ test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.5
     };
     for (const [name, document] of Object.entries(documents)) {
       const path = join(fx.work, `${name}-${tag}.atif.jsonl`);
-      await writeFile(path, writeAtifV2(document));
+      await writeFile(path, atifText(document));
       const homes = [join(fx.work, `${name}-${tag}-h1`), join(fx.work, `${name}-${tag}-h2`)];
       const defaulted = await verbatim("to", harness, "--atif", path, "--home", homes[0] ?? "");
       const placed = await verbatim(
@@ -482,9 +483,7 @@ test(
   async () => {
     const home = join(fx.work, "home-example-drop");
     const path = "steps[7].compaction.tokens_before";
-    const less = parseAtifV2(
-      writeAtifV2(withoutFields(AFTER_COMPACTION.trajectory, [path])),
-    ).document;
+    const less = parseAtifV2(atifText(withoutFields(AFTER_COMPACTION.trajectory, [path]))).document;
 
     const dropped = await verbatim(
       "to",

@@ -14,7 +14,6 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
@@ -22,6 +21,7 @@ import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
@@ -134,7 +134,7 @@ test("a document written to an ATIF file and parsed back, the derived fields the
         ...others,
       ],
     };
-    const fromFile = parseAtifV2(writeAtifV2(document)).document;
+    const fromFile = parseAtifV2(atifText(document)).document;
     const [entry] = fromFile.trajectories;
     expect(entry?.trajectory.status).toBeDefined();
     expect(entry?.trajectory.ancestor_trajectory_ids).toBeDefined();

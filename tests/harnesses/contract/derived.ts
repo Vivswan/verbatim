@@ -17,7 +17,6 @@ import type {
 import { compareTimestamps, isTimestamp } from "../../../src/atif/document/util.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import {
   DERIVED_HEADER,
   OWN_HEADER,
@@ -26,6 +25,7 @@ import {
   storeSession,
 } from "../../../src/harnesses/contract/records.ts";
 import { withoutKeys } from "../../../src/shared/json.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 
 const FILLED = [...OWN_HEADER, ...DERIVED_HEADER];
 
@@ -118,5 +118,5 @@ export function sessionFieldPaths(document: AtifTrajectory): string[] {
 
 /** A document as `to` reads it: written as a file by the ATIF layer and parsed back, its derivations filled. */
 export function asWritten(document: AtifTrajectory): AtifTrajectory {
-  return parseAtifV2(writeAtifV2(document)).document;
+  return parseAtifV2(atifText(document)).document;
 }

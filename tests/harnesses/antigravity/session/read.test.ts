@@ -14,7 +14,6 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { STORE_VERSION } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
@@ -22,6 +21,7 @@ import { storedRecord } from "../../../../src/harnesses/antigravity/session/reta
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { atifText } from "../../../helpers/atif/text.ts";
 import {
   CONVERSATION,
   EXPECTED_ATIF,
@@ -225,7 +225,7 @@ test("two calls sharing an id take their results by position, the repeat named b
   expect(actions[1]?.arguments).toEqual({ Path: "/home/user/project/other.txt" });
   expect(actions[1]?.output).toBeUndefined();
   expect(trajectory.trajectories[0]?.steps).toHaveLength(9);
-  expect(() => writeAtifV2(trajectory)).not.toThrow();
+  expect(() => atifText(trajectory)).not.toThrow();
 });
 
 // The summary call leaves no generator row, so the checkpoint's name is the one the rows give its placeholder.
@@ -345,7 +345,7 @@ test("the shapes fixture's cached step, its cache reads above its stored input, 
       reasoning_tokens: 4,
       response_id: "chatcmpl-000101",
     });
-    expect(() => writeAtifV2(document.trajectory)).not.toThrow();
+    expect(() => atifText(document.trajectory)).not.toThrow();
   });
 });
 
@@ -393,7 +393,7 @@ test.each([
       ...metrics,
       response_id: "chatcmpl-000001",
     });
-    expect(() => writeAtifV2(trajectory)).not.toThrow();
+    expect(() => atifText(trajectory)).not.toThrow();
   },
 );
 

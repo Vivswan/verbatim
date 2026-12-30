@@ -1,13 +1,23 @@
 // Reads an ATIF v2.0 trajectories document line by line, enforcing the cross-line rules the record schema cannot
 // say, and refuses on the first break, naming the rule. Line 1's manifest is held to the body records once they
-// are all read, then dropped: the spec makes the body authoritative, and the writer rebuilds it. readAtifFile
-// detects the format first.
+// are all read, then dropped: the spec makes the body authoritative, and the writer rebuilds it. readAtifFile reads
+// the file as a stream from its first byte, a pipe included, detects the format, and feeds a v2 document to the
+// reader one line at a time, so a file past the runtime's string limit reads.
 import { existsSync, readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { buffer } from "node:stream/consumers";
 import pointer from "json-pointer";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, ownValue } from "../../shared/json.ts";
-import { type BlobStore, isArchive, openBlobDirectory, readArchive } from "../document/blobs.ts";
+import { lines } from "../../shared/lines.ts";
+import {
+  ARCHIVE_MAGIC_BYTES,
+  type BlobStore,
+  isArchive,
+  openBlobDirectory,
+  readArchive,
+} from "../document/blobs.ts";
 import { type AtifFormat, detectAtifFormat } from "../document/detect.ts";
 import {
   buildLineage,
@@ -144,8 +154,16 @@ interface Walk {
   readonly hold: Hold;
 }
 
-function splitLines(text: string, warnings: Finding[]): string[] {
-  const body = stripBom(text);
+function splitLines(text: string): string[] {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+
+  return lines;
+}
+
+// The first line's byte order mark comes off here, so a text's lines and a file's meet one rule.
+function firstLine(raw: string, warnings: Finding[]): string {
+  const body = stripBom(raw);
   if (body.stripped) {
     warnings.push({
       rule: "reader-stripped-bom",
@@ -154,10 +172,7 @@ function splitLines(text: string, warnings: Finding[]): string[] {
     });
   }
 
-  const lines = body.text.split("\n");
-  if (lines.at(-1) === "") lines.pop();
-
-  return lines;
+  return body.text;
 }
 
 function parseLine(raw: string, line: number): JsonObject {
@@ -912,12 +927,25 @@ function finish(state: ReaderState): AtifTrajectory {
   };
 }
 
-/**
- * Parses the text of an ATIF v2.0 trajectories document.
- *
- * @throws {AtifError} the first rule the document breaks, with its line
- */
-export function parseAtifV2(text: string): AtifReadResult {
+/** A reader fed one line at a time, in order; `finish` gives the document once the last line is in. */
+export interface LineReader {
+  /**
+   * Takes the next line, without its newline; the first may carry the byte order mark.
+   *
+   * @throws {AtifError} the line breaks a record rule, or a rule against the lines before it
+   */
+  take(raw: string): void;
+
+  /**
+   * The document the lines made, with the warnings.
+   *
+   * @throws {AtifError} no line was taken, or a rule over the whole document breaks
+   */
+  finish(): AtifReadResult;
+}
+
+/** A reader of one ATIF v2.0 trajectories document, fed its lines one at a time. */
+export function lineReader(): LineReader {
   const state: ReaderState = {
     meta: undefined,
     manifest: undefined,
@@ -927,19 +955,51 @@ export function parseAtifV2(text: string): AtifReadResult {
     extensions: [],
     warnings: [],
   };
-  const lines = splitLines(text, state.warnings);
-  if (lines.length === 0) throw new AtifError("invalid-document-framing", "the document is empty");
+  let line = 0;
+  // A first line that is the byte order mark alone is held back: an empty document when nothing follows, an empty
+  // line 1 otherwise.
+  let markAlone = false;
 
-  lines.forEach((raw, index) => {
-    const line = index + 1;
-    const parsed = parseLine(raw, line);
-    const record = line === 1 ? metaHeader(parsed, state.warnings) : parsed;
+  return {
+    take(raw) {
+      if (markAlone) {
+        markAlone = false;
+        parseLine("", 1);
+      }
 
-    validateRecord(record, line);
-    route(state, record, line);
-  });
+      line += 1;
+      const text = line === 1 ? firstLine(raw, state.warnings) : raw;
+      if (line === 1 && text === "" && raw !== "") {
+        markAlone = true;
+        return;
+      }
 
-  return { document: finish(state), warnings: state.warnings };
+      const parsed = parseLine(text, line);
+      const record = line === 1 ? metaHeader(parsed, state.warnings) : parsed;
+
+      validateRecord(record, line);
+      route(state, record, line);
+    },
+    finish() {
+      if (line === 0 || markAlone) {
+        throw new AtifError("invalid-document-framing", "the document is empty");
+      }
+
+      return { document: finish(state), warnings: state.warnings };
+    },
+  };
+}
+
+/**
+ * Parses the text of an ATIF v2.0 trajectories document.
+ *
+ * @throws {AtifError} the first rule the document breaks, with its line
+ */
+export function parseAtifV2(text: string): AtifReadResult {
+  const reader = lineReader();
+  for (const raw of splitLines(text)) reader.take(raw);
+
+  return reader.finish();
 }
 
 // A v1 file names its continuation and subagent files by path. They resolve beside it, and only beside it: a
@@ -978,18 +1038,76 @@ function parseByFormat(format: AtifFormat, text: string, path: string): AtifRead
   }
 }
 
+// The chunks holding the file's first ARCHIVE_MAGIC_BYTES, fewer only when the file ends before them. Not
+// stream-head: its node branch crashes with an unhandled ENOENT on a missing file, and its web branch takes a
+// web stream, so the file's would need wrapping first.
+async function leadingChunks(chunks: AsyncIterableIterator<Buffer>): Promise<Buffer[]> {
+  const head: Buffer[] = [];
+  let size = 0;
+  while (size < ARCHIVE_MAGIC_BYTES) {
+    const next = await chunks.next();
+    if (next.done) break;
+
+    head.push(next.value);
+    size += next.value.length;
+  }
+
+  return head;
+}
+
+// The file's chunks from its first: a pipe has no position to read back from, so the chunks the format was told
+// from go ahead of the rest.
+async function* fromStart(
+  head: readonly Buffer[],
+  rest: AsyncIterableIterator<Buffer>,
+): AsyncGenerator<Buffer> {
+  yield* head;
+  for await (const chunk of rest) yield chunk;
+}
+
+// A v2 trajectories document goes through the reader line by line, so a file past the runtime's string limit
+// reads; every other format is read whole, a v1 document being one JSON value and the two events formats refused
+// by name.
+async function parseLines(
+  lines: AsyncIterableIterator<string>,
+  path: string,
+): Promise<AtifReadResult & { readonly format: AtifFormat }> {
+  const first = await lines.next();
+  const opening = first.done ? "" : first.value;
+  const format = detectAtifFormat(opening);
+  if (format !== "v2-trajectories") {
+    const whole = first.done ? [] : [opening, ...(await Array.fromAsync(lines))];
+
+    return { ...parseByFormat(format, whole.join("\n"), path), format };
+  }
+
+  const reader = lineReader();
+  reader.take(opening);
+  for await (const raw of lines) reader.take(raw);
+
+  return { ...reader.finish(), format };
+}
+
 /**
- * Reads an ATIF file of any format verbatim accepts: a v2.0 trajectories document, the same inside a
- * .atif.tar.zst archive, or a v1.x document, with the blobs it references.
+ * Reads an ATIF file of any format verbatim accepts, a pipe included: a v2.0 trajectories document, line by line,
+ * the same inside a .atif.tar.zst archive, read whole, or a v1.x document, with the blobs it references.
  *
  * @throws {AtifError} the first rule the file breaks, or the name of a format verbatim does not read
  */
-export function readAtifFile(path: string): AtifFile {
-  const bytes = readFileSync(path);
-  const source = isArchive(bytes)
-    ? readArchive(bytes)
-    : { text: bytes.toString("utf8"), blobs: openBlobDirectory(dirname(path)) };
-  const format = detectAtifFormat(source.text);
+export async function readAtifFile(path: string): Promise<AtifFile> {
+  // The handle owns the descriptor, closed with this scope on every path: a refusal that ends the iteration early
+  // destroys the stream, whose own close would carry that abort in place of the refusal.
+  await using handle = await open(path);
+  const stream = handle.createReadStream({ autoClose: false });
+  const chunks: AsyncIterableIterator<Buffer> = stream[Symbol.asyncIterator]();
+  const head = await leadingChunks(chunks);
+  const bytes = fromStart(head, chunks);
+  if (isArchive(Buffer.concat(head))) {
+    const archive = readArchive(await buffer(bytes));
+    const format = detectAtifFormat(archive.text);
 
-  return { ...parseByFormat(format, source.text, path), format, blobs: source.blobs };
+    return { ...parseByFormat(format, archive.text, path), format, blobs: archive.blobs };
+  }
+
+  return { ...(await parseLines(lines(bytes), path)), blobs: openBlobDirectory(dirname(path)) };
 }

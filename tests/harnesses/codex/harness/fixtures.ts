@@ -18,7 +18,7 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   PartExtension,
@@ -170,7 +170,7 @@ export function readFixtureDocument(name: string): Promise<SessionDocument> {
 // The file's derived header fields go too: a test edits the steps, which would leave the file's rollup stale. The
 // walk requires a model of what it leaves, so the paths are taken under a placeholder; the fixture stays nameless.
 export function foreign(name: string): SessionDocument {
-  const { document } = readAtifFile(join(ATIF_FIXTURES, name));
+  const { document } = parseAtifV2(readFileSync(join(ATIF_FIXTURES, name), "utf8"));
   const named = withModel({ trajectory: document, blobs: new Map() }, RECORDED.model);
   const paths = unsupportedFields(named.trajectory, new Map()).map((field) => field.path);
 

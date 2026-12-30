@@ -1,6 +1,6 @@
-// Small helpers the ATIF stages share: BOM stripping, exact JSON parsing, number predicates, and the RFC 3339
-// clock.
-import { AtifError, type RuleSlug } from "./records.ts";
+// Small helpers the ATIF stages share: BOM stripping, the text as bytes, exact JSON parsing, number predicates, and
+// the RFC 3339 clock.
+import { AtifError, type AtifText, type RuleSlug } from "./records.ts";
 
 // RFC 3339 date-time: the spec's Timestamp. The regex is the whole grammar, so Date never guesses a format.
 const RFC3339 =
@@ -44,6 +44,11 @@ export function stripBom(text: string): { readonly text: string; readonly stripp
   const stripped = text.startsWith(BOM);
 
   return { text: stripped ? text.slice(BOM.length) : text, stripped };
+}
+
+/** The lines of `text` as UTF-8, one chunk each, for a destination that takes bytes. */
+export function* utf8Lines(text: AtifText): Generator<Uint8Array> {
+  for (const line of text) yield Buffer.from(line);
 }
 
 /** True for an integer from 0 up to, not including, 2^63. */

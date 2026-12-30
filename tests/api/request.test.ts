@@ -24,7 +24,6 @@ import { callerAlignmentOf, callerOrigin } from "../../src/api/request.ts";
 import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
 import { stripFields, trajectoryKeys, withoutFields } from "../../src/harnesses/contract/paths.ts";
 import {
@@ -41,6 +40,7 @@ import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
+import { atifText } from "../helpers/atif/text.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, exampleProfile, type SuiteFixture } from "../helpers/profile/example.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
@@ -132,9 +132,9 @@ test("calendarDay, the one source of a request's date, takes a leap day and refu
 // A caller answers these two refusals with an option, so each is an error of its own type: `model` for a trajectory
 // naming none, `live` or requestCheck for a profile whose derivation is inexact.
 test("a trajectory naming no model rejects with MissingModelError until a model is given", async () => {
-  const nameless = withoutFields(readAtifFile(fx.atif("fresh")).document, ["agent.model"]);
+  const nameless = withoutFields((await readAtifFile(fx.atif("fresh"))).document, ["agent.model"]);
   const path = join(fx.work, "nameless.atif.jsonl");
-  await writeFile(path, writeAtifV2(nameless));
+  await writeFile(path, atifText(nameless));
 
   await expect(request({ harness: example, atif: path, turn: TURN })).rejects.toBeInstanceOf(
     MissingModelError,
@@ -144,10 +144,10 @@ test("a trajectory naming no model rejects with MissingModelError until a model 
     request({ harness: example, atif: path, turn: TURN, model: "" }),
   ).rejects.toBeInstanceOf(MissingModelError);
   const unnamed = join(fx.work, "unnamed.atif.jsonl");
-  const document = readAtifFile(fx.atif("fresh")).document;
+  const document = (await readAtifFile(fx.atif("fresh"))).document;
   await writeFile(
     unnamed,
-    writeAtifV2(
+    atifText(
       setInUnsafe(document, ["trajectories", 0, "trajectory", "agent", "model", "name"], ""),
     ),
   );
@@ -222,7 +222,7 @@ test(
     if (first === undefined) throw new Error("no derive ran");
     expect(derivedFrom).toEqual([first, first, first, first]);
     expect(derivedFrom.map(tokenCounts)).toEqual([[], [], [], []]);
-    expect(tokenCounts(readAtifFile(atif).document)).toHaveLength(1);
+    expect(tokenCounts((await readAtifFile(atif)).document)).toHaveLength(1);
   },
   BUILD_CAP,
 );
@@ -234,7 +234,7 @@ test(
 test("a step dropped whole: the derived request's origins and the map name the caller's step ids, not the written document's", async () => {
   await writeProfile(cacheRoot(process.env), fixtureProfile(claudeCodeHarness));
   const atif = fx.atif("after-compaction");
-  const root = rootTrajectory(readAtifFile(atif).document);
+  const root = rootTrajectory((await readAtifFile(atif)).document);
   const asked = { harness: CLAUDE_CODE, atif, turn: TURN, dropUnsupported: true };
   const steps = (origins: readonly (Origin | undefined)[]) =>
     origins.flatMap((origin) => (origin !== undefined && "step" in origin ? [origin.step] : []));
@@ -480,8 +480,8 @@ function claimingStore() {
 // The fresh member with the claim recorded as its cwd, as a file.
 async function claimingAtif(): Promise<string> {
   const path = join(fx.work, "claiming.atif.jsonl");
-  const recorded = withRecordedCwd(readAtifFile(fx.atif("fresh")).document, CLAIM);
-  await writeFile(path, writeAtifV2(recorded));
+  const recorded = withRecordedCwd((await readAtifFile(fx.atif("fresh"))).document, CLAIM);
+  await writeFile(path, atifText(recorded));
 
   return path;
 }

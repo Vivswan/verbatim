@@ -1,12 +1,16 @@
 // Serializes the in-memory document as ATIF v2.0 NDJSON: hydrated, each record's keys in the schema's order, the
-// manifest rebuilt from the body, and the whole text read back through the reader before it is returned, so every
-// line passed the record schema and every cross-line rule before any byte leaves. Same document, same bytes.
-import { writeFileSync } from "node:fs";
+// manifest rebuilt from the body, and every line read back through the reader before any byte leaves, so the whole
+// text passed the record schema and every cross-line rule. The text is given line by line, spelled once to check it
+// and again as it is written, so no string ever holds a document whole. Same document, same bytes.
+import { createWriteStream } from "node:fs";
 import { dirname } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { JsonObject, JsonValue } from "../../shared/json.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "../document/blobs.ts";
 import {
   AtifError,
+  type AtifText,
   type AtifTrajectory,
   type ManifestTrajectory,
   type SessionRecord,
@@ -14,7 +18,7 @@ import {
 } from "../document/records.ts";
 import type { Mutable } from "../document/util.ts";
 import { hydrate } from "./hydrate.ts";
-import { parseAtifV2 } from "./read.ts";
+import { lineReader } from "./read.ts";
 
 const ARCHIVE_SUFFIX = ".atif.tar.zst";
 // Key orders from the schema's property lists; a key outside its list follows in insertion order.
@@ -179,7 +183,7 @@ function metaRecord(document: AtifTrajectory): JsonObject {
   return { type: "meta", meta: ordered(meta, META_ORDER) };
 }
 
-function lines(document: AtifTrajectory): JsonObject[] {
+function recordsOf(document: AtifTrajectory): JsonObject[] {
   return [
     metaRecord(document),
     ...document.sessions.map(sessionRecord),
@@ -198,16 +202,25 @@ function stringifyRecord(record: JsonObject): string {
   );
 }
 
-/**
- * Serializes `document` as ATIF v2.0 NDJSON, one record per line and a trailing newline.
- *
- * @throws {AtifError} the document would not read back as valid ATIF; the rule and the offending line are named
- */
-export function writeAtifV2(document: AtifTrajectory): string {
-  const text = `${lines(hydrate(document)).map(stringifyRecord).join("\n")}\n`;
+// The JSON Lines frame, a record then its newline, is spelled here and nowhere else: no JSON Lines library gives a
+// newline-terminated record per synchronous chunk with the exponent spelling above (js-jsonl, stream-chain,
+// json-stream-lite and json-ext checked).
+function* framed(records: readonly JsonObject[]): Generator<string> {
+  for (const record of records) yield `${stringifyRecord(record)}\n`;
+}
+
+// Pass one takes every line through the reader, the read-back a file gets, before any byte leaves; its byte count
+// sizes tar's document entry, so pass two runs the same framing over the same records.
+function checked(records: readonly JsonObject[]): number {
+  const reader = lineReader();
+  let byteLength = 0;
 
   try {
-    parseAtifV2(text);
+    for (const line of framed(records)) {
+      byteLength += Buffer.byteLength(line);
+      reader.take(line.slice(0, -1));
+    }
+    reader.finish();
   } catch (error) {
     if (!(error instanceof AtifError)) throw error;
     throw new AtifError(
@@ -217,28 +230,48 @@ export function writeAtifV2(document: AtifTrajectory): string {
     );
   }
 
-  return text;
+  return byteLength;
 }
 
 /**
- * Writes `document` to `path`: a .atif.tar.zst archive holding the document and `blobs`, or a .atif.jsonl file
- * with the blobs stored in a blobs/ tree beside it. The document and every blob are checked before the first
- * byte is written, so a refusal leaves whatever was at `path` as it was.
+ * Spells `document` as ATIF v2.0 NDJSON, one record per line with its newline, every line checked through the
+ * reader before the first is given; the lines are spelled again on each iteration, so the text is never one string,
+ * and the document's records are read on each, so they stay as given until the last iteration.
+ *
+ * @throws {AtifError} the document would not read back as valid ATIF; the rule and the offending line are named
+ */
+export function writeAtifV2(document: AtifTrajectory): AtifText {
+  const records = recordsOf(hydrate(document));
+  const byteLength = checked(records);
+
+  return {
+    byteLength,
+    [Symbol.iterator]() {
+      return framed(records);
+    },
+  };
+}
+
+/**
+ * Writes `document` to `path` line by line: a .atif.tar.zst archive holding the document and `blobs`, or a
+ * .atif.jsonl file with the blobs stored in a blobs/ tree beside it. The document and every blob are checked before
+ * the first byte is written, so a refusal leaves whatever was at `path` as it was.
  *
  * @throws {AtifError} the document would not read back as valid ATIF, or a blob does not hash to its digest
  */
-export function writeAtifFile(
+export async function writeAtifFile(
   path: string,
   document: AtifTrajectory,
   blobs: Blobs = new Map(),
-): void {
+): Promise<void> {
   const text = writeAtifV2(document);
 
   if (path.endsWith(ARCHIVE_SUFFIX)) {
-    writeFileSync(path, writeArchive(text, blobs));
+    const archive = writeArchive(text, blobs);
+    await pipeline(archive, createWriteStream(path));
     return;
   }
 
   if (blobs.size > 0) writeBlobDirectory(dirname(path), blobs);
-  writeFileSync(path, text);
+  await pipeline(Readable.from(text), createWriteStream(path));
 }
