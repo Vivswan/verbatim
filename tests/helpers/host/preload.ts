@@ -1,10 +1,10 @@
 // Refuses a run that skipped scripts/run_tests.ts, since a bare `bun test` keeps the developer's real HOME; and
-// starts every test from the run's TMPDIR, whatever the test before it left there.
+// starts every test from the run's own TMPDIR and cache, whatever the test before it left them at.
 import { afterEach } from "bun:test";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { sep } from "node:path";
-import { BASE_TMPDIR } from "./env.ts";
+import { launcherFoldersBack } from "./env.ts";
 
 if (process.env.VERBATIM_TEST_LAUNCHER !== "1") {
   throw new Error(
@@ -20,9 +20,9 @@ if (!temp.startsWith(home + sep)) {
   );
 }
 
-// A test killed at its timeout while holding a TMPDIR scope leaves TMPDIR at that folder until its late disposal.
+// A test killed at its timeout while holding a folder scope leaves its variable at that folder until its late disposal.
 afterEach(() => {
-  process.env.TMPDIR = BASE_TMPDIR;
+  launcherFoldersBack();
 });
 
 const tier = process.env.VERBATIM_TEST_TIER;

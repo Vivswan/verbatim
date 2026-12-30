@@ -19,7 +19,14 @@ import type {
   ProfileFields,
   UnstableRow,
 } from "../../../src/profile/store/records.ts";
-import { PROBE_MODEL, profileOf } from "../../../src/profile/store/records.ts";
+import {
+  cacheRoot,
+  PROBE_MODEL,
+  type ProfileKey,
+  profileKeyOf,
+  profileOf,
+} from "../../../src/profile/store/records.ts";
+import { readProfile } from "../../../src/profile/store/store.ts";
 
 /** One suite trajectory written as an ATIF file. */
 export interface SuiteFile {
@@ -75,6 +82,9 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   owned_leaves: [],
   sessions: { turn: "session-example", compact: null },
 };
+
+/** The key of the example's profile: the fixture's version under the probe name, which the built one shares. */
+export const EXAMPLE_KEY: ProfileKey = profileKeyOf(EXAMPLE_FIELDS);
 
 /** A profile from the example fields, exact unless an open gap is given, with the settled gaps and unstable rows given. */
 export function exampleProfile(
@@ -159,4 +169,9 @@ export function builtExample(): Promise<SuiteFixture> {
   return suiteFixture("verbatim-api-", async () => {
     await prefetch({ harness: { name: "example" } });
   });
+}
+
+/** The example's profile as the run's cache holds it, once `builtExample` or the command built it. */
+export function builtProfile(): Promise<Profile> {
+  return readProfile(cacheRoot(process.env), EXAMPLE_KEY);
 }

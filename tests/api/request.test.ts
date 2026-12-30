@@ -2,7 +2,16 @@
 // rendered through the plug-in's dialect, `requestCheck` names the version beside the remainder, every path refuses
 // what the store refuses as `to` does or drops and lists it when asked, and a date exists only as `calendarDay`
 // parses it.
-import { afterAll, beforeAll, expect, onTestFinished, spyOn, test, vi } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  expect,
+  onTestFinished,
+  setDefaultTimeout,
+  spyOn,
+  test,
+  vi,
+} from "bun:test";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
@@ -42,7 +51,7 @@ import {
   toolAction,
   userStep,
 } from "../../src/profile/probe/suite/util.ts";
-import { cacheRoot } from "../../src/profile/store/records.ts";
+import type { Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
@@ -51,8 +60,16 @@ import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
+import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
-import { builtExample, exampleProfile, type SuiteFixture } from "../helpers/profile/example.ts";
+import {
+  builtExample,
+  builtProfile,
+  EXAMPLE_KEY,
+  exampleProfile,
+  type SuiteFixture,
+} from "../helpers/profile/example.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
 import { CLAIM, measuredClaim } from "../sandbox/process/fixtures.ts";
 
@@ -67,6 +84,9 @@ const CLAUDE_CODE: ResolvedHarness = {
 // The opencode fixture profile's version, settled with no binary: its store drops the reasoning part the ATIF schema
 // spells, and its derive refuses the reasoning row by its path.
 const OPENCODE: ResolvedHarness = { ...OPENCODE_PROFILE.harness, binary: undefined };
+// Most cases plant a profile in a cache of their own or write a session, so the file, its in-memory tests included,
+// runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 // Every compaction count a document holds, in step order.
 function tokenCounts(document: AtifTrajectory): number[] {
@@ -77,10 +97,12 @@ function tokenCounts(document: AtifTrajectory): number[] {
 
 let fx: SuiteFixture;
 let example: ResolvedHarness;
+let exact: Profile;
 
 beforeAll(async () => {
   fx = await builtExample();
   example = await resolveHarness({ harness: { name: "example" } });
+  exact = await builtProfile();
 }, BUILD_CAP);
 
 afterAll(async () => {
@@ -90,9 +112,11 @@ afterAll(async () => {
 test(
   "derived: the model is the trajectory's unless given, and the body is the request through the example's anthropic dialect; a model the cache holds no profile for is built under it on first use",
   async () => {
-    const root = cacheRoot(process.env);
-    const key = { harness: { name: "example", version: "1.0.0" }, model: "other-model" };
-    expect(await storedProfile(root, key)).toBeUndefined();
+    using cache = cacheScope();
+    await writeProfile(cache.root, exact);
+
+    const key = { ...EXAMPLE_KEY, model: "other-model" };
+    expect(await storedProfile(cache.root, key)).toBeUndefined();
 
     const derived = await request({ harness: example, atif: fx.atif("fresh"), turn: TURN });
     const fixed = await request({
@@ -108,7 +132,7 @@ test(
       renderRequest({ request: derived.request, dialect: "anthropic" }).body,
     );
     expect(fixed.request.model).toBe("other-model");
-    expect((await readProfile(root, key)).model).toBe("other-model");
+    expect((await readProfile(cache.root, key)).model).toBe("other-model");
   },
   BUILD_CAP,
 );
@@ -145,6 +169,7 @@ test("calendarDay, the one source of a request's date, takes a leap day and refu
 // A caller answers these two refusals with an option, so each is an error of its own type: `model` for a trajectory
 // naming none, `live` or requestCheck for a profile whose derivation is inexact.
 test("a trajectory naming no model rejects with MissingModelError until a model is given", async () => {
+  using cache = cacheScope();
   const nameless = withoutFields((await readAtifFile(fx.atif("fresh"))).document, ["agent.model"]);
   const path = join(fx.work, "nameless.atif.jsonl");
   await writeFile(path, atifText(nameless));
@@ -168,12 +193,8 @@ test("a trajectory naming no model rejects with MissingModelError until a model 
     MissingModelError,
   );
   // The given model's profile, stood up from the built one so no build runs here.
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
-  await writeProfile(root, { ...exact, model: "given-model" });
+  await writeProfile(cache.root, { ...exact, model: "given-model" });
+
   const given = await request({ harness: example, atif: path, turn: TURN, model: "given-model" });
   expect(given.request.model).toBe("given-model");
 });
@@ -182,12 +203,13 @@ test("a trajectory naming no model rejects with MissingModelError until a model 
 // an undeclared id, or none, reads the launcher's own. The provider profile stood up here is inexact, so its
 // selection shows as the refusal the launcher's own never raises.
 test("a trajectory naming a declared provider reads the profile built under it; an undeclared one reads the launcher's own", async () => {
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
+  using cache = cacheScope();
+  await writeProfile(cache.root, exact);
+  await writeProfile(cache.root, {
+    ...exampleProfile(exact, ["system"]),
+    provider: "example-provider",
   });
-  await writeProfile(root, { ...exampleProfile(exact, ["system"]), provider: "example-provider" });
+
   const document = (await readAtifFile(fx.atif("fresh"))).document;
   const naming = async (provider: string) => {
     const path = join(fx.work, `${provider}.atif.jsonl`);
@@ -213,19 +235,12 @@ test("a trajectory naming a declared provider reads the profile built under it; 
 });
 
 test("a profile whose derivation is inexact rejects a derived request with InexactProfileError", async () => {
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
-  await writeProfile(root, exampleProfile(exact, ["system"]));
-  try {
-    await expect(
-      request({ harness: example, atif: fx.atif("fresh"), turn: TURN }),
-    ).rejects.toBeInstanceOf(InexactProfileError);
-  } finally {
-    await writeProfile(root, exact);
-  }
+  using cache = cacheScope();
+  await writeProfile(cache.root, exampleProfile(exact, ["system"]));
+
+  await expect(
+    request({ harness: example, atif: fx.atif("fresh"), turn: TURN }),
+  ).rejects.toBeInstanceOf(InexactProfileError);
 });
 
 // The example store carries no compaction token count, so the after-compaction member is the planted refusal. Every
@@ -279,7 +294,9 @@ test(
 // is the caller's own, so the origins and the map name the file's steps: its last is 10, and 8, the dropped one, is
 // named by nothing. Ids read off the written document would end at 9 and name 8.
 test("a step dropped whole: the derived request's origins and the map name the caller's step ids, not the written document's", async () => {
-  await writeProfile(cacheRoot(process.env), fixtureProfile(claudeCodeHarness));
+  using cache = cacheScope();
+  await writeProfile(cache.root, fixtureProfile(claudeCodeHarness));
+
   const atif = fx.atif("after-compaction");
   const root = rootTrajectory((await readAtifFile(atif)).document);
   const asked = { harness: CLAUDE_CODE, atif, turn: TURN, dropUnsupported: true };
@@ -301,17 +318,19 @@ test("a step dropped whole: the derived request's origins and the map name the c
   expect(Math.max(...fromDerived)).toBe(stepIdAt(root, 9));
   expect(fromDerived).not.toContain(stepIdAt(root, 7));
   expect(fromMap).toEqual(fromDerived);
-}, 60_000);
+});
 
 // With no workspace named, `to` judges the document against the trajectory's own cwd, and so does the write a derived
 // request learns its document by: claude-code carries the foreign fixture's recorded cwd and refuses nothing there,
 // where a temp workspace would refuse its environment whole; so plain `request` and the map derive without a flag.
 test("with no workspace named, request judges the write against the trajectory's cwd as to does: the foreign fixture derives with nothing dropped", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
-  await writeProfile(cacheRoot(process.env), {
+  using cache = cacheScope();
+  await writeProfile(cache.root, {
     ...fixtureProfile(claudeCodeHarness),
     model: "example-model",
   });
+
   vi.stubEnv("SHELL", "/bin/bash");
   onTestFinished(() => vi.unstubAllEnvs());
   const inputs = { harness: CLAUDE_CODE, atif: FOREIGN_ATIF, turn: TURN };
@@ -507,7 +526,9 @@ test("callerRefusal spells a derive refusal's path on the caller's document thro
 // caller's own part, the one after the dropped one, read back as every origin is. The document with nothing before
 // the row is the control, named the same with the flag and without.
 test("a derive refusal after a drop names the caller's path: opencode names the reasoning row after a dropped part as content[1], where the written document has it at content[0]", async () => {
-  await writeProfile(cacheRoot(process.env), OPENCODE_PROFILE);
+  using cache = cacheScope();
+  await writeProfile(cache.root, OPENCODE_PROFILE);
+
   const reasoned = async (name: string, before: readonly ContentPart[]) => {
     const path = join(fx.work, `${name}.atif.jsonl`);
     await writeFile(path, atifText(reasonedDocument(before)));
@@ -544,7 +565,7 @@ test("a derive refusal after a drop names the caller's path: opencode names the 
     why: plain.why,
   });
   expect(read.message).toBe(`opencode cannot write steps[1].content[1]: ${plain.why}`);
-}, 60_000);
+});
 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
 // drop the failure carries the dropped fields, as the write's own failure would, its type kept; with nothing dropped

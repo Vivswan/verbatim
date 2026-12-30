@@ -1,32 +1,36 @@
-// The TMPDIR scope and the preload's reset under the incident they close. A test killed at bun's timeout while
-// holding a scope once left two failures to the tests after it: TMPDIR at a folder since removed, and a scratch made
-// inside the dead scope's folder before its late disposal. Held here in a bun process under the suite's preload
-// where a test really times out, and under the interleaving replayed in this one.
+// The folder scopes and the preload's reset under the incidents they close: a test killed at bun's timeout while
+// holding a scope left the next test TMPDIR at a folder since removed, and later the run's profile cache planted.
+// Held in a bun process under the suite's preload where a test really times out, and under the interleaving
+// replayed in this one.
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { tmpdirScope } from "./env.ts";
+import { type FolderVariable, folderScope } from "./env.ts";
 
 const HELPER = resolve(import.meta.dir, "env.ts");
 const PRELOAD = resolve(import.meta.dir, "preload.ts");
+const VARIABLES: readonly FolderVariable[] = ["TMPDIR", "XDG_CACHE_HOME"];
 
-// The three tests the bun process runs: one that times out holding a scope, the next reading tmpdir() before its
-// own scope, and one after both.
+// The three tests the bun process runs: one that times out holding a scope of each variable, the next reading
+// tmpdir() and the cache variable before its own scope and before the held scope's late disposal, and one after both.
 const PROBE = `import { expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tmpdirScope } from ${JSON.stringify(HELPER)};
+import { folderScope, tmpdirScope } from ${JSON.stringify(HELPER)};
 
 const base = process.env.TMPDIR;
+const cache = process.env.XDG_CACHE_HOME;
 
-test("times out while holding a scope", async () => {
+test("times out while holding a scope of each variable", async () => {
   using held = tmpdirScope("probe-held-");
+  using planted = folderScope("XDG_CACHE_HOME", "probe-planted-");
   await Bun.sleep(200);
 }, 20);
 
-test("the next test reads tmpdir() before its own scope and keeps what it made there", async () => {
+test("the next test reads tmpdir() and the cache variable before its own scope, and keeps what it made there", async () => {
+  const seen = process.env.XDG_CACHE_HOME;
   using scratch = mkdtempDisposableSync(join(tmpdir(), "probe-scratch-"));
   writeFileSync(join(scratch.path, "file.txt"), "");
   using own = tmpdirScope("probe-own-");
@@ -34,26 +38,33 @@ test("the next test reads tmpdir() before its own scope and keeps what it made t
   expect(scratch.path.startsWith(join(base ?? "", "probe-scratch-"))).toBe(true);
   expect(existsSync(join(scratch.path, "file.txt"))).toBe(true);
   expect(process.env.TMPDIR).toBe(own.path);
+  expect(seen).toBe(cache);
 });
 
-test("the test after both has the run's TMPDIR", () => {
+test("the test after both has the run's TMPDIR and cache", () => {
   expect(process.env.TMPDIR).toBe(base);
   expect(existsSync(base ?? "")).toBe(true);
+  expect(process.env.XDG_CACHE_HOME).toBe(cache);
 });
 `;
 
-// The two orders the late disposal and the live scope's end can come in, and whose folder TMPDIR is after the first.
+// The two orders the late disposal and the live scope's end can come in, and whose value the variable holds after the first.
 const ORDERS: readonly [
   name: string,
   first: "held" | "live",
   second: "held" | "live",
-  afterFirst: "live" | "base",
+  afterFirst: "the live scope's" | "the run's own",
 ][] = [
-  ["the held scope disposes while the next lives", "held", "live", "live"],
-  ["the next scope ends before the held one disposes", "live", "held", "base"],
+  ["the held scope disposes while the next lives", "held", "live", "the live scope's"],
+  ["the next scope ends before the held one disposes", "live", "held", "the run's own"],
 ];
+const CASES = VARIABLES.flatMap((variable) =>
+  ORDERS.map(
+    ([name, first, second, afterFirst]) => [variable, name, afterFirst, first, second] as const,
+  ),
+);
 
-test("a test that times out while holding a scope leaves the next test's TMPDIR valid, under the suite's preload", () => {
+test("a test that times out while holding a scope leaves the next test's TMPDIR valid and its cache the run's, under the suite's preload", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-env-test-"));
   const base = join(scratch.path, "tmp");
   mkdirSync(base);
@@ -73,25 +84,26 @@ test("a test that times out while holding a scope leaves the next test's TMPDIR 
   expect(run.exitCode).toBe(1);
 });
 
-test.each(ORDERS)(
-  "%s: TMPDIR is the live scope's between, the run's own after both, and each folder was its own",
-  (_name, first, second, afterFirst) => {
+test.each(CASES)(
+  "%s, %s: the variable is %s between, the run's own after both, and only the scopes' folders went",
+  (variable, _name, afterFirst, first, second) => {
     // The stack disposes each scope again at the end, a no-op after its own disposal, so a failed assertion leaves nothing behind.
     using stack = new DisposableStack();
-    const base = process.env.TMPDIR;
+    const base = process.env[variable];
+    const baseStood = existsSync(base ?? "");
     const scopes = {
-      held: stack.use(tmpdirScope("verbatim-env-test-held-")),
-      live: stack.use(tmpdirScope("verbatim-env-test-live-")),
+      held: stack.use(folderScope(variable, "verbatim-env-test-held-")),
+      live: stack.use(folderScope(variable, "verbatim-env-test-live-")),
     };
-    const between = { live: scopes.live.path, base };
+    const between = { "the live scope's": scopes.live.path, "the run's own": base };
 
     expect(scopes.live.path.startsWith(scopes.held.path)).toBe(false);
     scopes[first][Symbol.dispose]();
-    expect(process.env.TMPDIR).toBe(between[afterFirst]);
+    expect(process.env[variable]).toBe(between[afterFirst]);
     scopes[second][Symbol.dispose]();
 
-    expect(process.env.TMPDIR).toBe(base);
-    expect(existsSync(base ?? "")).toBe(true);
+    expect(process.env[variable]).toBe(base);
+    expect(existsSync(base ?? "")).toBe(baseStood);
     expect(existsSync(scopes.held.path)).toBe(false);
     expect(existsSync(scopes.live.path)).toBe(false);
   },

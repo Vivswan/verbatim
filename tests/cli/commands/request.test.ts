@@ -5,10 +5,9 @@
 // wrong step, would send that author to the wrong part of the trajectory; a field the store cannot carry derived
 // from in silence would hand a caller a request built from more than the harness ever sees, so every mode refuses
 // as `to` does and the one flag drops and lists.
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempDisposableSync } from "node:fs";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -27,23 +26,24 @@ import {
   toolAction,
   userStep,
 } from "../../../src/profile/probe/suite/util.ts";
-import { cacheRoot, profileOf } from "../../../src/profile/store/records.ts";
-import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
+import { type Profile, profileOf } from "../../../src/profile/store/records.ts";
+import { writeProfile } from "../../../src/profile/store/store.ts";
 import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { reasonedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
-import { STORE_CAP } from "../../helpers/host/constants.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
+import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
-import { exampleProfile } from "../../helpers/profile/example.ts";
+import { builtProfile, exampleProfile } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 import { fixture, nestedRootFile } from "./commands.ts";
 
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
-// launcher's cache: a real store whose refusal the with-image suite member meets, at the image's path.
+// test's own cache: a real store whose refusal the with-image suite member meets, at the image's path.
 const CLAUDE_CODE = printHarnessRef(fixtureProfile(claudeCodeHarness).harness);
 // The opencode fixture profile's version, which derives with no binary the same way: its store drops the reasoning
 // part the ATIF schema spells, and its derive refuses the reasoning row after it by path.
@@ -223,10 +223,16 @@ const FIRST_ERRORS: readonly [name: string, args: string[], stderr: RegExp][] = 
   ],
 ];
 
+// Nearly every case launches the CLI, many more than once, so the file, its planting cases included, runs under
+// the CLI cap.
+setDefaultTimeout(CLI_CAP);
+
 let fx: SuiteFixture;
+let exact: Profile;
 
 beforeAll(async () => {
   fx = await fixture();
+  exact = await builtProfile();
 }, BUILD_CAP);
 
 afterAll(async () => {
@@ -267,7 +273,6 @@ test.each(SUITE_TRAJECTORIES.map((entry) => [entry.name, entry.trajectory] as co
       refused,
     ]);
   },
-  60_000,
 );
 
 // The map branch lists what the write dropped as the request branches do: both map modes on the member the
@@ -293,7 +298,6 @@ test.for([
     expect(outcome.stdout).toMatch(/^system\[0\]/);
     expect(droppedPaths(outcome.stderr)).toEqual([COMPACTION_COUNT]);
   },
-  60_000,
 );
 
 test("--date takes a calendar day, a leap day included; the example's prompt carries no date slot, so the body is the same", async () => {
@@ -303,7 +307,7 @@ test("--date takes a calendar day, a leap day included; the example's prompt car
 
   expect(dated.code).toBe(0);
   expect(dated.stdout).toBe(undated.stdout);
-}, 60_000);
+});
 
 test("--check with a workspace holding an AGENTS.md derives against the placement the live turn ran in", async () => {
   const workspace = join(fx.work, "agents-workspace");
@@ -336,46 +340,39 @@ test("--check with a workspace holding an AGENTS.md derives against the placemen
 
   expect(check).toMatchObject({ code: 0, stdout: "" });
   expect(JSON.parse(derived.stdout).system).toContain("Answer in one line.");
-}, 60_000);
+});
 
 test("--home fills the home slot as given, and without it the harness home sits where the plug-in lays it under --os-home", async () => {
-  const root = cacheRoot(process.env);
-  const stored = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
+  using cache = cacheScope();
   const harnessHome = join(fx.work, "harness-home");
   const osHome = join(fx.work, "os-home");
   await mkdir(harnessHome, { recursive: true });
   await mkdir(osHome, { recursive: true });
-  const { derived_exact: _exact, gaps, ...fields } = stored;
+  const { derived_exact: _derived, gaps, ...fields } = exact;
   await writeProfile(
-    root,
+    cache.root,
     profileOf(
       {
         ...fields,
         prompt: {
-          ...stored.prompt,
-          text: `${stored.prompt.text} The home is {home}.`,
+          ...exact.prompt,
+          text: `${exact.prompt.text} The home is {home}.`,
           slots: ["home"],
         },
       },
       { ...gaps, slots: [{ kind: "home", note: "the harness home path" }] },
     ),
   );
-  try {
-    const turn = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next."];
-    const named = await verbatim(...turn, "--home", harnessHome, "--os-home", osHome);
-    const defaulted = await verbatim(...turn, "--os-home", osHome);
 
-    expect(named.code).toBe(0);
-    expect(JSON.parse(named.stdout).system[0].text).toContain(`The home is ${harnessHome}.`);
-    expect(defaulted.code).toBe(0);
-    expect(JSON.parse(defaulted.stdout).system[0].text).toContain(`The home is ${osHome}.`);
-  } finally {
-    await writeProfile(root, stored);
-  }
-}, 60_000);
+  const turn = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next."];
+  const named = await verbatim(...turn, "--home", harnessHome, "--os-home", osHome);
+  const defaulted = await verbatim(...turn, "--os-home", osHome);
+
+  expect(named.code).toBe(0);
+  expect(JSON.parse(named.stdout).system[0].text).toContain(`The home is ${harnessHome}.`);
+  expect(defaulted.code).toBe(0);
+  expect(JSON.parse(defaulted.stdout).system[0].text).toContain(`The home is ${osHome}.`);
+});
 
 test("a marker the document itself spells, in a turn or a tool result, survives derive, and --check agrees", async () => {
   const path = join(fx.work, "spelled.atif.jsonl");
@@ -405,101 +402,87 @@ test("a marker the document itself spells, in a turn or a tool result, survives 
   expect(JSON.stringify(messages)).toContain("the file says {cwd} and {home}");
   expect(JSON.parse(derived.stdout).model).toBe("probe-model");
   expect(check).toMatchObject({ code: 0, stdout: "" });
-}, 60_000);
+});
 
 test("a slot marked in a measured field the plug-in copies is filled for the request: the control for the fill", async () => {
-  const root = cacheRoot(process.env);
-  const stored = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
+  using cache = cacheScope();
   const workspace = join(fx.work, "control-workspace");
   await mkdir(workspace, { recursive: true });
-  const { derived_exact: _exact, gaps, ...fields } = stored;
+  const { derived_exact: _derived, gaps, ...fields } = exact;
   await writeProfile(
-    root,
+    cache.root,
     profileOf(
       {
         ...fields,
         prompt: {
-          ...stored.prompt,
-          text: `${stored.prompt.text} The workspace is {cwd}.`,
+          ...exact.prompt,
+          text: `${exact.prompt.text} The workspace is {cwd}.`,
           slots: ["cwd"],
         },
       },
       { ...gaps, slots: [{ kind: "cwd", note: "the workspace path the session claims" }] },
     ),
   );
-  try {
-    const derived = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-      "--workspace",
-      workspace,
-    );
 
-    expect(derived.code).toBe(0);
-    expect(JSON.parse(derived.stdout).system[0].text).toContain(`The workspace is ${workspace}.`);
-    expect(JSON.parse(derived.stdout).system[0].text).not.toContain("{cwd}");
-  } finally {
-    await writeProfile(root, stored);
-  }
+  const derived = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--workspace",
+    workspace,
+  );
+
+  expect(derived.code).toBe(0);
+  expect(JSON.parse(derived.stdout).system[0].text).toContain(`The workspace is ${workspace}.`);
+  expect(JSON.parse(derived.stdout).system[0].text).not.toContain("{cwd}");
 });
 
 // Runs the CLI's request twice, each writing the session and deriving under the stood-up profile.
-test(
-  "--as neutral and --as anthropic print the same request in the two shapes; a slot value comes from the flags",
-  async () => {
-    // The named model's profile, stood up from the built one so no build runs here, under a key of this file's own.
-    const root = cacheRoot(process.env);
-    const exact = await readProfile(root, {
-      harness: { name: "example", version: "1.0.0" },
-      model: "probe-model",
-    });
-    await writeProfile(root, { ...exact, model: "cli-other-model" });
-    const neutral = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-      "--model",
-      "cli-other-model",
-    );
-    const anthropic = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-      "--as",
-      "anthropic",
-      "--model",
-      "cli-other-model",
-    );
+test("--as neutral and --as anthropic print the same request in the two shapes; a slot value comes from the flags", async () => {
+  // The named model's profile, stood up from the built one so no build runs here, under a key of this file's own.
+  using cache = cacheScope();
+  await writeProfile(cache.root, { ...exact, model: "cli-other-model" });
 
-    expect(JSON.parse(neutral.stdout)).toMatchObject({
-      model: "cli-other-model",
-      messages: expect.any(Array),
-    });
-    expect(JSON.parse(anthropic.stdout)).toMatchObject({
-      model: "cli-other-model",
-      max_tokens: 1024,
-    });
-    expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
-      role: "user",
-      parts: [{ type: "text", text: "Next." }],
-      origin: { from: "turn" },
-    });
-  },
-  STORE_CAP,
-);
+  const neutral = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--model",
+    "cli-other-model",
+  );
+  const anthropic = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--as",
+    "anthropic",
+    "--model",
+    "cli-other-model",
+  );
+
+  expect(JSON.parse(neutral.stdout)).toMatchObject({
+    model: "cli-other-model",
+    messages: expect.any(Array),
+  });
+  expect(JSON.parse(anthropic.stdout)).toMatchObject({
+    model: "cli-other-model",
+    max_tokens: 1024,
+  });
+  expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
+    role: "user",
+    parts: [{ type: "text", text: "Next." }],
+    origin: { from: "turn" },
+  });
+});
 
 test("--map on the derived request names each message's step, call, or the turn, as the fixture lays them out; the live one, mapped through the derived request for the same placement, names every step the same", async () => {
   const turn = ["--atif", fx.atif("long"), "--turn", "Now summarize them."];
@@ -511,171 +494,143 @@ test("--map on the derived request names each message's step, call, or the turn,
   expect(live.stdout).toBe(LONG_MAP);
   const named = new Set([...live.stdout.matchAll(/step (\d+)/g)].map((match) => match[1]));
   expect([...named].sort()).toEqual(LONG_STEPS.map((_step, index) => String(index + 1)).sort());
-}, 60_000);
+});
 
 test("--map --live with a derive the plug-in refuses says so and maps the live request by its calls and its order: the turn placed nowhere", async () => {
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
-  await writeProfile(root, {
+  using cache = cacheScope();
+  await writeProfile(cache.root, {
     ...exact,
     request: { ...exact.request, compact: null },
     sessions: { ...exact.sessions, compact: null },
   });
-  try {
-    const live = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--compact",
-      "--map",
-      "--live",
-    );
 
-    expect(live.code).toBe(0);
-    expect(live.stderr).toContain(
-      "the derived request could not be built, so the live one is mapped by its calls and its order: the profile holds no compaction request to clone",
-    );
-    expect(live.stdout).toBe(
-      [
-        "system[0]    no step",
-        "messages[0]  step 1",
-        "messages[1]  step 2",
-        "messages[2]  no step",
-        "",
-      ].join("\n"),
-    );
-  } finally {
-    await writeProfile(root, exact);
-  }
-}, 60_000);
+  const live = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--compact",
+    "--map",
+    "--live",
+  );
+
+  expect(live.code).toBe(0);
+  expect(live.stderr).toContain(
+    "the derived request could not be built, so the live one is mapped by its calls and its order: the profile holds no compaction request to clone",
+  );
+  expect(live.stdout).toBe(
+    [
+      "system[0]    no step",
+      "messages[0]  step 1",
+      "messages[1]  step 2",
+      "messages[2]  no step",
+      "",
+    ].join("\n"),
+  );
+});
 
 test("--check with a planted difference in a message names the step beside it: the compaction prompt is the turn", async () => {
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
-  await writeProfile(root, {
+  using cache = cacheScope();
+  await writeProfile(cache.root, {
     ...exact,
     wrapping: { ...exact.wrapping, compaction_prompt: "Summarize everything." },
   });
-  try {
-    const check = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--compact",
-      "--check",
-    );
 
-    expect(check.code).toBe(1);
-    expect(check.stdout).toContain(
-      "--- messages[2].content (the turn)\tderived\n+++ messages[2].content (the turn)\tlive\n",
-    );
-    expect(check.stdout).toContain("-Summarize everything.");
-  } finally {
-    await writeProfile(root, exact);
-  }
-}, 30_000);
+  const check = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--compact",
+    "--check",
+  );
+
+  expect(check.code).toBe(1);
+  expect(check.stdout).toContain(
+    "--- messages[2].content (the turn)\tderived\n+++ messages[2].content (the turn)\tlive\n",
+  );
+  expect(check.stdout).toContain("-Summarize everything.");
+});
 
 test("an inexact profile refuses the derived request, names the open gap kinds, and points at --live", async () => {
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
-  await writeProfile(root, exampleProfile({ ...exact }, ["system", "tools"]));
-  try {
-    const derived = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-    );
-    const live = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-      "--live",
-    );
+  using cache = cacheScope();
+  await writeProfile(cache.root, exampleProfile({ ...exact }, ["system", "tools"]));
 
-    const dated = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-      "--date",
-      "2024-02-29",
-    );
+  const derived = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+  );
+  const live = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--live",
+  );
 
-    expect(derived.code).toBe(2);
-    expect(derived.stderr).toBe(
-      "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools; run with --live\n",
-    );
-    expect(live.code).toBe(0);
-    // A dated line cannot take --live as it stands, so the way out names the flag to leave behind.
-    expect(dated.code).toBe(2);
-    expect(dated.stderr).toEndWith("open gaps system, tools; run with --live, without --date\n");
-  } finally {
-    await writeProfile(root, exact);
-  }
-}, 30_000);
+  const dated = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--date",
+    "2024-02-29",
+  );
+
+  expect(derived.code).toBe(2);
+  expect(derived.stderr).toBe(
+    "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools; run with --live\n",
+  );
+  expect(live.code).toBe(0);
+  // A dated line cannot take --live as it stands, so the way out names the flag to leave behind.
+  expect(dated.code).toBe(2);
+  expect(dated.stderr).toEndWith("open gaps system, tools; run with --live, without --date\n");
+});
 
 test("--check on a profile forced inexact still runs both paths and prints the remainder, exit 1, where plain request refuses", async () => {
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
+  using cache = cacheScope();
   await writeProfile(
-    root,
+    cache.root,
     exampleProfile(
       { ...exact, prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` } },
       ["system"],
     ),
   );
-  try {
-    const check = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-      "--check",
-    );
-    const derived = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-    );
 
-    expect(check.code).toBe(1);
-    expect(check.stdout).toContain(
-      "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
-    );
-    expect(check.stdout).toContain("Be brief.");
-    expect(derived.code).toBe(2);
-    expect(derived.stderr).toContain("open gaps system; run with --live");
-  } finally {
-    await writeProfile(root, exact);
-  }
-}, 30_000);
+  const check = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--check",
+  );
+  const derived = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+  );
+
+  expect(check.code).toBe(1);
+  expect(check.stdout).toContain(
+    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+  );
+  expect(check.stdout).toContain("Be brief.");
+  expect(derived.code).toBe(2);
+  expect(derived.stderr).toContain("open gaps system; run with --live");
+});
 
 test("a turn the harness answers with no model call: --live and --check refuse by name, and the derive refuses by name too, so the two agree", async () => {
   const turn = ["--atif", fx.atif("fresh"), "--turn", "/help"];
@@ -693,38 +648,31 @@ test("a turn the harness answers with no model call: --live and --check refuse b
   );
   expect(derived.code).toBe(2);
   expect(derived.stderr).toContain('the example answers "/help" itself and makes no model call');
-}, 60_000);
+});
 
 test("--check with a derive that disagrees prints the wire diff, the prompt named beside it, and exits 1", async () => {
-  const root = cacheRoot(process.env);
-  const exact = await readProfile(root, {
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
-  });
-  await writeProfile(root, {
+  using cache = cacheScope();
+  await writeProfile(cache.root, {
     ...exact,
     prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` },
   });
-  try {
-    const check = await verbatim(
-      "request",
-      "example",
-      "--atif",
-      fx.atif("fresh"),
-      "--turn",
-      "Next.",
-      "--check",
-    );
 
-    expect(check.code).toBe(1);
-    expect(check.stdout).toContain(
-      "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
-    );
-    expect(check.stdout).toContain("Be brief.");
-  } finally {
-    await writeProfile(root, exact);
-  }
-}, 30_000);
+  const check = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--check",
+  );
+
+  expect(check.code).toBe(1);
+  expect(check.stdout).toContain(
+    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+  );
+  expect(check.stdout).toContain("Be brief.");
+});
 
 test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => {
   const outcome = await verbatim(
@@ -765,10 +713,9 @@ test("a trajectory naming no model is refused with the flag that names one", asy
 // is refused before that. What a build creates is the tool's own root under the cache directory, so that root
 // alone is read.
 test("a wrong --as is refused before a profile is built: the cache stays empty", async () => {
-  using cache = mkdtempDisposableSync(join(tmpdir(), "verbatim-request-cache-"));
+  using cache = cacheScope();
 
-  const outcome = await verbatimWith(
-    { XDG_CACHE_HOME: cache.path },
+  const outcome = await verbatim(
     "request",
     "example",
     "--atif",
@@ -783,7 +730,7 @@ test("a wrong --as is refused before a profile is built: the cache stays empty",
   expect(outcome.stderr).toMatch(
     /^verbatim request: option '--as <shape>' argument 'xml' is invalid/,
   );
-  expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
+  expect(existsSync(cache.root)).toBe(false);
 });
 
 // A live turn that exits non-zero is reported as the command always spelled it, under --check as under --live, and
@@ -822,7 +769,6 @@ test.each([
       dropped.length === 0 ? -1 : true,
     );
   },
-  60_000,
 );
 
 // The same error from `request`: --model passes over the model lookup, and the derivation then asks for the root
@@ -904,7 +850,6 @@ test.for(MODES)(
       ownLines(control.stderr).replaceAll("verbatim to:", "verbatim request:"),
     );
   },
-  60_000,
 );
 
 // A document a drop leaves unwritable (the example refuses the compaction count first, then a root id that is not
@@ -945,7 +890,6 @@ test.for([
       ownLines(control.stderr).replaceAll("verbatim to:", "verbatim request:"),
     );
   },
-  60_000,
 );
 
 // A real plug-in's own words in another provider's shape: claude-code's derived request carries keys of the
@@ -954,10 +898,12 @@ test.for([
 // path through the same flag.
 test("request claude-code --as openai-chat refuses the harness's own keys by path and, with --drop-unsupported, drops and lists them", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
-  await writeProfile(cacheRoot(process.env), {
+  using cache = cacheScope();
+  await writeProfile(cache.root, {
     ...fixtureProfile(claudeCodeHarness),
     model: "example-model",
   });
+
   const shell = { SHELL: "/bin/bash" };
   const turn = ["--atif", FOREIGN_ATIF, "--turn", "Next.", "--as", "openai-chat"];
 
@@ -979,7 +925,7 @@ test("request claude-code --as openai-chat refuses the harness's own keys by pat
     model: expect.any(String),
     messages: expect.any(Array),
   });
-}, 60_000);
+});
 
 // The example's own request names nothing beyond the neutral fields, so its live request respelled for chat
 // carries the chat keys alone (its system prompt a system turn, its token limit max_completion_tokens, its tools
@@ -1014,13 +960,14 @@ test("request --live --as openai-chat prints the example's live request in the c
       },
     },
   ]);
-}, 60_000);
+});
 
 // The store's drops and the shape's are two lists under one flag: the with-image member's image is the store's
 // (claude-code keeps an image by its blob alone), and the chat shape has its own; the store's path prints once,
 // before the shape's lines, and the body is the chat shape's.
 test("request claude-code --as openai-chat --drop-unsupported lists the store's drop once, before the shape's, and prints the chat body", async () => {
-  await writeProfile(cacheRoot(process.env), fixtureProfile(claudeCodeHarness));
+  using cache = cacheScope();
+  await writeProfile(cache.root, fixtureProfile(claudeCodeHarness));
 
   const outcome = await verbatimWith(
     { SHELL: "/bin/bash" },
@@ -1045,14 +992,15 @@ test("request claude-code --as openai-chat --drop-unsupported lists the store's 
   expect(paths.length).toBeGreaterThan(stores.length);
   expect(Object.keys(body)).not.toContain("system");
   expect(body.max_completion_tokens).toEqual(expect.any(Number));
-}, 60_000);
+});
 
 // With no --workspace, the write a derived request learns its document by is judged against the trajectory's own
 // cwd, as `to` judges it: the foreign fixture records one claude-code carries, so plain request derives it with no
 // refusal and no hint, where a temp workspace would refuse its environment whole.
 test("request claude-code on the foreign fixture with no --workspace derives it: exit 0, nothing dropped, no hint", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
-  await writeProfile(cacheRoot(process.env), {
+  using cache = cacheScope();
+  await writeProfile(cache.root, {
     ...fixtureProfile(claudeCodeHarness),
     model: "example-model",
   });
@@ -1070,14 +1018,16 @@ test("request claude-code on the foreign fixture with no --workspace derives it:
   expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([0, []]);
   expect(outcome.stderr).not.toContain("--drop-unsupported");
   expect(JSON.parse(outcome.stdout).messages.length).toBeGreaterThan(0);
-}, 60_000);
+});
 
 // A real plug-in: claude-code's store carries an image only by its blob, so the with-image member's URI-only tool
 // output is among what its writer refuses, `to` on the same document being the control for the list; its fixture
 // profile is exact, so with the flag the derive runs from the document the writer keeps: the three texts under
 // their own steps, the call gone with its emptied output, no image anywhere.
 test("request claude-code on the with-image member refuses the image's path as `to` does, and --drop-unsupported derives from what the writer keeps", async () => {
-  await writeProfile(cacheRoot(process.env), fixtureProfile(claudeCodeHarness));
+  using cache = cacheScope();
+  await writeProfile(cache.root, fixtureProfile(claudeCodeHarness));
+
   const atif = fx.atif("with-image");
   const turn = ["--atif", atif, "--turn", "Describe its color."];
   // The fixture profile fills a shell slot from SHELL, which the launcher inherits as the host has it, empty
@@ -1117,13 +1067,15 @@ test("request claude-code on the with-image member refuses the image's path as `
   expect(messages.flatMap((message) => message.parts.map((part) => part.type))).toEqual(
     messages.flatMap((message) => message.parts.map(() => "text")),
   );
-}, 60_000);
+});
 
 // opencode's store drops the reasoning part the ATIF schema spells and its derive refuses the reasoning row after
 // it by path: the printed refusal names the caller's part, content[1], after the dropped line that names
 // content[0]; a path on the written document would send the reader to the part that was dropped.
 test("request --drop-unsupported prints a derive refusal's path on the caller's document, after the dropped line", async () => {
-  await writeProfile(cacheRoot(process.env), OPENCODE_PROFILE);
+  using cache = cacheScope();
+  await writeProfile(cache.root, OPENCODE_PROFILE);
+
   const atif = join(fx.work, "request-reasoned.atif.jsonl");
   await writeFile(
     atif,
@@ -1146,4 +1098,4 @@ test("request --drop-unsupported prints a derive refusal's path on the caller's 
   expect(dropped).toStartWith("verbatim request: dropped steps[1].content[0]: ");
   expect(refused).toStartWith("verbatim request: opencode cannot write steps[1].content[1]: ");
   expect(rest).toEqual([""]);
-}, 60_000);
+});

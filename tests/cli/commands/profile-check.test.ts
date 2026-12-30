@@ -1,17 +1,20 @@
 // `profile check` compares a rebuild with the profile stored for the version, built moments or nights before: a
 // healthy rebuild reported as drift, or a changed prompt reported as none, would each break that reading.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { cacheRoot } from "../../../src/profile/store/records.ts";
-import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
+import type { Profile } from "../../../src/profile/store/records.ts";
+import { writeProfile } from "../../../src/profile/store/store.ts";
+import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import type { SuiteFixture } from "../../helpers/profile/example.ts";
+import { builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
 import { verbatim } from "../app/run.ts";
 import { fixture } from "./commands.ts";
 
 let fx: SuiteFixture;
+let exact: Profile;
 
 beforeAll(async () => {
   fx = await fixture();
+  exact = await builtProfile();
 }, BUILD_CAP);
 
 afterAll(async () => {
@@ -32,24 +35,17 @@ test(
 test(
   "a changed prompt in the stored profile is drift: the diff on stdout and exit 1",
   async () => {
-    const root = cacheRoot(process.env);
-    const stored = await readProfile(root, {
-      harness: { name: "example", version: "1.0.0" },
-      model: "probe-model",
+    using cache = cacheScope();
+    await writeProfile(cache.root, {
+      ...exact,
+      prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` },
     });
-    await writeProfile(root, {
-      ...stored,
-      prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` },
-    });
-    try {
-      const outcome = await verbatim("profile", "check", "example");
 
-      expect(outcome.code).toBe(1);
-      expect(outcome.stdout).toContain("--- prompt.text\tstored\n+++ prompt.text\trebuilt\n");
-      expect(outcome.stdout).toContain("- Be brief.\n".slice(1));
-    } finally {
-      await writeProfile(root, stored);
-    }
+    const outcome = await verbatim("profile", "check", "example");
+
+    expect(outcome.code).toBe(1);
+    expect(outcome.stdout).toContain("--- prompt.text\tstored\n+++ prompt.text\trebuilt\n");
+    expect(outcome.stdout).toContain("- Be brief.\n".slice(1));
   },
   BUILD_CAP,
 );
@@ -86,13 +82,12 @@ test("a version with no profile is refused naming the prefetch command", async (
 test(
   "--model checks the profile stored under that model string: drift planted there is reported, and the probe name's profile beside it stays clean",
   async () => {
-    const root = cacheRoot(process.env);
-    const key = { harness: { name: "example", version: "1.0.0" }, model: "probe-model" };
-    const stored = await readProfile(root, key);
-    await writeProfile(root, {
-      ...stored,
+    using cache = cacheScope();
+    await writeProfile(cache.root, exact);
+    await writeProfile(cache.root, {
+      ...exact,
       model: "a-model",
-      prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` },
+      prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` },
     });
 
     const named = await verbatim("profile", "check", "example", "--model", "a-model");
