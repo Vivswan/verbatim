@@ -24,10 +24,14 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, union } from "es-toolkit";
+import { difference, union, uniq } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
-import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type {
+  OutputContentPart,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../atif/document/records.ts";
 import type {
   LiveRequests,
   Profile,
@@ -61,7 +65,7 @@ import { projectSlug, sessionIdOf } from "../session/locate.ts";
 import { mainFileRows, responseRowTemplates } from "../session/write.ts";
 import { deadLines } from "../store/chain.ts";
 import { headResultsOf, responseBlocks } from "../store/parts.ts";
-import { callIdsOf, recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
+import { callIdsOf, recordOf, recordOfAction, resultPlanOf, rowKindOf } from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
@@ -96,6 +100,7 @@ import {
   attachmentOf,
   type ComposedMessage,
   composeMessages,
+  inRowOrder,
   isPersonsTurn,
   type Layout,
   layoutOf,
@@ -135,6 +140,8 @@ const INSTRUCTIONS_ROW_KIND = "instructions";
 
 // The tool the harness lists to keep deferred loading on, which it adds beside the tools a snapshot row names.
 const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
+const RECORD_KIND = "deferred_tools_record";
+const TOOL_REFERENCE = "tool_reference";
 
 // The per-turn control's key on the system message after a user message whose turn's effort differs from the turn's before, the first's always, under the 5-5 strings and fable.
 const CONTROL_KEY = "output_config";
@@ -283,6 +290,9 @@ interface Snapshot {
   readonly prompt: string;
   readonly tools: ReadonlyMap<string, JsonObject> | undefined;
 }
+
+/** A tool definition the derive can place: an object with a name. */
+type NamedTool = JsonObject & { readonly name: string };
 
 /** The lines a string's attribution reminder asks for, each the line after its heading, which the attribution row records as `commit` and `pr`. */
 interface AttributionLines {
@@ -1273,26 +1283,114 @@ function withPrompt(
   return [...system.slice(0, -1), { ...last, text: snapshot.prompt }];
 }
 
-// A tool definition the derive can place: an object with a name.
-function isNamedTool(tool: JsonValue): tool is JsonObject & { readonly name: string } {
+function isNamedTool(tool: JsonValue): tool is NamedTool {
   return isJsonObject(tool) && typeof tool.name === "string";
 }
 
-// The tool list as the harness sends it on resume from a row naming tools (measured in GAPS `tool-order`): the
-// string's own tools in the string's order, a tool the row names beside them right after the own tool it followed
-// in the row, the deferred-tool placeholder before the last, every definition the row's but the placeholder's. A
-// row lacking an own tool or naming the placeholder refuses, as does an own tool without a name, which the row
-// cannot place: each a shape the derive cannot compose.
-function withSnapshotTools(
+// The tool a ToolSearch result's part references, where it is one.
+function referencedName(part: OutputContentPart): string | undefined {
+  if (part.type !== "data" || part.data.type !== TOOL_REFERENCE) return undefined;
+
+  return typeof part.data.tool_name === "string" ? part.data.tool_name : undefined;
+}
+
+// The names the session's ToolSearch results reference, each at its first reference block, the results in the
+// order their rows stand in the file, as the messages carry them.
+function referencedNames(steps: readonly Step[]): string[] {
+  const parts = steps.flatMap((step) =>
+    inRowOrder(resultPlanOf(step)).flatMap((action) => action.output ?? []),
+  );
+  const names = parts.flatMap((part) => {
+    const name = referencedName(part);
+
+    return name === undefined ? [] : [name];
+  });
+
+  return uniq(names);
+}
+
+// The definitions the session's `deferred_tools_record` rows carry by name, the first row's where two carry one
+// (the harness sends those, `defer_loading` included; the rows list them in another order).
+function recordedEntries(steps: readonly Step[]): Map<string, NamedTool> {
+  const entries = new Map<string, NamedTool>();
+  for (const record of attachmentsOf(steps, RECORD_KIND)) {
+    const listed = Array.isArray(record.entries) ? record.entries : [];
+    for (const entry of listed) {
+      if (isNamedTool(entry) && !entries.has(entry.name)) entries.set(entry.name, entry);
+    }
+  }
+
+  return entries;
+}
+
+// The tools the session loaded through ToolSearch, in the order of their first reference, each its record entry;
+// a reference no row defines names a tool the run lacks, whose reference the result drops.
+function loadedToolsOf(trajectory: TrajectoryWithSteps): NamedTool[] {
+  const entries = recordedEntries(trajectory.steps);
+
+  return referencedNames(trajectory.steps).flatMap((name) => {
+    const entry = entries.get(name);
+
+    return entry === undefined ? [] : [entry];
+  });
+}
+
+// A response's reasoning parts go out as stored under the response row's own model string and not under another
+// (GAPS `thinking-on-resume`). The row's model is the step's, else the trajectory's agent's, as the writer writes
+// it (a document naming neither the writer refuses).
+function withOwnThinking(trajectory: TrajectoryWithSteps, model: string): TrajectoryWithSteps {
+  return {
+    ...trajectory,
+    steps: trajectory.steps.map((step) => {
+      const own = step.model?.name ?? trajectory.trajectory.agent.model?.name;
+      if (
+        step.source !== "agent" ||
+        own === undefined ||
+        own === model ||
+        step.content === undefined
+      ) {
+        return step;
+      }
+
+      return { ...step, content: step.content.filter((part) => part.type !== "reasoning") };
+    }),
+  };
+}
+
+// A loaded name's place among the own tools by name order: before the first own tool whose name sorts after it.
+function placeByName(ownNames: readonly string[], name: string): number {
+  const after = ownNames.findIndex((own) => own > name);
+
+  return after === -1 ? ownNames.length : after;
+}
+
+// The tool list as the harness sends it on resume (measured in GAPS `tool-order`): the string's own tools in the
+// string's order, a tool the snapshot row names beside them right after the own tool it followed in the row, a
+// tool loaded through ToolSearch at its name's place among the own where the string's deferred listing holds it
+// and before the placeholder otherwise, the deferred-tool placeholder before the last, every definition the row's
+// or the record's but the placeholder's. A row lacking an own tool or naming the placeholder refuses, as does an
+// own tool without a name, which the resume's tool list cannot place: each a shape the derive cannot compose.
+function resumeTools(
   tools: JsonValue | undefined,
   snapshot: Snapshot | undefined,
+  loaded: readonly NamedTool[],
+  listed: ReadonlySet<string>,
 ): JsonValue | undefined {
-  const named = snapshot?.tools;
-  if (named === undefined || !Array.isArray(tools)) return tools;
+  if (!Array.isArray(tools)) return tools;
+  const ownDefinitions = new Map(
+    tools.flatMap((tool) =>
+      isNamedTool(tool) && tool.name !== DEFERRED_TOOL_PLACEHOLDER
+        ? [[tool.name, tool] as const]
+        : [],
+    ),
+  );
+  const named = snapshot?.tools ?? ownDefinitions;
+  const extra = loaded.filter((tool) => !named.has(tool.name));
+  if (snapshot?.tools === undefined && extra.length === 0) return tools;
 
   if (!tools.every(isNamedTool)) {
     throw new Error(
-      `the model string's own tools hold one without a name, which no ${SNAPSHOT_KIND} row places; what the harness sends then is unmeasured (GAPS tool-order); run with --live`,
+      "the model string's own tools hold one without a name, which the resume's tool list cannot place; what the harness sends then is unmeasured (GAPS tool-order); run with --live",
     );
   }
 
@@ -1323,10 +1421,23 @@ function withSnapshotTools(
   });
   const definitions = (key: string | undefined): JsonObject[] =>
     (groups.get(key) ?? []).map(([, definition]) => definition);
-  const ordered = [...definitions(undefined), ...ownNames.flatMap(definitions)];
-  if (placeholder === undefined) return ordered;
+  const ownGroups = ownNames.map(definitions);
+  const after: JsonObject[] = [];
+  for (const tool of extra) {
+    if (listed.has(tool.name)) {
+      // A placed name counts for the next, so two in one gap stand in name order, the registry's (measured one per
+      // gap).
+      const at = placeByName(ownNames, tool.name);
+      ownGroups.splice(at, 0, [tool]);
+      ownNames.splice(at, 0, tool.name);
+    } else {
+      after.push(tool);
+    }
+  }
+  const ordered = [...definitions(undefined), ...ownGroups.flat()];
+  if (placeholder === undefined) return [...ordered, ...after];
 
-  return ordered.toSpliced(-1, 0, placeholder);
+  return ordered.toSpliced(-1, 0, ...after, placeholder);
 }
 
 function withoutCache(block: Block): Block {
@@ -1780,10 +1891,17 @@ export function deriveRequest(
       ? { [CONTROL_KEY]: { ...body[CONTROL_KEY], effort: effort.body } }
       : {};
   const shaped: JsonObject = { ...body, ...own };
-  const tools = toolsOf(withSnapshotTools(shaped.tools, snapshot), settings);
+  const tools = toolsOf(
+    resumeTools(shaped.tools, snapshot, loadedToolsOf(main), new Set(deferred.names)),
+    settings,
+  );
   const available = toolSetOf(tools, deferred);
-  const composition = composeMessages(main, document.blobs, layout, available, (history) =>
-    turnItemsOf(inputs, history.prompts),
+  const composition = composeMessages(
+    withOwnThinking(main, model),
+    document.blobs,
+    layout,
+    available,
+    (history) => turnItemsOf(inputs, history.prompts),
   );
   const messages = withTurnControls(
     withTurnBreakpoint(composition.messages, turn),

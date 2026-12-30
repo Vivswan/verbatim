@@ -50,7 +50,11 @@ import {
   userStep,
 } from "../../../../src/profile/probe/suite/util.ts";
 import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
-import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import {
+  PROBE_MODEL,
+  type Profile,
+  type SlotValues,
+} from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 
 import type { Message, Request } from "../../../../src/request/records.ts";
@@ -2322,6 +2326,155 @@ test("a profile whose system turn wraps each piece in a reminder sends the syste
       pieces.map(wrapped).join("\n\n"),
     ]);
     expect(lastTexts(systemTurnsProfile(pieces))).toEqual([pieces.join("\n\n")]);
+  });
+});
+
+// On resume the harness sends a response's thinking blocks as stored when the response row's own model equals the
+// model string it runs under and drops them otherwise: fenced resumes with planted blocks (made-up signatures) kept
+// all under the rows' own string, dropped all under another, and the rows renamed to the other string reversed both
+// (GAPS thinking-on-resume); nothing but this test holds the derive to it.
+test("a response's reasoning parts go out as stored under its row's own model string and not under another; a step naming no model takes the agent's", async () => {
+  await withScratch((scratch) => {
+    const { placement } = placementsUnder(scratch);
+    const turn = { type: "user", text: "Next." } as const;
+    const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]);
+    const under = (model: string): Profile => ({
+      ...base,
+      model,
+      request: { ...base.request, turn: { ...base.request.turn, model } },
+    });
+    const thinking = {
+      type: "reasoning",
+      reasoning: { text: "Thinking.", signature: "made-up" },
+    } as const;
+    const thought = (model?: string): Step => ({
+      ...agentStep("Done."),
+      content: [thinking, { type: "text", text: "Done." }],
+      ...(model === undefined ? {} : { model: { name: model } }),
+    });
+    const reasoning = (document: SessionDocument, profile: Profile): number[] => {
+      return (deriveRequest(document, profile, turn, placement, {}).messages ?? [])
+        .filter((message) => message.role === "assistant")
+        .map((message) => message.parts.filter((part) => part.type === "reasoning").length);
+    };
+    // The session's model row names the other string, so the response row's own model is what decides.
+    const modelRow = attachmentStep("00000000-0000-4000-8000-0000000000b1", {
+      type: "model",
+      identity: { modelId: "other-model", marketingName: "Other" },
+    });
+    const own = suiteDocument("own-thinking", [
+      userStep("Think."),
+      modelRow,
+      thought("example-model"),
+    ]);
+    const nameless = suiteDocument("nameless-thinking", [userStep("Think."), thought()]);
+
+    expect(reasoning(own, under("example-model"))).toEqual([1]);
+    expect(reasoning(own, under("other-model"))).toEqual([0]);
+    // The writer gives a response naming no model the agent's (the suite document's is the probe name).
+    expect(reasoning(nameless, under(PROBE_MODEL))).toEqual([1]);
+    expect(reasoning(nameless, under("other-model"))).toEqual([0]);
+  });
+});
+
+// A tool loaded during the session through ToolSearch rides the resume's tool list (three probe suites the harness
+// ran itself in the fence, each read back and resumed under fable, one under sonnet-5-5; the field tier's real
+// sessions): in the order the `tool_reference` blocks first appear, a name the string's deferred listing holds at
+// its name's place among the own tools, any other after the row's tools before the placeholder, each defined by
+// its `deferred_tools_record` entry, `defer_loading` included (GAPS tool-order).
+test("ToolSearch-loaded tools join in the stored results' first-reference order, a listed one at its name's place among the own, another before the placeholder, each its record entry; an unrecorded reference loads nothing", async () => {
+  await withScratch((scratch) => {
+    const { placement } = placementsUnder(scratch);
+    const turn = { type: "user", text: "Next." } as const;
+    // The string: CronCreate, a name the listing carries, so a listed tool and the model string meet in one piece;
+    // the own tools with Read between Bash and Write, so a listed tool's place among them differs from the place
+    // before the placeholder.
+    const MODEL = "CronCreate";
+    const listing = `The following deferred tools are now available via ToolSearch.\n${MODEL}\nWebFetch`;
+    const base = systemTurnsProfile([PIECES.environment, PIECES.model, listing, PIECES.date]);
+    const ownNames = ["Agent", "Bash", "Read", "DeferredToolPlaceholder", "Write"];
+    const own: Profile = {
+      ...base,
+      model: MODEL,
+      request: {
+        ...base.request,
+        turn: { ...base.request.turn, model: MODEL, tools: ownNames.map(ownTool) },
+      },
+    };
+    const entry = (name: string): JsonObject => ({
+      name,
+      description: `${name}, as the record says.`,
+      input_schema: { type: "object", properties: {} },
+      defer_loading: true,
+    });
+    const reference = (name: string) =>
+      ({ type: "data", data: { type: "tool_reference", tool_name: name } }) as const;
+    // One ToolSearch call per list of references, its result row stored at `line`, so two calls of one response
+    // can stand in the file the other way round from their call order.
+    const search = (id: string, references: readonly string[], line: number): Action => ({
+      ...toolAction(id, "ToolSearch", { query: "select:tools" }, references.map(reference)),
+      extensions: kept({ type: "user", uuid: id } as unknown as StoreRow, [], line),
+    });
+    const loaded = (searches: readonly Action[], recorded: readonly string[]): SessionDocument =>
+      suiteDocument("loaded-doc", [
+        userStep("Load them."),
+        agentStep("Loading.", searches),
+        attachmentStep("00000000-0000-4000-8000-0000000000a1", {
+          type: "deferred_tools_record",
+          entries: recorded.map(entry),
+        }),
+        agentStep("Loaded."),
+      ]);
+    const sent = (document: SessionDocument, where = placement, profile = own): string[] =>
+      (deriveRequest(document, profile, turn, where, {}).tools ?? []).map((tool) =>
+        tool.type === "function"
+          ? `${tool.name}: ${tool.description}${tool.extras?.defer_loading === true ? " (deferred)" : ""}`
+          : tool.type,
+      );
+    const ownLine = (name: string): string => `${name}: ${name} (own)`;
+    const recordLine = (name: string): string => `${name}: ${name}, as the record says. (deferred)`;
+    const lines = (names: readonly string[]): string[] =>
+      names.map((name) => (ownNames.includes(name) ? ownLine(name) : recordLine(name)));
+    const cronPlaced = lines(["Agent", "Bash", MODEL, "Read", "DeferredToolPlaceholder", "Write"]);
+
+    expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]))).toEqual(cronPlaced);
+    // Two unlisted names: the stored rows' order (the second call's row first), each once, not the record's order.
+    const alpha = "mcp__example__alpha";
+    const beta = "mcp__example__beta";
+    const two = [search("s1", [alpha, beta], 9), search("s2", [beta], 8)];
+    expect(sent(loaded(two, [alpha, beta]))).toEqual(
+      lines(["Agent", "Bash", "Read", beta, alpha, "DeferredToolPlaceholder", "Write"]),
+    );
+    // A reference no record row defines names a tool the run lacks, whose reference the result drops: not loaded.
+    expect(sent(loaded([search("s1", ["Grep"], 1)], []))).toEqual(lines(ownNames));
+    // No placeholder: an unlisted loaded tool follows the own tools; an own tool without a name refuses as such.
+    const toolsOf = (names: readonly string[]): Profile => ({
+      ...own,
+      request: { ...own.request, turn: { ...own.request.turn, tools: names.map(ownTool) } },
+    });
+    const bare = toolsOf(["Agent", "Bash", "Write"]);
+    expect(sent(loaded([search("s1", [alpha], 1)], [alpha]), placement, bare)).toEqual(
+      lines(["Agent", "Bash", "Write", alpha]),
+    );
+    const opaque = {
+      ...bare,
+      request: {
+        ...bare.request,
+        turn: {
+          ...bare.request.turn,
+          tools: [...(bare.request.turn.tools as JsonObject[]), { type: "web_search_20250305" }],
+        },
+      },
+    };
+    expect(() => sent(loaded([search("s1", [alpha], 1)], [alpha]), placement, opaque)).toThrow(
+      "the resume's tool list cannot place",
+    );
+
+    // A workspace path carrying the listing's heading: the pieces are cut from the probe's body, so the listing stays whole.
+    const heading = join(scratch, "The following deferred tools are now available via ToolSearch");
+    mkdirSync(heading);
+    const there = { home: scratch, osHome: scratch, workspace: heading, tree: heading };
+    expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]), there)).toEqual(cronPlaced);
   });
 });
 

@@ -45,6 +45,9 @@ import {
 import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
 const TURN: Turn = { type: "user", text: "Thanks." };
+// The model string the fixture rows were written under: a derive under it keeps the responses' reasoning (GAPS
+// `thinking-on-resume`), so the comparison sees every part.
+const ROWS_MODEL = "example-model";
 
 // The derive composes the document's root trajectory, so the sidechain's turn derives from a document holding the
 // sidechain alone.
@@ -67,8 +70,8 @@ function resultMessages(request: Request): string[][] {
 test("a session read from several-block rows, and the one `to` writes from it, derive the request the same session read from one row per block derives, for the main trajectory and for the sidechain", async () => {
   await withScratch(async (home) => {
     const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
-    const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+    const own = { ...filledProfile(placement, { model: ROWS_MODEL }), model: ROWS_MODEL };
+    const derive = (document: SessionDocument) => deriveRequest(document, own, TURN, placement, {});
     const several = await readSession(SEVERAL_BLOCK_SESSION);
     const control = await readSession(await oneBlockSession(join(home, "control")));
     const written = await writeChecked(several, profile(), {

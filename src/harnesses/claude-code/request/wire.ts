@@ -1057,9 +1057,12 @@ function rowUuids(owner: Step | Action): string[] {
   ];
 }
 
-// Results go to the model in the order the harness wrote their rows, the order the calls finished (the build's two
-// runs once had the probe's two reads swapped): where the writer places them, the plan's order (resultPlanOf).
-function inRowOrder(plan: ResultPlan): Action[] {
+/**
+ * A response's answered calls in the order the harness wrote their result rows, the order the calls finished (the
+ * build's two runs once had the probe's two reads swapped): where the writer places them, the plan's order
+ * (resultPlanOf). The results go to the model in it, and a ToolSearch result's references count in it.
+ */
+export function inRowOrder(plan: ResultPlan): Action[] {
   return plan.results.map((group) => group.action);
 }
 
