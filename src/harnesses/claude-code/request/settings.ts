@@ -17,9 +17,9 @@ import { keyBy, mapValues } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isMissing } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { childrenOf, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { Placement } from "../../contract/records.ts";
-import { SETTINGS_FILE } from "../harness/records.ts";
+import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
 import { faultText, spelledField } from "../store/schema.ts";
 
 const WORKSPACE_SETTINGS_DIR = ".claude";
@@ -32,17 +32,42 @@ const DENY_PATH = "permissions.deny";
 // renders nothing for the same way. Unmeasured and refused: the whole-tool form `Tool(*)`, a glob in the tool's name
 // (`*`, which the page shows, and `?` or `[`, which it does not), a pattern on a tool whose listing or reminder the
 // derive renders (the permissions and skills pages: `Agent(name)` disables the subagent, `Skill(name)` blocks the
-// skill), an MCP rule (no capture ran a server), a pattern with empty content, and a rule in neither form (a space
+// skill), an MCP rule (unmeasured), a pattern with empty content, and a rule in neither form (a space
 // or a parenthesis in the name), which the harness skips with a warning (the settings page).
 const BARE_RULE = /^[A-Za-z][A-Za-z0-9_]*$/;
 const PATTERN_RULE = /^([^()]*)\((.*)\)$/;
 const GLOB = "*";
 const GLOB_NAME = /^[A-Za-z0-9_*?[\]]+$/;
-
-/** The prefix of an MCP server's tool names, which the deny rules and the withdrawals judge apart from the built-in tools. */
-export const MCP_PREFIX = "mcp__";
-
 const RENDERED_TOOLS = ["Agent", "Skill", "Read", "ToolSearch"];
+
+// The prefix of an MCP tool's name, `mcp__<server>__<tool>` (the MCP page), the server's name in the form `MCP_NAME_FORM` leaves it.
+const MCP_PREFIX = "mcp__";
+
+// The separator between the server and the tool; a server's name may hold one itself (`a__b` beside `a`, the
+// changelog), so a tool's server is the one configured name that prefixes the rest, never the first separator.
+const MCP_SEPARATOR = "__";
+
+// A character of a server's name outside this set appears as `_` in its tools' names (the permissions and plugin
+// sections of the MCP page), so a configured name is matched in that form and reported as the file spells it.
+const MCP_NAME_FORM = /[^A-Za-z0-9_-]/g;
+
+// A well-formed MCP name past the prefix: a server part, the separator, a tool part, each at least one character.
+const MCP_NAME_PARTS = /^.+__.+$/;
+
+// A plugin's server opens its name with this (the MCP page's `mcp__plugin_<plugin>_<server>__<tool>`), read on the
+// segment before the first separator of a name no configured server prefixes; unmeasured.
+const MCP_PLUGIN_SERVER_PREFIX = "plugin_";
+
+// Where the harness reads its MCP servers (GAPS `mcp-row-tool`): the config file's user scope, measured in the
+// fence with a stdio server there; the local scope, the config file's `projects` entry for the workspace with its
+// servers and its per-project toggles, and the project scope, the workspace's `.mcp.json`, which `claude -p` loads
+// without asking (the MCP page), unmeasured, so each refuses by file where it names a server. The config file also
+// holds the `userID` the request's `device_id` carries.
+const MCP_SERVERS_KEY = "mcpServers";
+const USER_ID_KEY = "userID";
+const PROJECTS_KEY = "projects";
+const PROJECT_MCP_KEYS = ["mcpServers", "disabledMcpServers", "enabledMcpServers"];
+const PROJECT_MCP_FILE = ".mcp.json";
 
 // The variables the request follows, named as the env-vars page names them.
 const EFFORT_VARIABLE = "CLAUDE_CODE_EFFORT_LEVEL";
@@ -181,6 +206,31 @@ export interface DeniedTools {
   readonly names: ReadonlySet<string>;
 }
 
+/** The MCP servers the config file names at the measured scope, each by the form its tools' names carry (`MCP_NAME_FORM`) to the key the file spells, and the file, which a refusal names. */
+export interface McpServers {
+  readonly file: string;
+  readonly names: ReadonlyMap<string, string>;
+}
+
+/** How an MCP tool's name resolves against the configured servers. */
+export type McpToolServer =
+  /** One configured server prefixes the name: its form, and the key the file spells. */
+  | { readonly kind: "server"; readonly server: string; readonly key: string }
+  /** A well-formed name no configured server prefixes, which the resume drops. */
+  | { readonly kind: "unserved" }
+  /** No server and tool parts around a separator. */
+  | { readonly kind: "malformed" }
+  /** A plugin's server, by its name's opening. */
+  | { readonly kind: "plugin" }
+  /** Two configured servers or more prefix the name, each spelled as the file does. */
+  | { readonly kind: "ambiguous"; readonly keys: readonly string[] };
+
+/** What the config file holds for a request: the device id the metadata carries (empty where the file has none), and the MCP servers. */
+interface ConfigFile {
+  readonly deviceId: string;
+  readonly mcpServers: McpServers;
+}
+
 /** What the placement's settings files set that the request follows; each absent where no file sets it. */
 export interface RequestSettings {
   /** The effort the new turn runs at, over the session's own and the launcher's flag. */
@@ -200,6 +250,12 @@ export interface RequestSettings {
 
   /** The tools the files' deny rules remove. */
   readonly denied: DeniedTools;
+
+  /** The MCP servers the config file's user scope names. */
+  readonly mcpServers: McpServers;
+
+  /** The config file's `userID`, the request's `device_id`; empty where the file has none. */
+  readonly deviceId: string;
 }
 
 // What one settings file holds of the shape read.
@@ -207,6 +263,39 @@ interface FileSettings {
   readonly env: readonly Setting[];
   readonly denied: readonly Setting[];
   readonly cap: Setting | undefined;
+}
+
+/** Whether `name` opens with the MCP prefix, so it names a server's tool or means to. */
+export function isMcpName(name: string): boolean {
+  return name.startsWith(MCP_PREFIX);
+}
+
+/**
+ * The configured server an MCP tool's name belongs to (`mcp__<server>__<tool>`): the one configured name, in the
+ * form its tools carry, that prefixes the rest with a tool part after it; a name two prefix is ambiguous. A name
+ * none prefixes is a plugin's by the segment before its first separator, else unserved, else malformed.
+ *
+ * @throws {Error} `name` does not open with the MCP prefix
+ */
+export function mcpToolServerOf(name: string, servers: McpServers): McpToolServer {
+  if (!isMcpName(name)) throw new Error(`${name} is no MCP tool's name`);
+
+  const rest = name.slice(MCP_PREFIX.length);
+  const matches = [...servers.names].filter(([form]) => {
+    const head = `${form}${MCP_SEPARATOR}`;
+
+    return rest.startsWith(head) && rest.length > head.length;
+  });
+  const [first, second] = matches;
+  if (first !== undefined && second === undefined) {
+    return { kind: "server", server: first[0], key: first[1] };
+  }
+  if (first !== undefined) return { kind: "ambiguous", keys: matches.map(([, key]) => key) };
+
+  if (!MCP_NAME_PARTS.test(rest)) return { kind: "malformed" };
+  const [segment = ""] = rest.split(MCP_SEPARATOR);
+
+  return segment.startsWith(MCP_PLUGIN_SERVER_PREFIX) ? { kind: "plugin" } : { kind: "unserved" };
 }
 
 /** Whether `text` is one of the harness's on-words (`1`, `true`, `yes`, `on`, in any casing), the env-vars page's list, which a skill frontmatter's string forms share. */
@@ -242,12 +331,9 @@ export function refusedBy(setting: Setting): string {
   return `${setting.file} sets ${setting.name}`;
 }
 
-/**
- * The JSON object the file at `path` holds, or nothing for a file that is not there.
- *
- * @throws {Error} the read fails for any reason but absence, or the text is not a JSON object
- */
-export function jsonFileOf(path: string): JsonObject | undefined {
+// The JSON object the file at `path` holds, or nothing for a file that is not there; a read that fails for any
+// reason but absence, or a text that is not a JSON object, is refused by its path.
+function jsonFileOf(path: string): JsonObject | undefined {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -340,6 +426,57 @@ function settingsOf(file: string): FileSettings | undefined {
   };
 }
 
+// The config file as a request reads it, in one read: the device id, and the MCP servers the file names at the
+// user scope (GAPS `mcp-row-tool`); the local scope's entry for the workspace and the workspace's project file
+// refuse by file where they hold an entry, unmeasured.
+function configOf(placement: Placement): ConfigFile {
+  const { root, path } = configFileOf(placement);
+  const file = join(placement[root], path);
+  const config = jsonFileOf(file);
+  const servers = config?.[MCP_SERVERS_KEY];
+  if (servers !== undefined && !isJsonObject(servers)) {
+    throw new Error(
+      `${file} sets ${MCP_SERVERS_KEY} to no object, a shape outside the MCP page's servers by name, unmeasured (GAPS mcp-row-tool); run with --live`,
+    );
+  }
+  const names = new Map<string, string>();
+  for (const key of Object.keys(servers ?? {})) {
+    const form = key.replace(MCP_NAME_FORM, "_");
+    const other = names.get(form);
+    if (other !== undefined) {
+      throw new Error(
+        `${file} names the MCP servers ${other} and ${key}, whose tools would share the name form ${form}, which no capture measured (GAPS mcp-row-tool); run with --live`,
+      );
+    }
+    names.set(form, key);
+  }
+
+  const projects = config?.[PROJECTS_KEY];
+  const project = isJsonObject(projects) ? projects[placement.workspace] : undefined;
+  const local = isJsonObject(project)
+    ? PROJECT_MCP_KEYS.find((key) => childrenOf(project[key] ?? null).length > 0)
+    : undefined;
+  if (local !== undefined) {
+    throw new Error(
+      `${file} sets ${local} under ${PROJECTS_KEY} for this workspace, the local scope, whose servers and toggles no capture measured (GAPS mcp-row-tool); run with --live`,
+    );
+  }
+
+  const projectFile = join(placement.tree, PROJECT_MCP_FILE);
+  if (childrenOf(jsonFileOf(projectFile)?.[MCP_SERVERS_KEY] ?? null).length > 0) {
+    throw new Error(
+      `${projectFile} names MCP servers, the project scope, which the harness loads without asking under -p (the MCP page) and no capture measured (GAPS mcp-row-tool); run with --live`,
+    );
+  }
+
+  const userId = config?.[USER_ID_KEY];
+
+  return {
+    deviceId: typeof userId === "string" ? userId : "",
+    mcpServers: { file, names },
+  };
+}
+
 // The settings files the request reads, in the order their values merge: the user file, the project file, the local file.
 function settingsFiles(placement: Placement): readonly string[] {
   return [
@@ -368,7 +505,9 @@ function capOf(files: readonly FileSettings[]): Setting | undefined {
  * @throws {Error} a settings file cannot be read, is not a JSON object, or is outside the measured settings (a key,
  *   a variable, or a value no capture measured, a switch's spelling or a saved effort level among them); a deny rule
  *   takes a form other than a bare built-in name or a command pattern (a whole-tool, glob, MCP, empty, or malformed
- *   form, or a scoped rule on Agent, Skill, Read, or ToolSearch); or a cap stands where the derive cannot follow it
+ *   form, or a scoped rule on Agent, Skill, Read, or ToolSearch); a cap stands where the derive cannot follow it;
+ *   or an MCP server is named at an unmeasured scope (the config file's entry for the workspace, the workspace's
+ *   `.mcp.json`), or the config file's `mcpServers` is no object
  */
 export function requestSettings(placement: Placement): RequestSettings {
   const files = settingsFiles(placement).flatMap((file) => settingsOf(file) ?? []);
@@ -381,6 +520,7 @@ export function requestSettings(placement: Placement): RequestSettings {
   const todoTools = merged[TODO_TOOLS_VARIABLE];
   const tasksOff = merged[TASKS_VARIABLE];
   const rules = files.flatMap((file) => file.denied);
+  const config = configOf(placement);
 
   return {
     effort: merged[EFFORT_VARIABLE],
@@ -389,5 +529,7 @@ export function requestSettings(placement: Placement): RequestSettings {
     todoTools: isOn(todoTools) ? todoTools : undefined,
     tasksOff: isOff(tasksOff) ? tasksOff : undefined,
     denied: { rules, names: new Set(rules.map((rule) => rule.value)) },
+    mcpServers: config.mcpServers,
+    deviceId: config.deviceId,
   };
 }

@@ -583,8 +583,13 @@ export function sidechainPathOf(paths: readonly string[]): string {
 export interface SettingsPlacement {
   readonly placement: Placement;
 
-  /** The user file under the config directory, the project and local files under the workspace's `.claude`. */
-  readonly files: { readonly user: string; readonly project: string; readonly local: string };
+  /** The user file under the config directory, the project and local files under the workspace's `.claude`, and the config file where this layout keeps it. */
+  readonly files: {
+    readonly user: string;
+    readonly project: string;
+    readonly local: string;
+    readonly config: string;
+  };
 
   /** Writes `settings` to `file` as JSON, a string as it is, or removes the file for nothing. */
   readonly set: (file: string, settings: JsonObject | string | undefined) => void;
@@ -603,6 +608,7 @@ export function settingsPlacement(scratch: string): SettingsPlacement {
       user: join(home, "settings.json"),
       project: join(workspace, ".claude", "settings.json"),
       local: join(workspace, ".claude", "settings.local.json"),
+      config: join(home, ".claude.json"),
     },
     set: (file, settings) => {
       if (settings === undefined) {

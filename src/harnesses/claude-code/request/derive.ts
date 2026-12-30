@@ -8,7 +8,8 @@
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
 // session the harness wrote carries its prompt, and from its second snapshot row its tools, in its latest
-// prompt_snapshot row since its last compaction, which a resume replays whatever the model string; a later turn
+// prompt_snapshot row since its last compaction, which a resume replays whatever the model string, its MCP tools
+// riding where the config file names their server and dropped where it does not; a later turn
 // announces what the session's rows have not, a piece per row: the model piece under another string, the deferred
 // names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder,
 // and withdraws a listed deferred tool or agent type the placement lacks; where the placement changed since the
@@ -22,8 +23,8 @@
 // context while that review is on, which the derive cannot reproduce.
 
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
-import { difference, union, uniq, uniqBy } from "es-toolkit";
+import { resolve } from "node:path";
+import { difference, partition, sortBy, union, uniq, uniqBy } from "es-toolkit";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   OutputContentPart,
@@ -91,8 +92,10 @@ import {
   cappedEffort,
   exceedsCap,
   isMaxEffort,
-  jsonFileOf,
-  MCP_PREFIX,
+  isMcpName,
+  type McpServers,
+  type McpToolServer,
+  mcpToolServerOf,
   type RequestSettings,
   refusedBy,
   requestSettings,
@@ -201,9 +204,12 @@ const PR_LINE_HEADING = "- End pull request descriptions with:";
 
 // The withdrawal of a listed deferred tool or agent type the placement lacks (GAPS `listing-withdrawal`), byte for
 // byte as fenced resumes of 2.1.353 drew it under fable, sonnet-5-5, and sonnet-4-5: a text each, the names in
-// code-unit order, the agent types as entries, each closed by the ambient note after a blank line.
+// code-unit order, the agent types as entries, each closed by the ambient note after a blank line. An MCP name
+// among the gone tools takes the heading without `in this session` (fable, GAPS `mcp-row-tool`).
 const WITHDRAWN_TOOLS_HEADING =
   "The following deferred tools are no longer available in this session. Do not search for them \u2014 ToolSearch will return no match:";
+const WITHDRAWN_MCP_TOOLS_HEADING =
+  "The following deferred tools are no longer available. Do not search for them \u2014 ToolSearch will return no match:";
 const WITHDRAWN_AGENTS_HEADING = "The following agent types are no longer available:";
 const WITHDRAWN_AGENT_PREFIX = "- ";
 const AMBIENT_NOTE =
@@ -284,10 +290,22 @@ interface TurnEffort {
   readonly fallback: JsonValue | undefined;
 }
 
-/** What the latest prompt_snapshot row replays on resume: the prompt block's text, and the tool definitions by name where the row carries them. */
+/** What the latest prompt_snapshot row replays on resume (`mcpToolsOf` parts the MCP tools off). */
 interface Snapshot {
+  /** The prompt block's text. */
   readonly prompt: string;
-  readonly tools: ReadonlyMap<string, JsonObject> | undefined;
+
+  /** The tool definitions by name where the row carries them, its MCP tools apart. */
+  readonly tools: ReadonlyMap<string, NamedTool> | undefined;
+
+  /** The row's MCP tools whose server the config file names, in code-unit name order. */
+  readonly mcp: readonly NamedTool[];
+
+  /** The servers of the kept MCP tools, each in the form its tools carry. */
+  readonly servers: ReadonlySet<string>;
+
+  /** The names of the row's MCP tools whose server the file does not name, which the resume drops. */
+  readonly dropped: ReadonlySet<string>;
 }
 
 /** A tool definition the derive can place: an object with a name. */
@@ -390,20 +408,20 @@ function sinceCompaction(steps: readonly Step[]): readonly Step[] {
   return steps.slice(steps.findLastIndex((step) => step.compaction !== undefined) + 1);
 }
 
-// A snapshot row's tool, by its name: its wire definition under `schema`, which is what the harness replays (a
-// marked inner description and an added schema property came back; the outer `description` did not). A
-// definition without its `input_schema` would render as a tool with no parameters, so it is none.
-function snapshotToolOf(tool: JsonValue): [string, JsonObject] | undefined {
+function isNamedTool(tool: JsonValue): tool is NamedTool {
+  return isJsonObject(tool) && typeof tool.name === "string";
+}
+
+// A snapshot row's tool: its wire definition under `schema`, which is what the harness replays (a marked inner
+// description and an added schema property came back; the outer `description` did not). A definition without its
+// `input_schema` would render as a tool with no parameters, so it is none.
+function snapshotToolOf(tool: JsonValue): NamedTool | undefined {
   const schema = isJsonObject(tool) ? tool.schema : undefined;
-  if (
-    !isJsonObject(schema) ||
-    typeof schema.name !== "string" ||
-    !isJsonObject(schema.input_schema)
-  ) {
+  if (schema === undefined || !isNamedTool(schema) || !isJsonObject(schema.input_schema)) {
     return undefined;
   }
 
-  return [schema.name, schema];
+  return schema;
 }
 
 function refuseSnapshotShape(what: string): never {
@@ -412,14 +430,75 @@ function refuseSnapshotShape(what: string): never {
   );
 }
 
+/** A snapshot row's tools parted: the MCP tools the resume keeps with their servers, the names of those it drops, and every other tool by name. */
+type PartedTools = Pick<Snapshot, "mcp" | "servers" | "dropped" | "tools"> & {
+  readonly tools: ReadonlyMap<string, NamedTool>;
+};
+
+/** An MCP name's server where a request can follow it: a configured server, or none (a well-formed name no configured server prefixes). */
+type FollowedServer = Extract<McpToolServer, { readonly kind: "server" | "unserved" }>;
+
+// The server an MCP name in `where` (a snapshot row, a deferred-tool row) belongs to, or none for a well-formed
+// name no configured server prefixes; a plugin's server, a name with no server and tool parts, and a name two
+// configured servers prefix are unmeasured and refuse.
+function resolvedServer(name: string, servers: McpServers, where: string): FollowedServer {
+  const resolved = mcpToolServerOf(name, servers);
+  const refusal = (what: string): never => {
+    throw new Error(
+      `${where} names ${name}, ${what}, which no capture measured (GAPS mcp-row-tool); run with --live`,
+    );
+  };
+  switch (resolved.kind) {
+    case "malformed":
+      return refusal("an MCP name with no server and tool parts");
+    case "plugin":
+      return refusal("a tool of a plugin's MCP server");
+    case "ambiguous":
+      return refusal(
+        `an MCP name the configured servers ${resolved.keys.join(" and ")} both prefix, ambiguous`,
+      );
+    default:
+      return resolved;
+  }
+}
+
+// A snapshot row's MCP tools, by their names (GAPS `mcp-row-tool`, fenced resumes with a stdio server under fable
+// and sonnet-5-5): one whose server the config file names rides as the row defines it, the kept ones in code-unit
+// name order whatever the row's or the server's (alpha before zeta over a server offering zeta first); one whose
+// server it does not name is dropped, as the fence with no server dropped every one.
+function mcpToolsOf(definitions: readonly NamedTool[], servers: McpServers): PartedTools {
+  const kept: NamedTool[] = [];
+  const served = new Set<string>();
+  const dropped = new Set<string>();
+  const tools = new Map<string, NamedTool>();
+  for (const definition of definitions) {
+    const { name } = definition;
+    if (!isMcpName(name)) {
+      tools.set(name, definition);
+      continue;
+    }
+
+    const resolved = resolvedServer(name, servers, `the session's latest ${SNAPSHOT_KIND} row`);
+    if (resolved.kind === "server") {
+      kept.push(definition);
+      served.add(resolved.server);
+    } else {
+      dropped.add(name);
+    }
+  }
+
+  return { mcp: sortBy(kept, ["name"]), servers: served, dropped, tools };
+}
+
 // What the harness replays on resume from the latest prompt_snapshot row since its last compaction, under the
 // session's model string and under another, on a user turn and a compaction alike (GAPS `prompt-snapshot`): the
 // row's sections joined by a blank line as the prompt block, and its `tools`, where the row carries them, as the
 // tool definitions. None for a session without such a row (one verbatim wrote, or the turn after the harness's
 // own compaction), whose prompt and tools the harness builds afresh, as the profile's.
 // A row whose sections are not strings, or whose tools carry no whole definition, is refused: the binary carries
-// a refusal for a row that does not read as one, and what it sends then is unmeasured.
-function snapshotOf(trajectory: TrajectoryWithSteps): Snapshot | undefined {
+// a refusal for a row that does not read as one, and what it sends then is unmeasured. The row's MCP tools are
+// parted off by `servers`, the config file's.
+function snapshotOf(trajectory: TrajectoryWithSteps, servers: McpServers): Snapshot | undefined {
   const latest = attachmentsOf(sinceCompaction(trajectory.steps), SNAPSHOT_KIND).at(-1);
   if (latest === undefined) return undefined;
 
@@ -431,12 +510,15 @@ function snapshotOf(trajectory: TrajectoryWithSteps): Snapshot | undefined {
     refuseSnapshotShape("no systemPrompt list of strings");
   }
 
+  const prompt = sections.join(SECTION_SEPARATOR);
   const { tools } = latest;
-  if (tools === undefined) return { prompt: sections.join(SECTION_SEPARATOR), tools: undefined };
+  if (tools === undefined) {
+    return { prompt, tools: undefined, mcp: [], servers: new Set(), dropped: new Set() };
+  }
 
   const definitions = Array.isArray(tools) ? tools.map(snapshotToolOf) : [];
   const named = definitions.filter(
-    (definition): definition is [string, JsonObject] => definition !== undefined,
+    (definition): definition is NamedTool => definition !== undefined,
   );
   if (!Array.isArray(tools) || named.length !== definitions.length) {
     refuseSnapshotShape(
@@ -444,7 +526,22 @@ function snapshotOf(trajectory: TrajectoryWithSteps): Snapshot | undefined {
     );
   }
 
-  return { prompt: sections.join(SECTION_SEPARATOR), tools: new Map(named) };
+  return { prompt, ...mcpToolsOf(named, servers) };
+}
+
+// A row's MCP tool the resume drops that the session also loaded through ToolSearch refuses by name, whether the
+// record's definition rides being unmeasured; judged before the tool list is composed.
+function refuseDroppedLoaded(snapshot: Snapshot | undefined, loaded: readonly NamedTool[]): void {
+  const returned = loaded.filter((tool) => snapshot?.dropped.has(tool.name) === true);
+  if (returned.length === 0) return;
+
+  throw new Error(
+    [
+      `the session's latest ${SNAPSHOT_KIND} row names ${returned.map((tool) => tool.name).join(", ")} of an MCP server`,
+      "the config file does not name, which the session also loaded through ToolSearch;",
+      "whether the record's definition rides is unmeasured (GAPS mcp-row-tool); run with --live",
+    ].join(" "),
+  );
 }
 
 // The names the delta rows leave listed: each row's added names, less its removed ones.
@@ -458,6 +555,34 @@ function listedNames(deltas: readonly JsonObject[], added: string, removed: stri
   return listed;
 }
 
+// A server the config file names with none of its tools in the latest snapshot row or in the deferred listing the
+// delta rows leave refuses by file: what the harness sends for them follows a handshake no derivation performs
+// (its tools the rows lack joined the turn's deferred listing in every capture, GAPS `mcp-row-tool`).
+function refuseUnseenServers(
+  servers: McpServers,
+  snapshot: Snapshot | undefined,
+  trajectory: TrajectoryWithSteps,
+): void {
+  if (servers.names.size === 0) return;
+
+  const deltas = attachmentsOf(trajectory.steps, DEFERRED_DELTA_KIND);
+  const listed = [...listedNames(deltas, "addedNames", "removedNames")]
+    .filter(isMcpName)
+    .map((name) => resolvedServer(name, servers, "the session's deferred-tool rows list"))
+    .flatMap((resolved) => (resolved.kind === "server" ? [resolved.server] : []));
+  const carried = [...(snapshot?.servers ?? []), ...listed];
+  const unseen = difference([...servers.names.keys()], carried);
+  if (unseen.length === 0) return;
+
+  const keys = unseen.map((form) => servers.names.get(form) ?? form).join(", ");
+  throw new Error(
+    [
+      `${servers.file} names the MCP server ${keys}, none of whose tools the latest ${SNAPSHOT_KIND} row carries`,
+      "or the deferred listing lists; what the harness sends for them follows a handshake no derivation performs",
+      "(GAPS mcp-row-tool); run with --live",
+    ].join(" "),
+  );
+}
 // The attribution reminder among the opening's user-side blocks, as `otherReminders` carries it; none where the
 // opening has none.
 function attributionReminder(exemplar: WireMessage | undefined): Block | undefined {
@@ -481,16 +606,18 @@ function attributionLinesOf(opening: WireMessage | undefined): AttributionLines 
   return commit === undefined || pr === undefined ? undefined : { commit, pr };
 }
 
-// An MCP tool's withdrawal is worded and ordered apart from the built-in tools' (one fenced capture without the
-// server: the heading drops "in this session" and the MCP names lead the list), and a server named in the config
-// file draws none, so a gone MCP name refuses until that rule is built.
-function refuseMcpWithdrawal(withdrawnTools: readonly string[]): void {
-  const mcp = withdrawnTools.filter((name) => name.startsWith(MCP_PREFIX));
-  if (mcp.length === 0) return;
-
-  throw new Error(
-    `the session's rows list MCP tools the string's deferred listing lacks (${mcp.join(", ")}), whose withdrawal is worded and ordered apart from the built-in tools' and depends on the server standing (GAPS listing-withdrawal); run with --live`,
+// The listed deferred tools the placement lacks, as the harness withdraws them (GAPS `listing-withdrawal`,
+// `mcp-row-tool`): a name whose MCP server the config file names stays, the server taken to offer it; the MCP
+// names lead, each group in code-unit order (fenced captures under fable with one, two and four names).
+function withdrawnToolsOf(gone: readonly string[], servers: McpServers): string[] {
+  const withdrawn = gone.filter(
+    (name) =>
+      !isMcpName(name) ||
+      resolvedServer(name, servers, "the session's deferred-tool rows list").kind === "unserved",
   );
+  const [mcp, builtIn] = partition(withdrawn, isMcpName);
+
+  return [...mcp.sort(), ...builtIn.sort()];
 }
 
 // What a continuing turn announces of the context its rows have not, a piece per row (a fenced resume of a session
@@ -508,6 +635,7 @@ function announcedOf(
   listing: readonly string[],
   agentTypes: readonly string[],
   lines: AttributionLines | undefined,
+  servers: McpServers,
 ): Announced {
   const rows = trajectory.steps.flatMap((step) => {
     const attachment = attachmentOf(step);
@@ -518,8 +646,7 @@ function announcedOf(
   const agentDeltas = ofKind(AGENT_DELTA_KIND);
   const listedTools = listedNames(ofKind(DEFERRED_DELTA_KIND), "addedNames", "removedNames");
   const listedTypes = listedNames(agentDeltas, "addedTypes", "removedTypes");
-  const withdrawnTools = difference([...listedTools], listing).sort();
-  refuseMcpWithdrawal(withdrawnTools);
+  const withdrawnTools = withdrawnToolsOf(difference([...listedTools], listing), servers);
 
   const identity = ofKind(MODEL_ROW_KIND).at(-1)?.identity;
   const stored = isJsonObject(identity) ? identity.modelId : undefined;
@@ -930,10 +1057,13 @@ function withdrawalText(heading: string, lines: readonly string[]): string {
 function withdrawalsOf({ withdrawnTools, withdrawnAgents }: Announced): Withdrawals {
   const withdrawals: Partial<Record<PieceKind, Withdrawal>> = {};
   if (withdrawnTools.length > 0) {
+    const heading = withdrawnTools.some(isMcpName)
+      ? WITHDRAWN_MCP_TOOLS_HEADING
+      : WITHDRAWN_TOOLS_HEADING;
     withdrawals.deferred = {
       what: "deferred tools",
       names: withdrawnTools,
-      text: withdrawalText(WITHDRAWN_TOOLS_HEADING, withdrawnTools),
+      text: withdrawalText(heading, withdrawnTools),
     };
   }
   if (withdrawnAgents.length > 0) {
@@ -1227,6 +1357,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
           deferred.listing,
           agents.types,
           attributionLinesOf(messages[0]),
+          settings.mcpServers,
         );
   if (situation === "reopening" && announced !== undefined) refuseReopeningWithdrawal(announced);
 
@@ -1280,10 +1411,6 @@ function withPrompt(
   if (snapshot === undefined || !Array.isArray(system) || !isJsonObject(last)) return system;
 
   return [...system.slice(0, -1), { ...last, text: snapshot.prompt }];
-}
-
-function isNamedTool(tool: JsonValue): tool is NamedTool {
-  return isJsonObject(tool) && typeof tool.name === "string";
 }
 
 // The tool a ToolSearch result's part references, where it is one.
@@ -1364,11 +1491,14 @@ function placeByName(ownNames: readonly string[], name: string): number {
 }
 
 // The tool list as the harness sends it on resume (measured in GAPS `tool-order`): the string's own tools in the
-// string's order, a tool the snapshot row names beside them right after the own tool it followed in the row, a
-// tool loaded through ToolSearch at its name's place among the own where the string's deferred listing holds it
-// and before the placeholder otherwise, the deferred-tool placeholder before the last, every definition the row's
-// or the record's but the placeholder's. A row lacking an own tool or naming the placeholder refuses, as does an
-// own tool without a name, which the resume's tool list cannot place: each a shape the derive cannot compose.
+// string's order, a tool the snapshot row names beside them right after the own tool it followed in the row, the
+// row's MCP tools the resume keeps after those (GAPS `mcp-row-tool`), a tool loaded through ToolSearch at its
+// name's place among the own where the string's deferred listing holds it and before the placeholder otherwise,
+// the deferred-tool placeholder before the last, every definition the row's or the record's but the placeholder's.
+// A row lacking an own tool or naming the placeholder refuses, as does an own tool without a name, which the
+// resume's tool list cannot place: each a shape the derive cannot compose; so does a kept MCP tool beside a loaded
+// tool the listing lacks, whose order no capture shows. A row's tool the session also loaded through ToolSearch
+// goes as the row has it, a kept MCP tool included (`refuseDroppedLoaded` judged a dropped one).
 function resumeTools(
   tools: JsonValue | undefined,
   snapshot: Snapshot | undefined,
@@ -1384,7 +1514,9 @@ function resumeTools(
     ),
   );
   const named = snapshot?.tools ?? ownDefinitions;
-  const extra = loaded.filter((tool) => !named.has(tool.name));
+  const mcp = snapshot?.mcp ?? [];
+  const kept = new Set(mcp.map((tool) => tool.name));
+  const extra = loaded.filter((tool) => !named.has(tool.name) && !kept.has(tool.name));
   if (snapshot?.tools === undefined && extra.length === 0) return tools;
 
   if (!tools.every(isNamedTool)) {
@@ -1433,7 +1565,18 @@ function resumeTools(
       after.push(tool);
     }
   }
-  const ordered = [...definitions(undefined), ...ownGroups.flat()];
+  if (mcp.length > 0 && after.length > 0) {
+    const keptNames = mcp.map((tool) => tool.name).join(", ");
+    const loadedNames = after.map((tool) => tool.name).join(", ");
+    throw new Error(
+      [
+        `the session's latest ${SNAPSHOT_KIND} row names MCP tools of a named server (${keptNames})`,
+        `and the session loaded ${loadedNames} through ToolSearch outside the string's listing;`,
+        "the order between the two is unmeasured (GAPS mcp-row-tool); run with --live",
+      ].join(" "),
+    );
+  }
+  const ordered = [...definitions(undefined), ...ownGroups.flat(), ...mcp];
   if (placeholder === undefined) return [...ordered, ...after];
 
   return ordered.toSpliced(-1, 0, ...after, placeholder);
@@ -1516,13 +1659,6 @@ function composedOrigins(
       ),
     ),
   };
-}
-
-function deviceId(placement: Placement): string {
-  const { root, path } = configFileOf(placement);
-  const parsed = jsonFileOf(join(placement[root], path));
-
-  return typeof parsed?.userID === "string" ? parsed.userID : "";
 }
 
 // The tools as the harness sends them under the settings: a bare deny rule's tool gone (measured on an inline
@@ -1609,10 +1745,10 @@ function toolSetOf(tools: JsonValue | undefined, deferred: DeferredListing): Rea
   return new Set([...inline, ...deferred.listing]);
 }
 
-function metadataOf(values: Values, sessionId: string): JsonObject {
+function metadataOf(values: Values, sessionId: string, deviceId: string): JsonObject {
   return {
     user_id: JSON.stringify({
-      device_id: deviceId(values.placement),
+      device_id: deviceId,
       account_uuid: "",
       session_id: sessionId,
       cc_entrypoint: values.entrypoint,
@@ -1667,8 +1803,10 @@ function firstAnswers(rows: readonly StoreRow[]): ReadonlyMap<string, Block> {
  * come from the document's blobs.
  *
  * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document lacks,
- *   rows recording auto mode, a snapshot row refused by name, a withdrawal with no listing to place it in or on the
- *   turn after the harness's own compaction, or a settings file out of shape or unmeasured
+ *   rows recording auto mode, a snapshot row refused by name, an MCP tool of a plugin's server or beside a loaded
+ *   tool the listing lacks, a configured MCP server with no tool in the latest snapshot row or the deferred
+ *   listing, a withdrawal with no listing to place it in or on the turn after the harness's own compaction, or a
+ *   settings file out of shape or unmeasured
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -1694,7 +1832,10 @@ export function deriveRequest(
     );
   }
 
-  const snapshot = snapshotOf(main);
+  const snapshot = snapshotOf(main, settings.mcpServers);
+  refuseUnseenServers(settings.mcpServers, snapshot, main);
+  const loaded = loadedToolsOf(main);
+  refuseDroppedLoaded(snapshot, loaded);
   const exemplars = profile.request;
   const body =
     turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
@@ -1736,7 +1877,7 @@ export function deriveRequest(
       : {};
   const shaped: JsonObject = { ...body, ...own };
   const tools = toolsOf(
-    resumeTools(shaped.tools, snapshot, loadedToolsOf(main), new Set(deferred.names)),
+    resumeTools(shaped.tools, snapshot, loaded, new Set(deferred.names)),
     settings,
   );
   const available = toolSetOf(tools, deferred);
@@ -1756,7 +1897,7 @@ export function deriveRequest(
     ...(system === undefined ? {} : { system }),
     ...(tools === undefined ? {} : { tools }),
     model,
-    metadata: metadataOf(values, sessionIdOf(main.trajectory_id)),
+    metadata: metadataOf(values, sessionIdOf(main.trajectory_id), settings.deviceId),
     messages: messages.map(asSent),
   };
   const parsed = anthropic.parse(wire, profile.harness);

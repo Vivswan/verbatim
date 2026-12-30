@@ -8,6 +8,7 @@
 // date is a row to add here; the source holds the rule and its own lists, and the two must agree.
 
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import { settingsPlacement, withScratch } from "../harness/fixtures.ts";
@@ -843,7 +844,68 @@ test("every documented variable is read or refused by name as the census says; a
       todoTools: undefined,
       tasksOff: undefined,
       denied: { rules: [], names: new Set() },
+      mcpServers: { file: files.config, names: new Map() },
+      deviceId: "",
     });
+  });
+});
+
+// The MCP servers a request reaches are the config file's user scope alone (a stdio server there was measured in
+// the fence, GAPS mcp-row-tool), each matched by the form its tools' names carry, a character outside letters,
+// digits, `_` and `-` as `_` (the permissions page: `my.server` writes `mcp__my_server__*`): the local scope, the
+// config file's entry for the workspace with its servers or its per-project toggles, and the project scope, the
+// workspace's .mcp.json, which the harness loads under -p without asking (the MCP page), are unmeasured and refuse
+// by file; an entry for another workspace counts for nothing.
+test("the config file names its MCP servers in their tool-name form and the device id; two keys of one form, a non-object, the workspace's entry with servers or toggles, and a .mcp.json with servers refuse; another workspace's entry passes", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    const projectFile = join(placement.tree, ".mcp.json");
+    const server = { type: "stdio", command: "node", args: ["server.mjs"] };
+
+    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    set(files.config, {
+      userID: "0123",
+      mcpServers: { example: server, "my.server": server, "a b": server },
+    });
+    expect(requestSettings(placement)).toMatchObject({
+      mcpServers: {
+        file: files.config,
+        names: new Map([
+          ["example", "example"],
+          ["my_server", "my.server"],
+          ["a_b", "a b"],
+        ]),
+      },
+      deviceId: "0123",
+    });
+    set(files.config, { mcpServers: { "my.server": server, my_server: server } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.config} names the MCP servers my.server and my_server, whose tools would share the name form my_server`,
+    );
+
+    set(files.config, { mcpServers: ["example"] });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.config} sets mcpServers to no object`,
+    );
+
+    const other = { [join(scratch, "elsewhere")]: { mcpServers: { example: server } } };
+    set(files.config, { mcpServers: {}, projects: { ...other, [placement.workspace]: {} } });
+    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    for (const key of ["mcpServers", "disabledMcpServers", "enabledMcpServers"]) {
+      const entry = key === "mcpServers" ? { example: server } : ["example"];
+      set(files.config, { projects: { [placement.workspace]: { [key]: entry } } });
+      expect(() => requestSettings(placement), key).toThrow(
+        `${files.config} sets ${key} under projects for this workspace, the local scope`,
+      );
+    }
+
+    set(files.config, undefined);
+    set(projectFile, { mcpServers: {} });
+    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    set(projectFile, { mcpServers: { shared: server } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${projectFile} names MCP servers, the project scope`,
+    );
   });
 });
 

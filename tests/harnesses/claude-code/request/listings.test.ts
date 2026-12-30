@@ -5,6 +5,9 @@
 // the diff `request --check` prints.
 
 import { expect, test } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { configFileOf } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -42,10 +45,16 @@ const AMBIENT_NOTE =
   "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.";
 const WITHDRAWN_TOOLS_HEADING =
   "The following deferred tools are no longer available in this session. Do not search for them \u2014 ToolSearch will return no match:";
+const WITHDRAWN_MCP_TOOLS_HEADING =
+  "The following deferred tools are no longer available. Do not search for them \u2014 ToolSearch will return no match:";
 const WITHDRAWN_AGENTS_HEADING = "The following agent types are no longer available:";
 
 function withdrawnTools(names: readonly string[]): string {
   return `${[WITHDRAWN_TOOLS_HEADING, ...names].join("\n")}\n\n${AMBIENT_NOTE}`;
+}
+
+function withdrawnMcpTools(names: readonly string[]): string {
+  return `${[WITHDRAWN_MCP_TOOLS_HEADING, ...names].join("\n")}\n\n${AMBIENT_NOTE}`;
 }
 
 function withdrawnAgents(types: readonly string[]): string {
@@ -363,9 +372,10 @@ test("under the reminders layout the cut listing and the tools' withdrawal share
 // carries no deferred listing (one no measured string gives) lists nothing, so every listed tool is gone and the
 // refusal names them all; one without the agents listing refuses the listed types the same way; the reopening
 // turn, the first after the harness's own compaction, refuses either, since no capture measured a withdrawal there.
-// An MCP tool among the gone names refuses too: one fenced capture drew another heading with the MCP names first,
-// and none with the server named in the config file.
-test("a withdrawal with no listing in the profile's opening, of an MCP tool, or on the turn after the harness's own compaction, refuses by name", async () => {
+// An MCP name among the gone takes the MCP heading, the MCP names first, each group in code-unit order (fenced
+// captures under fable with no server: one name, one beside a built-in, two beside two); one whose server the
+// config file names is not withdrawn, and the rest keep the built-in heading.
+test("a withdrawal with no listing in the profile's opening or on the turn after the harness's own compaction refuses by name; an MCP name among the gone takes the MCP heading and leads, and a named server's name is not withdrawn", async () => {
   await withScratch(async (scratch) => {
     const { fixturePlacement } = placementsUnder(scratch);
     const values = {};
@@ -400,16 +410,32 @@ test("a withdrawal with no listing in the profile's opening, of an MCP tool, or 
       "the session's rows list agent types this placement lacks (Explore, reviewer), and the profile's opening carries no agents listing to place their withdrawal in",
     );
 
-    const mcpGone = [
-      deferredRow(["mcp__example__alpha"]),
-      ...listingRows(SESSION_COMMIT_LINE),
-      NOTE_ROW,
-    ];
-    expect(() =>
-      deriveRequest(withRows(document, mcpGone), full, TURN, fixturePlacement, values),
-    ).toThrow(
-      "the session's rows list MCP tools the string's deferred listing lacks (mcp__example__alpha), whose withdrawal is worded and ordered apart from the built-in tools' and depends on the server standing",
+    const alpha = "mcp__example__alpha";
+    const zeta = "mcp__example__zeta";
+    const gone = (names: readonly string[]): string =>
+      texts(
+        deriveRequest(
+          withRows(document, [deferredRow(names), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW]),
+          full,
+          TURN,
+          fixturePlacement,
+          values,
+        ).messages?.at(-1),
+      ).join("\n\n");
+    expect(gone([alpha])).toContain(withdrawnMcpTools([alpha]));
+    expect(gone([zeta, "Beta-example", alpha, "alpha-example"])).toContain(
+      withdrawnMcpTools([alpha, zeta, "Beta-example", "alpha-example"]),
     );
+    const { root, path } = configFileOf(fixturePlacement);
+    const configFile = join(fixturePlacement[root], path);
+    writeFileSync(
+      configFile,
+      JSON.stringify({ mcpServers: { example: { type: "stdio", command: "node" } } }),
+    );
+    const served = gone([alpha, "Grep"]);
+    expect(served).toContain(withdrawnTools(["Grep"]));
+    expect(served).not.toContain(alpha);
+    rmSync(configFile);
 
     const compacted = await readSession(FULL_SESSION);
     const reopened = (rows: readonly JsonObject[]) => () =>

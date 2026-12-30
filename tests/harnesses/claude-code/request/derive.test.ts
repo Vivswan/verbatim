@@ -16,7 +16,11 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
-import type { Block, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import {
+  type Block,
+  configFileOf,
+  type StoreRow,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   instructionsText,
   memoryPath,
@@ -405,32 +409,68 @@ function ownTool(name: string): JsonObject {
   };
 }
 
+// Each tool of a request as one line: its name and description, a deferred one marked; a server tool its type.
+function toolLines(request: Request): string[] {
+  return (request.tools ?? []).map((tool) =>
+    tool.type === "function"
+      ? `${tool.name}: ${tool.description}${tool.extras?.defer_loading === true ? " (deferred)" : ""}`
+      : tool.type,
+  );
+}
+
+// `document` with `step` inserted before its last step.
+function withStepBeforeLast(document: SessionDocument, step: Step): SessionDocument {
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+
+  return withSteps(document, steps.toSpliced(-1, 0, step));
+}
+
+/** The fixture session before its compaction, read back under `home`, with its latest snapshot row's tools replaced per call. */
+interface SnapshotRowFixture {
+  readonly read: SessionDocument;
+  readonly placement: Placement;
+
+  /** `document` (the read session by default) with the latest snapshot row's tools replaced by `names`, each defined as the row says. */
+  readonly rowOf: (names: readonly string[], document?: SessionDocument) => SessionDocument;
+}
+
+async function snapshotRowFixture(home: string): Promise<SnapshotRowFixture> {
+  const read = await readSession(await beforeCompaction(home));
+  const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+  const latest = snapshotSteps(read).at(-1);
+  if (latest === undefined) throw new Error("the fixture lost its snapshot rows");
+
+  return {
+    read,
+    placement,
+    rowOf: (names, document = read) =>
+      edited(document, snapshotKeys(latest), (row: JsonObject) => ({
+        ...row,
+        tools: names.map((name) => snapshotTool(name, `${name}, as the row says.`)),
+      })),
+  };
+}
+
+// The fixture profile under the session's own model, its turn body's tools replaced by `tools`; the compaction
+// body keeps the fixture's two.
+function ownProfileOf(placement: Placement, tools: readonly JsonObject[]): Profile {
+  const fixture = { ...filledProfile(placement, { model: SESSION_MODEL }), model: SESSION_MODEL };
+
+  return {
+    ...fixture,
+    request: { ...fixture.request, turn: { ...fixture.request.turn, tools } },
+  };
+}
+
 // The harness's tool list on resume from a row naming tools beside the string's own (measured on 2.1.353 by fenced
 // resumes with a planted row, GAPS `tool-order`), which nothing but this test holds the derive to: the own tools in
 // the string's order, an extra right after the own tool it followed in the row, the placeholder before the last.
 test("a snapshot row's extra tools follow the own tool each followed in the row, the own in the string's order, the placeholder before the last; a row lacking an own tool, a row naming the placeholder, and an own tool without a name refuse", async () => {
   await withScratch(async (home) => {
-    const read = await readSession(await beforeCompaction(home));
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const { placement, rowOf } = await snapshotRowFixture(home);
     const turn = { type: "user", text: "And now?" } as const;
-    const latest = snapshotSteps(read).at(-1);
-    if (latest === undefined) throw new Error("the fixture lost its snapshot rows");
-    const fixture = { ...filledProfile(placement, { model: SESSION_MODEL }), model: SESSION_MODEL };
-    const own = {
-      ...fixture,
-      request: {
-        ...fixture.request,
-        turn: {
-          ...fixture.request.turn,
-          tools: ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool),
-        },
-      },
-    };
-    const rowOf = (names: readonly string[]): SessionDocument =>
-      edited(read, snapshotKeys(latest), (row: JsonObject) => ({
-        ...row,
-        tools: names.map((name) => snapshotTool(name, `${name}, as the row says.`)),
-      }));
+    const ownTools = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool);
+    const own = ownProfileOf(placement, ownTools);
     const sent = (names: readonly string[]): string[] =>
       (deriveRequest(rowOf(names), own, turn, placement, {}).tools ?? []).map((tool) =>
         tool.type === "function" ? `${tool.name}: ${tool.description}` : tool.type,
@@ -481,7 +521,7 @@ test("a snapshot row's extra tools follow the own tool each followed in the row,
         ...own.request,
         turn: {
           ...own.request.turn,
-          tools: [...(own.request.turn.tools as JsonObject[]), { type: "web_search_20250305" }],
+          tools: [...ownTools, { type: "web_search_20250305" }],
         },
       },
     };
@@ -2414,6 +2454,222 @@ test("a response's reasoning parts go out as stored under its row's own model st
     // The writer gives a response naming no model the agent's (the suite document's is the probe name).
     expect(reasoning(nameless, under(PROBE_MODEL))).toEqual([1]);
     expect(reasoning(nameless, under("other-model"))).toEqual([0]);
+  });
+});
+
+// A snapshot row's MCP tools follow the config file (fenced resumes of a planted row under fable and sonnet-5-5
+// with a stdio server named in the os-home's config file, and without one, GAPS mcp-row-tool), which nothing but
+// this test holds the derive to: one whose server the file names rides after the own tools with the row's
+// definition, the kept ones in code-unit name order whatever the row's (the server offered zeta before alpha), the
+// placeholder before the last, on a user turn and a compaction alike; one whose server the file does not name drops;
+// the messages stand as the control's either way, as the fence drew no announcement for a kept or a dropped tool.
+// A server is matched
+// in the form its tools' names carry (`my.server` as `my_server`, the permissions page), the one configured name
+// prefixing the tool's rest (`a__b` beside `a`, the changelog's names). A server the file names with none of its
+// tools in the row or the deferred listing refuses by file, as its tools reach the request through a handshake the
+// derive does not perform; a row's tool a `deferred_tools_delta` row lists counts as listed.
+test("a snapshot row's MCP tools ride after the own tools in name order with the row's definitions where the config file names their server in its tool-name form, the placeholder before the last, on a compaction too, and drop where it does not, the messages the control's either way; a server with no tool in the rows, a dropped tool ToolSearch loaded, two servers prefixing one name, a plugin's server, and a bare MCP name refuse", async () => {
+  await withScratch(async (home) => {
+    const { read, placement, rowOf } = await snapshotRowFixture(home);
+    const turn = { type: "user", text: "And now?" } as const;
+    // The compaction body's tools are the turn body's too, so a compaction turn reads the same own list.
+    const withTools = (tools: readonly JsonObject[]): Profile => {
+      const profile = ownProfileOf(placement, tools);
+      const { compact } = profile.request;
+
+      return {
+        ...profile,
+        request: { ...profile.request, compact: compact === null ? null : { ...compact, tools } },
+      };
+    };
+    const own = withTools(["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool));
+    const requestOf = (
+      names: readonly string[],
+      profile = own,
+      at: Turn = turn,
+      document = read,
+    ): Request => deriveRequest(rowOf(names, document), profile, at, placement, {});
+    const sent = (...args: Parameters<typeof requestOf>): string[] => toolLines(requestOf(...args));
+    // The whole message sequence, the turn's own rows included; the tools are compared apart.
+    const messagesOf = (request: Request): readonly Message[] | undefined => request.messages;
+    const rowLine = (name: string): string => `${name}: ${name}, as the row says.`;
+    const { root, path } = configFileOf(placement);
+    const configFile = join(placement[root], path);
+    const server = { type: "stdio", command: "node", args: ["server.mjs"] };
+    const configure = (...servers: readonly string[]): void =>
+      writeFileSync(
+        configFile,
+        JSON.stringify({ mcpServers: Object.fromEntries(servers.map((name) => [name, server])) }),
+      );
+    const alpha = "mcp__example__alpha";
+    const zeta = "mcp__example__zeta";
+    const delta = "mcp__other__delta";
+    const row = ["Agent", "Bash", alpha, "Write", zeta, delta];
+    const controlRow = ["Agent", "Bash", "Write"];
+    const control = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map((name) =>
+      name === "DeferredToolPlaceholder" ? `${name}: ${name} (own)` : rowLine(name),
+    );
+    const controlMessages = messagesOf(requestOf(controlRow));
+    expect(controlMessages?.length).toBeGreaterThan(0);
+
+    // No config file: every MCP tool drops, the list and the messages the control's.
+    expect(sent(row)).toEqual(control);
+    expect(messagesOf(requestOf(row))).toEqual(controlMessages);
+
+    // The file names `example`: alpha and zeta ride after the own tools in name order, the placeholder before the
+    // last, `other`'s tool drops, the messages still the control's; the compaction request carries the same list;
+    // one kept tool stands last alone.
+    configure("example");
+    const keptLines = [
+      rowLine("Agent"),
+      rowLine("Bash"),
+      rowLine("Write"),
+      rowLine(alpha),
+      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+      rowLine(zeta),
+    ];
+    expect(sent(row)).toEqual(keptLines);
+    expect(messagesOf(requestOf(row))).toEqual(controlMessages);
+    expect(sent(["Agent", "Bash", "Write", zeta, delta, alpha])).toEqual(keptLines);
+    expect(sent(row, own, { type: "compact" })).toEqual(keptLines);
+    expect(sent(["Agent", "Bash", "Write", zeta])).toEqual([
+      ...control.slice(0, 2),
+      rowLine("Write"),
+      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+      rowLine(zeta),
+    ]);
+
+    // A server is matched in the form its tools carry: `my.server`'s tools are `mcp__my_server__`; the one
+    // configured name prefixing the rest decides the server, `a__b`'s `lookup` or `a`'s `b__lookup`, and both
+    // configured refuse as ambiguous.
+    const dotted = "mcp__my_server__list";
+    configure("my.server");
+    expect(sent([...controlRow, dotted])).toEqual([
+      ...control.slice(0, 2),
+      rowLine("Write"),
+      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+      rowLine(dotted),
+    ]);
+    const nested = "mcp__a__b__lookup";
+    for (const name of ["a__b", "a"]) {
+      configure(name);
+      expect(sent([...controlRow, nested]), name).toEqual([
+        ...control.slice(0, 2),
+        rowLine("Write"),
+        "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+        rowLine(nested),
+      ]);
+    }
+    configure("a", "a__b");
+    expect(() => sent([...controlRow, nested])).toThrow(
+      `names ${nested}, an MCP name the configured servers a and a__b both prefix, ambiguous`,
+    );
+
+    // A row's tool the session also loaded through ToolSearch (a result referencing it, a record defining it) goes
+    // as the row has it where its server is named; where it is not, the row drops it and the record's standing
+    // is unmeasured, so the request refuses by name.
+    const loaded = withStepBeforeLast(
+      withStepBeforeLast(read, {
+        ...agentStep("Loading.", [
+          {
+            ...toolAction("s1", "ToolSearch", { query: `select:${alpha}` }, [
+              { type: "data", data: { type: "tool_reference", tool_name: alpha } },
+            ]),
+            extensions: kept({ type: "user", uuid: "s1" } as unknown as StoreRow, [], 1),
+          },
+        ]),
+      }),
+      attachmentStep("00000000-0000-4000-8000-0000000000c2", {
+        type: "deferred_tools_record",
+        entries: [
+          {
+            name: alpha,
+            description: `${alpha}, as the record says.`,
+            input_schema: { type: "object", properties: {} },
+            defer_loading: true,
+          },
+        ],
+      }),
+    );
+    configure("example");
+    expect(sent([...controlRow, alpha], own, turn, loaded)).toEqual([
+      ...control.slice(0, 2),
+      rowLine("Write"),
+      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+      rowLine(alpha),
+    ]);
+    configure("docs");
+    const overlap = `names ${alpha} of an MCP server the config file does not name, which the session also loaded through ToolSearch`;
+    expect(() => sent([...controlRow, alpha, "mcp__docs__lookup"], own, turn, loaded)).toThrow(
+      overlap,
+    );
+
+    // A kept MCP tool beside a tool ToolSearch loaded outside the string's deferred listing (Grep, the listing being
+    // WebFetch alone) has no measured order between the two, so the request refuses by name.
+    const loadedGrep = withStepBeforeLast(
+      withStepBeforeLast(read, {
+        ...agentStep("Loading.", [
+          {
+            ...toolAction("s2", "ToolSearch", { query: "select:Grep" }, [
+              { type: "data", data: { type: "tool_reference", tool_name: "Grep" } },
+            ]),
+            extensions: kept({ type: "user", uuid: "s2" } as unknown as StoreRow, [], 1),
+          },
+        ]),
+      }),
+      attachmentStep("00000000-0000-4000-8000-0000000000c3", {
+        type: "deferred_tools_record",
+        entries: [
+          {
+            name: "Grep",
+            description: "Grep, as the record says.",
+            input_schema: { type: "object", properties: {} },
+            defer_loading: true,
+          },
+        ],
+      }),
+    );
+    configure("example");
+    expect(() => sent([...controlRow, alpha], own, turn, loadedGrep)).toThrow(
+      `names MCP tools of a named server (${alpha}) and the session loaded Grep through ToolSearch outside the string's listing`,
+    );
+
+    // The control row under the file: no tool of the server is in the row or the deferred listing, so the request
+    // refuses by file; a delta row listing one of its tools as deferred counts, and the control's list stands.
+    configure("example");
+    expect(() => sent(controlRow)).toThrow(
+      `${configFile} names the MCP server example, none of whose tools the latest prompt_snapshot row carries or the deferred listing lists`,
+    );
+    const listed = withStepBeforeLast(
+      read,
+      attachmentStep("00000000-0000-4000-8000-0000000000c1", {
+        type: "deferred_tools_delta",
+        addedNames: [alpha],
+        removedNames: [],
+      }),
+    );
+    expect(sent(controlRow, own, turn, listed)).toEqual(control);
+    configure("example", "docs");
+    expect(() => sent(row)).toThrow("names the MCP server docs, none of whose tools");
+
+    // Unmeasured and refused: a plugin's server, read on the segment before the first separator of a name no
+    // configured server prefixes (a configured server named `plugin` keeps its tool), and an MCP name with no
+    // server and tool parts (a trailing separator among them).
+    configure("plugin");
+    expect(sent([...controlRow, "mcp__plugin__lookup"])).toEqual([
+      ...control.slice(0, 2),
+      rowLine("Write"),
+      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+      rowLine("mcp__plugin__lookup"),
+    ]);
+    expect(() =>
+      sent([...controlRow, "mcp__plugin_pack_tools__lookup", "mcp__plugin__lookup"]),
+    ).toThrow("a tool of a plugin's MCP server");
+    for (const bare of ["mcp__lookup", "mcp__example__", "mcp____lookup"]) {
+      expect(() => sent([...controlRow, bare]), bare).toThrow(
+        "an MCP name with no server and tool parts",
+      );
+    }
   });
 });
 
