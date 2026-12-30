@@ -8,6 +8,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
+import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
   type Binary,
@@ -27,6 +28,8 @@ import {
   type BuildInput,
   buildProfile,
   inDocumentOrder,
+  leafLists,
+  measureProfile,
   namePlaces,
   promptSpans,
   type RunBody,
@@ -514,6 +517,20 @@ test.concurrent.each([
   BUILD_CAP,
 );
 
+test.concurrent(
+  "a build hands back every leaf its two runs disagreed in beside the profile: the minted leaf under a grammar that names nothing is varied, and not among the profile's unstable leaves, which request --check reads",
+  async () => {
+    const unnamed: Harness = { ...mintingExample(), unstableSpan: example.unstableSpan };
+    const { profile, varied } = await measureProfile(
+      buildInput(unnamed, { path: MINTING_SCRIPT, version: binary.version }),
+    );
+
+    expect(varied).toEqual([MINTED_LEAF]);
+    expect(profile.unstable_leaves).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
 // A plug-in whose one grammar is a clock: the token around a span is the run of digits and colons holding it.
 test("the places two texts disagree come back as the tokens the plug-in owns, one token once, the rest as given; a prompt varying where no rule names it refuses quoting both runs", () => {
   const first = "at 10:00:07 the run began at 10:00:07";
@@ -537,7 +554,7 @@ test("the places two texts disagree come back as the tokens the plug-in owns, on
   );
 });
 
-test("two runs' wire leaves name the owned token around what varied, in the first live text's offsets; a path, a session id, and a brace word are no variation; two slots at one place open to the whole value; other leaves carry none", () => {
+test("two runs' wire leaves name the owned token around what varied, in the first live text's offsets; a path, a session id, and a brace word are no variation; a leaf no rule names is kept with no token; one under a reordered list says so", () => {
   const body = (text: string): JsonObject => ({
     messages: [
       { role: "user", content: "Say hello." },
@@ -568,8 +585,8 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       run(`Working in ${two}. The current local time is 10:00:12.`, two),
     ),
   ).toEqual([
-    { path: "messages[1].content[0].content", text: first, named: [stamp] },
-    { path: "messages[1].content[1].text", text: first, named: [stamp] },
+    { path: "messages[1].content[0].content", text: first, named: [stamp], reordered: false },
+    { path: "messages[1].content[1].text", text: first, named: [stamp], reordered: false },
   ]);
   expect(
     variedLeaves(clockNaming, run(`Working in ${one}.`, one), run(`Working in ${two}.`, two)),
@@ -586,14 +603,48 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       path: "messages[1].content[0].content",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
+      reordered: false,
     },
     {
       path: "messages[1].content[1].text",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
+      reordered: false,
     },
   ]);
-  expect(variedLeaves(clockNaming, run("id-abc", one), run("id-xyz", two))).toEqual([]);
+  expect(variedLeaves(clockNaming, run("id-abc", one), run("id-xyz", two))).toEqual([
+    { path: "messages[1].content[0].content", text: "id-abc", named: [], reordered: false },
+    { path: "messages[1].content[1].text", text: "id-abc", named: [], reordered: false },
+  ]);
+
+  const results = (texts: readonly string[], workspace: string): RunBody => ({
+    body: {
+      messages: [
+        {
+          role: "user",
+          content: texts.map((text) => ({ type: "tool_result", content: text })),
+        },
+      ],
+    },
+    values: { cwd: workspace },
+    sessionId: "",
+  });
+
+  expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "x"], two))).toEqual([
+    { path: "messages[0].content[0].content", text: "x", named: [], reordered: true },
+    { path: "messages[0].content[1].content", text: "y", named: [], reordered: true },
+  ]);
+  expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "z"], two))).toEqual([
+    { path: "messages[0].content[0].content", text: "x", named: [], reordered: false },
+    { path: "messages[0].content[1].content", text: "y", named: [], reordered: false },
+  ]);
+  expect(
+    variedLeaves(
+      clockNaming,
+      results([`${one}/notes.txt`, `${one}/hello.sh`], one),
+      results([`${two}/hello.sh`, `${two}/notes.txt`], two),
+    ).map((leaf) => leaf.reordered),
+  ).toEqual([true, true]);
   expect(
     variedLeaves(
       clockNaming,
@@ -623,11 +674,13 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       path: "messages[1].content[0].content",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
+      reordered: false,
     },
     {
       path: "messages[1].content[1].text",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
+      reordered: false,
     },
   ]);
 
@@ -645,13 +698,44 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       path: "messages[1].content[0].content",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
+      reordered: false,
     },
     {
       path: "messages[1].content[1].text",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
+      reordered: false,
     },
   ]);
+});
+
+// The two reminders a compaction leaves for the files read before it came back in opposite orders in two builds of
+// claude-code 2.1.353, under its plug-in's own grammar: the profile keeps the leaf as the grammar measured it, for
+// `request --check`; the check's own list leaves a reorder out, since it reads the reorder itself.
+test("the build's two leaf lists: the profile persists the grammar-named leaves, a reorder among them, as request --check reads them; the check's varied list is every other disagreement, a reorder left out", () => {
+  const blocks = (texts: readonly string[]): RunBody => ({
+    body: { messages: [{ role: "user", content: texts.map((text) => ({ type: "text", text })) }] },
+    values: {},
+    sessionId: "",
+  });
+  const note = (file: string): string =>
+    `Note: the file "${file}" was read or changed before this conversation was summarized`;
+  const reminders = { unstableSpan: claudeCodeSpans };
+  const swapped = variedLeaves(
+    reminders,
+    blocks([note("a.txt"), note("b.txt")]),
+    blocks([note("b.txt"), note("a.txt")]),
+  );
+  const unnamed = variedLeaves(reminders, blocks(["id-abc"]), blocks(["id-xyz"]));
+
+  expect(
+    swapped.map((leaf) => [leaf.path, leaf.reordered, leaf.named.map((span) => span.kind)]),
+  ).toEqual([
+    ["messages[0].content[0].text", true, ["file-reference"]],
+    ["messages[0].content[1].text", true, ["file-reference"]],
+  ]);
+  expect(leafLists(swapped)).toEqual({ unstable: ["messages[*].content[*].text"], varied: [] });
+  expect(leafLists(unnamed)).toEqual({ unstable: [], varied: ["messages[*].content[*].text"] });
 });
 
 test(

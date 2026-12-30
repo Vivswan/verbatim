@@ -1,7 +1,8 @@
-// `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so what
-// either profile measured as the harness's own variation is not drift, each body's own session is a placement,
-// and a body that carries the prompt is judged by the prompt's spans. The build time, the binary path, and the
-// sessions are each build's own and expected; every other difference is drift.
+// `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so a body
+// leaf either build measured as varying is not drift, a message's blocks in another order are the harness's own,
+// each body's own session is a placement, a body that carries the prompt is judged by the prompt's spans, and an
+// exemplar is held to its shape. The build time, the binary path, and the sessions are each build's own and
+// expected; every other difference is drift.
 
 import type { Binary, Harness as Plugin } from "../../harnesses/contract/records.ts";
 import { BLOCK_SEPARATOR } from "../../request/records.ts";
@@ -11,7 +12,6 @@ import {
   leafMatcher,
   matchesShape,
   occurrences,
-  ownedThroughout,
   pieceShape,
   placedVariations,
   type SpanNamer,
@@ -19,7 +19,7 @@ import {
   stableShape,
 } from "../measure/unstable.ts";
 import type { BodySessions, Profile, Prompt, UnstableRow } from "../store/records.ts";
-import { buildProfile } from "./build.ts";
+import { measureProfile, withinReordered } from "./build.ts";
 
 // Not diffed: identity by construction, and the measurement itself, which the rules below read.
 const SET_ASIDE: readonly (readonly string[])[] = [
@@ -37,6 +37,9 @@ const BODIES = ["turn", "compact"] as const satisfies readonly (keyof BodySessio
 // The prompt's text, judged by its own spans.
 const PROMPT_TEXT = "prompt.text";
 
+// The exemplars, each held to its shape.
+const EXEMPLARS = "exemplars" as const satisfies keyof Profile;
+
 /** What a check found: the drift entries, and the report that prints them; both empty when the profile holds. */
 export interface Drift {
   readonly entries: readonly DiffEntry[];
@@ -53,11 +56,11 @@ export interface CheckInput {
   readonly env: Readonly<Record<string, string | undefined>>;
 }
 
-/** The two profiles a check compares, and the grammar that judges a measured leaf. */
+/** The two profiles a check compares, and the wire leaves the rebuild's two runs disagreed in, named by the grammar or not. */
 interface Sides {
   readonly stored: Profile;
   readonly rebuilt: Profile;
-  readonly namer: SpanNamer;
+  readonly varied: readonly string[];
 }
 
 // The body an entry's path sits under, if any.
@@ -93,9 +96,9 @@ function promptCopy(stored: string, rebuilt: string, prompt: Prompt): boolean {
   );
 }
 
-// Whether a body leaf's difference is variation either profile measured. The leaf is read with each side's own
-// session masked, as the build measured it: no variation left is none; what is left at a measured leaf is the
-// grammar's to settle on the live texts; else the leaf may carry the prompt.
+// Whether a body leaf's difference is the harness's own: a leaf a build measured as varying, whatever stands there
+// (a per-home id the derive reads back, which no grammar names); else one that reads the same with each side's own
+// session masked, as the build read it; else a copy of the prompt.
 function leafMeasured(
   before: string,
   after: string,
@@ -103,6 +106,8 @@ function leafMeasured(
   sides: Sides,
   measured: boolean,
 ): boolean {
+  if (measured) return true;
+
   const pairs = placedVariations(
     before,
     after,
@@ -110,16 +115,23 @@ function leafMeasured(
     sessionPlacements(after, sides.rebuilt.sessions[body] ?? ""),
   );
   if (pairs.length === 0) return true;
-  if (measured && ownedThroughout(before, after, pairs, sides.namer)) return true;
 
   return promptCopy(before, after, sides.stored.prompt);
 }
 
-// Whether a difference is variation either profile measured: the leaves both lists name are set aside in both
-// bodies, since one build's two runs may agree where the other's did not.
+// What a blanker leaves of an exemplar's value is the probe run's own (an id under a key its list does not name,
+// a temp path, a duration), so a string or a number may differ; the record's shape may not.
+function exemplarValue(entry: DiffEntry): boolean {
+  const kind = typeof entry.before;
+
+  return (kind === "string" || kind === "number") && typeof entry.after === kind;
+}
+
+// Whether a difference is the harness's own: the leaves either profile names and the rebuild's two runs varied in
+// are set aside in both bodies, since one build's two runs may agree where another's did not.
 function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
-  const { stored, rebuilt } = sides;
-  const leaves = new Set([...stored.unstable_leaves, ...rebuilt.unstable_leaves]);
+  const { stored, rebuilt, varied } = sides;
+  const leaves = new Set([...stored.unstable_leaves, ...rebuilt.unstable_leaves, ...varied]);
   const measured = leafMatcher(
     BODIES.flatMap((body) => [...leaves].map((leaf) => `request.${body}.${leaf}`)),
   );
@@ -128,9 +140,13 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
     if (entry.path === PROMPT_TEXT) {
       return matchesShape(rebuilt.prompt.text, stableShape(stored.prompt));
     }
+    if (entry.keys[0] === EXEMPLARS) return exemplarValue(entry);
 
     const body = bodyOf(entry.path);
     if (body === undefined) return false;
+    if (withinReordered(entry.keys.slice(2), stored.request[body], rebuilt.request[body])) {
+      return true;
+    }
     if (typeof entry.before !== "string" || typeof entry.after !== "string") return false;
 
     return leafMeasured(entry.before, entry.after, body, sides, measured(entry.path));
@@ -174,11 +190,17 @@ function rowDrift(
 
 /**
  * The drift between the stored profile and a rebuilt one: every difference but the variation either profile
- * measured and the fields expected to differ. The check's business is the prompt, the tools, and the bodies'
- * shape, not where the harness's own variation lands, so a row of a named kind that moved is quiet.
+ * measured, the leaves the rebuild's two runs disagreed in (`varied`, named by the grammar or not), the exemplars'
+ * values, and the fields expected to differ. The check's business is the prompt, the tools, and the bodies' and
+ * exemplars' shape, not where the harness's own variation lands, so a row of a named kind that moved is quiet.
  */
-export function profileDrift(stored: Profile, rebuilt: Profile, namer: SpanNamer): Drift {
-  const measured = measuredBy({ stored, rebuilt, namer });
+export function profileDrift(
+  stored: Profile,
+  rebuilt: Profile,
+  namer: SpanNamer,
+  varied: readonly string[] = [],
+): Drift {
+  const measured = measuredBy({ stored, rebuilt, varied });
   const entries = [
     ...structuralDiff(stored, rebuilt, SET_ASIDE).filter((entry) => !measured(entry)),
     ...rowDrift(stored.gaps.unstable, rebuilt.gaps.unstable, new Set(namer.unstableSpan.kinds)),
@@ -188,12 +210,12 @@ export function profileDrift(stored: Profile, rebuilt: Profile, namer: SpanNamer
 }
 
 /**
- * Rebuild the profile and compare it with the stored one.
+ * Rebuild the profile and compare it with the stored one, the rebuild's own two-run measurement set aside.
  *
  * @throws {Error} the rebuild failed
  */
 export async function checkProfile(input: CheckInput): Promise<Drift> {
-  const rebuilt = await buildProfile({
+  const { profile, varied } = await measureProfile({
     plugin: input.plugin,
     binary: input.binary,
     model: input.stored.model,
@@ -202,5 +224,5 @@ export async function checkProfile(input: CheckInput): Promise<Drift> {
     env: input.env,
   });
 
-  return profileDrift(input.stored, rebuilt, input.plugin);
+  return profileDrift(input.stored, profile, input.plugin, varied);
 }

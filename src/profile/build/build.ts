@@ -5,12 +5,15 @@
 // live capture after the slot rules fill the marks; a message text the two runs disagreed on (a wall clock stamped
 // into the turn) is unstable where it sits, as a prompt span is, each span widened to the token the plug-in's
 // grammar owns. A suite member the writer refuses by path is written less those paths, which settle in the profile
-// once per member, so derived_exact is judged on what was written.
+// once per member, so derived_exact is judged on what was written. Every wire leaf the two runs disagreed in, named
+// by the grammar or not, comes back beside the profile for `profile check` to set aside, a message's blocks in
+// another order (two tool results of one turn landing as they finish) left out as the check's own reading.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
-import { documentKeys } from "../../harnesses/contract/paths.ts";
+import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
 import {
   type Binary,
   type DroppedWrite,
@@ -30,7 +33,7 @@ import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { alignRequest, compareRequests } from "../measure/compare.ts";
-import { pathOf } from "../measure/diff.ts";
+import { pathOf, structuralDiff } from "../measure/diff.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -105,6 +108,9 @@ const ATIF_FIELDS_KIND = "atif-fields";
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
 const TRAJECTORIES_KEY = "trajectories";
 
+// The key every dialect keeps a message's blocks under: the one list whose order the harness itself varies.
+const BLOCKS = "content";
+
 /** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key. */
 export interface BuildInput {
   readonly plugin: Plugin;
@@ -130,17 +136,37 @@ export interface RunBody {
   readonly sessionId: string;
 }
 
-/** A string leaf of the wire the two runs disagreed on: its printed path, the first run's text, and the tokens the plug-in named in it. */
+/**
+ * A string leaf of the wire the two runs disagreed on: its printed path, the first run's text, the tokens the
+ * plug-in named in it, and whether a list holding it reads as the same elements in another order up to the runs'
+ * placements, which the check's own measurement leaves out and the grammar's keeps.
+ */
 export interface VariedLeaf {
   readonly path: string;
   readonly text: string;
   readonly named: readonly NamedSpan[];
+  readonly reordered: boolean;
 }
+
+/** The leaf patterns a build keeps: `unstable`, the grammar-named leaves the profile persists for `request --check`; `varied`, every disagreement but a reorder, for `profile check`. */
+export interface LeafLists {
+  readonly unstable: readonly string[];
+  readonly varied: readonly string[];
+}
+
+/** The places two strings, one of each run, disagree once each run's placements are masked. */
+type PairsOf = (mine: string, theirs: string) => SpanPair[];
 
 /** What the plug-in makes of the places two texts disagree: the tokens its grammar owns, and the places it does not. */
 export interface NamedPlaces {
   readonly named: readonly NamedSpan[];
   readonly unnamed: readonly Variation[];
+}
+
+/** A build's profile, and the wire leaves (patterns, an index as `*`) its two runs disagreed in, named by the grammar or not, a reorder left out. */
+export interface Measured {
+  readonly profile: Profile;
+  readonly varied: readonly string[];
 }
 
 /** A captured turn of the first run, labelled, with the wire leaves the second run showed vary. */
@@ -259,6 +285,77 @@ function placementPieces(text: string, run: RunBody, render: SlotRenderer): Plac
   return pieces.sort((a, b) => a.start - b.start);
 }
 
+// Whether two lists hold the same elements under `same`, each as often, in any order. tstl's
+// `ranges.is_permutation` is this comparison under the same comparator, equivalent and not smaller, so it stays here.
+function samePermutation(
+  mine: unknown,
+  theirs: unknown,
+  same: (mine: unknown, theirs: unknown) => boolean,
+): boolean {
+  if (!Array.isArray(mine) || !Array.isArray(theirs) || mine.length !== theirs.length) return false;
+
+  const left = [...theirs];
+
+  return mine.every((item) => {
+    const at = left.findIndex((other) => same(item, other));
+    if (at === -1) return false;
+
+    left.splice(at, 1);
+
+    return true;
+  });
+}
+
+/**
+ * Whether the blocks of one message (the `content` list of an element of the body's own list) holding a differing
+ * leaf at `keys`, read from the body's root, hold the same elements under `same` on both sides, so their order
+ * alone differs: two tool results of one turn land as they finish, and a compaction's reminders came back in
+ * either order. Every other list (the body's own items, messages, tools and system blocks, a namespace's tools, a
+ * schema's required names) is the request's order, which the derive reads, so a swap there is a difference.
+ */
+export function withinReordered(
+  keys: readonly (string | number)[],
+  mine: unknown,
+  theirs: unknown,
+  same: (mine: unknown, theirs: unknown) => boolean = isDeepStrictEqual,
+): boolean {
+  const [list, element, blocks, block] = keys;
+  const inBlocks =
+    typeof list === "string" &&
+    typeof element === "number" &&
+    blocks === BLOCKS &&
+    typeof block === "number";
+  if (!inBlocks) return false;
+
+  const path = [list, element, blocks];
+
+  // Own properties alone (`valueAt`), as the diff walked them: `@thi.ng/paths` getInUnsafe follows inherited
+  // ones, so a parsed `__proto__` key reads apart.
+  return samePermutation(valueAt(mine, path), valueAt(theirs, path), same);
+}
+
+// The masked comparison of the two runs' strings, prepared once per turn pair.
+function placedPairs(first: RunBody, second: RunBody, render: SlotRenderer): PairsOf {
+  return (mine, theirs) =>
+    placedVariations(
+      mine,
+      theirs,
+      placementPieces(mine, first, render),
+      placementPieces(theirs, second, render),
+    );
+}
+
+// Whether two values of the two runs read the same once each run's placements are masked: every leaf the
+// structural diff finds apart is a pair of strings with no variation left after the masking.
+function sameUpToPlacements(mine: unknown, theirs: unknown, pairsOf: PairsOf): boolean {
+  return structuralDiff(mine, theirs).every(
+    (entry) =>
+      typeof entry.before === "string" &&
+      typeof entry.after === "string" &&
+      pairsOf(entry.before, entry.after).length === 0,
+  );
+}
+
 // Every string leaf the two wire values share a path to, in the first's key order: arrays of one length and
 // objects are walked, anything else is no leaf of both.
 function eachSharedLeaf(
@@ -287,27 +384,28 @@ function eachSharedLeaf(
 
 /**
  * The string leaves of `first`'s wire body that `second`, the same turn of the other run, did not reproduce once
- * each run's placement values are masked, each with the tokens the plug-in's grammar owns in it; a leaf whose every
- * variation no rule holds is left to the derivation's own comparison, as is any difference of shape.
+ * each run's placement values are masked, each with the tokens the plug-in's grammar owns in it, none where no rule
+ * holds (a per-home id the derive reads back), and whether a list holding it is the same in another order; a
+ * difference of shape is left to the derivation's own comparison.
  */
 export function variedLeaves(
   plugin: Pick<Plugin, "unstableSpan" | "slotSite">,
   first: RunBody,
   second: RunBody,
 ): VariedLeaf[] {
-  const render = rendererOf(plugin);
+  const pairsOf = placedPairs(first, second, rendererOf(plugin));
+  const same = (mine: unknown, theirs: unknown): boolean =>
+    sameUpToPlacements(mine, theirs, pairsOf);
   const varied: VariedLeaf[] = [];
   eachSharedLeaf(first.body, second.body, [], (mine, theirs, keys) => {
     if (mine === theirs) return;
 
-    const pairs = placedVariations(
-      mine,
-      theirs,
-      placementPieces(mine, first, render),
-      placementPieces(theirs, second, render),
-    );
+    const pairs = pairsOf(mine, theirs);
+    if (pairs.length === 0) return;
+
     const { named } = namePlaces(plugin, mine, theirs, pairs);
-    if (named.length > 0) varied.push({ path: pathOf(keys), text: mine, named });
+    const reordered = withinReordered(keys, first.body, second.body, same);
+    varied.push({ path: pathOf(keys), text: mine, named, reordered });
   });
 
   return varied;
@@ -318,12 +416,21 @@ function leafRows(leaves: readonly VariedLeaf[], label: string): UnstableRow[] {
   return leaves.flatMap((leaf) => spanRows(leaf.text, leaf.named, `${label}: ${leaf.path}`));
 }
 
-// The varying leaves' paths with their indices opened, so a turn of another length is covered: what the profile
-// keeps and `request --check` honors.
-function leafPatterns(paired: readonly PairedTurn[]): string[] {
-  const patterns = paired.flatMap(({ leaves }) => leaves.map((leaf) => leafPattern(leaf.path)));
+// The leaves' paths with their indices opened, so a turn of another length is covered.
+function leafPatterns(leaves: readonly VariedLeaf[]): string[] {
+  return [...new Set(leaves.map((leaf) => leafPattern(leaf.path)))].sort();
+}
 
-  return [...new Set(patterns)].sort();
+/**
+ * The two leaf lists of a build: the profile's `unstable_leaves` are the leaves with a grammar-named token, a
+ * reorder among them, as the grammar measured them for `request --check`; `varied` is every disagreement but a
+ * reorder, which `profile check` reads from the rebuild and sets aside.
+ */
+export function leafLists(leaves: readonly VariedLeaf[]): LeafLists {
+  return {
+    unstable: leafPatterns(leaves.filter((leaf) => leaf.named.length > 0)),
+    varied: leafPatterns(leaves.filter((leaf) => !leaf.reordered)),
+  };
 }
 
 function inputsOf(placement: Placement, model: string, env: BuildInput["env"]): SlotInputs {
@@ -739,12 +846,12 @@ export async function fetchForFence(
 }
 
 /**
- * Build the profile of the plug-in's binary.
+ * Build the profile of the plug-in's binary, with the wire leaves its two runs disagreed in.
  *
  * @throws {Error} a probe suite failed, the plug-in's dialect is not the one the recorder saw, or the binary
  *   could not be run; every temp directory is removed either way
  */
-export async function buildProfile(input: BuildInput): Promise<Profile> {
+export async function measureProfile(input: BuildInput): Promise<Measured> {
   await fetchForFence(input.fence, input.notice);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
@@ -762,6 +869,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     compaction: compaction?.turn.first.request,
   });
   const paired = pairedTurns(input, first, second);
+  const lists = leafLists(paired.flatMap((turn) => turn.leaves));
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
     model: input.model,
@@ -776,7 +884,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     request: { turn: parsedBody(lastUserTurn(first.base).first), compact: null },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
-    unstable_leaves: leafPatterns(paired),
+    unstable_leaves: lists.unstable,
     sessions: {
       turn: first.base.files.sessionId,
       compact: compaction === undefined ? null : compaction.capture.files.sessionId,
@@ -820,5 +928,17 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     settled.push(...member.settled);
   }
 
-  return profileOf(fields, { ...known, open: unique(open), settled: unique(settled) });
+  return {
+    profile: profileOf(fields, { ...known, open: unique(open), settled: unique(settled) }),
+    varied: lists.varied,
+  };
+}
+
+/**
+ * The profile of the plug-in's binary alone, as the store keeps it.
+ *
+ * @throws {Error} as `measureProfile`
+ */
+export async function buildProfile(input: BuildInput): Promise<Profile> {
+  return (await measureProfile(input)).profile;
 }

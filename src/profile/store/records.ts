@@ -184,10 +184,7 @@ export interface ProfileFields extends ProfileKey {
   readonly exemplars: Exemplars;
   readonly side_calls: readonly SideCall[];
 
-  /**
-   * The wire paths of the string leaves the two probe runs disagreed in outside the prompt, an index as `*`
-   * (`input[*].id`, `messages[*].content`): where the comparison lets the plug-in's grammar settle a difference.
-   */
+  /** The wire paths (an index as `*`) of the string leaves the two probe runs disagreed in under a token the plug-in's grammar names: `request --check` lets the grammar settle a difference there, `profile check` sets one aside whole. */
   readonly unstable_leaves: readonly string[];
 
   /** The session each live body continued: what the build masked where it measured the bodies, and `profile check` masks in each. */

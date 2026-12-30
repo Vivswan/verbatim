@@ -2,12 +2,15 @@
 // run-to-run variation (an id minted at the turn, the text quoted in its unstable rows) counted as drift would fail
 // every healthy check of such a harness, and a changed prompt not counted would let the harness move unseen.
 import { beforeAll, expect, test } from "bun:test";
+import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import type { Profile, Prompt, UnstableRow } from "../../../src/profile/store/records.ts";
+import type { Tool } from "../../../src/request/records.ts";
+import type { JsonObject } from "../../../src/shared/json.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary, exampleProfile } from "../../helpers/profile/example.ts";
 import {
@@ -28,6 +31,25 @@ const ONE = "11111111-1111-4111-8111-111111111111";
 const TWO = "22222222-2222-4222-8222-222222222222";
 const THREE = "33333333-3333-4333-8333-333333333333";
 const FOUR = "44444444-4444-4444-8444-444444444444";
+
+// An exemplar as one probe run leaves it and as the other run would: what a blanker leaves of a string or a number
+// (an id under a key its list does not name, the probe's temp path, a duration) is the run's own, so the check
+// holds an exemplar to its shape alone.
+const RECORD = {
+  type: "user",
+  id: "",
+  cwd: "/tmp/run-a/workspace",
+  compactMetadata: { durationMs: 12, preservedSegment: { anchorUuid: ONE }, uuids: [ONE] },
+  skills_paths: [{ absolute: "/tmp/run-a/home/skills/notes" }],
+  done: true,
+};
+const OTHER_RUN = {
+  ...RECORD,
+  id: ONE,
+  cwd: "/tmp/run-b/workspace",
+  compactMetadata: { durationMs: 34, preservedSegment: { anchorUuid: TWO }, uuids: [TWO] },
+  skills_paths: [{ absolute: "/tmp/run-b/home/skills/notes" }],
+};
 
 // Two builds each, as a check compares a stored profile with a rebuilt one: the minting example, whose runs vary
 // in a wire leaf and whose unstable rows quote the minted id, and the plain example, whose runs vary in nothing.
@@ -172,8 +194,8 @@ function twoSessions(turn: string, compact: string, carried = turn): Profile {
   });
 }
 
-// A measured leaf that carries the session beside a token the grammar names by the text before it, the session
-// included: the grammar must read the live text, with the session masked for the diff alone.
+// A measured leaf that carries the session beside a value the build's two runs disagreed in: the build measured
+// the leaf as the harness's own, so what stands there in a rebuild is not the check's to judge.
 function stamped(session: string, stamp: string): Profile {
   return exampleProfile({
     request: {
@@ -288,25 +310,30 @@ test("each body masks the session it continued, not the other body's: a turn bod
   ).toEqual(["request.turn.metadata.user_id"]);
 });
 
-test("the grammar judges a measured leaf on its live text, the session masked for the diff alone: a rule that reads the session before its token still owns it", () => {
+test("a measured leaf is the harness's own whatever the grammar owns: a per-home value no rule names (a device id) is no drift at a leaf either profile names or the rebuild's runs varied in, and drift at one neither did", () => {
   const byContext = {
     unstableSpan: spanNamer([{ pattern: /(?<=sid=[0-9a-f-]{36};stamp=)\d+/g, kind: "stamp" }]),
   };
+  const device = (id: string): Profile => stamped(ONE, id.repeat(16));
+  const unlisted = (id: string): Profile => ({ ...device(id), unstable_leaves: [] });
 
   expect(profileDrift(stamped(ONE, "10"), stamped(TWO, "11"), byContext).entries).toEqual([]);
+  expect(profileDrift(stamped(ONE, "10"), stamped(TWO, "11"), example).entries).toEqual([]);
+  expect(profileDrift(device("a1b2"), device("c3d4"), example).entries).toEqual([]);
+  expect(profileDrift(unlisted("a1b2"), unlisted("c3d4"), example, [MINTED_LEAF]).entries).toEqual(
+    [],
+  );
   expect(
-    profileDrift(stamped(ONE, "10"), stamped(TWO, "11"), example).entries.map(
-      (entry) => entry.path,
-    ),
+    profileDrift(unlisted("a1b2"), unlisted("c3d4"), example).entries.map((entry) => entry.path),
   ).toEqual(["request.turn.metadata.user_id"]);
 });
 
 // An unstable row is identified by its kind and its place; its span and excerpt are what one build measured
 // there. A row one side alone holds is the harness's own where the grammar names its kind (one build's two runs
-// agreed where the other's did not), and drift where no rule names it. The body's leaf is the grammar's to settle.
+// agreed where the other's did not), and drift where no rule names it. The body's leaf, measured, is set aside.
 test.each([
   ["another id, the same place", {}, MINTING_NAMER, []],
-  ["another id, the grammar owning nothing", {}, example, ["request.turn.metadata.user_id"]],
+  ["another id, the grammar owning nothing", {}, example, []],
   ["a span that moved", { span: { start: 2, end: 38 } }, MINTING_NAMER, []],
   ["another place, a kind the grammar names", { where: "prompt" }, MINTING_NAMER, []],
   [
@@ -341,16 +368,8 @@ test("a measured leaf with no pattern stored is drift; a row the rebuild gained 
   ).toEqual(["gaps.unstable[1]"]);
 });
 
-test("a row and a leaf one build alone measured, of a kind the grammar names, are no drift in either direction, the leaf set aside in both bodies; the same row of a kind no rule names is drift", () => {
-  const reminders = {
-    unstableSpan: spanNamer([
-      {
-        pattern:
-          /Note: the file "[^"]*" was read or changed before this conversation was summarized/g,
-        kind: "file-reference",
-      },
-    ]),
-  };
+test("a row and a leaf one build alone measured are no drift in either direction where the grammar names the kind, the leaf set aside in both bodies; the same row of a kind no rule names is drift, the leaf still set aside", () => {
+  const reminders = { unstableSpan: claudeCodeSpans };
 
   expect(
     profileDrift(reminded("a.txt", true), reminded("b.txt", false), reminders).entries,
@@ -362,11 +381,138 @@ test("a row and a leaf one build alone measured, of a kind the grammar names, ar
     profileDrift(reminded("a.txt", true), reminded("b.txt", false), example).entries.map(
       (entry) => entry.path,
     ),
+  ).toEqual(["gaps.unstable[0]"]);
+});
+
+// A message's blocks in another order: the probe's two-call turn lands its two results as they finish, so two
+// builds may carry them swapped while neither build's own two runs did.
+function resulted(blocks: readonly JsonObject[]): Profile {
+  return exampleProfile({
+    request: {
+      turn: { model: "{model}", messages: [{ role: "user", content: [...blocks] }] },
+      compact: null,
+    },
+  });
+}
+
+test("a message's blocks in another order are the harness's own: two tool results swapped are no drift, their content a text or a block list, one of them changed is that leaf's drift, and the tools list reordered is drift", () => {
+  const first = { type: "tool_result", tool_use_id: "call-1", content: "alpha" };
+  const second = { type: "tool_result", tool_use_id: "call-2", content: "beta" };
+  const blocks = (result: typeof first): JsonObject => ({
+    ...result,
+    content: [{ type: "text", text: result.content }],
+  });
+
+  expect(
+    profileDrift(resulted([first, second]), resulted([second, first]), example).entries,
+  ).toEqual([]);
+  expect(
+    profileDrift(
+      resulted([blocks(first), blocks(second)]),
+      resulted([blocks(second), blocks(first)]),
+      example,
+    ).entries,
+  ).toEqual([]);
+  expect(
+    profileDrift(
+      resulted([first, second]),
+      resulted([first, { ...second, content: "gamma" }]),
+      example,
+    ).entries.map((entry) => entry.path),
+  ).toEqual(["request.turn.messages[0].content[1].content"]);
+
+  const tools = exampleProfile().tools;
+  const writer = { ...tools[0], name: "write_file" } as Tool;
+
+  expect(
+    profileDrift(
+      exampleProfile({ tools: [...tools, writer] }),
+      exampleProfile({ tools: [writer, ...tools] }),
+      example,
+    ).entries.map((entry) => entry.path),
+  ).toEqual(["tools[0].name", "tools[1].name"]);
+});
+
+// The body's own lists are the request's order, which the derive reads back (codex clones the last input item
+// as the next turn's), so a swap there is a difference; the parts inside one item are a message's blocks.
+test("the body's own lists keep their order: two input items swapped are drift, the parts inside one item swapped are not, an item of another type is drift, and a namespace's tools swapped are drift", () => {
+  const item = (role: string, text: string): JsonObject => ({
+    type: "message",
+    role,
+    content: [{ type: "input_text", text }],
+  });
+  const turn = (input: readonly JsonObject[]): Profile =>
+    exampleProfile({ request: { turn: { model: "{model}", input: [...input] }, compact: null } });
+  const user = item("user", "First.");
+  const reply = item("assistant", "Done.");
+  const parts = (texts: readonly string[]): JsonObject => ({
+    ...user,
+    content: texts.map((text) => ({ type: "input_text", text })),
+  });
+
+  expect(
+    profileDrift(turn([user, reply]), turn([reply, user]), example).entries.map(
+      (entry) => entry.path,
+    ),
   ).toEqual([
-    "request.compact.messages[0].content",
-    "request.turn.messages[0].content",
-    "gaps.unstable[0]",
+    "request.turn.input[0].content[0].text",
+    "request.turn.input[0].role",
+    "request.turn.input[1].content[0].text",
+    "request.turn.input[1].role",
   ]);
+  expect(
+    profileDrift(turn([parts(["a", "b"])]), turn([parts(["b", "a"])]), example).entries,
+  ).toEqual([]);
+  expect(
+    profileDrift(
+      turn([user, reply]),
+      turn([user, { ...reply, type: "function_call" }]),
+      example,
+    ).entries.map((entry) => entry.path),
+  ).toEqual(["request.turn.input[1].type"]);
+
+  const namespace = (names: readonly string[]): JsonObject => ({
+    type: "namespace",
+    name: "agents",
+    tools: names.map((name) => ({ type: "function", name })),
+  });
+  const tooled = (tools: readonly JsonObject[]): Profile =>
+    exampleProfile({
+      request: { turn: { model: "{model}", input: [user], tools: [...tools] }, compact: null },
+    });
+
+  expect(
+    profileDrift(
+      tooled([namespace(["spawn", "send"])]),
+      tooled([namespace(["send", "spawn"])]),
+      example,
+    ).entries.map((entry) => entry.path),
+  ).toEqual(["request.turn.tools[0].tools[0].name", "request.turn.tools[0].tools[1].name"]);
+});
+
+test.each([
+  ["the other run's ids, paths, and duration, nested and in a list", { user: OTHER_RUN }, []],
+  ["a field added", { user: { ...RECORD, extra: "" } }, ["exemplars.user.extra"]],
+  [
+    "a field of another type",
+    { user: { ...RECORD, compactMetadata: { ...RECORD.compactMetadata, durationMs: "12" } } },
+    ["exemplars.user.compactMetadata.durationMs"],
+  ],
+  ["a flag flipped", { user: { ...RECORD, done: false } }, ["exemplars.user.done"]],
+  [
+    "a list of another length",
+    { user: { ...RECORD, compactMetadata: { ...RECORD.compactMetadata, uuids: [ONE, TWO] } } },
+    ["exemplars.user.compactMetadata.uuids"],
+  ],
+  ["a kind added", { user: RECORD, tool: { type: "tool" } }, ["exemplars.tool"]],
+])("a rebuilt exemplar with %s", (_name, rebuilt, paths) => {
+  expect(
+    profileDrift(
+      exampleProfile({ exemplars: { user: RECORD } }),
+      exampleProfile({ exemplars: rebuilt }),
+      example,
+    ).entries.map((entry) => entry.path),
+  ).toEqual(paths);
 });
 
 test("a rebuild that differs only in built_at and binary is no drift", () => {

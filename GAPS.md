@@ -211,9 +211,9 @@ Measured by the profile build of codex-cli 0.179.0: the binary from the npm plat
 
 ### unstable
 
-Codex sends no system prompt, so the two runs' comparison has no prompt text; what varied between them is the wire leaves below, which the comparison lets the plug-in's grammar settle (a token of the same kind on both sides), as the profile's `unstable_leaves` name them:
+Codex sends no system prompt, so the two runs' comparison has no prompt text; what varied between them under a token the plug-in's grammar names is the wire leaves below, as the profile's `unstable_leaves` name them. `request --check` lets the grammar settle a difference there; `profile check` sets one aside whole, fixed text included, as at every leaf the rebuild's two runs disagreed in:
 
-- `minted-id` the ids Codex mints at the turn, UUIDv7 under `msg_` (`thread-context-ids/src/lib.rs`, `Uuid::now_v7`): the turn item's and the injected items' (`input[*].id`), the turn's own (`client_metadata.turn_id`, `root_turn_id`, and both inside `x-codex-turn-metadata`), and a new context window's inside that string; a v5 id (the base item's, the thread's) is nobody's and must match
+- `minted-id` the ids Codex mints at the turn, UUIDv7 (`thread-context-ids/src/lib.rs`, `Uuid::now_v7`): the turn item's and the injected items' under `msg_` (`input[*].id`), the turn's own bare (`client_metadata.turn_id`, `root_turn_id`, and both inside `x-codex-turn-metadata`), and a new context window's inside that string; a v5 id (the base item's, derived from the thread id) is nobody's and must match under `request --check`
 - `turn-start` the turn's start as a millisecond count inside `x-codex-turn-metadata` (`turn_started_at_unix_ms`)
 
 ### open
