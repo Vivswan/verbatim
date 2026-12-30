@@ -64,6 +64,7 @@ import {
   READ_BACK_LABELS,
   readBackDefects,
 } from "../../helpers/atif/read_back.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
 import { gapKindVerdicts, settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
@@ -113,7 +114,7 @@ const ISOLATE = createCommand()
   .opts().isolate;
 const HOME = process.env.HOME ?? "";
 const SCRATCH = join(HOME, "e2e");
-const HARNESS_TIMEOUT_MS = 30 * 60 * 1000;
+const HARNESS_TIMEOUT_MS = scaled(30 * 60 * 1000);
 const SESSION_TURN = { type: "user", text: "Say hello." } as const;
 const READINGS = { labels: { before: "first reading", after: "second reading" } } as const;
 const HELLO: ScriptedTurn = {

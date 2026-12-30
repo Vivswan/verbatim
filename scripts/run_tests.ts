@@ -5,6 +5,9 @@
 // The unit tier runs in CI as groups, one per prefix GROUP_PATH_PREFIXES names (a harness's folder, or one whose builds
 // would hold the gate alone) and core for every other file; a group's files go to `bun test` as a list, so each file
 // runs in exactly one group.
+// Under VERBATIM_TEST_CAP_SCALE, bun's default per-test cap is raised by the same scale as the files' own caps. The
+// variable is read once here (tests/helpers/host/constants.ts, which refuses an invalid value) and the resolved scale
+// goes to the test process under the same name, so an env file bun loads for that process cannot split the two.
 
 import {
   chmodSync,
@@ -21,12 +24,18 @@ import { join, resolve, sep } from "node:path";
 import type { Subprocess } from "bun";
 import which from "which";
 import { HARNESSES } from "../src/harnesses/contract/registry.ts";
+import { CAP_SCALE, SCALE_VARIABLE, scaled } from "../tests/helpers/host/constants.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";
 const TIER_MARK = "VERBATIM_TEST_TIER";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
+// bun's own per-test cap, which --timeout replaces for the files that set none; a file's setDefaultTimeout wins over both.
+const BUN_DEFAULT_TIMEOUT = 5_000;
+// At 1 bun keeps its own default.
+const TIMEOUT_ARGS: readonly string[] =
+  CAP_SCALE === 1 ? [] : ["--timeout", String(scaled(BUN_DEFAULT_TIMEOUT))];
 // The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
 // rmdir through the same PATH, so a host that can mount shows it in the unit tier. mkfifo makes the FIFO destination
 // the staged write's tests hand to a reader.
@@ -243,6 +252,8 @@ function launcherEnv(home: string, tier: "unit" | "e2e"): Record<string, string>
     PATH: tier === "unit" ? unitPath(home) : (process.env.PATH ?? ""),
     [LAUNCHER_MARK]: "1",
     [TIER_MARK]: tier,
+    // The scale as resolved here wins over any env file bun loads for the test process.
+    [SCALE_VARIABLE]: String(CAP_SCALE),
   });
 }
 
@@ -258,7 +269,7 @@ async function runTests(run: Run): Promise<number> {
   process.on("SIGINT", forward);
   process.on("SIGTERM", forward);
   try {
-    child = Bun.spawn([...run.command, ...run.args, ...files], {
+    child = Bun.spawn([...run.command, ...TIMEOUT_ARGS, ...run.args, ...files], {
       cwd: REPO_ROOT,
       env: launcherEnv(home.path, run.tier),
       stdio: ["inherit", "inherit", "inherit"],

@@ -59,6 +59,12 @@ A group's files reach `bun test` as a list, so an empty group fails and a filter
 
 Everything after the reserved argument goes to `bun test` unchanged: one file is `bun run test ./tests/cli/app/main.test.ts`, one test is `bun run test -t "<name pattern>"`, and `bun run test --group core --parallel` runs core's files across worker processes.
 
+On a loaded machine, `VERBATIM_TEST_CAP_SCALE=<n>` multiplies by `<n>`, for that run alone, every per-test cap that goes through `scaled` in `tests/helpers/host/constants.ts`, and bun's 5 s default for the tests that set none, each a whole number of milliseconds never under 1. CI never sets it.
+
+The caps that go through it: the host module's own, `tests/helpers/profile/constants.ts`, the package build and large-session caps under `tests/scripts/`, and the harness and build timeouts under `tests/e2e/gate/`.
+
+Unset or empty reads as 1, and any other value must decode to a positive finite number or the run is refused before a test runs. The launcher reads the variable once and hands the resolved scale to every test, so it belongs in the launcher's own environment, never only in an env file forwarded to bun.
+
 ## Commits
 
 Subjects are [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `feat:`, `fix:`, `perf:`, and `revert:` release, and so does a breaking change marked with `!` after the type or with a `BREAKING CHANGE:` footer, whatever its type; the other types do not. The body is plain prose, one line per paragraph, never hard-wrapped.

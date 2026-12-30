@@ -22,6 +22,7 @@ import {
   printProfileKey,
 } from "../../../src/profile/store/records.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
 import { type Pin, pinsOf } from "../../helpers/repo/pins.ts";
 import { requestCellVerdict } from "../../helpers/repo/readme.ts";
@@ -49,7 +50,7 @@ const ISOLATE = createCommand()
 const HOME = process.env.HOME ?? "";
 const BINARIES = givenDir("VERBATIM_E2E_BINARIES") ?? join(HOME, "e2e", "binaries");
 const CACHE = givenDir("VERBATIM_E2E_CACHE") ?? join(HOME, ".cache");
-const BUILD_TIMEOUT_MS = 30 * 60 * 1000;
+const BUILD_TIMEOUT_MS = scaled(30 * 60 * 1000);
 
 // The pins this run is about: the one VERBATIM_E2E_HARNESS names, refused when the pins file does not pin it, else every pin.
 function subjects(): Pin[] {

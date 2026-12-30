@@ -32,8 +32,9 @@ import { projectSlug } from "../../src/harnesses/claude-code/session/locate.ts";
 import { HARNESSES, harnessNamed } from "../../src/harnesses/contract/registry.ts";
 import { cacheRoot, PROBE_MODEL } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
+import { scaled } from "../helpers/host/constants.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
-import { buildPackage, PACKAGE_BUILD_CAP } from "./fixtures.ts";
+import { buildPackage, PACKAGE_BUILD_CAP, PACKAGE_BUILD_MS } from "./fixtures.ts";
 
 const V8_MAX_STRING_LENGTH = 0x1fffffe8;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";
@@ -61,7 +62,7 @@ const WRITE_RSS_FACTOR = 6;
 const TO_RSS_FACTOR = 10;
 // The cap holds the package build, the 629 MB write and read, and the 629 MB document written, read whole, and
 // read back.
-const CAP = PACKAGE_BUILD_CAP + 300_000;
+const CAP = scaled(PACKAGE_BUILD_MS + 300_000);
 const TO_TRAJECTORY_ID = "55555555-5555-4555-8555-555555555555";
 // The bytes whose base64 is exactly the limit: one more byte spells past it alone, three fewer fit alone.
 const BASE64_LIMIT_BYTES = (V8_MAX_STRING_LENGTH / 4) * 3;

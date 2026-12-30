@@ -1,6 +1,6 @@
 // What every test gets from the launcher and never sees from inside it: the scratch HOME, the temp directory inside
-// it, the tier's PATH, the two marks, and the sweep of homes left by killed runs. A drift in any of them goes
-// unnoticed by the tests it launches.
+// it, the tier's PATH, the two marks, bun's default cap under VERBATIM_TEST_CAP_SCALE, and the sweep of homes left
+// by killed runs. A drift in any of them goes unnoticed by the tests it launches.
 // The unit tier's PATH is pinned by what crosses it: a harness on the caller's PATH stays out, bun and git get in.
 // A group is pinned by the files that run under it, and the workflow's matrix by the launcher's groups: a group the
 // matrix lacks would run nowhere in CI and stay unnoticed.
@@ -27,12 +27,15 @@ import { byteNamesTaken, pathsUnder, spelledDirectory } from "../helpers/host/fs
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const LAUNCHER = join("scripts", "run_tests.ts");
+const CAPS = join("tests", "helpers", "host", "constants.ts");
 const CHECKS_WORKFLOW = join(".github", "workflows", "checks.yml");
 const MARKER = join("bin", "marker");
 const UNIT_REPORT = join("tests", "report.test.ts");
 const SPEC_REPORT = join("tests", "report.spec.ts");
 const E2E_REPORT = join("tests", "e2e", "report.test.ts");
 const FAILING_FILE = join("tests", "failing.test.ts");
+const SLOW_FILE = join("tests", "slow.test.ts");
+const SCALE_FILE = "scale.env";
 const FOLDER_GROUP = FOLDER_GROUPS[0] ?? "";
 const HARNESS_GROUP = HARNESS_GROUPS[0] ?? "";
 const EMPTY_GROUP = HARNESS_GROUPS[1] ?? "";
@@ -81,10 +84,39 @@ const REFUSED_GROUPS = [
   ["a name no group has", ["--group", "nope"]],
   ["the example, whose tests are core's", ["--group=example"]],
 ] as const;
+// The scale's routes into a run, and what the report (the scale the test process saw, the env file's mark) and the
+// slow test see under each: the launcher hands down the scale it resolved, so an env file bun loads for the test
+// process alone reaches neither the caps nor the default timeout, and a tiny scale still times out, at 1 ms.
+const SCALE_RUNS = [
+  ["no variable", [], undefined, 0, ["1", undefined], undefined],
+  ["the environment at 0.002", [], "0.002", 1, ["0.002", undefined], "timed out after 10ms"],
+  [
+    "an env file at 0.002 forwarded with --env-file",
+    [`--env-file=${SCALE_FILE}`],
+    undefined,
+    0,
+    ["1", "loaded"],
+    undefined,
+  ],
+  [
+    "the environment at a tiny 0.0000001",
+    [],
+    "0.0000001",
+    1,
+    ["1e-7", undefined],
+    "timed out after 1ms",
+  ],
+] as const;
 const FAILING_TEST = `import { test } from "bun:test";
 
 test("fails", () => {
   throw new Error("meant to fail");
+});
+`;
+const SLOW_TEST = `import { test } from "bun:test";
+
+test("sleeps", async () => {
+  await Bun.sleep(60);
 });
 `;
 
@@ -123,7 +155,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const KEYS = ["HOME", "TMPDIR", "TMP", "TEMP", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-  "XDG_STATE_HOME", "VERBATIM_TEST_LAUNCHER", "VERBATIM_TEST_TIER"];
+  "XDG_STATE_HOME", "VERBATIM_TEST_LAUNCHER", "VERBATIM_TEST_TIER", "VERBATIM_TEST_CAP_SCALE",
+  "LAUNCHER_ENV_FILE_MARK"];
 
 test("report", () => {
   const bin = join(process.env.HOME ?? "", "bin");
@@ -135,14 +168,16 @@ test("report", () => {
 `;
 }
 
-// A checkout holding what the launcher loads and the tests it will run, so the repository's own tests never run
-// under a test: reporting files in core under two of bun's test names, in the example's folder, in a harness's
-// folder, deep in a folder FOLDER_GROUPS names, and in the end-to-end tier, and a failing file in core. Returns the
-// PATH to give the launcher: hostbin/, holding a harness, ahead of the caller's own.
+// A checkout holding what the launcher loads (the cap module it reads the scale from included) and the tests it
+// will run, so the repository's own tests never run under a test: reporting files in core under two of bun's test
+// names, in the example's folder, in a harness's folder, deep in a folder FOLDER_GROUPS names, and in the end-to-end
+// tier, and in core a failing file and a slow one, and an env file naming a scale. Returns the PATH to give the
+// launcher: hostbin/, holding a harness, ahead of the caller's own.
 function scratchCheckout(root: string): string {
   for (const [file, content] of [
     ["bunfig.toml", '[test]\nroot = "tests"\npathIgnorePatterns = ["tests/e2e/**"]\n'],
     ["bunfig.e2e.toml", '[test]\nroot = "tests/e2e"\n'],
+    [SCALE_FILE, "VERBATIM_TEST_CAP_SCALE=0.002\nLAUNCHER_ENV_FILE_MARK=loaded\n"],
     [UNIT_REPORT, reportTest(UNIT_REPORT)],
     [SPEC_REPORT, reportTest(SPEC_REPORT)],
     [E2E_REPORT, reportTest(E2E_REPORT)],
@@ -150,12 +185,15 @@ function scratchCheckout(root: string): string {
     [HARNESS_REPORT, reportTest(HARNESS_REPORT)],
     [EXAMPLE_REPORT, reportTest(EXAMPLE_REPORT)],
     [FAILING_FILE, FAILING_TEST],
+    [SLOW_FILE, SLOW_TEST],
   ] as const) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), content);
   }
   mkdirSync(join(root, "scripts"));
   copyFileSync(join(REPO_ROOT, LAUNCHER), join(root, LAUNCHER));
+  mkdirSync(dirname(join(root, CAPS)), { recursive: true });
+  copyFileSync(join(REPO_ROOT, CAPS), join(root, CAPS));
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
   symlinkSync(join(REPO_ROOT, "src"), join(root, "src"));
 
@@ -194,8 +232,13 @@ function modeSet(path: string | Buffer, mode: number): Disposable {
 
 // What a launcher runs under: the scratch checkout as its cwd, the PATH scratchCheckout gave, the checkout's tmp
 // as the OS temp directory, and the marks cleared on the way in, so the report proves the launcher supplied them,
-// not this run's own.
-function launcherOptions(root: string, path: string, report: string): LaunchOptions {
+// not this run's own; the scale is the test's own too, never the suite's.
+function launcherOptions(
+  root: string,
+  path: string,
+  report: string,
+  scale?: string,
+): LaunchOptions {
   return {
     cwd: root,
     env: {
@@ -205,6 +248,7 @@ function launcherOptions(root: string, path: string, report: string): LaunchOpti
       LAUNCHER_REPORT: report,
       VERBATIM_TEST_LAUNCHER: undefined,
       VERBATIM_TEST_TIER: undefined,
+      VERBATIM_TEST_CAP_SCALE: scale,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -241,7 +285,7 @@ function reportsIn(file: string): Report[] {
     .map((line) => JSON.parse(line) as Report);
 }
 
-function launch(root: string, args: readonly string[]): Launch {
+function launch(root: string, args: readonly string[], scale?: string): Launch {
   const path = scratchCheckout(root);
   const tmp = join(root, "tmp");
   const swept = layHomes(tmp);
@@ -250,7 +294,7 @@ function launch(root: string, args: readonly string[]): Launch {
   const report = join(root, "report.json");
   const run = Bun.spawnSync(
     [process.execPath, join(root, LAUNCHER), ...args],
-    launcherOptions(root, path, report),
+    launcherOptions(root, path, report, scale),
   );
 
   return {
@@ -293,6 +337,7 @@ test.each(TIERS)(
           XDG_STATE_HOME: join(home, ".local", "state"),
           VERBATIM_TEST_LAUNCHER: "1",
           VERBATIM_TEST_TIER: tier,
+          VERBATIM_TEST_CAP_SCALE: "1",
         },
         tmpdir: join(home, "tmp"),
         tools: unit ? expect.arrayContaining(["bun", "git"]) : [],
@@ -448,3 +493,22 @@ test("checks.yml runs the unit tier as one job per group the launcher defines, s
 
   expect(workflow.jobs.unit.strategy.matrix.group).toEqual([...GROUPS]);
 });
+
+test.each(SCALE_RUNS)(
+  "%s: the report sees the scale the launcher resolved and whether the env file loaded, and the slow test runs under bun's default scaled by it",
+  (_route, flags, scale, code, report, timeout) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const run = launch(scratch.path, [...flags, `./${UNIT_REPORT}`, `./${SLOW_FILE}`], scale);
+
+    expect(run.code).toBe(code);
+    expect(
+      run.reports.map((entry) => [
+        entry.env.VERBATIM_TEST_CAP_SCALE,
+        entry.env.LAUNCHER_ENV_FILE_MARK,
+      ]),
+    ).toEqual([[...report]]);
+    if (timeout === undefined) expect(run.stderr).not.toContain("timed out");
+    else expect(run.stderr).toContain(timeout);
+    expect(run.left).toEqual(run.kept);
+  },
+);
