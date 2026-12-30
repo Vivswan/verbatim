@@ -5,8 +5,10 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
+import { sentItem } from "../../../../src/harnesses/codex/request/passthrough.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
@@ -539,4 +541,35 @@ test("under the launcher's own provider a message's encrypted content and a call
   expect(withReasoning.find((item) => item.type === "reasoning")?.encrypted_content).toBe(
     "reasoning-sealed",
   );
+});
+
+// serde writes `ResponseItem::Reasoning` (protocol/src/models.rs L1193-1206) with `summary` always, `content` under
+// `skip_serializing_if = "should_serialize_reasoning_content"`, a predicate true for a list holding no
+// `reasoning_text` entry and false for `None` or a list holding one, so the field is skipped for a text-only or empty
+// list and written (null for `None`) otherwise; `encrypted_content` always, null where none. The builder renders an
+// unsummarized reasoning part as `reasoning_text` content, which the wire carries, under either provider.
+test("a reasoning item goes to the wire as serde writes it: reasoning_text content and a null content written, text-only or empty content skipped, encrypted_content null where none", () => {
+  const own = { attributed: false, metadata: "none", effortUpdate: undefined } as const;
+  const openai = { attributed: true, metadata: "kinds", effortUpdate: undefined } as const;
+  const thought = {
+    type: "reasoning",
+    id: "rs_1",
+    summary: [],
+    content: [{ type: "reasoning_text", text: "weighing" }],
+  };
+  const quoted = {
+    type: "reasoning",
+    id: "rs_2",
+    summary: [{ type: "summary_text", text: "**Plan**" }],
+    content: [{ type: "text", text: "shown" }],
+    encrypted_content: "enc",
+  };
+
+  for (const shape of [own, openai]) {
+    expect(sentItem(thought, shape)).toEqual({ ...thought, encrypted_content: null });
+    expect(sentItem(quoted, shape)).toEqual(omit(quoted, ["content"]));
+    expect(sentItem({ ...quoted, content: [] }, shape)).toEqual(omit(quoted, ["content"]));
+    expect(sentItem(omit(quoted, ["content"]), shape)).toEqual({ ...quoted, content: null });
+    expect(sentItem({ ...quoted, content: null }, shape)).toEqual({ ...quoted, content: null });
+  }
 });

@@ -33,7 +33,7 @@ type Relation = (typeof RELATIONS)[number];
 
 interface Line {
   readonly type: string;
-  readonly ordinal: number;
+  readonly ordinal?: number;
   readonly payload: Record<string, unknown>;
   readonly metadata?: Record<string, unknown>;
 }
@@ -114,6 +114,7 @@ interface Walk {
   threadCounts: Counts;
   windowCount: number;
   previousWindow: string;
+  paginated: boolean;
 }
 
 function checkSampled(walk: Walk, where: string, sequence: number, sampled: number): void {
@@ -307,8 +308,19 @@ function checkUsage(walk: Walk, line: Line): void {
   }
 }
 
+// Codex numbers lines under a paginated header alone (ordinal.rs); a legacy header's lines carry none.
+function checkOrdinal(walk: Walk, line: Line, index: number): void {
+  if (line.type === "session_meta") walk.paginated = line.payload.history_mode === "paginated";
+  if (walk.paginated && line.ordinal !== index) {
+    fail(walk, "ordinal", `${line.ordinal} at position ${index}`);
+  }
+  if (!walk.paginated && line.ordinal !== undefined) {
+    fail(walk, "ordinal", `${line.ordinal} on a legacy-mode line at position ${index}`);
+  }
+}
+
 function checkLine(walk: Walk, line: Line, index: number, firstWindowId: string): void {
-  if (line.ordinal !== index) fail(walk, "ordinal", `${line.ordinal} at position ${index}`);
+  checkOrdinal(walk, line, index);
 
   if (line.type === "turn_context") {
     if (walk.activeTurn !== "" && walk.turnItems === 0)
@@ -345,6 +357,7 @@ export function brokenInvariants(lines: readonly Line[], firstWindowId: string):
     threadCounts: NO_COUNTS,
     windowCount: 0,
     previousWindow: firstWindowId,
+    paginated: false,
   };
   for (const [index, line] of lines.entries()) checkLine(walk, line, index, firstWindowId);
 

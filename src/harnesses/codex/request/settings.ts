@@ -7,7 +7,7 @@ import { Result, Schema, SchemaIssue } from "effect";
 import { isPlainObject, isString, mapValues, pick, sortBy } from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
-import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { valueAt } from "../../contract/paths.ts";
@@ -51,16 +51,6 @@ interface Counted {
   readonly includesReasoning: boolean;
   readonly window: number | undefined;
 }
-
-// The user-role fragments Codex tells by their markers (`matches_marked_text` in `context-fragments`: the trimmed
-// text opens with the first and closes with the second, case apart): the AGENTS.md block (`user_instructions.rs`),
-// the environment context (`environment.rs`), and the notice of an aborted turn (`turn_aborted.rs`). The other
-// matchers of `CONTEXTUAL_USER_FRAGMENT_MATCHERS` (`contextual_user_message.rs`) are under GAPS `reconstruction`.
-const CONTEXTUAL_USER_MARKERS: readonly (readonly [string, string])[] = [
-  ["# AGENTS.md instructions", "</INSTRUCTIONS>"],
-  ["<environment_context>", "</environment_context>"],
-  ["<turn_aborted>", "</turn_aborted>"],
-];
 
 /** What the resume runs on: the context Codex counts, the model's catalog window, and the thread's last owned settings record. */
 export interface ResumeState {
@@ -757,53 +747,13 @@ function reasoningTokens(encoded: string): number {
   return Math.floor((bytes + 3) / 4);
 }
 
-/** Whether `text`, trimmed, opens and closes on the markers, case aside, as Codex recognizes a contextual fragment. */
-export function matchesMarked(text: string, [open, close]: readonly [string, string]): boolean {
-  const trimmed = trimWhiteSpace(text);
-
-  return (
-    trimmed.slice(0, open.length).toLowerCase() === open.toLowerCase() &&
-    trimmed.slice(-close.length).toLowerCase() === close.toLowerCase()
-  );
-}
-
-// Whether a step's message is a user turn boundary as Codex counts one (`is_user_turn_boundary`): a user message
-// no part of whose text is a contextual fragment (`is_contextual_user_message_content` excludes the whole message
-// at one, read from the text whatever its retention), an empty one included.
-export function isUserTurn(step: Step): boolean {
-  return (
-    step.source === "user" &&
-    step.compaction === undefined &&
-    !(step.content ?? []).some(
-      (part) =>
-        part.type === "text" &&
-        CONTEXTUAL_USER_MARKERS.some((markers) => matchesMarked(part.text, markers)),
-    )
-  );
-}
-
-// The retained reasoning Codex adds to a count that does not hold it (`get_non_last_reasoning_items_tokens`): every
-// reasoning item with encrypted content before the last user turn boundary of the history it resumes, which is the
-// steps after the last compaction up to the last user turn (`isUserTurn`); a reasoning item a compaction's
-// replacement history carried is outside this reading, a recorded difference for the replay port. The content is
-// the step's reasoning part's signature, which the writer writes as the item's `encrypted_content`.
-function retainedReasoningTokens(trajectory: TrajectoryWithSteps): number {
-  const steps = trajectory.steps;
-  const lastCompaction = steps.findLastIndex((step) => step.compaction !== undefined);
-  const resumed = steps.slice(lastCompaction + 1);
-  const boundary = resumed.findLastIndex(isUserTurn);
-  if (boundary === -1) return 0;
-
-  let tokens = 0;
-  for (const step of resumed.slice(0, boundary)) {
-    for (const part of step.content ?? []) {
-      if (part.type === "reasoning" && typeof part.reasoning?.signature === "string") {
-        tokens += reasoningTokens(part.reasoning.signature);
-      }
-    }
-  }
-
-  return tokens;
+// The retained reasoning Codex adds to a count that does not hold it (`get_total_token_usage`): the encrypted
+// contents the replay read before the restored history's last instruction boundary (replay.ts
+// `retainedReasoningOf`), each estimated as Codex estimates it. Codex also stops at
+// `last_server_reported_usage_item_count`, the items its last usage covered, a count the derivation does not read
+// (GAPS `compaction`).
+function retainedReasoningTokens(encrypted: readonly string[]): number {
+  return encrypted.reduce((tokens, content) => tokens + reasoningTokens(content), 0);
 }
 
 // An optional string field of a record as serde decodes it: absent or null is none, a string is itself, anything
@@ -873,13 +823,14 @@ function ownedSettings(
 // seeds its token info from (`last_token_info_from_rollout`: the last token_count event with info, a kept event at
 // its place, the event the writer adds after each fresh response's usage record carrying that response's usage under
 // the profile's exemplar info, a kept response's usage record counting for nothing of itself, zero where no event is
-// written) with the retained reasoning added where that count does not hold it (`get_total_token_usage`), and the
-// thread's last owned settings record. Both are read backward through the same order, the newest first.
+// written) with the retained reasoning of the restored history added where that count does not hold it
+// (`get_total_token_usage`), and the thread's last owned settings record. Both are read backward through the same order, the newest first.
 export function resumeState(
   trajectory: TrajectoryWithSteps,
   lines: readonly PlannedLine[],
   owners: readonly string[],
   profile: Profile,
+  retainedReasoning: readonly string[],
 ): ResumeState {
   const fresh = exemplarCount(profile);
   let counted: Counted | undefined;
@@ -906,7 +857,7 @@ export function resumeState(
   const { total, includesReasoning } = counted ?? { total: 0, includesReasoning: false };
 
   return {
-    count: total + (includesReasoning ? 0 : retainedReasoningTokens(trajectory)),
+    count: total + (includesReasoning ? 0 : retainedReasoningTokens(retainedReasoning)),
     // A kept event's window is its own run's, a past override included; the current one is the catalog's, which
     // the exemplar names.
     catalogWindow: fresh?.window,

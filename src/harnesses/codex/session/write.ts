@@ -34,6 +34,7 @@ import {
   type CompactionExtension,
   HARNESS_NAME,
   MODEL_PROVIDER,
+  PAGINATED,
   type ResponseItemMetadata,
   type SessionMetaLine,
   type StepExtension,
@@ -234,6 +235,10 @@ export const CONTENT_FIELDS: Readonly<
   "event_msg.info.last_token_usage.reasoning_output_tokens": "trajectory",
   "event_msg.info.last_token_usage.total_tokens": "trajectory",
   "event_msg.rate_limits": "exemplar",
+  "event_msg.turn_id": "kept",
+  "event_msg.reason": "kept",
+  "event_msg.message": "kept",
+  "event_msg.num_turns": "kept",
   "token_usage_record.model": "trajectory",
   "token_usage_record.usage.input_tokens": "trajectory",
   "token_usage_record.usage.cached_input_tokens": "trajectory",
@@ -473,18 +478,16 @@ function retainingId(item: unknown): string | undefined {
   return typeof id === "string" && id !== "" ? id : undefined;
 }
 
-// The id each item of one history retains by, in order: its retaining id where one item of the history alone
-// carries it; an id two items share is ambiguous, so neither retains by it.
-function retainingIds(items: readonly unknown[]): (string | undefined)[] {
+/** The id each item of one history retains by, in order: its retaining id where one item of the history alone carries it; an id two items share is ambiguous, so neither retains by it. */
+export function retainingIds(items: readonly unknown[]): (string | undefined)[] {
   const ids = items.map(retainingId);
   const groups = Map.groupBy(ids, (id) => id);
 
   return ids.map((id) => (id !== undefined && groups.get(id)?.length === 1 ? id : undefined));
 }
 
-// A kept compaction's history metadata entries by the id of the item each described, for a history rebuilt
-// anew: an item still in the history keeps its entry's keys.
-function keptEntriesOf(payload: Compacted): ReadonlyMap<string, JsonObject> {
+/** A kept compaction's history metadata entries by the id of the item each described, for a history rebuilt anew: an item still in the history keeps its entry's keys. */
+export function keptEntriesOf(payload: Compacted): ReadonlyMap<string, JsonObject> {
   const ids = retainingIds(payload.replacement_history);
   const entries = payload.replacement_history_metadata ?? [];
 
@@ -563,8 +566,15 @@ function followedSample(found: Numbering, placed: Placed, own: number, oldSample
   return followed !== undefined && followed < own ? followed : sampledNumber(placed, found.numbers);
 }
 
+// Codex numbers lines under a paginated header alone (`RolloutOrdinalState::for_new_rollout`, ordinal.rs): under a
+// legacy one, the default of a header naming no mode, it writes none, and the reader placed the kept lines by position.
 function numberOrdinals(sorted: readonly Placed[], _pass: FinalPass): void {
-  for (const [index, { line }] of sorted.entries()) line.ordinal = index;
+  let paginated = false;
+  for (const [index, placed] of sorted.entries()) {
+    if (placed.line.type === SESSION_META) paginated = payloadOf(placed).history_mode === PAGINATED;
+    if (paginated) placed.line.ordinal = index;
+    else delete placed.line.ordinal;
+  }
 }
 
 // The trajectory's model is the last turn context's as read, so the last turn context the file keeps names it:

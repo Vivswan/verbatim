@@ -31,6 +31,7 @@ import {
   keptRecordIndex,
   type Line,
   linesOf,
+  ordinalOf,
   REVERTED,
   readFixtureDocument,
   stepsOf,
@@ -339,7 +340,7 @@ function plantUnclaimedUsage(lines: Line[]): Line[] {
   if (first === undefined) throw new Error("no usage record");
   const second: Line = {
     ...first,
-    ordinal: first.ordinal + 1,
+    ordinal: ordinalOf(first) + 1,
     payload: {
       ...first.payload,
       response_id: "resp_0002",
@@ -352,7 +353,33 @@ function plantUnclaimedUsage(lines: Line[]): Line[] {
   return [
     ...lines.slice(0, claimed + 1),
     second,
-    ...lines.slice(claimed + 1).map((line) => ({ ...line, ordinal: line.ordinal + 1 })),
+    ...lines.slice(claimed + 1).map((line) => ({ ...line, ordinal: ordinalOf(line) + 1 })),
+  ];
+}
+
+// The events the replay reads that the fixtures lack, each held to its Rust struct's fields by the rollout
+// schema: the turn events in the v2 spellings the decoder aliases (`task_started` and `task_complete` are the v1
+// wire form), a user message event with its text, an abort naming its turn and its reason, and a rollback with its count.
+function plantTurnEvents(lines: Line[]): Line[] {
+  const last = lines.at(-1);
+  if (last === undefined) throw new Error("no lines");
+  const turnId = "00000000-0000-4000-8000-0000000000b1";
+  const events = [
+    { type: "turn_started", turn_id: turnId },
+    { type: "turn_complete", turn_id: turnId },
+    { type: "user_message", message: "Say hello.", kind: "plain" },
+    { type: "turn_aborted", turn_id: turnId, reason: "interrupted" },
+    { type: "thread_rolled_back", num_turns: 1 },
+  ];
+
+  return [
+    ...lines,
+    ...events.map((payload, index) => ({
+      timestamp: last.timestamp,
+      type: "event_msg",
+      ordinal: lines.length + index,
+      payload,
+    })),
   ];
 }
 
@@ -403,10 +430,10 @@ const PLANTED: readonly (readonly [
           thread_spawn: { parent_thread_id: "00000000-0000-4000-8000-000000000009", depth: 1 },
         },
       },
-      plantUnclaimedUsage,
+      (lines) => plantTurnEvents(plantUnclaimedUsage(lines)),
     ),
     11,
-    98,
+    108,
   ],
   [
     "tool-calls.jsonl",

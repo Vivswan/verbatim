@@ -38,6 +38,7 @@ import {
   type Line,
   linesOf,
   NEXT_TURN,
+  ordinalOf,
   PLACEMENT,
   PROFILE,
   RECORDED,
@@ -72,6 +73,32 @@ test.each(ROLLOUTS)(
     });
   },
 );
+
+// Codex resumes a legacy-mode thread writing no ordinal (`RolloutOrdinalState::Legacy`, ordinal.rs), so a step
+// appended to one lands in its file order with none, kept lines and fresh alike.
+test("a step appended to a legacy-mode rollout writes every line without an ordinal, the fresh lines in their place", async () => {
+  const document = withSteps(await readFixtureDocument("legacy.jsonl"), (steps) => [
+    ...steps,
+    { source: "user", content: [{ type: "text", text: "Again." }] },
+  ]);
+  await withHome(async (home) => {
+    const written = await writeInto(home, document);
+
+    expect(written.lines.some((row) => "ordinal" in row)).toBe(false);
+    expect(written.lines.map((row) => row.type)).toEqual([
+      "session_meta",
+      "event_msg",
+      "turn_context",
+      "response_item",
+      "response_item",
+      "token_usage_record",
+      "event_msg",
+      "event_msg",
+      "turn_context",
+      "response_item",
+    ]);
+  });
+});
 
 test("a rollout read back goes under sessions/YYYY/MM/DD by its start time, named by its stamp and id", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
@@ -372,16 +399,16 @@ test("a thread's provider is its newest file's last decodable settings event's, 
     ...meta,
     payload: { ...meta.payload, model_provider: "example-provider" },
   } as Line;
-  const owned = settingsLine(last.ordinal + 1, thread, "later-provider");
+  const owned = settingsLine(ordinalOf(last) + 1, thread, "later-provider");
   const other = settingsLine(
-    last.ordinal + 2,
+    ordinalOf(last) + 2,
     "00000000-0000-4000-8000-00000000eeee",
     "other-thread-provider",
   );
-  const undecodable = settingsLine(last.ordinal + 3, thread, "skipped-provider", "absent");
-  const nulled = settingsLine(last.ordinal + 3, thread, "skipped-provider", null);
-  const unnamedThread = settingsLine(last.ordinal + 3, "not-a-uuid", "skipped-provider");
-  const emptied = settingsLine(last.ordinal + 3, thread, "");
+  const undecodable = settingsLine(ordinalOf(last) + 3, thread, "skipped-provider", "absent");
+  const nulled = settingsLine(ordinalOf(last) + 3, thread, "skipped-provider", null);
+  const unnamedThread = settingsLine(ordinalOf(last) + 3, "not-a-uuid", "skipped-provider");
+  const emptied = settingsLine(ordinalOf(last) + 3, thread, "");
   const unprovided = { ...meta, payload: { ...meta.payload, model_provider: "" } } as Line;
   const providerOfLaid = async (
     home: string,

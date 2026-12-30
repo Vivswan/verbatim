@@ -6,7 +6,7 @@
   "$defs": {
     "line": {
       "type": "object",
-      "required": ["timestamp", "ordinal", "type", "payload"],
+      "required": ["timestamp", "type", "payload"],
       "properties": {
         "timestamp": {
           "type": "string"
@@ -207,7 +207,8 @@
               "type": "string"
             },
             "history_mode": {
-              "type": "string"
+              "type": "string",
+              "enum": ["legacy", "paginated"]
             },
             "history_base": {
               "description": "Where the history continues from (Codex's HistoryPosition): the retained rollout's id, the first ordinal not retained, and the retained bytes; the reader follows it, the writer derives it.",
@@ -561,20 +562,103 @@
               "type": "string"
             }
           },
-          "if": {
-            "properties": {
-              "type": {
-                "const": "token_count"
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "token_count"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "$ref": "#/$defs/tokenCountEvent"
               }
             },
-            "required": ["type"]
-          },
-          "then": {
-            "$ref": "#/$defs/tokenCountEvent"
-          }
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": ["task_started", "turn_started", "task_complete", "turn_complete"]
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["turn_id"],
+                "properties": {
+                  "turn_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "turn_aborted"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["reason"],
+                "properties": {
+                  "turn_id": {
+                    "type": ["string", "null"]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": ["interrupted", "replaced", "review_ended", "budget_limited"]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "user_message"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["message"],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "thread_rolled_back"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["num_turns"],
+                "properties": {
+                  "num_turns": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  }
+                }
+              }
+            }
+          ]
         },
         "metadata": false
-      }
+      },
+      "description": "An event the harness showed its UI; the events the replay reads (resumed/replay.ts) are held to their Rust structs' fields (protocol.rs): the turn events' ids in both spellings the decoder takes, an abort's reason, a user message's text, a rollback's u32 count."
     },
     "tokenUsageLine": {
       "type": "object",

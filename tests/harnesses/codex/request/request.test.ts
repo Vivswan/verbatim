@@ -11,10 +11,11 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { validate, version } from "uuid";
+import { v5, validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import type { StepExtension } from "../../../../src/harnesses/codex/harness/records.ts";
 import {
   deriveRequest,
   slotSite,
@@ -22,6 +23,7 @@ import {
 } from "../../../../src/harnesses/codex/request/request.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
@@ -1159,7 +1161,7 @@ test("the caller's model slot sets the request's model over a thread with no tur
   const unnamed = without(document, [...worldStatePath(document, true), "model"]);
   const derive = (turned: SessionDocument, slots: Parameters<typeof deriveRequest>[4]) =>
     deriveRequest(turned, PROFILE, { type: "user", text: "x" }, PLACEMENT, slots).model;
-  const refusal = "names the model example-model and this turn slot-model";
+  const refusal = "is example-model and this turn runs under slot-model";
 
   // A response's own model rides on its usage record, never on a turn context, so it moves nothing here.
   const last = document.trajectory.trajectories[0]?.steps.length ?? 0;
@@ -1173,7 +1175,7 @@ test("the caller's model slot sets the request's model over a thread with no tur
   expect(() => derive(unnamed, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
   expect(() => derive(unstored, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
   expect(() => derive(answered, { ...RECORDED, model: "other-response-model" })).toThrow(
-    "names the model example-model and this turn other-response-model",
+    "is example-model and this turn runs under other-response-model",
   );
   // Held on every turn: a compaction request (the limit below the fixture's count, so the request compacts), and
   // a window Codex opens anew behind a written compaction.
@@ -1199,7 +1201,7 @@ test("the caller's model slot sets the request's model over a thread with no tur
       ...RECORDED,
       model: "other-model",
     }),
-  ).toThrow("names the model example-lite-model and this turn other-model");
+  ).toThrow("is example-lite-model and this turn runs under other-model");
 });
 
 test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {
@@ -1487,7 +1489,7 @@ test("under a lite profile a stored base hash that differs from this turn's is r
     derive(planted(document, [...state, "model", "instructions"], "f".repeat(40))),
   ).toThrow("base instructions");
   expect(() => derive(planted(document, [...state, "model", "model"], "another-model"))).toThrow(
-    "names the model another-model",
+    "the model the stored world names is another-model and this turn runs under example-lite-model",
   );
 
   const unlisted = derive(without(document, [...state, "tools"]));
@@ -2089,10 +2091,11 @@ test("under a lite profile a user message carrying an unmarked environment block
   );
 });
 
-// A newer baseline segment without a turn context leaves Codex's reference unset rather than cleared, so an
-// older segment's may stand (`rollout_reconstruction.rs`); which one Codex takes is unmeasured, so the state is
-// refused by name.
-test("a newer context baseline without a turn context before an older one with it is refused by name", async () => {
+// A newer baseline segment without a turn context leaves Codex's reference unset rather than cleared
+// (`finalize_active_segment`, rollout_reconstruction.rs L174-184), so the older segment's turn context stands and
+// the blocks compare against the newest snapshot: the fixture's request, plus the AGENTS.md text and the
+// environment, which the re-sent snapshot no longer holds (the patch that added them came before it).
+test("a newer context baseline without a turn context leaves the older segment's turn reference standing, the blocks compared against the newest snapshot", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   const full = lines.find((line) => line.type === "world_state" && line.payload.full === true);
@@ -2111,15 +2114,32 @@ test("a newer context baseline without a turn context before an older one with i
       { ...full, timestamp: "2026-03-04T16:01:00.100Z", ordinal: 21 },
     ],
   );
-
-  expect(() =>
+  const shape = (request: ReturnType<typeof deriveRequest>) =>
+    inputOf(request).map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""]);
+  const alone = shape(
+    deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+  const input = inputOf(
     deriveRequest(later, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("a newer context baseline holds no turn context");
+  );
+
+  expect(alone.at(-1)).toEqual(["message", "x"]);
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""])).toEqual([
+    ...alone.slice(0, -1),
+    ["message", "# AGENTS.md instruct"],
+    ["message", "x"],
+  ]);
+  expect(texts(input.at(-2)).map((text) => text.split("\n")[0])).toEqual([
+    "# AGENTS.md instructions",
+    "<environment_context>",
+  ]);
 });
 
-// Codex drops rolled-back turns and their context updates on resume (`thread_rolled_back`), which the derivation
-// does not model, so the thread is served live.
-test("a rollout holding a thread_rolled_back event is refused by name", async () => {
+// Codex drops the rolled-back user turns on resume (`drop_last_n_user_turns`, history.rs); the contextual items
+// right above the first turn are the session prefix and stay (`trim_pre_turn_context_updates` never crosses the
+// first instruction turn), and the dropped turn's segment restores no reference, so the window opens anew: the
+// kept prefix, the fresh pair behind it, then the blocks as at a first turn.
+test("a thread_rolled_back event drops the newest user turn behind its session prefix, the window opening anew", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   const rolled = planted(
@@ -2135,11 +2155,30 @@ test("a rollout holding a thread_rolled_back event is refused by name", async ()
       },
     ],
   );
-
-  expect(() =>
+  const input = inputOf(
     deriveRequest(rolled, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("thread_rolled_back");
-  // One before the last compaction is outside the replay Codex bounds at it, so it refuses nothing.
+  );
+
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""])).toEqual([
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "# AGENTS.md instruct"],
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "<environment_context"],
+    ["message", "x"],
+  ]);
+  expect(input.slice(0, 4).map((item) => item.id)).toEqual([
+    "at_tools_1",
+    "msg_base_1",
+    "msg_dev_3",
+    "msg_ctx_1",
+  ]);
+  expect(isUuid(input[4]?.id, 7, "at_")).toBe(true);
+  expect(input.slice(5).every((item) => isUuid(item.id, 7, "msg_"))).toBe(true);
+  // One before the last compaction is outside the replay Codex bounds at it, so it changes nothing.
   const before = withSteps(
     planted(
       document,
@@ -2156,14 +2195,154 @@ test("a rollout holding a thread_rolled_back event is refused by name", async ()
     ),
     (steps) => [...steps, { source: "system", compaction: { summary: "Summary." } }],
   );
-  expect(() =>
-    deriveRequest(before, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).not.toThrow();
+  const kept = withSteps(document, (steps) => [
+    ...steps,
+    { source: "system", compaction: { summary: "Summary." } },
+  ]);
+  const shape = (document: SessionDocument) =>
+    inputOf(
+      deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    ).map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""]);
+  expect(shape(before)).toEqual(shape(kept));
 });
 
-// Codex answers a call no output followed with an aborted output of the call's kind (`normalize.rs`), which the
-// derivation does not render.
-test("a call with no recorded output is refused by name", async () => {
+// Codex reads an AGENTS.md block in its history from `input_text` parts alone (`render_history_diff`,
+// world_state/mod.rs L786-801), so a user message whose output_text carries the markers is no block: with a
+// reference standing and a world naming no AGENTS.md state, the input_text form draws the removal notice (the
+// block the model saw, no file now) and the output_text form draws none.
+test("a user output_text carrying the AGENTS.md markers is no block in the history, where the input_text form is", async () => {
+  const document = await readFixtureDocument("legacy.jsonl");
+  const { path, lines } = keptRollout(document);
+  // A full snapshot after the turn context gives the segment a baseline whatever the user text is.
+  const snapshot = planted(
+    document,
+    [...path, "lines"],
+    [
+      ...lines.slice(0, 2),
+      {
+        timestamp: "2026-03-04T15:00:00.120Z",
+        ordinal: 3,
+        type: "world_state",
+        payload: { full: true, state: {} },
+      },
+      ...lines.slice(2),
+    ],
+  );
+  const agents =
+    "# AGENTS.md instructions for /home/example/project\n\n<INSTRUCTIONS>\nkeep it short\n</INSTRUCTIONS>";
+  const carrying = (type: string) =>
+    withSteps(snapshot, (steps) =>
+      steps.map((step) => {
+        if (step.source !== "user") return step;
+
+        const record = extensionOf<StepExtension>(step);
+        if (record === undefined) throw new Error("the user step keeps no record");
+
+        return {
+          ...step,
+          content: [{ type: "text", text: agents }],
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              ...record,
+              items: record.items.map((kept) => ({
+                ...kept,
+                item: { ...kept.item, content: [{ type, text: agents }] },
+              })),
+            } as unknown as JsonObject,
+          },
+        };
+      }),
+    );
+  const notices = (type: string) =>
+    inputOf(
+      deriveRequest(carrying(type), PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    ).filter((item) => texts(item).some((text) => text.includes("no longer apply"))).length;
+
+  expect(notices("input_text")).toBe(1);
+  expect(notices("output_text")).toBe(0);
+});
+
+// The model section reads an ordinary window's stored model only beside a retained `<model_switch>` developer
+// text in the surviving history (`render_history_diff`, world_state/mod.rs; `matches_retained_fragment`, model.rs);
+// without one the previous turn's settings stand, so a snapshot naming another model announces no switch.
+test("an ordinary window's stored model counts only beside a retained model switch text, else the previous turn's model stands", async () => {
+  const document = await readFixtureDocument("legacy.jsonl");
+  const { path, lines } = keptRollout(document);
+  const snapshot = planted(
+    document,
+    [...path, "lines"],
+    [
+      ...lines,
+      {
+        timestamp: "2026-03-04T15:01:00.000Z",
+        ordinal: 8,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "00000000-0000-4000-8000-0000000000b4" },
+      },
+      {
+        timestamp: "2026-03-04T15:01:00.100Z",
+        ordinal: 9,
+        type: "world_state",
+        payload: { full: true, state: { model: "next-model" } },
+      },
+    ],
+  );
+  const derive = (target: SessionDocument, model: string) =>
+    deriveRequest(target, PROFILE, { type: "user", text: "x" }, PLACEMENT, { ...RECORDED, model });
+
+  expect(() => derive(snapshot, "example-model")).not.toThrow();
+  expect(() => derive(snapshot, "next-model")).toThrow(
+    "the model the previous turn's settings name is example-model and this turn runs under next-model",
+  );
+
+  const switchText = "<model_switch>\nThe model is now next-model.\n</model_switch>";
+  const retained = withSteps(snapshot, (steps) => [
+    ...steps,
+    { source: "system", content: [{ type: "text", text: switchText }] },
+  ]);
+  expect(() => derive(retained, "next-model")).not.toThrow();
+  expect(() => derive(retained, "example-model")).toThrow(
+    "the model the stored world names is next-model and this turn runs under example-model",
+  );
+
+  // A developer output_text carrying the markers is no retained fragment (`render_history_diff` reads `InputText`
+  // alone), so the previous turn's model stands as if no switch text were kept.
+  const spoken = withSteps(snapshot, (steps) => {
+    const user = steps.find((step) => step.source === "user");
+    const kept = user === undefined ? undefined : extensionOf<StepExtension>(user)?.items[0];
+    if (kept === undefined) throw new Error("the user step keeps no item");
+
+    return [
+      ...steps,
+      {
+        source: "system",
+        content: [{ type: "text", text: switchText }],
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: {
+            items: [
+              {
+                line: { ...kept.line, timestamp: "2026-03-04T15:01:00.200Z", ordinal: 10 },
+                item: {
+                  type: "message",
+                  role: "developer",
+                  content: [{ type: "output_text", text: switchText }],
+                  id: "msg_dev_1",
+                },
+              },
+            ],
+          } as unknown as JsonObject,
+        },
+      },
+    ];
+  });
+  expect(() => derive(spoken, "example-model")).not.toThrow();
+  expect(() => derive(spoken, "next-model")).toThrow("announces the switch");
+});
+
+// Codex answers a call no output followed with an aborted output of the call's kind when it builds the prompt
+// (`ensure_call_outputs_present`, normalize.rs), its id the v5 UUID of `fco:<call item id>` under the synthetic
+// namespace; a call a compaction dropped is gone with its turn.
+test("a call with no recorded output is answered by an aborted output of its kind, placed right after it", async () => {
   const document = await readFixtureDocument("tool-calls.jsonl");
   const steps = document.trajectory.trajectories[0]?.steps ?? [];
   const called = steps.findIndex((step) => (step.actions?.length ?? 0) > 0);
@@ -2174,12 +2353,21 @@ test("a call with no recorded output is refused by name", async () => {
         : step,
     ),
   );
-
-  expect(() =>
+  const input = inputOf(
     deriveRequest(dangling, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("no recorded output");
-  // Codex pairs a call with an output of its own kind (`normalize.rs`), so a function call answered only by a
-  // custom tool call output is as unanswered as one with no output at all.
+  );
+  const call = input.findIndex((item) => item.type === "function_call");
+  const callItem = input[call] as JsonObject;
+
+  expect(input[call + 1]).toEqual({
+    type: "function_call_output",
+    id: `fco_${v5(`fco:${String(callItem.id)}`, "90d38d3e-6a5b-4d52-bfe2-2f1e634bfac4")}`,
+    call_id: String(callItem.call_id),
+    output: "aborted",
+  });
+  // Codex pairs a call with an output of its own kind (`call_key`, `output_key`), so a function call answered only
+  // by a custom tool call output is as unanswered as one with no output at all, and the orphan output goes
+  // (`remove_orphan_outputs`).
   const crossed = withSteps(document, (all) =>
     all.map((step, index) =>
       index === called
@@ -2196,18 +2384,22 @@ test("a call with no recorded output is refused by name", async () => {
         : step,
     ),
   );
-  expect(() =>
+  const crossedInput = inputOf(
     deriveRequest(crossed, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("no recorded output of their kind");
+  );
+  expect(crossedInput.map((item) => item.type)).toEqual(input.map((item) => item.type));
+  expect(crossedInput.some((item) => item.type === "custom_tool_call_output")).toBe(false);
   // A call a compaction dropped is gone with its turn: Codex normalizes the reconstructed history alone.
   const compacted = withSteps(dangling, (all) => [
     ...all,
     { source: "system", compaction: { summary: "Summary." } },
     { source: "user", content: [{ type: "text", text: "Again." }] },
   ]);
-  expect(() =>
-    deriveRequest(compacted, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).not.toThrow();
+  expect(
+    inputOf(
+      deriveRequest(compacted, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    ).some((item) => item.type === "function_call_output"),
+  ).toBe(false);
 });
 
 // `compact.rs` empties the compaction prompt's base whenever the raw history holds a tools declaration, whatever
@@ -2401,6 +2593,115 @@ test("an edited retained message reaches the derived request through the rebuilt
     ["msg_asst_2", "Second answer."],
   ]);
   expect(firstText(input.at(-1))).toBe("Next.");
+});
+
+// Codex restores the history before it seeds the count and chooses the turn (`apply_rollout_reconstruction`, then
+// `last_token_info_from_rollout`, session/mod.rs L2033-2060), and counts retained reasoning before the last
+// instruction boundary of that history (history.rs L1358-1382): a reasoning item of the first turn counts once a
+// second user turn stands behind it, and counts for nothing again once a rollback drops that turn. The fixture's
+// only usage is a kept record, so the count is the retained reasoning alone; a 4000-character signature is 588
+// tokens by Codex's estimate against a limit of 500.
+test("a rolled-back second turn leaves the first turn's reasoning uncounted: the asked user turn runs, where the standing second turn compacts", async () => {
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
+  const { path, lines } = keptRollout(document);
+  const steps = rootTrajectory(document.trajectory).steps;
+  const reasoned = steps.findIndex((step) =>
+    (step.content ?? []).some((part) => part.type === "reasoning"),
+  );
+  const user = steps.find((step) => step.source === "user");
+  const kept = user === undefined ? undefined : extensionOf<StepExtension>(user)?.items[0];
+  if (reasoned < 0 || kept === undefined)
+    throw new Error("the fixture has a reasoning step and a kept user item");
+  const signed = (signature: string): SessionDocument =>
+    withSteps(document, (all) =>
+      all.map((step, index) => {
+        if (index !== reasoned) return step;
+
+        const record = extensionOf<StepExtension>(step);
+        if (record === undefined) throw new Error("the reasoning step keeps no record");
+
+        return {
+          ...step,
+          content: (step.content ?? []).map((part) =>
+            part.type === "reasoning"
+              ? { ...part, reasoning: { ...part.reasoning, signature } }
+              : part,
+          ),
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              ...record,
+              items: record.items.map((item) =>
+                item.item.type === "reasoning"
+                  ? { ...item, item: { ...item.item, encrypted_content: signature } }
+                  : item,
+              ),
+            } as unknown as JsonObject,
+          },
+        };
+      }),
+    );
+  // A second user turn kept at ordinals 13 and 14, and a rollback of one turn at 15 where asked.
+  const secondTurn = (target: SessionDocument, rolledBack: boolean): SessionDocument => {
+    const second: Step = {
+      source: "user",
+      content: [{ type: "text", text: "Second." }],
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          items: [
+            {
+              line: { ...kept.line, timestamp: "2026-03-04T15:02:00.000Z", ordinal: 14 },
+              item: {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: "Second." }],
+                id: "msg_user_2",
+              },
+            },
+          ],
+        } as unknown as JsonObject,
+      },
+    };
+    const events = [
+      {
+        timestamp: "2026-03-04T15:01:59.000Z",
+        ordinal: 13,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "00000000-0000-4000-8000-0000000000c2" },
+      },
+      ...(rolledBack
+        ? [
+            {
+              timestamp: "2026-03-04T15:02:01.000Z",
+              ordinal: 15,
+              type: "event_msg",
+              payload: { type: "thread_rolled_back", num_turns: 1 },
+            },
+          ]
+        : []),
+    ];
+
+    return withSteps(planted(target, [...path, "lines"], [...lines, ...events]), (all) => [
+      ...all,
+      second,
+    ]);
+  };
+  const long = "s".repeat(4000);
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 500\n" }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    const lastText = (target: SessionDocument) =>
+      firstText(
+        inputOf(
+          deriveRequest(target, PROFILE, { type: "user", text: "Go on." }, placement, RECORDED),
+        ).at(-1),
+      );
+
+    expect(lastText(secondTurn(signed(long), true))).toBe("Go on.");
+    expect(lastText(signed(long))).toBe("Go on.");
+    expect(lastText(secondTurn(signed("short"), true))).toBe("Go on.");
+    expect(
+      lastText(secondTurn(signed(long), false))?.startsWith("You are performing a CONTEXT"),
+    ).toBe(true);
+  });
 });
 
 test("a profile whose probe saw no compaction refuses a compaction turn past the limit and points at the live path", async () => {

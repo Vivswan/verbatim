@@ -56,7 +56,8 @@ const PARAGRAPH = "\n\n";
 // The reader keeps summary and content inside the kept item (read.ts, reasoningPart) and derives the part's text
 // from them; the builder strips all three from a kept item it re-renders so the part alone supplies them.
 const REASONING_FIELDS: readonly string[] = ["summary", "content", "encrypted_content"];
-const OUTPUT_KIND_BY_CALL = {
+/** The output item kind and id prefix of each call kind the writer renders; the replay pairs calls by the same table (resumed/replay.ts). */
+export const OUTPUT_KIND_BY_CALL = {
   function_call: { kind: "function_call_output", prefix: "fco" },
   custom_tool_call: { kind: "custom_tool_call_output", prefix: "ctco" },
 } as const;

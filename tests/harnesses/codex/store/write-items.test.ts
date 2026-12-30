@@ -38,6 +38,7 @@ import {
   items,
   type Line,
   MIRROR_PATH,
+  ordinalOf,
   PROFILE,
   ROLLOUTS,
   readFixtureDocument,
@@ -201,7 +202,7 @@ test("a kept usage record no response claimed keeps its response id, and a fresh
     const last = alone.lines.at(-1);
     if (last === undefined) throw new Error("an empty file");
     // Appended after the user message, the record finds no open response and reads back as a context line.
-    appendFileSync(alone.path, `${JSON.stringify({ ...record, ordinal: last.ordinal + 1 })}\n`);
+    appendFileSync(alone.path, `${JSON.stringify({ ...record, ordinal: ordinalOf(last) + 1 })}\n`);
     const readBack = await read(alone.path);
     const both = await writeInto(join(home, "3"), inserting(readBack, 1, counted));
     const ids = idsOf(both.lines, "token_usage_record", "response_id");

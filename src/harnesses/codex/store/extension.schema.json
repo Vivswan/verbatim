@@ -161,6 +161,7 @@
     "contextLine": {
       "type": "object",
       "$ref": "rollout#/$defs/line",
+      "required": ["ordinal"],
       "properties": {
         "type": {
           "enum": ["turn_context", "world_state", "event_msg", "token_usage_record"]
@@ -170,6 +171,7 @@
     "sessionMeta": {
       "type": "object",
       "$ref": "rollout#/$defs/line",
+      "required": ["ordinal"],
       "properties": {
         "type": {
           "const": "session_meta"

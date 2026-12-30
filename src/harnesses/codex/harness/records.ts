@@ -1,6 +1,7 @@
 // Codex's rollout store as the verified codex-cli writes it, a rollout of another version read through the same
 // shapes: one JSONL file per thread under `sessions/YYYY/MM/DD/`, one more per revert, each later one naming the
-// retained prefix of the one before it; every line `{timestamp, ordinal, type, payload}`, and a response_item
+// retained prefix of the one before it; every line `{timestamp, ordinal, type, payload}` (the ordinal under a
+// paginated history_mode alone), and a response_item
 // line carrying a Responses API item verbatim plus the thread's own `metadata`. The named keys are the ones a
 // conversion reads; the harness adds more by configuration (git state, reasoning effort, collaboration mode), and
 // the reader carries a line whole.
@@ -60,6 +61,9 @@ export function writtenProvider(trajectory: Pick<Trajectory, "agent">): string {
   return trajectory.agent.model?.provider ?? MODEL_PROVIDER;
 }
 
+/** The two history modes Codex's `ThreadHistoryMode` spells; a header naming none is legacy, its default. */
+export type HistoryMode = "legacy" | typeof PAGINATED;
+
 /** Where a thread's base instructions came from, as Codex's `BaseInstructionsProvenance` serializes it. */
 export type BaseInstructionsProvenance =
   { readonly type: "custom" } | { readonly type: "model"; readonly model: string };
@@ -116,10 +120,10 @@ export interface SessionMeta {
   readonly source: SessionSource;
   readonly thread_source: string;
   readonly model_provider: string;
-  readonly history_mode: string;
+  readonly history_mode?: HistoryMode;
   readonly history_base?: HistoryPosition;
   readonly account_scoped: boolean;
-  readonly context_window: JsonObject;
+  readonly context_window?: JsonObject;
   readonly base_instructions?: BaseInstructions;
 }
 
@@ -343,9 +347,12 @@ export interface Compacted {
   readonly window_number: number;
 }
 
-/** What every rollout line carries. */
+/** What every rollout line carries: when it was written, and its place in the run of lines. */
 interface LineBase {
+  /** When the line was written, as the text Codex wrote. */
   readonly timestamp: string;
+
+  /** The line's place: the ordinal Codex numbers a paginated rollout's lines with (`ordinal.rs`), else the place after the line before it, which the reader gives a legacy-mode line (store/rollout.ts); written under a paginated header alone. */
   readonly ordinal: number;
 }
 

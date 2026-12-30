@@ -30,12 +30,14 @@ import {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { walk } from "../../../../src/harnesses/codex/session/unsupported.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { type SessionDocument, versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   type Line,
   REVERTED,
+  readFixtureDocument,
   rolloutFileName,
   WORKSPACE,
   withHome,
@@ -45,7 +47,12 @@ import {
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =
-  '{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z","cwd":"/home/example/project","cli_version":"0.179.0","model_provider":"verbatim"}}';
+  '{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z","cwd":"/home/example/project","cli_version":"0.179.0","model_provider":"verbatim","history_mode":"paginated"}}';
+// The same header under a legacy history mode, whose lines Codex numbers none of.
+const LEGACY_META_LINE = META_LINE.replace(
+  '"history_mode":"paginated"',
+  '"history_mode":"legacy"',
+).replace('"ordinal":0,', "");
 const USER_LINE =
   '{"timestamp":"2026-03-04T09:00:00.100Z","ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hi."}]},"metadata":{"history_sequence":1,"sampled_through_sequence":0,"client_authored":false}}';
 
@@ -67,6 +74,7 @@ const LIST_OUTPUT_ROLLOUT = [
       cwd: "/home/example/project",
       cli_version: "0.179.0",
       model_provider: "verbatim",
+      history_mode: "paginated",
     },
   },
   {
@@ -616,6 +624,44 @@ const REFUSALS: readonly {
     lines: [META_LINE, '{"timestamp":"t","ordinal":1,"type":"window_closed","payload":{}}'],
     why: 'the line has a type this plug-in has no shape for: "window_closed"',
   },
+  // Codex numbers every line of a paginated rollout and none of a legacy one (`RolloutOrdinalState`, ordinal.rs);
+  // a line off its header's rule is refused rather than given a place that could sort it away from the file order.
+  {
+    name: "a line without an ordinal under a paginated header",
+    lines: [META_LINE, USER_LINE.replace('"ordinal":1,', "")],
+    why: "no ordinal under a paginated header, where Codex numbers every line",
+  },
+  {
+    name: "a line carrying an ordinal under a legacy header",
+    lines: [LEGACY_META_LINE, USER_LINE],
+    why: "ordinal 1 under a legacy header, where Codex numbers no line",
+  },
+  // The events the replay reads are held to their Rust structs' fields, so a line Codex's loader could not decode
+  // is refused here rather than read as a count of zero or a turn of none (`ThreadRolledBackEvent.num_turns` a u32).
+  {
+    name: "a rollback event whose count is no u32",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":"one"}}',
+    ],
+    why: "payload.num_turns must be integer",
+  },
+  {
+    name: "a user message event without its message",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"event_msg","payload":{"type":"user_message"}}',
+    ],
+    why: 'payload lacks "message"',
+  },
+  {
+    name: "a turn start event without its turn id",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"event_msg","payload":{"type":"task_started"}}',
+    ],
+    why: 'payload lacks "turn_id"',
+  },
   {
     name: "a compaction whose kept history holds an item of an unknown kind",
     lines: [
@@ -878,6 +924,30 @@ test("a rollout written by another version reads, carries that version, and is n
   expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
 });
 
+// Codex numbers lines under a paginated history_mode alone and its decoder takes a line without an ordinal
+// (`decode_rollout_line`, `Option<u64>`), so a legacy-mode rollout resumes with none; the reader places each such
+// line after the one before it, which is where the writer puts it back.
+test("a legacy-mode rollout with no ordinal on any line reads, each kept line placed after the one before it", async () => {
+  const document = await readFixtureDocument("legacy.jsonl");
+  const data = document.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const agent = steps.find((step) => step.source === "agent");
+  const own = extensionOf<StepExtension>(agent as Step);
+
+  expect(data.rollout.meta.payload.history_mode).toBe("legacy");
+  expect(data.rollout.meta.ordinal).toBe(0);
+  expect(data.rollout.lines.map((line) => [line.type, line.ordinal])).toEqual([
+    ["event_msg", 1],
+    ["turn_context", 2],
+    ["event_msg", 6],
+    ["event_msg", 7],
+  ]);
+  expect(steps.map((step) => step.source)).toEqual(["user", "agent"]);
+  expect(own?.items.map((kept) => kept.line.ordinal)).toEqual([4]);
+  expect(own?.usage?.line.ordinal).toBe(5);
+  expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
+});
+
 test("a header out of shape names its own version, and a second header its own", async () => {
   const noCwd = META_LINE.replace('"cwd":"/home/example/project",', "").replace(
     '"cli_version":"0.179.0"',
@@ -936,15 +1006,15 @@ function layPair(
   names: { readonly base?: string; readonly child?: string } = {},
 ): { readonly base: string; readonly child: string } {
   for (const day of Object.values(PAIR_HOME_DAYS)) mkdirSync(join(home, day), { recursive: true });
-  const linesOf = (which: "base" | "child"): Record<string, unknown>[] =>
-    jsonl
-      .parse<Record<string, unknown>>(readFileSync(join(REVERTED.dir, REVERTED[which]), "utf8"))
-      .map(
-        (line) => (edit[which] === undefined ? line : edit[which](line)) as Record<string, unknown>,
-      );
-  const base = linesOf("base");
-  // The retained prefix is the header and the lines numbered before the cut, whatever the header's own ordinal.
-  const retained = base.filter((line, k) => k === 0 || (line.ordinal as number) < REVERTED.cut);
+  const written = jsonl.parse<Record<string, unknown>>(
+    readFileSync(join(REVERTED.dir, REVERTED.base), "utf8"),
+  );
+  const base = written.map(
+    (line) => (edit.base === undefined ? line : edit.base(line)) as Record<string, unknown>,
+  );
+  // The retained prefix is the header and the lines the fixture numbers before the cut, whatever the header's own
+  // ordinal and whatever the edit made of the lines (one strips the ordinals; the prefix is the same lines).
+  const retained = base.filter((_, k) => k === 0 || (written[k]?.ordinal as number) < REVERTED.cut);
   const offset = Buffer.byteLength(`${jsonl.stringify(retained)}\n`);
   const child = jsonl
     .parse<Record<string, unknown>>(readFileSync(join(REVERTED.dir, REVERTED.child), "utf8"))
@@ -1135,8 +1205,10 @@ const LINEAGE_REFUSALS: readonly {
     why: "ordinal 4",
   },
   {
+    // A legacy base numbers no line (the reader refuses a numbered one under that header first), so its lines are
+    // laid as Codex lays them, and the lineage check is the one that refuses it.
     name: "a base that is not paginated",
-    base: (line) =>
+    base: ({ ordinal: _, ...line }) =>
       line.type === "session_meta"
         ? { ...line, payload: { ...(line.payload as object), history_mode: "legacy" } }
         : line,

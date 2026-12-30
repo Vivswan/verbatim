@@ -168,6 +168,39 @@ function identified(item: JsonObject): JsonObject {
   return opaque ? omit(bare, ["id"]) : bare;
 }
 
+// A stored reasoning item as serde writes `ResponseItem::Reasoning` to the wire (protocol/src/models.rs L1193-1206):
+// `summary` always; `content` under `skip_serializing_if = "should_serialize_reasoning_content"`, whose body is
+// `match content { Some(content) => !content.iter().any(|c| matches!(c, ReasoningItemContent::ReasoningText { .. })), None => false }`,
+// so serde skips the field for a list holding no `reasoning_text` entry (an empty one included) and writes it for
+// `None` (as null) and for a list holding one; `encrypted_content` always, null where the item has none.
+function reasoningOnWire(item: JsonObject): JsonObject {
+  if (item.type !== "reasoning") return item;
+
+  const content = item.content ?? null;
+  const skipped =
+    Array.isArray(content) &&
+    !content.some((entry) => isJsonObject(entry) && entry.type === "reasoning_text");
+
+  return {
+    ...(skipped ? omit(item, ["content"]) : { ...item, content }),
+    encrypted_content: item.encrypted_content ?? null,
+  };
+}
+
+/** A `DefaultOnError` list of strings as serde reads it (models.rs L1099-1102): one holding anything but strings reads as none. */
+export function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string")
+    ? value
+    : undefined;
+}
+
+/** A `DefaultOnError` list of records as serde reads it: one holding anything but objects reads as none. */
+export function recordList(value: unknown): JsonObject[] | undefined {
+  return Array.isArray(value) && value.every((entry) => isJsonObject(entry))
+    ? (value as JsonObject[])
+    : undefined;
+}
+
 // A stored item as the launcher's own provider receives it: without the passthrough, without the top-level
 // `encrypted_content` of anything but reasoning and compaction, and without a call's `encrypted_function_args`
 // (`client.rs`, the non-OpenAI branch).
@@ -199,12 +232,8 @@ function zippedPassthrough(
 ): JsonObject {
   const replayed = replayedPassthrough(passthrough ?? {}, shape);
   const content = Array.isArray(item.content) ? item.content : [];
-  const storedKinds = Array.isArray(passthrough?.content_item_kinds)
-    ? passthrough.content_item_kinds
-    : [];
-  const storedMetadata = Array.isArray(replayed.content_item_metadata)
-    ? replayed.content_item_metadata
-    : [];
+  const storedKinds = stringList(passthrough?.content_item_kinds) ?? [];
+  const storedMetadata = recordList(replayed.content_item_metadata) ?? [];
   const metadata = content.map((_element, at) => storedMetadata[at] ?? UNKNOWN_PROVENANCE);
   const attributed = metadata.some((entry) => !isDeepStrictEqual(entry, UNKNOWN_PROVENANCE));
 
@@ -219,7 +248,8 @@ function zippedPassthrough(
 // passthrough replayed, a message's zipped with its elements while the kinds are on. A passthrough left with no
 // field goes whole (`clear_content_item_metadata` and `clear_content_item_kinds` leave none where the default
 // record remains), as does one whose every field Codex skips on reading.
-export function sentItem(stored: JsonObject, shape: WireShape): JsonObject {
+export function sentItem(written: JsonObject, shape: WireShape): JsonObject {
+  const stored = reasoningOnWire(written);
   if (!shape.attributed) return sentToOwnProvider(stored);
 
   const item = identified(stored);

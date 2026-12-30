@@ -71,6 +71,7 @@ export const ROLLOUTS = [
   "two-answers.jsonl",
   "two-messages.jsonl",
   "lite.jsonl",
+  "legacy.jsonl",
   "openai.jsonl",
 ];
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -113,9 +114,17 @@ export const AGENTS_CHECKLIST = "# AGENTS.md instructions checklist\n\n- keep it
 export interface Line {
   readonly timestamp: string;
   readonly type: string;
-  readonly ordinal: number;
+  /** Absent on a legacy-mode rollout's lines, which Codex numbers none of. */
+  readonly ordinal?: number;
   readonly payload: Record<string, unknown>;
   readonly metadata?: Record<string, unknown>;
+}
+
+/** A paginated line's ordinal; a line without one is no line these edits were written for. */
+export function ordinalOf(line: Line): number {
+  if (line.ordinal === undefined) throw new Error(`the ${line.type} line carries no ordinal`);
+
+  return line.ordinal;
 }
 
 /** What a write left: the newest file's path, every file's oldest first, the session id, and the lines of all the files in order. */

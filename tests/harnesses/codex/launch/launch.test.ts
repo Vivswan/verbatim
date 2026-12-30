@@ -62,6 +62,7 @@ const HEADER = {
   timestamp: "2026-03-04T16:00:00.000Z",
   cwd: "/home/example/project",
   cli_version: "0.179.0",
+  history_mode: "paginated",
 };
 // A settings snapshot whole, as Codex's `ThreadSettingsSnapshot` writes one; `developerInstructions` is its free
 // text.

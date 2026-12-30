@@ -9,9 +9,10 @@ import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { SKILLS_INSTRUCTIONS_CLOSE, SKILLS_INSTRUCTIONS_OPEN } from "../harness/blocks.ts";
 import { COMMAND_SESSIONS_KIND, type InjectedKind } from "../harness/records.ts";
 import type { Minted, OriginatedItem } from "../request/passthrough.ts";
-import { type ConfiguredSettings, matchesMarked } from "../request/settings.ts";
+import type { ConfiguredSettings } from "../request/settings.ts";
 import { trimWhiteSpace } from "../store/util.ts";
 import { type CatalogBlockKind, type CatalogUpdate, exposesTool } from "./catalog.ts";
+import { matchesMarked } from "./replay.ts";
 
 /** The tools declaration item of the Responses Lite route, and the prefix of its id. */
 export const DECLARATION_TYPE = "additional_tools";

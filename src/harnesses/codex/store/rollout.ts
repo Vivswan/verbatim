@@ -40,6 +40,11 @@ const LINE_WORDS: FaultWords = {
   fallback: "is not as the schema has it",
 };
 
+/** A line as the wire carries it: the placed line's shape with its ordinal optional, which Codex writes under a paginated header alone (`RolloutLine.ordinal`, an `Option<u64>`). */
+type Wire<T extends RolloutLine> = T extends RolloutLine
+  ? Omit<T, "ordinal"> & { readonly ordinal?: number }
+  : never;
+
 /** The words a validator's fault is said in: what it validates, and how it names a type it never writes and a fault with no message. */
 export interface FaultWords {
   readonly root: string;
@@ -82,7 +87,7 @@ function stampOf(value: unknown): string | undefined {
   return typeof value.payload.cli_version === "string" ? value.payload.cli_version : undefined;
 }
 
-function checkLine(where: string, value: unknown, writtenBy?: string): RolloutLine {
+function checkLine(where: string, value: unknown, writtenBy?: string): Wire<RolloutLine> {
   if (!isJsonObject(value))
     throw refusal(where, "not a rollout line {timestamp, ordinal, type, payload}", writtenBy);
 
@@ -95,7 +100,7 @@ function checkLine(where: string, value: unknown, writtenBy?: string): RolloutLi
     );
   }
 
-  return value as unknown as RolloutLine;
+  return value as unknown as Wire<RolloutLine>;
 }
 
 // The version a body line's refusal names: a header-shaped line (a fork's history carries one) says its own or
@@ -108,7 +113,7 @@ function bodyStamp(value: unknown, fileStamp: string): string | undefined {
 
 // The header is named as such before it is held to the schema, so a file that is no rollout says so first, and
 // its refusals say the version it says, whatever else is wrong with it.
-function checkedHeader(where: string, value: unknown): SessionMetaLine {
+function checkedHeader(where: string, value: unknown): Wire<SessionMetaLine> {
   const stamp = stampOf(value);
   if (!isJsonObject(value) || value.type !== "session_meta" || !isJsonObject(value.payload)) {
     throw refusal(where, NOT_HEADER, stamp);
@@ -121,7 +126,7 @@ function checkedHeader(where: string, value: unknown): SessionMetaLine {
 }
 
 // One body row held to the shape: a second header is no body line.
-function bodyLine(where: string, row: string, writtenBy: string): BodyLine {
+function bodyLine(where: string, row: string, writtenBy: string): Wire<BodyLine> {
   const parsed = parseJson(where, row, writtenBy);
   const line = checkLine(where, parsed, bodyStamp(parsed, writtenBy));
   if (line.type === "session_meta") {
@@ -143,17 +148,67 @@ export async function readRollout(path: string): Promise<Rollout> {
   return await rolloutOf(path, rows);
 }
 
+// A line's place: under a paginated header the ordinal Codex wrote, under a legacy one (or none, Codex's default)
+// the place after the line before it, the header's 0. Codex numbers every line of a paginated rollout and none of
+// a legacy one (`RolloutOrdinalState`, ordinal.rs) and reads a line either way (`decode_rollout_line`, `Option<u64>`),
+// but a line off its header's rule is one Codex never wrote, and a place made up for it could sort it away from
+// the file order Codex reads, so it is refused by name.
+function placed(
+  line: Wire<SessionMetaLine>,
+  previous: number,
+  paginated: boolean,
+  where: string,
+  writtenBy?: string,
+): SessionMetaLine;
+function placed(
+  line: Wire<BodyLine>,
+  previous: number,
+  paginated: boolean,
+  where: string,
+  writtenBy?: string,
+): BodyLine;
+function placed(
+  line: Wire<RolloutLine>,
+  previous: number,
+  paginated: boolean,
+  where: string,
+  writtenBy?: string,
+): RolloutLine {
+  if (paginated && line.ordinal === undefined) {
+    throw refusal(
+      where,
+      "no ordinal under a paginated header, where Codex numbers every line",
+      writtenBy,
+    );
+  }
+  if (!paginated && line.ordinal !== undefined) {
+    throw refusal(
+      where,
+      `ordinal ${line.ordinal} under a legacy header, where Codex numbers no line`,
+      writtenBy,
+    );
+  }
+
+  return { ...line, ordinal: line.ordinal ?? previous + 1 } as RolloutLine;
+}
+
 // A rollout from its rows, each a line of the file: the first the header, held to its shape, the rest body lines
 // held to theirs, numbered from 1 as the file numbers them; no string ever holds more than one row.
 async function rolloutOf(path: string, rows: AsyncGenerator<string>): Promise<Rollout> {
   const head = await rows.next();
-  const meta = checkedHeader(`${path}:1`, parseJson(`${path}:1`, head.done ? "" : head.value));
-  const writtenBy = meta.payload.cli_version;
+  const header = checkedHeader(`${path}:1`, parseJson(`${path}:1`, head.done ? "" : head.value));
+  const paginated = header.payload.history_mode === PAGINATED;
+  const writtenBy = header.payload.cli_version;
+  const meta = placed(header, -1, paginated, `${path}:1`, writtenBy);
   const lines: BodyLine[] = [];
   let number = 1;
+  let previous = meta.ordinal;
   for await (const row of rows) {
     number += 1;
-    lines.push(bodyLine(`${path}:${number}`, row, writtenBy));
+    const where = `${path}:${number}`;
+    const line = placed(bodyLine(where, row, writtenBy), previous, paginated, where, writtenBy);
+    previous = line.ordinal;
+    lines.push(line);
   }
 
   return { path, meta, lines };
