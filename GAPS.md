@@ -16,6 +16,8 @@ Across harnesses, a typed field (`max_tokens`, `temperature`, a thinking budget)
 
 Across harnesses, the profile measurement (src/profile/measure/compare.ts) is unverified against such a literal: in a probe, a live schema maximum of 9007199254740993 beside a derived 9007199254740992 compared equal, where 9007199254740994 differed; no build has measured a live body carrying one.
 
+Across harnesses, the sandbox lays every placement file with the clock, five in one millisecond measured, so a probe step listing files through a tool that orders by modification time (Claude Code's Glob, "oldest first" by its description, ties unspecified) would list them in its walk's order, run to run; such a step needs fixed distinct mtimes at layout (src/sandbox/process/home.ts), which no probe has needed, so none are laid.
+
 Across the shipped harnesses, `to` writes a session row by row, so a document whose rows sum past the runtime's string limit (node builds no string past 0x1fffffe8 characters) writes, and `from` reads it back from every store; tests/scripts/large-session.test.ts measures each under the built CLI.
 
 A single row or field a store spells as one string (a JSON Lines row, a JSON column) past that limit fails at its spelling, unnamed: no real store has produced one, so no rule refuses it by path; antigravity binds a step as protobuf bytes, so no row is bound there.
@@ -593,6 +595,7 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 ### settled
 
 - `gated-models` `claude-opus-5`, the string the end-to-end tier builds and judges beyond the probe name; the claim as the paragraph under [README's harness table](README.md#harnesses) states it
+- `glob-order` the glob tool is `rg --files` with no sort (@opencode/core 2.6.7, tool/plugin/glob.js and its ripgrep service), and ripgrep's parallel walk orders sibling files by a thread race, so two matches under one pattern came back in either order between a build and a check, twice in one day; each probe pattern matches one file
 - `model-string` the request follows the model string: a `claude` id changes the prompt alone, appending the binary's `# Code comments` section to the first system block (`claude-opus-5` built exact, the profile carrying the text); a `gpt-` id changes the tools, below
   - a `gpt-` id not naming `oss` or `gpt-4` has `edit` and `write` hidden behind `patch` (the binary's own tool gating), so the probe's edit call cannot run, the build stops naming it, and no profile serves such a name (`gpt-5.2`)
 - `cut-replay` a response with an error or no finish word is replayed as a stream that ended early (runner/to-llm-message.ts assistant): a call that never ran goes with its result, unless its error names the call's input; after a non-abort error everything past the last local call that ran goes too; the suite's long member carries such a call, its stop reasons dropped, and derived equal to live

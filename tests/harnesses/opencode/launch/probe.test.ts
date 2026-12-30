@@ -3,10 +3,17 @@
 // the compaction is answered with the template the harness checks, and the two members differ in the placement
 // text the prompt quotes. A wrong name runs under a repair note, a wrong key fails as invalid arguments, a summary
 // off the template fails the compaction, and identical placements would let a cloned prompt pass as derived.
+
 import { expect, test } from "bun:test";
+import { basename } from "node:path";
+import { Glob } from "bun";
 import { parse as parseYaml } from "yaml";
 import { PROBE } from "../../../../src/harnesses/opencode/launch/probe.ts";
-import type { ModelStep } from "../../../../src/profile/probe/runner/records.ts";
+import type {
+  ModelStep,
+  ProbeStep,
+  ProbeSuite,
+} from "../../../../src/profile/probe/runner/records.ts";
 
 // The tool names and required keys as the 2.6.7 request lists them, and the headings of its compaction template,
 // copied from the probe's evidence: the test guards the probe against a renamed tool, a wrong key, or a dropped
@@ -21,6 +28,12 @@ const TOOLS: Readonly<Record<string, readonly string[]>> = {
   write: ["path", "content"],
 };
 const PATH_KEYS = new Set(["path"]);
+const PLACEMENT = {
+  home: "/home/example",
+  osHome: "/home/example",
+  workspace: "/home/example/project",
+  tree: "/home/example/project",
+};
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
 const TEMPLATE_HEADINGS = [
   "## Objective",
@@ -35,9 +48,26 @@ const TEMPLATE_HEADINGS = [
   "## Important Context",
 ];
 
-function modelSteps(): ModelStep[] {
-  return PROBE.flatMap((suite) => suite.steps).filter(
-    (step): step is ModelStep => step.type === "model",
+const ALL_STEPS: readonly ProbeStep[] = PROBE.flatMap((suite) => suite.steps);
+
+function modelSteps(steps: readonly ProbeStep[] = ALL_STEPS): ModelStep[] {
+  return steps.filter((step): step is ModelStep => step.type === "model");
+}
+
+// What `rg --files` lists under a member's workspace: its laid files and the ones a `write` call adds before the
+// glob runs, less any path with a hidden segment, since the glob call asks for none.
+function listable(suite: ProbeSuite, before: number): string[] {
+  const laid = suite
+    .files(PLACEMENT)
+    .filter((file) => file.root === "workspace")
+    .map((file) => file.path);
+  const written = modelSteps(suite.steps.slice(0, before))
+    .flatMap((step) => step.tool_calls)
+    .filter((call) => call.name === "write")
+    .map((call) => String(call.arguments.path).replace("{workspace}/", ""));
+
+  return [...laid, ...written].filter(
+    (path) => !path.split("/").some((segment) => segment.startsWith(".")),
   );
 }
 
@@ -83,15 +113,36 @@ test("each suite compacts, every compaction answered by a summary in the templat
   expect(between.some((step) => step.type === "user")).toBe(true);
 });
 
+// The harness's glob is `rg --files` with no sort, and ripgrep's parallel walk hands sibling files to its worker
+// threads in a race, so a pattern matching two files of the workspace came back in either order between a build
+// and a check of 2.6.7, twice in one day; one match has one order.
+test("every glob call's pattern matches one listable file of its member's workspace, read as ripgrep reads a pattern without a slash (against each basename), and the expectation names that file", () => {
+  for (const suite of PROBE) {
+    suite.steps.forEach((step, at) => {
+      if (step.type !== "model") return;
+
+      for (const call of step.tool_calls) {
+        if (call.name !== "glob") continue;
+
+        const { pattern: given, hidden, path } = call.arguments;
+        const pattern = String(given);
+        expect(
+          [hidden, path],
+          `${suite.name}: glob ${pattern} searches the workspace, hidden out`,
+        ).toEqual([undefined, undefined]);
+        const glob = new Glob(pattern);
+        const matched = listable(suite, at).filter((path) =>
+          glob.match(pattern.includes("/") ? path : basename(path)),
+        );
+        expect(matched, `${suite.name}: glob ${pattern}`).toEqual([call.expect.result_contains]);
+      }
+    });
+  }
+});
+
 test("the suite members lay down instruction files and skills that differ in id, name, and text", () => {
-  const placement = {
-    home: "/home/example",
-    osHome: "/home/example",
-    workspace: "/home/example/project",
-    tree: "/home/example/project",
-  };
   const perSuite = PROBE.map((suite) => {
-    const files = suite.files(placement);
+    const files = suite.files(PLACEMENT);
     const skills = files.filter((file) => file.path.endsWith("SKILL.md"));
     const instructions = files.filter((file) => file.path.endsWith("AGENTS.md"));
 

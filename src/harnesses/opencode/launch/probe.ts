@@ -1,7 +1,8 @@
 // The probe OpenCode is driven through: one suite whose session touches each record kind the store has, in this
 // harness's own tool names and argument keys. The files are what the sandbox lays down first: in the workspace the
 // placement file, a skill the listing names, and the note the tools read and edit; under the OS home's XDG config
-// directory the memory file the prompt quotes.
+// directory the memory file the prompt quotes. Each glob call's pattern matches one file: the harness's glob is
+// `rg --files` with no sort, and ripgrep's parallel walk orders sibling files by a thread race, run to run.
 
 import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
 
@@ -134,7 +135,7 @@ export const PROBE: readonly ProbeSuite[] = [
         tool_calls: [
           {
             name: "glob",
-            arguments: { pattern: "*" },
+            arguments: { pattern: "*.txt" },
             expect: { result_contains: "notes.txt" },
           },
           {
@@ -196,7 +197,7 @@ export const PROBE: readonly ProbeSuite[] = [
         tool_calls: [
           {
             name: "glob",
-            arguments: { pattern: "*" },
+            arguments: { pattern: "*.txt" },
             expect: { result_contains: "notes.txt" },
           },
         ],
