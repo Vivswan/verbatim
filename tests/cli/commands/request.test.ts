@@ -14,6 +14,10 @@ import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
+import {
+  EXAMPLE_MAX_TOKENS,
+  READ_FILE_TOOL,
+} from "../../../src/harnesses/example/harness/records.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { LONG_STEPS } from "../../../src/profile/probe/suite/long.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
@@ -933,6 +937,102 @@ test.for([
   },
   60_000,
 );
+
+// A real plug-in's own words in another provider's shape: claude-code's derived request carries keys of the
+// Anthropic shape alone (cache_control among them), so `--as openai-chat` refuses them by path as `to` refuses a
+// field, and --drop-unsupported drops and lists them, the chat body carrying none; the live request takes the same
+// path through the same flag.
+test("request claude-code --as openai-chat refuses the harness's own keys by path and, with --drop-unsupported, drops and lists them", async () => {
+  // The profile under the model the foreign fixture names, the one a request on it reads.
+  await writeProfile(cacheRoot(process.env), { ...claudeCodeProfile(), model: "example-model" });
+  const shell = { SHELL: "/bin/bash" };
+  const turn = ["--atif", FOREIGN_ATIF, "--turn", "Next.", "--as", "openai-chat"];
+
+  const refused = await verbatimWith(shell, "request", CLAUDE_CODE, ...turn);
+  const dropped = await verbatimWith(shell, "request", CLAUDE_CODE, ...turn, "--drop-unsupported");
+
+  expect([refused.code, refused.stdout]).toEqual([1, ""]);
+  expect(refused.stderr).toMatch(
+    /^verbatim request: the openai-chat shape has no place for .* of the request:\n/,
+  );
+  expect(refusedPaths(refused.stderr).length).toBeGreaterThan(0);
+  expect(refused.stderr).toEndWith(
+    "verbatim request: --drop-unsupported drops them and lists each dropped path\n",
+  );
+  expect(dropped.code).toBe(0);
+  expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(refused.stderr));
+  expect(dropped.stdout).not.toContain("cache_control");
+  expect(JSON.parse(dropped.stdout)).toMatchObject({
+    model: expect.any(String),
+    messages: expect.any(Array),
+  });
+}, 60_000);
+
+// The example's own request names nothing beyond the neutral fields, so its live request respelled for chat
+// carries the chat keys alone (its system prompt a system turn, its token limit max_completion_tokens, its tools
+// under function) and drops nothing, with no flag.
+test("request --live --as openai-chat prints the example's live request in the chat shape alone, dropping nothing", async () => {
+  const outcome = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--live",
+    "--as",
+    "openai-chat",
+  );
+  const body = JSON.parse(outcome.stdout);
+
+  expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([0, []]);
+  expect(outcome.stderr).not.toContain("--drop-unsupported");
+  expect(Object.keys(body).sort()).toEqual(["max_completion_tokens", "messages", "model", "tools"]);
+  expect(body.max_completion_tokens).toBe(EXAMPLE_MAX_TOKENS);
+  expect(body.messages[0]).toEqual({ role: "system", content: expect.any(String) });
+  expect(body.messages.at(-1)).toEqual({ role: "user", content: "Next." });
+  expect(body.tools).toEqual([
+    {
+      type: "function",
+      function: {
+        name: READ_FILE_TOOL.name,
+        description: READ_FILE_TOOL.description,
+        parameters: READ_FILE_TOOL.parameters,
+      },
+    },
+  ]);
+}, 60_000);
+
+// The store's drops and the shape's are two lists under one flag: the with-image member's image is the store's
+// (claude-code keeps an image by its blob alone), and the chat shape has its own; the store's path prints once,
+// before the shape's lines, and the body is the chat shape's.
+test("request claude-code --as openai-chat --drop-unsupported lists the store's drop once, before the shape's, and prints the chat body", async () => {
+  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+
+  const outcome = await verbatimWith(
+    { SHELL: "/bin/bash" },
+    "request",
+    CLAUDE_CODE,
+    "--atif",
+    fx.atif("with-image"),
+    "--turn",
+    "Describe its color.",
+    "--as",
+    "openai-chat",
+    "--drop-unsupported",
+  );
+  const paths = droppedPaths(outcome.stderr);
+  const body = JSON.parse(outcome.stdout);
+
+  const stores = paths.filter((path) => path.startsWith("steps["));
+
+  expect(outcome.code).toBe(0);
+  expect(stores.filter((path) => path === IMAGE_OUTPUT)).toEqual([IMAGE_OUTPUT]);
+  expect(paths.slice(0, stores.length)).toEqual(stores);
+  expect(paths.length).toBeGreaterThan(stores.length);
+  expect(Object.keys(body)).not.toContain("system");
+  expect(body.max_completion_tokens).toEqual(expect.any(Number));
+}, 60_000);
 
 // With no --workspace, the write a derived request learns its document by is judged against the trajectory's own
 // cwd, as `to` judges it: the foreign fixture records one claude-code carries, so plain request derives it with no

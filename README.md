@@ -53,6 +53,7 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 ```json
 {
   "harness": { "name": "claude-code", "version": "2.1.0" },
+  "dialect": "anthropic",
   "model": "claude-sonnet-4-5",
   "system": [{ "text": "You are Claude Code, ..." }],
   "tools": [
@@ -107,6 +108,10 @@ A live run whose trajectory records a cwd, or whose caller names a directory, ha
 Where no fence can, the run stays in the sandbox's own tree and says so, and a store that holds the recorded cwd against the session's refuses or drops it, as for any session written for another tree.
 
 `request --as` renders a provider's shape instead (`wire`, `anthropic`, `openai-responses`, or `openai-chat`); the wire is the provider's body as sent.
+
+Another provider's shape is the request respelled in that provider's words: a key only the harness's dialect has, a part the shape cannot spell, or a signature another provider cannot verify is refused by its path, and `--drop-unsupported` drops each and lists it, as `to` does. A field the shape requires and the request lacks (Anthropic's `max_tokens`) is refused outright.
+
+What the shape carries otherwise than given is listed as `mapped` on stderr and refuses nothing: a tool result moved to right after its call's turn, a call id or tool name respelled in the shape's letters.
 
 Every message and system block of a derived request names what it was rendered from in `origin`; a live request, parsed from the provider's bytes, carries none. `origin.from` is one of:
 

@@ -186,10 +186,13 @@ export interface Params {
 
 /**
  * One model call, in the shape every dialect parses into and renders from. Each list is absent where the provider's
- * body had no such key and empty where it had an empty one, so render writes back exactly what was there.
+ * body had no such key and empty where it had an empty one, so render writes back exactly what was there. `dialect`
+ * names whose words the extras are: the dialect that parsed the request sets it, and another renders the request
+ * only once `translate` has respelled it.
  */
 export interface Request {
   readonly harness: HarnessId;
+  readonly dialect: DialectName;
   readonly model: string;
   readonly system?: readonly SystemBlock[];
   readonly tools?: readonly Tool[];

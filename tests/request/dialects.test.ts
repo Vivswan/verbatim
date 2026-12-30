@@ -275,8 +275,8 @@ function withContent(body: JsonObject, text: string): JsonObject | undefined {
   return lists.flat().find((entry) => isJsonObject(entry) && entry.content === text);
 }
 
-function singleMessage(role: Role, parts: readonly Part[]): Request {
-  return { harness: HARNESS, model: "m", messages: [{ role, parts }], params: {} };
+function singleMessage(dialect: DialectName, role: Role, parts: readonly Part[]): Request {
+  return { harness: HARNESS, dialect, model: "m", messages: [{ role, parts }], params: {} };
 }
 
 describe.each(SUITES)("%s", (name, suite) => {
@@ -351,6 +351,7 @@ describe.each(SUITES)("%s", (name, suite) => {
 test("chat: a reasoning part has no spelling and is left out of the assistant message, nothing else moves", () => {
   const request: Request = {
     harness: HARNESS,
+    dialect: "openai-chat",
     model: "example-model",
     messages: [
       {
@@ -390,6 +391,7 @@ test("responses: a string input parses as one bare user message and renders back
 test("responses: several system blocks render as one instructions string, blocks joined by a blank line", () => {
   const rendered = openaiResponses.render({
     harness: HARNESS,
+    dialect: "openai-responses",
     model: "m",
     system: [{ text: "One." }, { text: "Two." }],
     tools: [],
@@ -403,6 +405,7 @@ test("responses: several system blocks render as one instructions string, blocks
 test("a function tool renders in each dialect's own tool shape from one neutral tool", () => {
   const request: Request = {
     harness: HARNESS,
+    dialect: "anthropic",
     model: "m",
     system: [],
     tools: [
@@ -420,7 +423,7 @@ test("a function tool renders in each dialect's own tool shape from one neutral 
   expect(anthropic.render(request).tools).toStrictEqual([
     { name: "read_file", description: "Read a file", input_schema: READ_FILE_SCHEMA },
   ]);
-  expect(openaiResponses.render(request).tools).toStrictEqual([
+  expect(openaiResponses.render({ ...request, dialect: "openai-responses" }).tools).toStrictEqual([
     {
       type: "function",
       name: "read_file",
@@ -428,7 +431,7 @@ test("a function tool renders in each dialect's own tool shape from one neutral 
       parameters: READ_FILE_SCHEMA,
     },
   ]);
-  expect(openaiChat.render(request).tools).toStrictEqual([
+  expect(openaiChat.render({ ...request, dialect: "openai-chat" }).tools).toStrictEqual([
     {
       type: "function",
       function: { name: "read_file", description: "Read a file", parameters: READ_FILE_SCHEMA },
@@ -474,10 +477,10 @@ test.each(["not json", "[1, 2]"])(
       { type: "tool_call", id: "c", name: "n", arguments_text: text },
     ]);
     expect(openaiResponses.render(parsed)).toStrictEqual(wire);
-    expect(() => anthropic.render(parsed)).toThrow(
+    expect(() => anthropic.render({ ...parsed, dialect: "anthropic" })).toThrow(
       'anthropic: call "c" carries arguments that are not a JSON object',
     );
-    expect(() => openaiChat.render(parsed)).toThrow(
+    expect(() => openaiChat.render({ ...parsed, dialect: "openai-chat" })).toThrow(
       'chat: call "c" carries arguments that are not a JSON object',
     );
   },
@@ -514,6 +517,7 @@ test.each([
 test("anthropic: a temperature set on the neutral record renders nowhere, since the Messages API has no key for it", () => {
   const request: Request = {
     harness: HARNESS,
+    dialect: "anthropic",
     model: "m",
     messages: [],
     params: { max_tokens: 1, temperature: 0.5 },
@@ -640,7 +644,9 @@ test.each([
   "%s: every part kind renders under either role, so no renderer drops a part",
   (_name, dialect) => {
     for (const role of ["user", "assistant"] as const) {
-      const rendered = JSON.stringify(dialect.render(singleMessage(role, EVERY_PART)));
+      const rendered = JSON.stringify(
+        dialect.render(singleMessage(dialect.name, role, EVERY_PART)),
+      );
 
       for (const marker of PART_MARKERS) expect(rendered).toContain(marker);
     }
@@ -650,7 +656,7 @@ test.each([
 test.each(CHAT_UNPLACEABLE)(
   "chat: a %s message holding a part the role cannot place is refused by the part's name",
   (role, part) => {
-    expect(() => openaiChat.render(singleMessage(role, [part]))).toThrow(
+    expect(() => openaiChat.render(singleMessage("openai-chat", role, [part]))).toThrow(
       new RegExp(`${part.type} part .* ${role} message`),
     );
   },
@@ -688,6 +694,7 @@ test("chat: a system message of several text parts is one block that renders bac
 // the contract, and a key of verbatim's own in them would make every live comparison differ at it.
 const ORIGINATED: Request = {
   harness: HARNESS,
+  dialect: "anthropic",
   model: "m",
   system: [{ text: "Be brief.", origin: { from: "prompt" } }],
   messages: [
@@ -717,9 +724,10 @@ const ORIGINATED: Request = {
 test.each(Object.values(DIALECTS))(
   "$name: an origin on a message, a system block, or a part is not on the wire, and parse gives none back",
   (dialect) => {
-    const wire = dialect.render(ORIGINATED);
+    const originated = { ...ORIGINATED, dialect: dialect.name };
+    const wire = dialect.render(originated);
 
-    expect(wire).toStrictEqual(dialect.render(withoutOrigins(ORIGINATED)));
+    expect(wire).toStrictEqual(dialect.render(withoutOrigins(originated)));
     expect(JSON.stringify(wire)).not.toContain("origin");
     expect(JSON.stringify(dialect.parse(wire, HARNESS))).not.toContain("origin");
   },
@@ -989,8 +997,9 @@ function reached(body: unknown, keys: readonly (string | number)[]): unknown {
   return getInUnsafe(body, keys);
 }
 
-test.each(SITES)("%s", (_name, name, request, keys, site) => {
+test.each(SITES)("%s", (_name, name, given, keys, site) => {
   const dialect = DIALECTS[name];
+  const request = { ...given, dialect: name };
 
   // The path is one the rendered body holds, so the table names paths a diff of that body can produce.
   expect(reached(dialect.render(request), keys)).toBeDefined();

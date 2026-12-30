@@ -2,19 +2,27 @@
 // not take (the extras), a writer that puts the neutral fields over the extras, the rule for a provider spelling
 // kept for fidelity, the content and arguments spellings every provider shares, and the data URL form two
 // providers use for an inline image.
-import { isDeepStrictEqual } from "node:util";
+import { find } from "tree-visit";
 import { isJsonObject, type JsonObject, type JsonValue, parsedObject } from "../shared/json.ts";
 import type {
+  DialectName,
   Extras,
   ImageSource,
   Metrics,
   Part,
+  Request,
   ResultPart,
   Role,
   ToolCallArguments,
 } from "./records.ts";
 
 const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
+
+// What the equality walk puts where two JSON values differ in shape, so the find stops there.
+const DIFFERENT = Symbol("different");
+
+/** A pair of JSON values the equality walk compares, or the mark where a pair differed. */
+type Compared = readonly [JsonValue, JsonValue] | typeof DIFFERENT;
 
 /**
  * A run of consecutive content parts, or one part of another kind, in the order the message holds them; a part of
@@ -36,6 +44,18 @@ export interface UsageKeys {
   readonly output: string;
   readonly inputDetails: string;
   readonly outputDetails: string;
+}
+
+// The roles the OpenAI pair gives the harness's own messages beside the neutral two; the dialects keep them in the
+// extras, and Anthropic takes such a turn in its system field or as its system turn.
+const INSTRUCTION_ROLES = ["system", "developer"] as const;
+
+/** One of the instruction roles. */
+export type InstructionRole = (typeof INSTRUCTION_ROLES)[number];
+
+/** Whether a wire value is one of the instruction roles. */
+export function isInstructionRole(value: unknown): value is InstructionRole {
+  return INSTRUCTION_ROLES.some((role) => role === value);
 }
 
 /**
@@ -236,6 +256,18 @@ export function splitExtras(extras: Extras | undefined, key: string): [Extras, E
   return [inner, outer];
 }
 
+/**
+ * The guard at the head of every render: a render writes the request's extras as they are, so a request of another
+ * dialect, whose extras are that dialect's words, goes through `translate` first.
+ *
+ * @throws {Error} the request's dialect is not `name`
+ */
+export function ownDialect(request: Request, name: DialectName): void {
+  if (request.dialect !== name) {
+    throw new Error(`a ${request.dialect} request renders through ${name} only after translate`);
+  }
+}
+
 /** Whether the record carries any extras; `withExtras` never attaches an empty object, and this is the one check. */
 export function hasExtras(record: { readonly extras?: Extras }): boolean {
   return record.extras !== undefined && Object.keys(record.extras).length > 0;
@@ -303,13 +335,59 @@ export function argumentsTextRefusal(dialect: string, id: string): Error {
   );
 }
 
-// A nesting past the comparison's stack renders afresh rather than failing the request.
-function encodes(text: string, arguments_: JsonObject): boolean {
-  try {
-    return isDeepStrictEqual(parsedObject(text), arguments_);
-  } catch {
-    return false;
+/** Whether a JSON text still encodes the arguments object; a text that is no JSON object encodes nothing. */
+export function encodes(text: string, arguments_: JsonObject): boolean {
+  const parsed = parsedObject(text);
+
+  return parsed !== undefined && sameJson(parsed, arguments_);
+}
+
+/**
+ * Whether two JSON values are the same, a negative zero apart from a zero; tree-visit walks the pairs from its own
+ * stack, since an arguments object may nest past the engine's, and stops at the first pair of different shapes.
+ */
+export function sameJson(a: JsonValue, b: JsonValue): boolean {
+  const different = find<Compared>([a, b], {
+    getChildren: pairsOf,
+    predicate: (compared) => compared === DIFFERENT,
+    reuseIndexPath: true,
+  });
+
+  return different === undefined;
+}
+
+// A pair's children for the walk: the pairs of children two values of one shape hold, or the one mark where the
+// shapes differ, which has none.
+function pairsOf(compared: Compared): Compared[] {
+  if (compared === DIFFERENT) return [];
+
+  return sameShape(compared[0], compared[1]) ?? [DIFFERENT];
+}
+
+// The pairs of children two JSON values of one shape hold, or none where the shapes differ: lists by index, objects
+// by key, scalars by identity (so a negative zero is no zero) with no children.
+function sameShape(left: JsonValue, right: JsonValue): [JsonValue, JsonValue][] | undefined {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length
+      ? left.map((item, index) => [item, right[index] as JsonValue])
+      : undefined;
   }
+  if (isJsonObject(left) && isJsonObject(right)) {
+    const keys = Object.keys(left);
+    if (
+      keys.length !== Object.keys(right).length ||
+      !keys.every((key) => Object.hasOwn(right, key))
+    ) {
+      return undefined;
+    }
+
+    return keys.map((key) => [left[key] as JsonValue, right[key] as JsonValue]);
+  }
+  if (Array.isArray(left) || Array.isArray(right) || isJsonObject(left) || isJsonObject(right)) {
+    return undefined;
+  }
+
+  return Object.is(left, right) ? [] : undefined;
 }
 
 /**

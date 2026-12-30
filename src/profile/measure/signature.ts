@@ -6,9 +6,7 @@
 import { createHash } from "node:crypto";
 import { diffArrays } from "diff";
 import type { ImageSource, Message, Part, ResultPart, Role } from "../../request/records.ts";
-
-// The roles a provider gives the harness's own messages; the dialects keep them in the extras.
-const HARNESS_ROLES: ReadonlySet<string> = new Set(["system", "developer"]);
+import { isInstructionRole } from "../../request/util.ts";
 
 // What separates the pieces of a canonical text.
 const PIECE_SEPARATOR = "\n";
@@ -71,9 +69,7 @@ const FRAGMENT = 2;
 
 /** Whose message this is: the harness's own by the wire role it kept, else by its role. */
 export function messageSide(message: Message): Side {
-  const kept = message.extras?.role;
-
-  return typeof kept === "string" && HARNESS_ROLES.has(kept) ? "harness" : message.role;
+  return isInstructionRole(message.extras?.role) ? "harness" : message.role;
 }
 
 // The call id a part carries: a call's, a result's, or the `call_id` of an item carried whole.

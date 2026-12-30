@@ -643,12 +643,12 @@ export class UnsupportedFieldsError extends Error {
   readonly harness: string;
   readonly fields: readonly UnsupportedField[];
 
-  constructor(harness: string, fields: readonly UnsupportedField[]) {
+  constructor(harness: string, fields: readonly UnsupportedField[], of = "the trajectory") {
     const unique = byPath(fields);
     const count = unique.length === 1 ? "one field" : `${unique.length} fields`;
     super(
       [
-        `${harness} has no place for ${count} of the trajectory:`,
+        `${harness} has no place for ${count} of ${of}:`,
         ...unique.map((field) => `  ${field.path}: ${field.why}`),
       ].join("\n"),
     );

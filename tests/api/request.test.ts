@@ -90,7 +90,7 @@ test(
     expect(derived.harness).toEqual({ name: "example", version: "1.0.0" });
     expect(derived.request.model).toBe("probe-model");
     expect(JSON.parse(derived.body)).toEqual(
-      renderRequest({ request: derived.request, dialect: "anthropic" }),
+      renderRequest({ request: derived.request, dialect: "anthropic" }).body,
     );
     expect(fixed.request.model).toBe("other-model");
     expect((await readProfile(root, key)).model).toBe("other-model");
@@ -286,6 +286,7 @@ test("callerAlignmentOf places a live request's text and call on the caller's st
   const reduced = stripFields(given, ["steps[0]"]);
   const request: Request = {
     harness: { name: "example", version: "1.0.0" },
+    dialect: "anthropic",
     model: "probe-model",
     params: {},
     messages: [
@@ -318,6 +319,41 @@ test("callerAlignmentOf places a live request's text and call on the caller's st
   expect(alignment.messages[1]).toEqual({ from: "action", step: 3, action: "call-1" });
   expect(steps).not.toContain(1);
   expect(Math.max(...steps)).toBeLessThanOrEqual(4);
+});
+
+// `--as` another provider's shape is the request respelled in that provider's words: a key only the harness's
+// dialect has is refused by path with the request named, as the store's refusal names the trajectory, and dropped
+// and listed under the same flag; the harness's own shape renders the request as it is, extras and all.
+test("renderRequest in another dialect refuses a key only the harness's dialect has, drops and lists it when asked, and renders the own dialect as is", () => {
+  const own: Request = {
+    harness: { name: "example", version: "1.0.0" },
+    dialect: "anthropic",
+    model: "m",
+    messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }],
+    params: { max_tokens: 1, extras: { top_k: 3 } },
+  };
+
+  expect(() => renderRequest({ request: own, dialect: "openai-chat" })).toThrow(
+    UnsupportedFieldsError,
+  );
+  expect(() => renderRequest({ request: own, dialect: "openai-chat" })).toThrow(
+    "the openai-chat shape has no place for one field of the request:\n  params.extras.top_k: a key of the anthropic shape, which no rule carries into the openai-chat shape",
+  );
+  expect(renderRequest({ request: own, dialect: "openai-chat", dropUnsupported: true })).toEqual({
+    body: { model: "m", max_completion_tokens: 1, messages: [{ role: "user", content: "hi" }] },
+    dropped: [
+      {
+        path: "params.extras.top_k",
+        why: "a key of the anthropic shape, which no rule carries into the openai-chat shape",
+      },
+    ],
+    mapped: [],
+  });
+  expect(renderRequest({ request: own, dialect: "anthropic" })).toEqual({
+    body: { model: "m", max_tokens: 1, top_k: 3, messages: [{ role: "user", content: "hi" }] },
+    dropped: [],
+    mapped: [],
+  });
 });
 
 // The one mapping behind every reported coordinate, on a hand-authored document reduced by the contract's own strip:

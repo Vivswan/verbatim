@@ -8,7 +8,7 @@ import type { Message, Request } from "../../../src/request/records.ts";
 const HARNESS = { name: "example", version: "1.0.0" };
 
 function request(messages: Message[]): Request {
-  return { harness: HARNESS, model: "m", messages, params: {} };
+  return { harness: HARNESS, dialect: "anthropic", model: "m", messages, params: {} };
 }
 
 let calls = 0;

@@ -31,8 +31,10 @@ import {
   bareText,
   compact,
   imageSourceFromUrl,
+  isInstructionRole,
   nestedRest,
   neutralRole,
+  ownDialect,
   parseOpenaiUsage,
   partGroups,
   partRuns,
@@ -51,7 +53,6 @@ import {
 const NAME = "openai-chat";
 const PATH = "/v1/chat/completions";
 const CONTENT_TYPE = "application/json";
-const SYSTEM_ROLES = new Set(["system", "developer"]);
 const TOOL_CALLS_SLOT = "tool_calls";
 const USAGE_KEYS: UsageKeys = {
   input: "prompt_tokens",
@@ -179,6 +180,11 @@ function contentText(content: readonly JsonValue[]): string {
     .join("\n\n");
 }
 
+/** Whether a content list kept on a system block still spells the block's text, so render writes it back. */
+export function spellsBlockText(content: JsonValue, text: string): boolean {
+  return Array.isArray(content) && contentText(content) === text;
+}
+
 // One block per message. A developer message keeps its role in the extras, and render writes system unless the
 // extras say otherwise. A content list stays whole in the extras as the spelling, its texts joined as the block's
 // text, so the message boundary and each part's own keys survive.
@@ -199,7 +205,7 @@ function isTextPart(value: JsonValue): boolean {
 // A leading system or developer message made of text is part of the system prompt; one with any other content
 // stays a message, its role in the extras, so nothing it carries is reshaped.
 function isSystemPrompt(value: JsonValue): boolean {
-  if (!isJsonObject(value) || typeof value.role !== "string" || !SYSTEM_ROLES.has(value.role)) {
+  if (!isJsonObject(value) || !isInstructionRole(value.role)) {
     return false;
   }
 
@@ -248,7 +254,15 @@ function parse(value: unknown, harness: HarnessId): Request {
   const system = split === 0 ? undefined : wireMessages.slice(0, split).map(parseSystemMessage);
   const messages = wireMessages.slice(split).map(parseMessage);
 
-  return compact({ harness, model, system, tools, messages, params: parseParams(read) });
+  return compact({
+    harness,
+    dialect: NAME,
+    model,
+    system,
+    tools,
+    messages,
+    params: parseParams(read),
+  });
 }
 
 function isCallPart(part: Part): part is ToolCallPart | OpaquePart {
@@ -355,15 +369,9 @@ function renderUser(message: Message): JsonObject[] {
 // A role kept on a system block is written back while it is still one of the system roles; a content list kept on
 // it is written back while its texts still read as the block's text, else the text goes as a string.
 function renderSystemBlock(block: SystemBlock): JsonObject {
-  const [role, rest] = takeRetained(
-    block.extras,
-    "role",
-    (value) => typeof value === "string" && SYSTEM_ROLES.has(value),
-  );
-  const [content, extras] = takeRetained(
-    rest,
-    "content",
-    (value) => Array.isArray(value) && contentText(value) === block.text,
+  const [role, rest] = takeRetained(block.extras, "role", isInstructionRole);
+  const [content, extras] = takeRetained(rest, "content", (value) =>
+    spellsBlockText(value, block.text),
   );
 
   return wire({ role: role ?? "system", content: content ?? block.text }, extras);
@@ -478,6 +486,7 @@ function sites(request: Request): SiteFinder {
 }
 
 function render(request: Request): JsonObject {
+  ownDialect(request, NAME);
   const { params } = request;
 
   return wire(

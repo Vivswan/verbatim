@@ -330,6 +330,7 @@ test("count_tokens records the count body parsed as sent, with no budget the wir
 
     expect(line?.request).toStrictEqual({
       harness: HARNESS,
+      dialect: "anthropic",
       model: "example-model",
       messages: [{ role: "user", parts: [{ type: "text", text: "Hello" }] }],
       params: {},

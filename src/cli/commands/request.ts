@@ -21,6 +21,7 @@ import {
   resolveHarness,
   type Turn,
   TurnExitError,
+  type UnsupportedField,
   withDropped,
 } from "../../api/index.ts";
 import { labelOf } from "../app/help.ts";
@@ -32,7 +33,7 @@ import {
   harnessArgument,
   isolateOption,
   notice,
-  reportDropped,
+  report,
 } from "../app/util.ts";
 
 const SHAPES = ["neutral", "wire", "anthropic", "openai-responses", "openai-chat"] as const;
@@ -61,7 +62,7 @@ function line() {
     .requiredOption("--atif <file>", "the trajectory so far")
     .option("--turn <text>", "the next user turn")
     .addOption(new Option("--compact", "a compaction in place of a user turn").conflicts("turn"))
-    .addOption(dropUnsupportedOption())
+    .addOption(dropUnsupportedOption("the store, or the shape asked for"))
     .optionsGroup("Placement:")
     .option("--home <dir>", "the harness's own home (default: its place under --os-home)")
     .option("--os-home <dir>", "HOME as the harness reads it (default: a new temp directory)")
@@ -84,7 +85,10 @@ function line() {
     )
     .optionsGroup("Output:")
     .addOption(
-      new Option("--as <shape>", "the request's shape; wire is the body the provider receives")
+      new Option(
+        "--as <shape>",
+        "the request's shape; wire is the body the provider receives, another provider's shape refuses the harness's own keys unless --drop-unsupported",
+      )
         .choices(SHAPES)
         .default("neutral"),
     )
@@ -113,12 +117,33 @@ function turnOf(flags: Flags, command: CommandUnknownOpts): Turn {
   return command.error("one of --turn <text> or --compact is required");
 }
 
-// Wire is the body as sent; the other shapes print for reading.
-function render(result: RequestResult, shape: Shape): string {
-  if (shape === "neutral") return `${JSON.stringify(result.request, null, 2)}\n`;
-  if (shape === "wire") return result.body.endsWith("\n") ? result.body : `${result.body}\n`;
+// Wire is the body as sent; the other shapes print for reading, another provider's less what it has no place for,
+// which the caller lists beside the store's drop, under the same flag.
+function render(
+  result: RequestResult,
+  shape: Shape,
+  drop: boolean,
+): {
+  readonly text: string;
+  readonly dropped: readonly UnsupportedField[];
+  readonly mapped: readonly UnsupportedField[];
+} {
+  if (shape === "neutral") {
+    return { text: `${JSON.stringify(result.request, null, 2)}\n`, dropped: [], mapped: [] };
+  }
+  if (shape === "wire") {
+    const text = result.body.endsWith("\n") ? result.body : `${result.body}\n`;
 
-  return `${JSON.stringify(renderRequest({ request: result.request, dialect: shape }), null, 2)}\n`;
+    return { text, dropped: [], mapped: [] };
+  }
+
+  const { body, dropped, mapped } = renderRequest({
+    request: result.request,
+    dialect: shape,
+    dropUnsupported: drop,
+  });
+
+  return { text: `${JSON.stringify(body, null, 2)}\n`, dropped, mapped };
 }
 
 // A live turn that fails is reported under the command's own label, under --check as under --live; a refusal after
@@ -165,7 +190,7 @@ async function runRequest(
   try {
     if (flags.check === true) {
       const remainder = await requestCheck(inputs);
-      reportDropped(labelOf(command), remainder.dropped);
+      report(labelOf(command), "dropped", remainder.dropped);
       process.stdout.write(remainder.report);
 
       return remainder.entries.length === 0 ? EXIT_OK : EXIT_DRIFT;
@@ -173,15 +198,24 @@ async function runRequest(
 
     if (flags.map === true) {
       const map = await requestMap(options);
-      reportDropped(labelOf(command), map.dropped);
+      report(labelOf(command), "dropped", map.dropped);
       process.stdout.write(map.report);
 
       return EXIT_OK;
     }
 
     const result = await request(options);
-    reportDropped(labelOf(command), result.dropped);
-    process.stdout.write(render(result, flags.as));
+    // The store's drop is listed before the shape's, and before a refusal of the shape, which carries it.
+    let rendered: ReturnType<typeof render>;
+    try {
+      rendered = render(result, flags.as, flags.dropUnsupported === true);
+    } catch (error) {
+      throw withDropped(error, result.dropped);
+    }
+    report(labelOf(command), "dropped", result.dropped);
+    report(labelOf(command), "dropped", rendered.dropped);
+    report(labelOf(command), "mapped", rendered.mapped);
+    process.stdout.write(rendered.text);
 
     return EXIT_OK;
   } catch (error) {

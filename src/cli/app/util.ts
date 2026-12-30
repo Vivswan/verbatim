@@ -25,10 +25,17 @@ const FENCES: readonly FenceChoice[] = ["auto", "bwrap", "unshare", "container",
 /** The flags a command's line declares, as its action receives them. */
 export type FlagsOf<Line extends () => CommandUnknownOpts> = ReturnType<ReturnType<Line>["opts"]>;
 
-/** Each field a command's write dropped, one `<label>: dropped <path>: <why>` line on stderr. */
-export function reportDropped(label: string, fields: readonly UnsupportedField[]): void {
+/**
+ * Print what a command dropped, or what a shape carried otherwise than given, one `<kind> <path>: <why>` line each
+ * on stderr.
+ */
+export function report(
+  label: string,
+  kind: "dropped" | "mapped",
+  fields: readonly UnsupportedField[],
+): void {
   for (const field of fields) {
-    process.stderr.write(`${label}: dropped ${field.path}: ${field.why}\n`);
+    process.stderr.write(`${label}: ${kind} ${field.path}: ${field.why}\n`);
   }
 }
 
@@ -57,7 +64,7 @@ export function action<Args extends unknown[]>(
     } catch (error) {
       if (error instanceof CommanderError || !(error instanceof Error)) throw error;
       const label = labelOf(command);
-      reportDropped(label, droppedBefore(error));
+      report(label, "dropped", droppedBefore(error));
       process.stderr.write(`${label}: ${error.message}\n`);
       if (error instanceof UnsupportedFieldsError) {
         process.stderr.write(`${label}: ${DROP_FLAG} drops them and lists each dropped path\n`);
@@ -103,10 +110,13 @@ export function isolateOption(
     .default("auto");
 }
 
-/** The `--drop-unsupported` option every command that writes through a store takes, `to` and `request` alike. */
-export function dropUnsupportedOption(): Option<typeof DROP_FLAG> {
+/**
+ * The `--drop-unsupported` option every command that writes through a store takes, `to` and `request` alike; `what`
+ * names what the command's drop covers ("the store", or "the store, or the shape asked for").
+ */
+export function dropUnsupportedOption(what: string): Option<typeof DROP_FLAG> {
   return new Option(
     DROP_FLAG,
-    "drop what the store cannot carry, each dropped path listed on stderr",
+    `drop what ${what} cannot carry, each dropped path listed on stderr`,
   );
 }

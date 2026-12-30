@@ -32,7 +32,12 @@ const CALL: Answered = {
   body: "{}",
   answer: "scripted",
   dialect: "anthropic",
-  request: { harness: { name: "example", version: "1.0.0" }, model: "probe-model", params: {} },
+  request: {
+    harness: { name: "example", version: "1.0.0" },
+    dialect: "anthropic",
+    model: "probe-model",
+    params: {},
+  },
   streamed: false,
 };
 

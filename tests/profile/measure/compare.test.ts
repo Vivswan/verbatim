@@ -30,6 +30,7 @@ const UNPLACED: Alignment = { system: [], messages: [], parts: [] };
 const PROMPT: FilledPrompt = { text: "Session abc. Be brief.", unstable: [{ start: 8, end: 11 }] };
 const DERIVED: Request = {
   harness: { name: "example", version: "1.0.0" },
+  dialect: "anthropic",
   model: "probe-model",
   system: [{ text: "Session abc. Be brief." }],
   tools: [{ type: "function", name: "read_file", parameters: { type: "object" } }],
@@ -57,7 +58,7 @@ function stamped(text: string): Request {
 }
 
 function body(request: Request, dialect: Dialect = ANTHROPIC): { request: Request; body: string } {
-  const wire = dialect.render(request);
+  const wire = dialect.render({ ...request, dialect: dialect.name });
 
   return { request: dialect.parse(wire, request.harness), body: JSON.stringify(wire) };
 }
@@ -168,8 +169,9 @@ test("block boundaries count where the wire has them: the same text split differ
 test("where the wire joins the blocks into one string, an unstable span inside one block still aligns", () => {
   const responses = DIALECTS["openai-responses"];
   const prompt = { text: "id abc", unstable: [{ start: 3, end: 6 }] };
-  const derived = { ...DERIVED, system: [{ text: "head" }, { text: "id abc" }] };
-  const live = { ...DERIVED, system: [{ text: "head" }, { text: "id xyz" }] };
+  const spoken = { ...DERIVED, dialect: responses.name };
+  const derived = { ...spoken, system: [{ text: "head" }, { text: "id abc" }] };
+  const live = { ...spoken, system: [{ text: "head" }, { text: "id xyz" }] };
 
   expect(
     compareRequests(derived, body(live, responses), prompt, responses, NOTHING, UNPLACED).entries,
@@ -199,7 +201,14 @@ test("where the wire joins the blocks into one string, the split does not count"
   const prompt = { text: "a\n\nb\n\nc", unstable: [] };
 
   expect(
-    compareRequests(derived, body(split, responses), prompt, responses, NOTHING, UNPLACED).entries,
+    compareRequests(
+      { ...derived, dialect: responses.name },
+      body(split, responses),
+      prompt,
+      responses,
+      NOTHING,
+      UNPLACED,
+    ).entries,
   ).toEqual([]);
 });
 
@@ -249,12 +258,24 @@ test("a chat system message that keeps a content list with cache_control aligns 
   const bare = { ...DERIVED, system: [{ text: "Session 9f3e71. Be brief." }] };
 
   expect(
-    compareRequests(derived, body(varied, chat), PROMPT, chat, NOTHING, UNPLACED).entries,
+    compareRequests(
+      { ...derived, dialect: chat.name },
+      body(varied, chat),
+      PROMPT,
+      chat,
+      NOTHING,
+      UNPLACED,
+    ).entries,
   ).toEqual([]);
   expect(
-    compareRequests(derived, body(bare, chat), PROMPT, chat, NOTHING, UNPLACED).gaps.map(
-      (gap) => gap.kind,
-    ),
+    compareRequests(
+      { ...derived, dialect: chat.name },
+      body(bare, chat),
+      PROMPT,
+      chat,
+      NOTHING,
+      UNPLACED,
+    ).gaps.map((gap) => gap.kind),
   ).toEqual(["messages"]);
 });
 
@@ -395,7 +416,14 @@ test("a chat content list of several items is recognized by the dialect's join a
   };
 
   expect(
-    compareRequests(derived, body(live, chat), prompt, chat, NOTHING, UNPLACED).entries,
+    compareRequests(
+      { ...derived, dialect: chat.name },
+      body(live, chat),
+      prompt,
+      chat,
+      NOTHING,
+      UNPLACED,
+    ).entries,
   ).toEqual([]);
 });
 
@@ -414,7 +442,7 @@ test.each([
     const dialect = DIALECTS[name];
 
     const remainder = compareRequests(
-      derived,
+      { ...derived, dialect: name },
       body(DERIVED, dialect),
       PROMPT,
       dialect,
@@ -477,7 +505,14 @@ test.each([
     const dialect = DIALECTS[name];
     const live = body(DERIVED, dialect);
 
-    const remainder = compareRequests(derived, live, PROMPT, dialect, NOTHING, UNPLACED);
+    const remainder = compareRequests(
+      { ...derived, dialect: name },
+      live,
+      PROMPT,
+      dialect,
+      NOTHING,
+      UNPLACED,
+    );
 
     expect(remainder.entries).toEqual([
       { keys: [], path: "body", before: undefined, after: JSON.parse(live.body) },

@@ -184,6 +184,7 @@ export {
   InexactProfileError,
   type LiveRequestOptions,
   MissingModelError,
+  type RenderedRequest,
   type RenderRequestOptions,
   type RequestCheckOptions,
   type RequestCheckResult,

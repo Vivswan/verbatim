@@ -169,6 +169,7 @@ export function requestOf(
 ): Request {
   const assembled: Request = {
     harness: framing.harness,
+    dialect: anthropic.name,
     model,
     system: [{ text: framing.prompt }],
     tools: framing.tools,

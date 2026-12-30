@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type {
+  DialectName,
   HarnessId,
   Message,
   Part,
@@ -16,6 +17,7 @@ import { compact } from "../../src/request/util.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "fixtures", "requests");
+const TRANSLATE_ROOT = join(ROOT, "translate");
 
 /** The harness every test hands to parse; no fixture names one. */
 export const HARNESS: HarnessId = { name: "example-harness", version: "1.0.0" };
@@ -160,5 +162,93 @@ export function withoutOrigins(request: Request): Request {
     ...request,
     ...(system === undefined ? {} : { system }),
     ...(messages === undefined ? {} : { messages }),
+  };
+}
+
+// The fixture translations a shape refuses, by hand: the Responses and chat fixtures naming no token limit toward
+// Anthropic, the tool-call ones ending with the assistant's call toward Anthropic, and the minimal fixtures
+// carrying no message toward chat. Any other refusal fails the census.
+export const REFUSED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "anthropic->openai-chat": {
+    minimal: "the openai-chat shape requires a message, which the request does not carry",
+  },
+  "openai-responses->anthropic": {
+    "edge-spellings":
+      "the anthropic shape requires params.max_tokens, which the request does not name",
+    minimal: "the anthropic shape requires params.max_tokens, which the request does not name",
+    nulls: "the anthropic shape requires params.max_tokens, which the request does not name",
+    "tool-call":
+      "the anthropic shape refuses a conversation ending with an assistant turn, which messages[1] is",
+  },
+  "openai-responses->openai-chat": {
+    minimal: "the openai-chat shape requires a message, which the request does not carry",
+  },
+  "openai-chat->anthropic": {
+    "edge-spellings":
+      "the anthropic shape requires params.max_tokens, which the request does not name",
+    minimal: "the anthropic shape requires params.max_tokens, which the request does not name",
+    nulls: "the anthropic shape requires params.max_tokens, which the request does not name",
+    "tool-call":
+      "the anthropic shape refuses a conversation ending with an assistant turn, which messages[1] is",
+  },
+};
+
+/** The three dialects, and every ordered pair of them. */
+export const NAMES: readonly DialectName[] = ["anthropic", "openai-responses", "openai-chat"];
+export const PAIRS = NAMES.flatMap((from) =>
+  NAMES.filter((to) => to !== from).map((to) => [from, to] as const),
+);
+
+/** A hand-authored pair fixture: a source body, the exact target body, and the dropped list. */
+export interface PairFixture {
+  readonly source: JsonObject;
+  readonly target: JsonObject;
+  readonly dropped: readonly { readonly path: string; readonly why: string }[];
+}
+
+/** The pair fixture from `from` to `to`. */
+export function pairFixture(from: DialectName, to: DialectName): PairFixture {
+  return readJson(join(TRANSLATE_ROOT, `${from}-to-${to}.json`)) as unknown as PairFixture;
+}
+
+// A request with an extras key of no provider at every site a record carries extras.
+export function invented(dialect: DialectName): Request {
+  const extras = { x_invented: 1 };
+
+  return {
+    harness: HARNESS,
+    dialect,
+    model: "m",
+    system: [{ text: "Be brief.", extras }],
+    tools: [{ type: "function", name: "read_file", parameters: { type: "object" }, extras }],
+    messages: [
+      {
+        role: "user",
+        extras,
+        parts: [
+          { type: "text", text: "Open notes.txt", extras },
+          { type: "image", source: { kind: "url", url: "https://example.com/a.png" }, extras },
+        ],
+      },
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "Looking.", extras },
+          { type: "tool_call", id: "call_1", name: "read_file", arguments: { path: "n" }, extras },
+        ],
+      },
+      {
+        role: "user",
+        parts: [
+          {
+            type: "tool_result",
+            call_id: "call_1",
+            parts: [{ type: "text", text: "Milk", extras }],
+            extras,
+          },
+        ],
+      },
+    ],
+    params: { max_tokens: 1, reasoning: { effort: "low", extras }, extras },
   };
 }

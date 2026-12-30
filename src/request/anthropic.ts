@@ -29,6 +29,7 @@ import {
   hasExtras,
   neutralRole,
   optionalContent,
+  ownDialect,
   requiredContent,
   takeRole,
   WireReader,
@@ -212,6 +213,7 @@ function parseBody(read: WireReader, harness: HarnessId, max_tokens?: number): R
 
   return compact({
     harness,
+    dialect: NAME,
     model,
     system,
     tools,
@@ -334,6 +336,7 @@ function renderThinking(reasoning: ReasoningParams | undefined): JsonObject | un
 }
 
 function render(request: Request): JsonObject {
+  ownDialect(request, NAME);
   const { params } = request;
 
   return wire(

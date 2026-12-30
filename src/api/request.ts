@@ -44,7 +44,7 @@ import {
 } from "../profile/measure/slots.ts";
 import { runTurn, SUMMARY_TURN } from "../profile/probe/runner/run.ts";
 import type { Profile } from "../profile/store/records.ts";
-import { DIALECTS } from "../request/dialects.ts";
+import { DIALECTS, reparsed } from "../request/dialects.ts";
 import {
   type DialectName,
   type HarnessId,
@@ -53,6 +53,7 @@ import {
   type Request,
   withOrigins,
 } from "../request/records.ts";
+import { translate } from "../request/translate.ts";
 import { onOneLine } from "../sandbox/fence/select/plan.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../sandbox/process/home.ts";
@@ -149,10 +150,26 @@ export interface RequestMapResult {
   readonly dropped: readonly UnsupportedField[];
 }
 
-/** A neutral request and the provider shape to render it in. */
+/**
+ * A neutral request and the provider shape to render it in; where the shape is not the request's own dialect,
+ * `dropUnsupported` drops what the shape has no place for, else such a field is refused by path.
+ */
 export interface RenderRequestOptions {
   readonly request: Request;
   readonly dialect: DialectName;
+  readonly dropUnsupported?: boolean;
+}
+
+/** A request rendered in a provider's shape: the body, and the fields of the request the shape could not carry. */
+export interface RenderedRequest {
+  /** The body in the shape asked for. */
+  readonly body: JsonObject;
+
+  /** What the shape has no place for, dropped by path on the request given. */
+  readonly dropped: readonly UnsupportedField[];
+
+  /** What the shape carries otherwise than given: a result moved to its call's turn, a call id or tool name respelled. */
+  readonly mapped: readonly UnsupportedField[];
 }
 
 interface Settings {
@@ -510,7 +527,14 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
   await using stack = new AsyncDisposableStack();
   const { live, reduced } = await captureLive(run, stack);
 
-  return { harness: harnessId(run.resolved), ...live, dropped: reduced.dropped };
+  // The recorder's log is JSON, which a negative zero or a number no double holds does not survive; the body is
+  // the bytes the harness sent, so the request is read off it again.
+  return {
+    harness: harnessId(run.resolved),
+    request: reparsed(live.request, live.body),
+    body: live.body,
+    dropped: reduced.dropped,
+  };
 }
 
 // The document a derive reads is exactly what `to` writes for `workspace`, the one `workspaceOf` claims: written
@@ -660,7 +684,18 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   return { harness: harnessId(run.resolved), ...remainder, dropped: reduced.dropped };
 }
 
-/** The request in a provider's wire shape. */
-export function renderRequest({ request, dialect }: RenderRequestOptions): JsonObject {
-  return DIALECTS[dialect].render(request);
+/**
+ * The request in a provider's wire shape: its own dialect's as it is; another's in that shape's vocabulary alone,
+ * the source's own keys and the parts the shape cannot spell dropped and listed, or refused by path.
+ *
+ * @throws {UnsupportedFieldsError} the shape has no place for a field of the request and `dropUnsupported` is not set
+ * @throws {Error} the shape requires a field the request does not name
+ */
+export function renderRequest(options: RenderRequestOptions): RenderedRequest {
+  const { request, dropped, mapped } = translate(options.request, options.dialect);
+  if (dropped.length > 0 && options.dropUnsupported !== true) {
+    throw new UnsupportedFieldsError(`the ${options.dialect} shape`, dropped, "the request");
+  }
+
+  return { body: DIALECTS[options.dialect].render(request), dropped, mapped };
 }

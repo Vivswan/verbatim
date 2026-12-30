@@ -18,7 +18,7 @@ import {
   harnessArgument,
   isolateOption,
   notice,
-  reportDropped,
+  report,
 } from "../app/util.ts";
 
 // How the summary line says where the workspace came from.
@@ -42,7 +42,7 @@ function line() {
       "--workspace <dir>",
       "the session's cwd when the trajectory records none (default: the process's); a recorded cwd is kept",
     )
-    .addOption(dropUnsupportedOption())
+    .addOption(dropUnsupportedOption("the store"))
     .addOption(isolateOption("the profile built on first use"));
 }
 
@@ -64,7 +64,7 @@ async function runTo(
     notice,
   });
 
-  reportDropped(labelOf(command), result.dropped);
+  report(labelOf(command), "dropped", result.dropped);
   process.stdout.write(
     `${printHarnessRef(result.harness)} session ${result.sessionId} under ${flags.home}, workspace ${result.workspace.path} (${SOURCES[result.workspace.source]})\n`,
   );

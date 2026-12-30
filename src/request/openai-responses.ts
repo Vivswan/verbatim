@@ -34,6 +34,7 @@ import {
   hasExtras,
   imageSourceFromUrl,
   neutralRole,
+  ownDialect,
   parseOpenaiUsage,
   partGroups,
   partRuns,
@@ -230,7 +231,15 @@ function parse(value: unknown, harness: HarnessId): Request {
   const tools = read.optionalList("tools")?.map(parseTool);
   const messages = parseInput(read);
 
-  return compact({ harness, model, system, tools, messages, params: parseParams(read) });
+  return compact({
+    harness,
+    dialect: NAME,
+    model,
+    system,
+    tools,
+    messages,
+    params: parseParams(read),
+  });
 }
 
 // A text part parsed from the wire keeps its own text type; one a caller built takes the type its side sends.
@@ -450,6 +459,7 @@ function sites(request: Request): SiteFinder {
 }
 
 function render(request: Request): JsonObject {
+  ownDialect(request, NAME);
   const { params } = request;
   const [input, extras] = renderInput(request);
 
