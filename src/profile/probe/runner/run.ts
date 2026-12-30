@@ -23,7 +23,7 @@ import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, mapStrings } from "../../../shared/json.ts";
 import type { Fence } from "../../store/records.ts";
 import { laidText, type ModelStep, type ProbeSuite } from "./records.ts";
-import { type Segment, segmentsOf } from "./segments.ts";
+import { beforeCompaction, type Segment, segmentsOf } from "./segments.ts";
 
 // What every reply reports, except the last one before a compact step, which reports the plug-in's own number.
 const BASE_USAGE: Metrics = {
@@ -50,11 +50,12 @@ export const SUMMARY_TURN: ScriptedTurn = {
   usage: BASE_USAGE,
 };
 
-/** What a probe runs with. */
+/** What a probe runs with; `provider` is the harness's provider identity the runs go under, the launcher's own when absent. */
 export interface ProbeOptions {
   readonly plugin: Plugin;
   readonly binary: Binary;
   readonly model: string;
+  readonly provider?: string;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
 
@@ -309,20 +310,35 @@ export async function runTurn(
   };
 }
 
+/** Whether the harness compacts through a provider route under `provider`, which the recorder cannot answer. */
+export function compactsRemotely(
+  plugin: Pick<Plugin, "providers">,
+  provider: string | undefined,
+): boolean {
+  return (
+    plugin.providers?.some((own) => own.id === provider && own.compaction === "remote") === true
+  );
+}
+
 /**
- * Run one suite start to end in its own sandbox.
+ * Run one suite start to end in its own sandbox; under a provider that compacts remotely, up to its compact step,
+ * since the recorder answers a model turn and not the provider's compaction route (measured on a harness under its
+ * built-in provider: the compact turn exited on "Failed to run pre-sampling compact").
  *
  * @throws {Error} a step is out of order, a turn failed, the harness called the model a different number of
  *   times than the suite scripted, or a tool result lacks what its step expects
  */
 export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promise<ProbeCapture> {
-  const segments = segmentsOf(suite);
+  const segments = compactsRemotely(options.plugin, options.provider)
+    ? beforeCompaction(segmentsOf(suite))
+    : segmentsOf(suite);
   const sandbox = options.sandboxes.use(
     await openSandbox({
       harness: options.plugin,
       homeLayout: "default",
       binary: options.binary,
       model: options.model,
+      ...(options.provider === undefined ? {} : { provider: options.provider }),
       files: (placement) => suite.files(placement).map(laidText),
       fence: options.fence,
       notice: options.notice,

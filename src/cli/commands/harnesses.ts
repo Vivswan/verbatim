@@ -9,7 +9,7 @@ import {
   type Inventory,
   inventory,
   type ProfileKey,
-  printModel,
+  printKeyModel,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
 import { action, probeFailures } from "../app/util.ts";
@@ -18,14 +18,14 @@ function listed(label: string, versions: readonly string[], none: string): strin
   return versions.length === 0 ? none : `${label} ${versions.join(" ")}`;
 }
 
-// Each version once, its model strings JSON-spelled in parentheses in the listing's order,
-// `2.1.353 ("probe-model", "claude-sonnet-4-5")`, so one with a comma or a space reads as one entry.
+// Each version once, its keys in parentheses in the listing's order, the model JSON-spelled and a provider after it,
+// `2.1.353 ("probe-model", "claude-sonnet-4-5", "gpt-6" under openai)`, so one with a comma or a space reads as one entry.
 function versionsOf(entries: readonly ProfileKey[], name: string): string[] {
   const own = entries.filter((entry) => entry.harness.name === name);
   const byVersion = Map.groupBy(own, (entry) => entry.harness.version);
 
   return [...byVersion].map(
-    ([version, keys]) => `${version} (${keys.map((key) => printModel(key.model)).join(", ")})`,
+    ([version, keys]) => `${version} (${keys.map(printKeyModel).join(", ")})`,
   );
 }
 
@@ -65,7 +65,7 @@ export function harnessesCommand(): CommandUnknownOpts {
   const command = new Command("harnesses")
     .summary("every plug-in: the version installed, the profiles stored, the builds kept")
     .description(
-      "One line per plug-in: the version installed on this machine, the versions a profile is stored for with the model strings it is stored under, and the same for the builds `prefetch --keep` kept. " +
+      "One line per plug-in: the version installed on this machine, the versions a profile is stored for with the model strings, and the providers, it is stored under, and the same for the builds `prefetch --keep` kept. " +
         "A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
     );
 

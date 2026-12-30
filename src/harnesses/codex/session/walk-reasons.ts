@@ -139,8 +139,8 @@ export const RECORD_KIND =
   "the retained record is of another step kind than the step, so nothing of it can go back as read";
 export const ITEM_KINDS =
   "the retained record holds an item of a kind the step's kind does not keep, which would read back as a step of its own";
-export const TOOLS_ITEM_PLACE =
-  "the retained additional_tools item reads back as a bare step of the harness's, so it fits the harness's step with no content alone";
+export const BARE_ITEM_PLACE =
+  "the retained additional_tools or configuration_update item reads back as a bare step of the harness's, so it fits the harness's step with no content alone";
 export const USAGE_ON_TURN =
   "the retained record carries a usage record, which the reader keeps on a response's record alone";
 export const USAGE_ATTACHES =
@@ -234,7 +234,7 @@ export interface Held {
 // refusals of holding its records and of its own rules, held back until the rules judged over every step have
 // run, the parts that survive them, the calls whose output line is written, the content indexes of the survivors
 // that would read back as the base part, and why the step goes whole when it does. The step, its rules, and what
-// survives them are set again when its record goes late (dropToolsRecord).
+// survives them are set again when its record goes late (dropBareRecord).
 export interface WalkedStep {
   readonly position: number;
   read: Read;

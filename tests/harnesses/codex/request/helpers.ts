@@ -1,0 +1,129 @@
+// What the codex request tests share: the fixture roots, the recorded placement, the openai profile, and the
+// readers of a derived request (its input items, their texts, the turn metadata, a passthrough) beside a fresh
+// thread, a laid placement, and the kept rollout's place in a document.
+import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { validate, version } from "uuid";
+import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
+import type { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
+import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { openaiResponses } from "../../../../src/request/openai-responses.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
+
+export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
+
+// The same build under the built-in `openai` provider: every message of the live body carries its passthrough, the
+// fresh ones the turn's id and creation time too, and the turn's reasoning effort closes the input.
+export const PROFILE_OPENAI = fixtureProfile(harness, "profile-openai");
+
+export const PASSTHROUGH = "internal_chat_message_metadata_passthrough";
+
+export const PLACEMENT = {
+  home: "/home/example/.codex",
+  osHome: "/home/example",
+  workspace: "/home/example/project",
+  tree: "/home/example/project",
+};
+
+export const RECORDED = { date: "2026-03-04" };
+
+/** The kept rollout record of a document: the path to it under the trajectory, and its context lines. */
+export function keptRollout(document: SessionDocument): {
+  readonly path: (string | number)[];
+  readonly lines: { type: string; payload: JsonObject }[];
+} {
+  const index = document.trajectory.extensions.findIndex(
+    (record) => record.extension.data.rollout !== undefined,
+  );
+  const rollout = document.trajectory.extensions[index]?.extension.data.rollout as
+    | { lines: { type: string; payload: JsonObject }[] }
+    | undefined;
+  if (rollout === undefined) throw new Error("the document keeps no rollout");
+
+  return { path: ["extensions", index, "extension", "data", "rollout"], lines: rollout.lines };
+}
+
+export const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
+
+/** Whether `id` is `prefix` followed by a UUID the library accepts, of the given version. */
+export function isUuid(id: unknown, expected: number, prefix = ""): boolean {
+  const text = String(id);
+  const uuid = text.slice(prefix.length);
+
+  return text.startsWith(prefix) && validate(uuid) && version(uuid) === expected;
+}
+
+export function inputOf(request: ReturnType<typeof deriveRequest>): JsonObject[] {
+  const input = openaiResponses.render(request).input;
+
+  return Array.isArray(input) ? (input as JsonObject[]) : [];
+}
+
+export function texts(item: JsonObject | undefined): string[] {
+  const parts = (item?.content as { text?: string }[] | undefined) ?? [];
+
+  return parts.map((part) => part.text ?? "");
+}
+
+export function firstText(item: JsonObject | undefined): string | undefined {
+  return texts(item)[0];
+}
+
+export function metadataOf(request: ReturnType<typeof deriveRequest>): JsonObject {
+  const extras = request.params.extras as JsonObject;
+
+  return extras.client_metadata as JsonObject;
+}
+
+/** A trajectory no Codex session wrote: no steps, no kept rollout. */
+export function fresh(id = FRESH_THREAD): SessionDocument {
+  return {
+    trajectory: {
+      meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
+      sessions: [],
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: id,
+          trajectory: { agent: { name: "codex", model: { name: "m" } } },
+          steps: [],
+        },
+      ],
+      extensions: [],
+    },
+    blobs: new Map(),
+  };
+}
+
+/** A placement laid under a temp root from `home/...`, `os-home/...`, and `workspace/...` paths, removed on every exit. */
+export async function withPlacement<T>(
+  files: Readonly<Record<string, string>>,
+  run: (placement: Placement) => T | Promise<T>,
+): Promise<T> {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-request-"));
+  const root = scratch.path;
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  mkdirSync(join(root, "home"), { recursive: true });
+  mkdirSync(join(root, "os-home"), { recursive: true });
+  mkdirSync(join(root, "workspace"), { recursive: true });
+
+  return await run({
+    home: realpathSync(join(root, "home")),
+    osHome: realpathSync(join(root, "os-home")),
+    workspace: realpathSync(join(root, "workspace")),
+    tree: realpathSync(join(root, "workspace")),
+  });
+}
+
+/** An item's passthrough, read off a derived request's wire. */
+export function passthroughOf(item: JsonObject | undefined): JsonObject | undefined {
+  const value = item?.[PASSTHROUGH];
+
+  return isJsonObject(value) ? value : undefined;
+}

@@ -693,8 +693,9 @@ export function compareRequests(
   const system = rendered(alignedSystem(seen, live.request, prompt), dialect);
   if (typeof system === "string") return refused(system, wire, liveWire);
 
-  const owned = ownedVariation(unstable);
-  const entries = structuralDiff(system, liveWire).filter((entry) => !owned(entry));
+  const differing = structuralDiff(system, liveWire);
+  const owned = ownedVariation(unstable, differing);
+  const entries = differing.filter((entry) => !owned(entry));
   const siteOf = dialect.sites(derived);
   const placeOf = (entry: DiffEntry): string | undefined => {
     const site = siteOf(entry.keys);

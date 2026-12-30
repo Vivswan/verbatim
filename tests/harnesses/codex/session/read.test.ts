@@ -471,6 +471,30 @@ test("a lite rollout: the tools declaration is a bare step of the harness's, the
   });
 });
 
+// Under the built-in `openai` provider Codex records the turn's reasoning effort as a `configuration_update` item
+// after the user's message (`record_reasoning_effort_override`), an item with no content of its own.
+test("an openai rollout: the configuration update is a bare step of the harness's after the user's step, and the header names the provider", async () => {
+  const { steps, trajectory } = await readFixture("openai.jsonl");
+
+  expect(steps.map((step) => step.source)).toEqual([
+    "system",
+    "system",
+    "system",
+    "system",
+    "user",
+    "system",
+    "agent",
+  ]);
+  expect(steps[5]?.content).toBeUndefined();
+  expect(ext<StepExtension>(steps[5]).items.map((kept) => kept.item)).toEqual([
+    { type: "configuration_update", reasoning: { effort: "low" } },
+  ]);
+  expect(trajectory.trajectory.agent.model).toEqual({
+    name: "example-lite-model",
+    provider: "openai",
+  });
+});
+
 test("two text responses in a row are two agent steps, each with its own usage record", async () => {
   const { steps } = await readFixture("two-answers.jsonl");
 

@@ -68,6 +68,38 @@ test(
 );
 
 test(
+  "--provider builds the profile under a provider the plug-in declares, its line naming both halves of the key, and refuses one it does not",
+  async () => {
+    const env = { XDG_CACHE_HOME: cache };
+    const under = join(cache, "verbatim", "profiles", "example@1.0.0");
+
+    const outcome = await verbatimWith(
+      env,
+      "prefetch",
+      "example",
+      "--model",
+      "a-model",
+      "--provider",
+      "example-provider",
+    );
+
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toBe(
+      `example@1.0.0 --model a-model --provider example-provider: profile built at ${join(under, "a-model@example-provider.json")}\n`,
+    );
+    expect(existsSync(join(under, "a-model.json"))).toBe(false);
+
+    const refused = await verbatimWith(env, "prefetch", "example", "--provider", "nobody");
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain(
+      "example declares no provider nobody to build a profile under; it declares example-provider",
+    );
+    expect(existsSync(join(under, "probe-model@nobody.json"))).toBe(false);
+  },
+  BUILD_CAP,
+);
+
+test(
   "an uninstalled version reports the removed binary by default and the kept folder with --keep",
   async () => {
     const env = { XDG_CACHE_HOME: cache };

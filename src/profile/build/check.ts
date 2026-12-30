@@ -11,6 +11,7 @@ import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
 import {
   leafMatcher,
+  leafText,
   matchesShape,
   occurrences,
   ownedThroughout,
@@ -181,9 +182,14 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
     if (withinReordered(entry.keys.slice(2), stored.request[body], rebuilt.request[body])) {
       return true;
     }
-    if (typeof entry.before !== "string" || typeof entry.after !== "string") return false;
+    // A number pair (a creation time in fractional seconds) is judged by its spellings, as the build measured it.
+    const before = leafText(entry.before);
+    const after = leafText(entry.after);
+    if (before === undefined || after === undefined || typeof entry.before !== typeof entry.after) {
+      return false;
+    }
 
-    return leafMeasured(entry.before, entry.after, body, sides, measure(entry.path));
+    return leafMeasured(before, after, body, sides, measure(entry.path));
   };
 }
 
@@ -256,6 +262,7 @@ export async function checkProfile(input: CheckInput): Promise<Drift> {
     plugin: input.plugin,
     binary: input.binary,
     model: input.stored.model,
+    ...(input.stored.provider === undefined ? {} : { provider: input.stored.provider }),
     fence: input.fence,
     notice: input.notice,
     env: input.env,

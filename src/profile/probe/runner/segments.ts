@@ -1,6 +1,7 @@
 // A probe suite's steps as the runner takes them: segments, each a user or compact turn with the model replies
 // scripted for it until the next turn. Apart from the runner so the end-to-end tier's cross member, which picks one
 // segment of a suite to run, reads a suite the one way.
+import { takeWhile } from "es-toolkit";
 import type { Turn } from "../../../harnesses/contract/records.ts";
 import type { ModelStep, ProbeSuite } from "./records.ts";
 
@@ -8,6 +9,11 @@ import type { ModelStep, ProbeSuite } from "./records.ts";
 export interface Segment {
   readonly turn: Turn;
   readonly replies: ModelStep[];
+}
+
+/** The segments before the first compact step: what a probe runs under a provider whose compaction the recorder cannot answer. */
+export function beforeCompaction(segments: readonly Segment[]): Segment[] {
+  return takeWhile(segments, (segment) => segment.turn.type !== "compact");
 }
 
 /**

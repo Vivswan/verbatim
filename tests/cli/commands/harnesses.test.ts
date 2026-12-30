@@ -37,12 +37,13 @@ test("one line per plug-in, each starting with its name, and nothing on stderr",
 });
 
 test.each(HARNESSES.map((plugin) => plugin.name))(
-  "%s shows its stored profile versions and kept versions, each with the model strings under it",
+  "%s shows its stored profile versions and kept versions, each with the model strings under it, a provider profile named by its provider",
   async (name) => {
     const root = cacheRoot({ XDG_CACHE_HOME: cache });
     const harness = { name, version: "9.9.9" };
     await writeProfile(root, exampleProfile({ harness }));
     await writeProfile(root, exampleProfile({ harness, model: "claude-sonnet-4-5" }));
+    await writeProfile(root, exampleProfile({ harness, provider: "openai" }));
     await mkdir(keptDir(root, { harness: { name, version: "9.9.8" }, model: "probe-model" }), {
       recursive: true,
     });
@@ -51,7 +52,7 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
 
     expect(outcome.stdout).toMatch(
       new RegExp(
-        `^${name} .* {2}profile 9\\.9\\.9 \\("claude-sonnet-4-5", "probe-model"\\) {2}kept 9\\.9\\.8 \\("probe-model"\\)$`,
+        `^${name} .* {2}profile 9\\.9\\.9 \\("claude-sonnet-4-5", "probe-model", "probe-model" under openai\\) {2}kept 9\\.9\\.8 \\("probe-model"\\)$`,
         "m",
       ),
     );

@@ -332,6 +332,39 @@ test("resume runs the given binary in the workspace: the headless flags, the con
   expect(readFileSync(join(home, "home.txt"), "utf8").trimEnd()).toBe(dir);
 });
 
+// A probe under the built-in provider starts a thread the home holds none of: `env` names the asked provider
+// (measured: codex keeps the built-in identity under openai_base_url) and the seed records it, so the resumed thread
+// reads the table `env` wrote (`resumed_thread_settings`).
+test("env on a home without the thread names the asked provider, and resume seeds the thread under it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const dir = scratch.path;
+  const home = join(dir, "home");
+  const binary = { path: fakeCodex(dir), version: "9.9.9" };
+  const envUnder = (provider: string) =>
+    launch.env({
+      home,
+      osHome: dir,
+      workspace: dir,
+      recorderUrl: "http://127.0.0.1:4242",
+      model: "example-model",
+      provider,
+      sessionId: SESSION,
+    });
+  const configured = () => parseToml(readFileSync(join(home, "config.toml"), "utf8"));
+  await envUnder("openai");
+  expect(configured().model_provider).toBe("openai");
+  expect(configured().openai_base_url).toBe("http://127.0.0.1:4242/v1");
+
+  await launch.resume({ home, osHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary });
+  const [meta] = readFileSync(locate(home, SESSION), "utf8").trimEnd().split("\n");
+  const payload = (JSON.parse(meta ?? "{}") as { payload: { model_provider: string } }).payload;
+  expect(payload.model_provider).toBe("openai");
+
+  // The thread's own record wins over an asked provider once it is written.
+  await envUnder("example-provider");
+  expect(configured().model_provider).toBe("openai");
+});
+
 test("resume on a home without the thread seeds one session_meta line under the id, with no base instructions", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
   const dir = scratch.path;

@@ -20,7 +20,7 @@ import profileSchema from "./profile.schema.json" with { type: "json" };
 import {
   type CacheRoot,
   keptDir,
-  modelOfFileName,
+  keyOfFileName,
   type Profile,
   type ProfileKey,
   printProfileKey,
@@ -34,9 +34,16 @@ const PROFILE_SUFFIX = ".json";
 // The tool union is told apart by its tag, so a refusal names the fault inside the branch the value meant.
 const validateShape = new Ajv2020({ allErrors: false, discriminator: true }).compile(profileSchema);
 
-/** The command that creates or rebuilds the profile of a harness version under a model string. */
+/** The command that creates or rebuilds the profile of a harness version under a model string and a provider. */
 export function prefetchCommand(key: ProfileKey, rebuild = false): string {
   return `verbatim prefetch ${printProfileKey(key)}${rebuild ? " --rebuild" : ""}`;
+}
+
+/** A key as a refusal names it: the version, the model string, and the provider where the key has one. */
+export function describeKey(key: ProfileKey): string {
+  const provider = key.provider === undefined ? "" : ` under the provider ${key.provider}`;
+
+  return `${printHarnessRef(key.harness)} under the model ${key.model}${provider}`;
 }
 
 /** A profile the cache does not hold; the message names the path looked at and the command that builds it. */
@@ -45,9 +52,7 @@ export class MissingProfileError extends Error {
   readonly path: string;
 
   constructor(key: ProfileKey, path: string) {
-    super(
-      `no profile for ${printHarnessRef(key.harness)} under the model ${key.model} at ${path}; run \`${prefetchCommand(key)}\``,
-    );
+    super(`no profile for ${describeKey(key)} at ${path}; run \`${prefetchCommand(key)}\``);
     this.name = "MissingProfileError";
     this.key = key;
     this.path = path;
@@ -61,7 +66,7 @@ export class StaleProfileError extends Error {
 
   constructor(key: ProfileKey, path: string) {
     super(
-      `the probe suites or slot rules changed since the profile for ${printHarnessRef(key.harness)} under the model ${key.model} at ${path} was built; run \`${prefetchCommand(key, true)}\``,
+      `the probe suites or slot rules changed since the profile for ${describeKey(key)} at ${path} was built; run \`${prefetchCommand(key, true)}\``,
     );
     this.name = "StaleProfileError";
     this.key = key;
@@ -102,6 +107,8 @@ function invalidity(value: unknown, key: ProfileKey): string | undefined {
   }
 
   if (profile.model !== key.model) return "holds a profile built under another model string";
+
+  if (profile.provider !== key.provider) return "holds a profile built under another provider";
 
   if (profile.derived_exact !== (profile.gaps.open.length === 0)) {
     return "disagrees with itself on derived_exact";
@@ -197,17 +204,17 @@ function refOf(name: string): HarnessRef | undefined {
   }
 }
 
-// Only a name `modelFileName` wrote is a model; a stray entry beside one is not.
-function modelOf(name: string): string | undefined {
+// Only a name `keyFileName` wrote is a key; a stray entry beside one is not.
+function keyOf(harness: HarnessId, name: string): ProfileKey | undefined {
   try {
-    return modelOfFileName(name);
+    return keyOfFileName(harness, name);
   } catch {
     return undefined;
   }
 }
 
 // Under one version's directory, a key is an entry of the kind the cache writes there, a file for a profile and a
-// directory for a kept build, named by the model with that suffix.
+// directory for a kept build, named by the model and the provider with that suffix.
 async function keysIn(
   directory: string,
   harness: HarnessId,
@@ -217,8 +224,8 @@ async function keysIn(
   const keys: ProfileKey[] = [];
   for (const entry of await entriesUnder(directory)) {
     if (!isKind(entry) || !entry.name.endsWith(suffix)) continue;
-    const model = modelOf(entry.name.slice(0, entry.name.length - suffix.length));
-    if (model !== undefined && model !== "") keys.push({ harness, model });
+    const key = keyOf(harness, entry.name.slice(0, entry.name.length - suffix.length));
+    if (key !== undefined && key.model !== "") keys.push(key);
   }
 
   return keys;
@@ -241,7 +248,10 @@ async function keysUnder(
   }
 
   return keys.sort(
-    (a, b) => a.harness.version.localeCompare(b.harness.version) || a.model.localeCompare(b.model),
+    (a, b) =>
+      a.harness.version.localeCompare(b.harness.version) ||
+      a.model.localeCompare(b.model) ||
+      (a.provider ?? "").localeCompare(b.provider ?? ""),
   );
 }
 

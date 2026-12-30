@@ -8,25 +8,12 @@
 // that does not follow the placement's files the way Codex reads them.
 
 import { expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { validate, version } from "uuid";
+import { validate } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import {
-  ATIF_SCHEMA_VERSION,
-  type Step,
-  VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../../src/atif/document/records.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import {
@@ -61,36 +48,24 @@ import {
   withSteps,
   writeInto,
 } from "../harness/fixtures.ts";
+import {
+  FRESH_THREAD,
+  firstText,
+  fresh,
+  inputOf,
+  isUuid,
+  keptRollout,
+  metadataOf,
+  PLACEMENT,
+  RECORDED,
+  texts,
+  withPlacement,
+} from "./helpers.ts";
 
-const _FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 // The profile a build under a catalog model stores: the Responses Lite route, its live body opening on the tools
 // declaration and the model's own base item, the developer blocks item carrying the `<tools>` block.
 const PROFILE_LITE = fixtureProfile(harness, "profile-lite");
-const PLACEMENT = {
-  home: "/home/example/.codex",
-  osHome: "/home/example",
-  workspace: "/home/example/project",
-  tree: "/home/example/project",
-};
-const RECORDED = { date: "2026-03-04" };
-
-/** The kept rollout record of a document: the path to it under the trajectory, and its context lines. */
-function keptRollout(document: SessionDocument): {
-  readonly path: (string | number)[];
-  readonly lines: { type: string; payload: JsonObject }[];
-} {
-  const index = document.trajectory.extensions.findIndex(
-    (record) => record.extension.data.rollout !== undefined,
-  );
-  const rollout = document.trajectory.extensions[index]?.extension.data.rollout as
-    | { lines: { type: string; payload: JsonObject }[] }
-    | undefined;
-  if (rollout === undefined) throw new Error("the document keeps no rollout");
-
-  return { path: ["extensions", index, "extension", "data", "rollout"], lines: rollout.lines };
-}
-
 /** The path to the state of the document's first full world_state line, or of its first partial one. */
 function worldStatePath(document: SessionDocument, full: boolean): (string | number)[] {
   const { path, lines } = keptRollout(document);
@@ -102,7 +77,6 @@ function worldStatePath(document: SessionDocument, full: boolean): (string | num
 
   return [...path, "lines", index, "payload", "state"];
 }
-const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
 const BASE_TEXT = "You are an example coding agent.";
 // Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
 // namespace (codex-rs/thread-context-ids); these are that derivation for the fixture's thread and four texts.
@@ -121,89 +95,13 @@ const TOOLS_BLOCK =
 const SKILLS_INTRO =
   "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
 
-/** Whether `id` is `prefix` followed by a UUID the library accepts, of the given version. */
-function isUuid(id: unknown, expected: number, prefix = ""): boolean {
-  const text = String(id);
-  const uuid = text.slice(prefix.length);
-
-  return text.startsWith(prefix) && validate(uuid) && version(uuid) === expected;
-}
-
-function inputOf(request: ReturnType<typeof deriveRequest>): JsonObject[] {
-  const input = openaiResponses.render(request).input;
-
-  return Array.isArray(input) ? (input as JsonObject[]) : [];
-}
-
-function texts(item: JsonObject | undefined): string[] {
-  const parts = (item?.content as { text?: string }[] | undefined) ?? [];
-
-  return parts.map((part) => part.text ?? "");
-}
-
-function firstText(item: JsonObject | undefined): string | undefined {
-  return texts(item)[0];
-}
-
 function heads(request: ReturnType<typeof deriveRequest>): string[] {
   return inputOf(request).map((item) => firstText(item)?.slice(0, 20) ?? "");
-}
-
-function metadataOf(request: ReturnType<typeof deriveRequest>): JsonObject {
-  const extras = request.params.extras as JsonObject;
-
-  return extras.client_metadata as JsonObject;
-}
-
-/** A trajectory no Codex session wrote: no steps, no kept rollout. */
-function fresh(id = FRESH_THREAD): SessionDocument {
-  return {
-    trajectory: {
-      meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
-      sessions: [],
-      trajectories: [
-        {
-          type: "trajectory",
-          trajectory_id: id,
-          trajectory: { agent: { name: "codex", model: { name: "m" } } },
-          steps: [],
-        },
-      ],
-      extensions: [],
-    },
-    blobs: new Map(),
-  };
 }
 
 /** The document as the writer takes it with no step: a rollout with no turn context carries no model, so the walk refuses one named. */
 function stepless(document: SessionDocument): SessionDocument {
   return { ...document, trajectory: withoutFields(document.trajectory, ["agent.model"]) };
-}
-
-/** A placement laid under a temp root from `home/...`, `os-home/...`, and `workspace/...` paths, removed on every exit. */
-async function withPlacement<T>(
-  files: Readonly<Record<string, string>>,
-  run: (placement: Placement) => T | Promise<T>,
-): Promise<T> {
-  const root = mkdtempSync(join(tmpdir(), "verbatim-codex-request-"));
-  try {
-    for (const [path, text] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), text);
-    }
-    mkdirSync(join(root, "home"), { recursive: true });
-    mkdirSync(join(root, "os-home"), { recursive: true });
-    mkdirSync(join(root, "workspace"), { recursive: true });
-
-    return await run({
-      home: realpathSync(join(root, "home")),
-      osHome: realpathSync(join(root, "os-home")),
-      workspace: realpathSync(join(root, "workspace")),
-      tree: realpathSync(join(root, "workspace")),
-    });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 }
 
 test("a user turn at the recorded world: the base item under Codex's derived id, the stored items without passthrough, no injected item, then the turn's item with a fresh id", async () => {
@@ -512,7 +410,7 @@ test("a compaction turn in a home whose config.toml sets no limit is refused by 
 
     expect(() =>
       deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED),
-    ).toThrow("sets no model_auto_compact_token_limit");
+    ).toThrow("sets neither model_auto_compact_token_limit nor model_context_window");
   });
 });
 
@@ -528,7 +426,10 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
     ],
     [
       "[model_providers.verbatim]\nmodel_auto_compact_token_limit = 1\n",
-      (home) => expect(() => compact(home)).toThrow("sets no model_auto_compact_token_limit"),
+      (home) =>
+        expect(() => compact(home)).toThrow(
+          "sets neither model_auto_compact_token_limit nor model_context_window",
+        ),
     ],
     [
       'model_auto_compact_token_limit = "many"\n',
@@ -1421,16 +1322,19 @@ test("under a lite profile a trajectory with no step opens the window: the decla
 });
 
 test("under a lite profile a history holding no declaration resumes a legacy window: the pair under the ids Codex derives from the thread and their content, then the steps, the blocks, the turn; the compaction body the same way", async () => {
-  const exchange: SessionDocument = withSteps(fresh(), () => [
-    { source: "user", content: [{ type: "text", text: "Hi." }] },
-    {
-      source: "agent",
-      content: [{ type: "text", text: "Hello." }],
-      metrics: { input_tokens: 95000, output_tokens: 40 },
-    },
-  ]);
+  // The user turn's exchange counts under the launcher's limit, which a home with no config.toml is judged at; the
+  // compaction's counts past the limit its config sets.
+  const exchange = (input: number): SessionDocument =>
+    withSteps(fresh(), () => [
+      { source: "user", content: [{ type: "text", text: "Hi." }] },
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Hello." }],
+        metrics: { input_tokens: input, output_tokens: 40 },
+      },
+    ]);
   const request = deriveRequest(
-    exchange,
+    exchange(100),
     PROFILE_LITE,
     { type: "user", text: "Again." },
     PLACEMENT,
@@ -1471,7 +1375,7 @@ test("under a lite profile a history holding no declaration resumes a legacy win
     { "home/config.toml": "model_auto_compact_token_limit = 20000\n" },
     (laid) => {
       const compact = deriveRequest(
-        exchange,
+        exchange(95000),
         PROFILE_LITE,
         { type: "compact" },
         { ...PLACEMENT, home: laid.home },
@@ -1882,21 +1786,6 @@ test("under a lite profile a history holding no declaration behind a written com
     "<permissions instructions>",
     "<tools>",
   ]);
-});
-
-// The built-in provider keeps Codex's own request shape: measured under `openai`, every item carried
-// `internal_chat_message_metadata_passthrough` (content kinds and provenance, a turn id and a create time on the
-// turn's items) and a `configuration_update` item closed the input, none of which the derivation renders.
-test("a thread naming the built-in openai provider is refused by name, the live path serving it", async () => {
-  const document = planted(
-    await readFixtureDocument("lite.jsonl"),
-    ["trajectories", 0, "trajectory", "agent", "model", "provider"],
-    "openai",
-  );
-
-  expect(() =>
-    deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("model provider openai");
 });
 
 // Codex restores the turn reference from a turn context in a segment holding a user turn or a full snapshot
@@ -2532,6 +2421,11 @@ test.each([
     second: '{"turn_started_at_unix_ms":1798529999999,"model":"m"}',
     named: { start: 27, end: 40, kind: "turn-start" },
   },
+  {
+    first: "1798603765.1653333",
+    second: "1798603771.5691824",
+    named: { start: 0, end: 18, kind: "create-time" },
+  },
 ])("$first against $second is named $named.kind", ({ first, second, named }) => {
   expect(unstableSpan(vary(first, second))).toEqual(named);
 });
@@ -2559,6 +2453,7 @@ test.each([
     second: "msg_019b5c2e-7c1a-5a2b-9f3e-ffffffffffff",
   },
   { first: "at 2026-03-04T09:00:07.000Z the run", second: "at 2026-03-04T09:00:12.000Z the run" },
+  { first: "count 1798603765 so far", second: "count 1798603771 so far" },
 ])("$first against $second is nobody's", ({ first, second }) => {
   expect(unstableSpan(vary(first, second))).toBeUndefined();
 });
@@ -2589,7 +2484,8 @@ test("the cwd slot has an XML-escaped form under <cwd> and <root> and the raw fo
 });
 
 test("GAPS.md's unstable rows for codex are the kinds the rules name", () => {
-  expect([...gapRows("codex", "unstable")].sort()).toEqual(["minted-id", "turn-start"]);
+  // The grammar names a kind once per rule, the minted id once per prefix; the rows name each kind once.
+  expect([...gapRows("codex", "unstable")].sort()).toEqual([...new Set(unstableSpan.kinds)].sort());
 });
 
 // The repository skill root and the project document are read under the tree and named where the harness has them,

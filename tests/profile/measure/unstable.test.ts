@@ -2,9 +2,11 @@
 // derived off for every version, a span too wide would let a real prompt change pass as noise, and a shape match
 // that ignored the anchored ends would accept a prompt with extra text around it.
 import { expect, test } from "bun:test";
+import { type DiffEntry, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import {
   matchesShape,
   ownedThroughout,
+  ownedVariation,
   spanAround,
   spanNamer,
   stableShape,
@@ -157,6 +159,54 @@ test("the namer answers nothing for a place no rule owns, the inserted text incl
   const name = spanNamer(RULES);
 
   expect(name(vary(STAMPED, "at 2026-03-04T09:00:07.000Z extra the run"))).toBeUndefined();
+});
+
+// A creation time is a number leaf: a number pair at a measured path is judged by its spellings, and owned only
+// beside an owned string leaf of its record (the id minted with it); a record whose number alone changed is a stored
+// stamp rewritten, drift. A string against a number is a difference of shape, and an unmeasured path is nobody's.
+test("a number pair at a measured path is owned by its spellings beside its record's minted id; alone in its record, against a string, or at an unmeasured path, it is not", () => {
+  const grammar = spanNamer([
+    { pattern: /^\d+(?:\.\d+)?$/g, kind: "seconds" },
+    { pattern: UUID_PATTERN, kind: "id" },
+  ]);
+  // Four records: a number at an unmeasured path, a fresh item (its id minted beside its stamp), a stored item
+  // whose stamp alone changed, and a stamp against a string.
+  const body = (clock: number, suffix: string, stored: number, shape: number | string) => ({
+    input: [
+      { id: clock },
+      {
+        passthrough: {
+          turn_id: `01a2c41f-0000-7000-8000-00000000000${suffix}`,
+          create_time: clock,
+        },
+      },
+      { passthrough: { create_time: stored } },
+      { passthrough: { create_time: shape } },
+    ],
+  });
+  const entries = structuralDiff(
+    body(1798603765.1653333, "1", 1772643600.5, 1798603765.1653333),
+    body(1798603771.5691824, "2", 1772643601.5, "1798603771.5691824"),
+  );
+  const at = (path: string): DiffEntry => {
+    const found = entries.find((entry) => entry.path === path);
+    if (found === undefined) throw new Error(`no entry at ${path}`);
+
+    return found;
+  };
+  const owned = ownedVariation(
+    {
+      paths: ["input[*].passthrough.create_time", "input[*].passthrough.turn_id"],
+      namer: { unstableSpan: grammar },
+    },
+    entries,
+  );
+
+  expect(owned(at("input[1].passthrough.turn_id"))).toBe(true);
+  expect(owned(at("input[1].passthrough.create_time"))).toBe(true);
+  expect(owned(at("input[2].passthrough.create_time"))).toBe(false);
+  expect(owned(at("input[3].passthrough.create_time"))).toBe(false);
+  expect(owned(at("input[0].id"))).toBe(false);
 });
 
 // A v7 id's first group is the top 32 bits of its millisecond clock, so two ids minted 65,536 ms apart differ there,

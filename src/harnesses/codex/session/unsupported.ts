@@ -73,6 +73,7 @@ import { keptItemsOf, unrecorded, withoutRecordKey } from "./assignments.ts";
 import {
   AGENT_MODEL_ONLY,
   ALL_REFUSED,
+  BARE_ITEM_PLACE,
   BASE_BY_TEXT,
   BASE_FROM_TRAJECTORY,
   DUPLICATE_ITEM_ID,
@@ -94,7 +95,6 @@ import {
   SOURCE_BY_TEXT,
   TELLS_APART,
   TOKEN_USAGE_RECORD,
-  TOOLS_ITEM_PLACE,
   UNNAMEABLE_START,
   UNRESUMABLE_START,
   UNSPELLED,
@@ -105,6 +105,7 @@ import {
 import {
   admitAssignments,
   apart,
+  bareBesideContent,
   baseByText,
   basePartOf,
   checkLineTimes,
@@ -118,7 +119,6 @@ import {
   marked,
   markGivenBack,
   readBackSource,
-  toolsBesideContent,
   writtenBaseText,
 } from "./walk-steps.ts";
 
@@ -589,18 +589,14 @@ function settleBaseText(
   }
 }
 
-// A kept additional_tools item beside content the drops leave (the parts that would read back as the base part
-// among them gone) takes the step's record: the step is read without it, and its own rules run again.
-function dropToolsRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolean {
+// A kept bare item beside content the drops leave (the parts that would read back as the base part among them
+// gone) takes the step's record: the step is read without it, and its own rules run again.
+function dropBareRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolean {
   const content = entry.step.content ?? [];
   const kept = entry.survivors.filter((part) => !entry.byText.includes(content.indexOf(part)));
-  if (!toolsBesideContent(entry.step, kept)) return false;
+  if (!bareBesideContent(entry.step, kept)) return false;
 
-  refuseWhole(
-    entry.held,
-    [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE],
-    TOOLS_ITEM_PLACE,
-  );
+  refuseWhole(entry.held, [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE], BARE_ITEM_PLACE);
   entry.read = { ...entry.read, step: unrecorded(entry.step) };
   entry.step = entry.read.step;
   entry.rules = [];
@@ -611,9 +607,9 @@ function dropToolsRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolea
 
 // The base text is settled first; then a step goes whole when its role and the text left would read back as the
 // other side's; the record drops run to their fixed point, since a call shifts only once an earlier call's going
-// leaves its item unexpressed; then a response goes whole when the next step the drops leave is a response the
-// store could not tell it from. A step gone changes what stands, so the marking runs until no step goes and no
-// record goes, and a step gone stays gone.
+// leaves its item unexpressed, and a kept bare item beside content left takes its step's record; then a response
+// goes whole when the next step the drops leave is a response the store could not tell it from. A step gone
+// changes what stands, so the marking runs until no step goes and no record goes, and a step gone stays gone.
 function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
   const standing = () => walked.filter((entry) => entry.whole === undefined);
   // Mark the standing steps `reason` names whole; whether any went.
@@ -634,7 +630,7 @@ function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly
     let went = false;
     for (const entry of standing()) {
       const stepAt = [...at, "steps", entry.position];
-      while (dropToolsRecord(entry, stepAt) || dropShiftedRecords(entry, stepAt)) went = true;
+      while (dropBareRecord(entry, stepAt) || dropShiftedRecords(entry, stepAt)) went = true;
     }
 
     return went;
@@ -866,3 +862,17 @@ export function unsupportedFields(document: AtifTrajectory, blobs: Blobs): Unsup
 /** The store's walk: this plug-in's admission over the document and its blobs, its fields alone. */
 export const walk: SessionWalk = (document) =>
   unsupportedFields(document.trajectory, document.blobs);
+
+/** The root trajectory's compaction steps with no kept record, each refused whole under `why`: what a profile with no compacted record cannot write (a kept record is written as read, the exemplar unread). */
+export function unwritableCompactions(document: AtifTrajectory, why: string): UnsupportedField[] {
+  const out: Out = [];
+  const at = trajectoryKeys(document, rootIndex(document));
+  rootTrajectory(document).steps.forEach((step, position) => {
+    if (step.compaction === undefined) return;
+    if (extensionOf<CompactionExtension>(step)?.compacted !== undefined) return;
+
+    refuseField(out, [...at, "steps", position, "compaction"], why);
+  });
+
+  return out;
+}

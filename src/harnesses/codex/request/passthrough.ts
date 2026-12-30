@@ -1,0 +1,283 @@
+// The built-in provider's wire shape, read off the profile's live body: the passthrough every message, call and
+// output carries there (`internal_chat_message_metadata_passthrough`), a stored item's as stored less what Codex
+// never replays, a fresh item's minted with the turn's id, its creation time, and each block's kind and provenance,
+// and the effort update that closes the input where the model takes one; the launcher's own provider carries none
+// of it.
+import { isDeepStrictEqual } from "node:util";
+import { omit } from "es-toolkit";
+import { v7 } from "uuid";
+import type { Origin } from "../../../request/records.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import type { Turn } from "../../contract/records.ts";
+import { type InjectedKind, PASSTHROUGH_KEY } from "../harness/records.ts";
+
+export const MESSAGE_ID = "msg";
+
+// The item that closes the input under the built-in provider for a model that takes effort updates.
+export const CONFIGURATION_UPDATE_TYPE = "configuration_update";
+
+/** One content element's classification and attribution in the passthrough, as Codex's producers set them. */
+interface ContentAttribution {
+  readonly kind: string;
+  readonly provenance: JsonObject;
+}
+
+const HARNESS_PROVENANCE: JsonObject = { type: "harness", hook: false };
+
+// What each block carries in the passthrough (`content_kind` and `content_metadata` of its fragment in the source:
+// `base_instructions.rs`, `world_state/{mod,permissions,tools,agents_md,environment}.rs`, `user_instructions.rs`).
+export const BLOCK_ATTRIBUTION: Readonly<Record<InjectedKind, ContentAttribution>> = {
+  base_instructions: { kind: "model.base_instructions", provenance: HARNESS_PROVENANCE },
+  skills_instructions: { kind: "host_skills.instructions", provenance: { type: "skills" } },
+  permissions_instructions: { kind: "permissions.instructions", provenance: HARNESS_PROVENANCE },
+  tools: {
+    kind: "tools.deferred_namespaces",
+    provenance: { type: "tool", namespace: "tool_search" },
+  },
+  agents_md: { kind: "agents_md.instructions", provenance: { type: "agents_md" } },
+  environment_context: {
+    kind: "environments.environment_context",
+    provenance: HARNESS_PROVENANCE,
+  },
+};
+
+// The person's text at the turn (`response_item_from_user_input` in `session/mod.rs`).
+const USER_TEXT: ContentAttribution = { kind: "user.text", provenance: { type: "user" } };
+
+// A message element Codex finds no classification or provenance for (`to_annotated_content`): a stored message
+// without kinds, or an element past them.
+const UNKNOWN_KIND = "unknown";
+
+const UNKNOWN_PROVENANCE: JsonObject = { provenance: { type: "unknown" } };
+
+/** An item of the request with what it was rendered from, at each part's index the origin a part of its message has of its own, and whether it is the base fragment a lite window persisted. */
+export interface OriginatedItem {
+  readonly item: JsonObject;
+  readonly origin: Origin;
+  readonly parts: readonly (Origin | undefined)[];
+  readonly baseFragment: boolean;
+}
+
+/**
+ * What the live body shows of the provider's shape: whether items carry the passthrough (the built-in provider),
+ * whether each element's provenance rides in it (the Responses Lite route alone), and the effort update that closes
+ * the input when the model takes effort updates, which also keeps the stored ones in the history.
+ */
+export interface WireShape {
+  readonly attributed: boolean;
+  readonly provenance: boolean;
+  readonly effortUpdate: JsonObject | undefined;
+}
+
+/** What this turn mints under the provider's shape: the shape itself, and the turn's id and creation time every fresh item is stamped with under the built-in provider. */
+export interface Minted {
+  readonly shape: WireShape;
+  readonly turnId: string;
+  readonly createTime: number;
+}
+
+// The passthrough keys Codex never replays from a rollout: three it skips on reading one (`skip_deserializing` in
+// `InternalChatMessageMetadataPassthrough`: a Code Mode cell's id and the host's record of executed calls, so a
+// resumed thread cannot vouch for old calls) and the token count it never writes (`skip_serializing`).
+const UNREPLAYED_KEYS = [
+  "cell_id",
+  "executed_tool_calls",
+  "tool_calls_complete",
+  "content_token_count",
+] as const;
+
+// The item kinds whose top-level `encrypted_content` Codex keeps for any provider (`clear_encrypted_content` is
+// skipped for them, `client.rs`).
+const ENCRYPTED_FOR_EVERY_PROVIDER = new Set(["reasoning", "compaction", "context_compaction"]);
+
+// The provider's shape, read off the live body: items carry the passthrough under the built-in provider alone
+// (`clear_internal_chat_message_metadata_passthrough` for any other, `client.rs`), their provenance on the lite
+// route alone (`clear_content_item_metadata` on the plain one), and the effort update closes the input when the
+// model takes effort updates (`reasoning_effort_override_enabled`); the turn's body decides the last, since a
+// compaction request keeps the stored updates by the same gate and appends none.
+export function wireShape(
+  liveInput: readonly JsonValue[],
+  turnInput: readonly JsonValue[],
+): WireShape {
+  const last = turnInput.at(-1);
+  const effortUpdate =
+    isJsonObject(last) && last.type === CONFIGURATION_UPDATE_TYPE ? last : undefined;
+
+  return {
+    attributed: liveInput.some((item) => isJsonObject(item) && PASSTHROUGH_KEY in item),
+    provenance: liveInput.some(
+      (item) =>
+        isJsonObject(item) &&
+        isJsonObject(item[PASSTHROUGH_KEY]) &&
+        item[PASSTHROUGH_KEY].content_item_metadata !== undefined,
+    ),
+    effortUpdate,
+  };
+}
+
+// A passthrough minted for a fresh message of this turn: the stamp, each element's kind, and its provenance where
+// the route carries one (`set_annotated_content`, then `stamp_response_item_for_history`).
+function mintedPassthrough(
+  minted: Minted,
+  stamped: boolean,
+  elements: readonly ContentAttribution[],
+): JsonObject {
+  return {
+    ...(stamped ? { turn_id: minted.turnId, create_time: minted.createTime } : {}),
+    content_item_kinds: elements.map((element) => element.kind),
+    ...(minted.shape.provenance
+      ? { content_item_metadata: elements.map((element) => ({ provenance: element.provenance })) }
+      : {}),
+  };
+}
+
+// Whether an id carries a kind prefix (`is_prefixed`): a non-empty part before an underscore and one after it.
+function isPrefixed(id: string): boolean {
+  const at = id.indexOf("_");
+
+  return at > 0 && at < id.length - 1;
+}
+
+// A stored item's fields as Codex sends them to any provider: the `id_allocation` a rollout line carries beside the
+// item is consumed into its id on reading (`ItemPayload`, `rollout_payload.rs`) and never sent; an id with no
+// allocation and no kind prefix is a provider's opaque one, removed before sending
+// (`prepare_response_items_for_request`).
+function identified(item: JsonObject): JsonObject {
+  const bare = omit(item, ["id_allocation"]);
+  const opaque =
+    item.id_allocation === undefined && typeof item.id === "string" && !isPrefixed(item.id);
+
+  return opaque ? omit(bare, ["id"]) : bare;
+}
+
+// A stored item as the launcher's own provider receives it: without the passthrough, without the top-level
+// `encrypted_content` of anything but reasoning and compaction, and without a call's `encrypted_function_args`
+// (`client.rs`, the non-OpenAI branch).
+function sentToOwnProvider(item: JsonObject): JsonObject {
+  const kept = ENCRYPTED_FOR_EVERY_PROVIDER.has(String(item.type)) ? [] : ["encrypted_content"];
+  const args = item.type === "function_call" ? ["encrypted_function_args"] : [];
+
+  return omit(identified(item), [PASSTHROUGH_KEY, ...kept, ...args]);
+}
+
+// A stored item as the provider receives it: to the launcher's own provider as above; to the built-in one with its
+// passthrough as stored less the keys Codex never replays, every item's provenance dropped on the plain route
+// (`clear_content_item_metadata`), and a message's classification zipped with its elements (`to_annotated_content`,
+// then `set_annotated_content`: an element past the stored kinds reads `unknown`, a stored kind past the elements
+// goes, and the provenance stays only where one element's is not the default).
+export function sentItem(stored: JsonObject, shape: WireShape): JsonObject {
+  if (!shape.attributed) return sentToOwnProvider(stored);
+
+  const item = identified(stored);
+  const passthrough = isJsonObject(item[PASSTHROUGH_KEY]) ? item[PASSTHROUGH_KEY] : undefined;
+  const replayed: JsonObject = omit(passthrough ?? {}, [
+    ...UNREPLAYED_KEYS,
+    ...(shape.provenance ? [] : ["content_item_metadata"]),
+  ]);
+  if (item.type !== "message") {
+    if (passthrough === undefined) return item;
+
+    // A passthrough left with no field goes whole (`clear_content_item_metadata` leaves none where the default
+    // record remains), as does one whose every field Codex skips on reading.
+    return Object.keys(replayed).length === 0
+      ? omit(item, [PASSTHROUGH_KEY])
+      : { ...item, [PASSTHROUGH_KEY]: replayed };
+  }
+
+  const content = Array.isArray(item.content) ? item.content : [];
+  const storedKinds = Array.isArray(passthrough?.content_item_kinds)
+    ? passthrough.content_item_kinds
+    : [];
+  const storedMetadata = Array.isArray(replayed.content_item_metadata)
+    ? replayed.content_item_metadata
+    : [];
+  const metadata = content.map((_element, at) => storedMetadata[at] ?? UNKNOWN_PROVENANCE);
+  const attributed = metadata.some((entry) => !isDeepStrictEqual(entry, UNKNOWN_PROVENANCE));
+  const sent: JsonObject = {
+    ...omit(replayed, ["content_item_metadata"]),
+    content_item_kinds: content.map((_element, at) => storedKinds[at] ?? UNKNOWN_KIND),
+    ...(shape.provenance && attributed ? { content_item_metadata: metadata } : {}),
+  };
+
+  return { ...item, [PASSTHROUGH_KEY]: sent };
+}
+
+// A fresh message as the provider receives it: the exemplar's or the live item's keys without their passthrough,
+// then the minted one under the built-in provider, stamped where Codex records the item before sending it.
+export function freshItem(
+  item: JsonObject,
+  minted: Minted,
+  stamped: boolean,
+  elements: readonly ContentAttribution[],
+): JsonObject {
+  const bare = omit(item, [PASSTHROUGH_KEY]);
+
+  return minted.shape.attributed
+    ? { ...bare, [PASSTHROUGH_KEY]: mintedPassthrough(minted, stamped, elements) }
+    : bare;
+}
+
+// The live turn item stands, text swapped for this turn's and its passthrough minted for it; the compaction prompt
+// is the live item as it is. The live turn item is the one before the effort update where the body closes on one.
+function turnItem(turn: Turn, liveInput: readonly JsonValue[], minted: Minted): JsonObject {
+  const closing = liveInput.at(-1);
+  const last =
+    isJsonObject(closing) && closing.type === CONFIGURATION_UPDATE_TYPE
+      ? liveInput.at(-2)
+      : closing;
+  if (!isJsonObject(last)) throw new Error("the live request has no turn item last in input");
+
+  if (turn.type === "compact") return last;
+
+  const item = freshItem(
+    { ...last, content: [{ type: "input_text", text: turn.text }] },
+    minted,
+    true,
+    [USER_TEXT],
+  );
+
+  return last.id === undefined ? item : { ...item, id: `${MESSAGE_ID}_${v7()}` };
+}
+
+// Of adjacent effort updates the latest alone is sent (`dedup_by` in `build_responses_request_base`).
+export function latestAdjacentUpdates(items: readonly OriginatedItem[]): OriginatedItem[] {
+  return items.filter(
+    (entry, index) =>
+      entry.item.type !== CONFIGURATION_UPDATE_TYPE ||
+      items[index + 1]?.item.type !== CONFIGURATION_UPDATE_TYPE,
+  );
+}
+
+// The effort update closes a turn's input where the live turn body closes on one; a compaction request appends
+// none (`record_reasoning_effort_override` runs after the pre-sampling compaction).
+function closingItems(turn: Turn, shape: WireShape): OriginatedItem[] {
+  if (shape.effortUpdate === undefined || turn.type === "compact") return [];
+
+  return [
+    {
+      item: structuredClone(shape.effortUpdate),
+      origin: { from: "injected", kind: CONFIGURATION_UPDATE_TYPE },
+      parts: [],
+      baseFragment: false,
+    },
+  ];
+}
+
+// Whether a stored effort update is one Codex recorded, by the flag on its line's metadata; any other is no API
+// message of the thread's (`is_api_message`) and goes unsent.
+export function harnessAuthored(metadata: unknown): boolean {
+  return isJsonObject(metadata) && metadata.harness_authored_configuration === true;
+}
+
+// The turn's own entries: its message, then the effort update where the live body closes on one.
+export function turnEntries(turn: Turn, liveInput: JsonValue[], minted: Minted): OriginatedItem[] {
+  return [
+    {
+      item: turnItem(turn, liveInput, minted),
+      origin: { from: "turn" },
+      parts: [],
+      baseFragment: false,
+    },
+    ...closingItems(turn, minted.shape),
+  ];
+}

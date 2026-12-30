@@ -41,7 +41,11 @@ import {
 import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" with {
   type: "json",
 };
-import { threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
+import {
+  isBareItemKind,
+  threadIdOf,
+  uuidSpelled,
+} from "../../../../src/harnesses/codex/store/util.ts";
 import {
   type FieldKey,
   fieldKeys,
@@ -512,9 +516,9 @@ function keptItemsOf(step: Step): readonly KeptItem[] {
 }
 
 // A step's record fits its kind: a compaction keeps its compacted line and nothing else; a usage record rides on
-// a response's record alone; a person's or the harness's step keeps one message, or one additional_tools item on
-// the harness's step with no content (the reader gives that item a bare step of the harness's); the model's its
-// messages, reasoning, and calls.
+// a response's record alone; a person's or the harness's step keeps one message, or one bare item (the tools
+// declaration, the reasoning effort update) on the harness's step with no content (the reader gives that item a
+// bare step of the harness's); the model's its messages, reasoning, and calls.
 function stepRecordFits(step: Step, record: StepExtension | CompactionExtension): boolean {
   const compaction = step.compaction !== undefined && step.source === "system";
   if (compaction !== "compacted" in record) return false;
@@ -526,15 +530,15 @@ function stepRecordFits(step: Step, record: StepExtension | CompactionExtension)
   if (kinds.length !== 1) return false;
   if (kinds[0] === "message") return true;
 
-  return kinds[0] === "additional_tools" && step.source === "system";
+  return isBareItemKind(kinds[0]) && step.source === "system";
 }
 
-// A kept additional_tools item beside content the drops leave would be written beside a developer message and
-// read back as a step of its own, so the record goes, judged on the surviving parts.
-function toolsBesideContent(step: Step, survivors: readonly ContentPart[]): boolean {
+// A kept bare item beside content the drops leave would be written beside a developer message and read back as
+// a step of its own, so the record goes, judged on the surviving parts.
+function bareBesideContent(step: Step, survivors: readonly ContentPart[]): boolean {
   const items = keptItemsOf(step);
 
-  return items.length === 1 && items[0]?.item.type === "additional_tools" && survivors.length > 0;
+  return items.length === 1 && isBareItemKind(items[0]?.item.type) && survivors.length > 0;
 }
 
 // A step without its verbatim record, as the rules read it once the record is refused whole.
@@ -1930,15 +1934,15 @@ function settleBaseText(
   }
 }
 
-// A kept additional_tools item beside content the drops leave (the parts that would read back as the base part
+// A kept bare item beside content the drops leave (the parts that would read back as the base part
 // among them gone) takes the step's record, and the step's rules run again without it.
-function dropToolsRecord(entry: Walked, blobs: Blobs): boolean {
+function dropBareRecord(entry: Walked, blobs: Blobs): boolean {
   const at = `steps[${entry.index}]`;
   const content = entry.step.content ?? [];
   const kept = entry.survivors.filter(
     (part) => !entry.byText.includes(`${at}.content[${content.indexOf(part)}]`),
   );
-  if (!toolsBesideContent(entry.step, kept)) return false;
+  if (!bareBesideContent(entry.step, kept)) return false;
 
   entry.held.push(spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE));
   entry.step = withoutRecord(entry.step);
@@ -1985,8 +1989,8 @@ function dropShiftedRecords(entry: Walked, blobs: Blobs): boolean {
 
 // The base text is settled first; then a step whose role and the text left would read back as the other side's
 // goes whole; the record drops run to their fixed point, since a call shifts only once an earlier call's going
-// leaves its item unexpressed; then a response the store could not tell from the next response left goes whole;
-// the marking runs until nothing goes.
+// leaves its item unexpressed, and a kept bare item beside content left takes its step's record; then a response
+// the store could not tell from the next response left goes whole; the marking runs until nothing goes.
 function markWhole(walked: Walked[], root: TrajectoryWithSteps, blobs: Blobs): void {
   const standing = () => walked.filter((entry) => !entry.whole);
   // Mark the standing steps `goes` names whole; whether any went.
@@ -2003,7 +2007,7 @@ function markWhole(walked: Walked[], root: TrajectoryWithSteps, blobs: Blobs): v
   const dropRecords = (): boolean => {
     let went = false;
     for (const entry of standing()) {
-      while (dropToolsRecord(entry, blobs) || dropShiftedRecords(entry, blobs)) went = true;
+      while (dropBareRecord(entry, blobs) || dropShiftedRecords(entry, blobs)) went = true;
     }
 
     return went;

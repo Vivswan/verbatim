@@ -275,9 +275,13 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
   );
   const user = steps.findIndex((step) => step.source === "user");
   const userItem = extensionOf<StepExtension>(steps[user] as Step)?.items[0];
-  // The person's step keeping one additional_tools item in its message's place, with or without its text, as
-  // the person's or the harness's.
-  const additionalTools = (source: Step["source"], withContent: boolean): SessionDocument =>
+  // The person's step keeping one bare item (the tools declaration, or the reasoning effort update) in its
+  // message's place, with or without its text, as the person's or the harness's.
+  const bareItem = (
+    item: JsonObject,
+    source: Step["source"],
+    withContent: boolean,
+  ): SessionDocument =>
     replacing(document, user, ({ content, ...step }) => ({
       ...step,
       ...(withContent ? { content } : {}),
@@ -285,20 +289,23 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       extensions: {
         ...step.extensions,
         [VERBATIM_EXTENSION_NAMESPACE]: {
-          items: [
-            {
-              line: userItem?.line,
-              item: {
-                type: "additional_tools",
-                id: userItem?.item.id,
-                role: "developer",
-                tools: [],
-              },
-            },
-          ],
+          items: [{ line: userItem?.line, item }],
         } as unknown as JsonObject,
       },
     }));
+  const additionalTools = (source: Step["source"], withContent: boolean): SessionDocument =>
+    bareItem(
+      {
+        type: "additional_tools",
+        ...(userItem?.item.id === undefined ? {} : { id: userItem.item.id }),
+        role: "developer",
+        tools: [],
+      },
+      source,
+      withContent,
+    );
+  const configurationUpdate = (source: Step["source"], withContent: boolean): SessionDocument =>
+    bareItem({ type: "configuration_update", reasoning: { effort: "low" } }, source, withContent);
   const cases: [string, SessionDocument, string[]][] = [
     ["empty rollout", withRollout(() => ({})), [record]],
     ["meta no object", withRollout((r) => ({ ...r, meta: 1 })), [record]],
@@ -473,6 +480,21 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       [`steps[${user}].${whole}`],
     ],
     ["an additional_tools item alone on the harness's step", additionalTools("system", false), []],
+    [
+      "a configuration_update item on a person's step",
+      configurationUpdate("user", false),
+      [`steps[${user}].${whole}`],
+    ],
+    [
+      "a configuration_update item beside the harness's text",
+      configurationUpdate("system", true),
+      [`steps[${user}].${whole}`],
+    ],
+    [
+      "a configuration_update item alone on the harness's step",
+      configurationUpdate("system", false),
+      [],
+    ],
     [
       "an additional_tools item beside content that goes",
       replacing(additionalTools("system", false), user, (step) => ({

@@ -193,4 +193,6 @@ The `models` cell lists the strings that tier builds beyond the probe name (test
 
 Any other string builds its own profile on first use where its version is installed (`prefetch --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
 
+A harness that sends another request shape under one of its own provider identities (Codex under its built-in `openai` provider, which a ChatGPT login runs) gets a profile under that provider too, built on first use for a trajectory whose agent names it (`prefetch --provider` builds it ahead); GAPS names each such provider under its harness.
+
 ATIF v2.0 is read and written; v1.8 is read. [GAPS.md](GAPS.md) says, per harness, what is filled by rule, what varies run to run, what is open, and what no run has verified. [CONTRIBUTING.md](https://github.com/Vivswan/verbatim/blob/main/CONTRIBUTING.md) says how to work in the repository and how a harness is added.

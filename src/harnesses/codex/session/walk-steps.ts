@@ -36,6 +36,7 @@ import {
   extensionOf,
   type ImageCarriage,
   imageCarriage,
+  isBareItemKind,
   isSpelled,
   mediaTypeCarried,
 } from "../store/util.ts";
@@ -53,6 +54,7 @@ import {
 } from "./assignments.ts";
 import {
   ALL_REFUSED,
+  BARE_ITEM_PLACE,
   BLOB_IMAGE,
   BLOB_IMAGE_SIZE,
   CACHE_COUNTS,
@@ -103,7 +105,6 @@ import {
   type Read,
   START_ON_LINE,
   SURPLUS_METADATA,
-  TOOLS_ITEM_PLACE,
   TYPED_URI_IMAGE,
   UNMARKED_ACTION,
   UNSPELLED,
@@ -147,9 +148,9 @@ function refuseStripped(out: Out, holder: object, faults: Faults, at: readonly F
 
 // A step's record fits its kind: a compaction keeps its compacted line and nothing else, a step of another kind
 // its items, with a usage record on a response's alone; the items of a person's or the harness's step are one
-// message, or one additional_tools item on the harness's step (the reader gives that item a bare step of the
-// harness's; toolsBesideContent holds it to a step with no content left); the model's are its messages,
-// reasoning, and calls, never an output, which would read back as a step of its own.
+// message, or one bare item (the tools declaration, the reasoning effort update) on the harness's step (the reader
+// gives that item a bare step of the harness's; bareBesideContent holds it to a step with no content left); the
+// model's are its messages, reasoning, and calls, never an output, which would read back as a step of its own.
 function recordKindFault(
   step: Step,
   record: StepExtension | CompactionExtension,
@@ -163,20 +164,20 @@ function recordKindFault(
   if (step.source === "agent") {
     return kinds.every((kind) => RESPONSE_ITEM_KINDS.includes(kind)) ? undefined : ITEM_KINDS;
   }
-  if (kinds.length !== 1 || (kinds[0] !== "message" && kinds[0] !== "additional_tools")) {
+  if (kinds.length !== 1 || (kinds[0] !== "message" && !isBareItemKind(kinds[0]))) {
     return ITEM_KINDS;
   }
   if (kinds[0] === "message") return undefined;
 
-  return step.source === "system" ? undefined : TOOLS_ITEM_PLACE;
+  return step.source === "system" ? undefined : BARE_ITEM_PLACE;
 }
 
-// A kept additional_tools item beside content that survives would be written beside a developer message and
-// read back as a step of its own, so the record goes, judged on the content the drops leave.
-export function toolsBesideContent(step: Step, survivors: readonly ContentPart[]): boolean {
+// A kept bare item beside content that survives would be written beside a developer message and read back as a
+// step of its own, so the record goes, judged on the content the drops leave.
+export function bareBesideContent(step: Step, survivors: readonly ContentPart[]): boolean {
   const items = keptItemsOf(step);
 
-  return items.length === 1 && items[0]?.item.type === "additional_tools" && survivors.length > 0;
+  return items.length === 1 && isBareItemKind(items[0]?.item.type) && survivors.length > 0;
 }
 
 // A step with its own record as the rules read it: the record when the reader wrote it and it fits the step,

@@ -1,6 +1,6 @@
 // The profiles of one harness version, one per model string, the only thing the conversions read: made to exist by
 // `prefetch`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
-import type { HarnessRef } from "../harnesses/contract/records.ts";
+import type { Harness, HarnessRef } from "../harnesses/contract/records.ts";
 import { harnessNamed } from "../harnesses/contract/registry.ts";
 import { checkProfile, type Drift } from "../profile/build/check.ts";
 import {
@@ -8,11 +8,11 @@ import {
   type PrefetchOutcomes,
   prefetch as prefetchProfile,
 } from "../profile/build/prefetch.ts";
-import { cacheRoot, PROBE_MODEL, type Profile } from "../profile/store/records.ts";
+import { cacheRoot, PROBE_MODEL, type Profile, type ProfileKey } from "../profile/store/records.ts";
 import { readProfile } from "../profile/store/store.ts";
-import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import {
+  declaredProvider,
   harnessId,
   heldBinary,
   type Notice,
@@ -30,6 +30,7 @@ import {
 export interface PrefetchOptions {
   readonly harness: HarnessRef;
   readonly models?: readonly string[];
+  readonly provider?: string;
   readonly keep?: boolean;
   readonly rebuild?: boolean;
   readonly isolate?: FenceChoice;
@@ -39,24 +40,33 @@ export interface PrefetchOptions {
   readonly each?: (outcome: PrefetchOutcome) => void;
 }
 
-/** What a check runs with: the settled harness whose stored profile under `model` (the probe name when absent) is rebuilt and compared. */
+/** What a check runs with: the settled harness whose stored profile under `model` (the probe name when absent) and `provider` (the launcher's own when absent) is rebuilt and compared. */
 export interface ProfileCheckOptions {
   readonly harness: ResolvedHarness;
   readonly model?: string;
+  readonly provider?: string;
   readonly isolate?: FenceChoice;
   readonly notice?: Notice;
 }
 
-/** What a check found for the version and model string it ran for: the drift entries, and the report that prints them. */
-export interface ProfileCheckResult extends Drift {
-  readonly harness: HarnessId;
-  readonly model: string;
-}
+/** What a check found for the key it ran for (the version, the model string, the provider half where one applies): the drift entries, and the report that prints them. */
+export interface ProfileCheckResult extends Drift, ProfileKey {}
 
-/** What a show reads: the settled harness whose stored profile under `model` (the probe name when absent) is returned. */
+/** What a show reads: the settled harness whose stored profile under `model` (the probe name when absent) and `provider` (the launcher's own when absent) is returned. */
 export interface ProfileShowOptions {
   readonly harness: ResolvedHarness;
   readonly model?: string;
+  readonly provider?: string;
+}
+
+/** The provider a command reads under, as a key's optional half: the one given, held to the plug-in's declared ones; an empty string is none. */
+function keyProvider(
+  plugin: Pick<Harness, "name" | "providers">,
+  provider: string | undefined,
+): { readonly provider?: string } {
+  const declared = declaredProvider(plugin, provider === "" ? undefined : provider);
+
+  return declared === undefined ? {} : { provider: declared };
 }
 
 /** The model string a command reads under: the one given, else the probe name; an empty string is none. */
@@ -82,9 +92,12 @@ export function modelsOf(models: readonly string[] | undefined): readonly [strin
  * build failed, the latter naming its model string
  */
 export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcomes> {
-  return prefetchProfile(harnessNamed(options.harness.name), options.harness, {
+  const plugin = harnessNamed(options.harness.name);
+
+  return prefetchProfile(plugin, options.harness, {
     root: cacheRoot(process.env),
     models: modelsOf(options.models),
+    ...keyProvider(plugin, options.provider),
     ...(options.each === undefined ? {} : { each: options.each }),
     keep: options.keep === true,
     rebuild: options.rebuild === true,
@@ -104,11 +117,12 @@ export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcom
 export async function profileCheck(options: ProfileCheckOptions): Promise<ProfileCheckResult> {
   const notice = options.notice ?? SILENT;
   const plugin = pluginOf(options.harness);
-  const model = keyModel(options.model);
-  const stored = await readProfile(cacheRoot(process.env), {
+  const key: ProfileKey = {
     harness: harnessId(options.harness),
-    model,
-  });
+    model: keyModel(options.model),
+    ...keyProvider(plugin, options.provider),
+  };
+  const stored = await readProfile(cacheRoot(process.env), key);
   await using binary = await heldBinary(options.harness, notice);
   const drift = await checkProfile({
     plugin,
@@ -119,7 +133,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     env: process.env,
   });
 
-  return { harness: harnessId(options.harness), model, ...drift };
+  return { ...key, ...drift };
 }
 
 /**
@@ -130,10 +144,11 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
  * @throws {Error} the harness names no plug-in
  */
 export async function profileShow(options: ProfileShowOptions): Promise<Profile> {
-  pluginOf(options.harness);
+  const plugin = pluginOf(options.harness);
 
   return readProfile(cacheRoot(process.env), {
     harness: harnessId(options.harness),
     model: keyModel(options.model),
+    ...keyProvider(plugin, options.provider),
   });
 }

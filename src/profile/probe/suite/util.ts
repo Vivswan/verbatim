@@ -24,13 +24,21 @@ export const PROBE_AGENT = {
   model: { name: PROBE_MODEL },
 } as const;
 
-/** The document with every trajectory's agent naming `model`: what a build writes, so the written session names the model the build asks the harness for. */
-export function underModel(document: AtifTrajectory, model: string): AtifTrajectory {
+/** The document with every trajectory's agent naming `model`, and `provider` where one is given: what a build writes, so the written session names the model and the provider the build runs the harness under. */
+export function underModel(
+  document: AtifTrajectory,
+  model: string,
+  provider?: string,
+): AtifTrajectory {
   return {
     ...document,
-    trajectories: document.trajectories.map((trajectory) =>
-      setIn(trajectory, ["trajectory", "agent", "model", "name"], model),
-    ),
+    trajectories: document.trajectories.map((trajectory) => {
+      const renamed = setIn(trajectory, ["trajectory", "agent", "model", "name"], model);
+
+      return provider === undefined
+        ? renamed
+        : setIn(renamed, ["trajectory", "agent", "model", "provider"], provider);
+    }),
   };
 }
 

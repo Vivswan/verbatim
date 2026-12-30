@@ -17,7 +17,10 @@ import { parseTimestamp } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { encodable, type SessionDocument } from "../../contract/records.ts";
 import {
+  type AdditionalToolsItem,
+  type ConfigurationUpdateItem,
   type ContextLine,
+  type ResponseItem,
   ROLLOUT_FILE_NAME,
   SESSIONS_DIR,
   type TokenUsage,
@@ -43,6 +46,18 @@ const STAMP_LENGTH = 19;
 // the same four and the prefix in any case, so that prefix is held here. The rollout schema's `uuid` admits the
 // same four. The `uuid` library's validate and parse take the hyphenated form alone, so it cannot read them.
 const URN_PREFIX = "urn:uuid:";
+
+/** Whether an item type is a bare item of the harness's, which no part expresses: the tools declaration, and the reasoning effort update; the reader gives each a step of its own. */
+export function isBareItemKind(type: unknown): type is "additional_tools" | "configuration_update" {
+  return type === "additional_tools" || type === "configuration_update";
+}
+
+/** Whether a stored item is a bare item of the harness's (`isBareItemKind`), narrowed to its two kinds. */
+export function isBareItem(
+  item: ResponseItem,
+): item is AdditionalToolsItem | ConfigurationUpdateItem {
+  return isBareItemKind(item.type);
+}
 
 /** The holder's data under the verbatim namespace, typed as the caller knows it; absent when it kept none. */
 export function extensionOf<T>(holder: {

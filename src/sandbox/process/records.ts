@@ -55,6 +55,9 @@ export interface SandboxOptions {
   /** The model id the plug-in's environment asks for. */
   readonly model: string;
 
+  /** The harness's provider identity the plug-in's environment runs under; absent, the launcher's own. */
+  readonly provider?: string;
+
   /** The entries laid under the placement's roots before the plug-in's seed, given the directories made: files, links, and empty directories. */
   files(placement: Placement): readonly Laid[];
 
@@ -129,6 +132,7 @@ export interface InsideInput {
   readonly harness: string;
   readonly binary: Binary;
   readonly model: string;
+  readonly provider?: string;
   readonly fence: Fence;
   readonly paths: SandboxPaths;
   readonly logDirectory: string;

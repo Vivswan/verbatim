@@ -100,6 +100,41 @@ test("a suite's turns come back with the session before each, the first call, an
   expect(capture.files.paths.length).toBe(1);
 }, 30_000);
 
+// Codex under its built-in provider compacts through the provider's route, which the recorder cannot answer (the
+// compact turn exits on "Failed to run pre-sampling compact"), so a probe under a provider the plug-in declares as
+// compacting remotely runs the suite up to its compact step; under the launcher's own provider, or a provider that
+// compacts locally, the whole suite runs.
+test("under a provider that compacts remotely the probe stops before the compact step", async () => {
+  const plugin = {
+    ...example,
+    providers: [{ id: "remote", compaction: "remote" as const }],
+  };
+  const suite: ProbeSuite = {
+    name: "remote-compaction",
+    files: () => [NOTES],
+    steps: [
+      { type: "user", text: "Hello." },
+      { type: "model", text: "Noted.", tool_calls: [] },
+      { type: "compact" },
+      { type: "model", text: "Summary.", tool_calls: [] },
+    ],
+  };
+  await using sandboxes = new AsyncDisposableStack();
+  const capture = await runProbe(suite, {
+    plugin,
+    binary,
+    model: "probe-model",
+    provider: "remote",
+    fence: "auto",
+    notice: () => {},
+    sandboxes,
+  });
+
+  expect(capture.turns.map((turn) => turn.turn.type)).toEqual(["user"]);
+  expect(capture.turns[0]?.scriptedCalls.length).toBe(1);
+  expect(capture.files.paths.length).toBe(1);
+}, 30_000);
+
 test("a tool result that lacks what the step expects fails the probe by name", async () => {
   const suite: ProbeSuite = {
     name: "expectation",

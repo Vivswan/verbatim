@@ -7,7 +7,7 @@
 import { diffWordsWithSpace } from "diff";
 import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
 import type { NamedSpan, Prompt, Span, UnstableNamer, Variation } from "../store/records.ts";
-import type { DiffEntry } from "./diff.ts";
+import { type DiffEntry, pathOf } from "./diff.ts";
 
 /** A lowercase UUID whole, no hex digit running into it or out of it; a harness names its kind by what it ids. */
 export const UUID_PATTERN =
@@ -333,23 +333,48 @@ export function ownedThroughout(
   );
 }
 
+/** The text a wire leaf is judged by: a string as it is, a number as its decimal spelling; any other value is no leaf. */
+export function leafText(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+
+  return typeof value === "number" ? String(value) : undefined;
+}
+
+// The record a leaf sits in, as a path: what a number leaf is judged beside.
+function recordOf(entry: DiffEntry): string {
+  return pathOf(entry.keys.slice(0, -1));
+}
+
 /**
- * Whether a differing leaf is the harness's own variation: two strings at a path the runs showed vary that differ
- * only in tokens the grammar owns on both sides. A difference of shape never is, and the diff shows it.
+ * Whether a differing leaf, among `entries` (the whole diff), is the harness's own variation: two strings, or two
+ * numbers by their spellings, at a path the runs showed vary that differ only in tokens the grammar owns on both
+ * sides. A number varies as the harness's own only in a record whose text the harness also varied (the id minted
+ * beside a fresh item's creation time); a record's number that changes alone is drift, a stored stamp rewritten. A
+ * difference of shape never is, and the diff shows it.
  */
-export function ownedVariation(unstable: UnstableLeaves): (entry: DiffEntry) => boolean {
+export function ownedVariation(
+  unstable: UnstableLeaves,
+  entries: readonly DiffEntry[],
+): (entry: DiffEntry) => boolean {
   const measured = leafMatcher(unstable.paths);
+  const ownedText = (entry: DiffEntry): boolean => {
+    const before = leafText(entry.before);
+    const after = leafText(entry.after);
+
+    return (
+      before !== undefined &&
+      after !== undefined &&
+      typeof entry.before === typeof entry.after &&
+      measured(entry.path) &&
+      ownedThroughout(before, after, variations(before, after), unstable.namer)
+    );
+  };
+  const minted = new Set(
+    entries.filter((entry) => typeof entry.before === "string" && ownedText(entry)).map(recordOf),
+  );
 
   return (entry) =>
-    typeof entry.before === "string" &&
-    typeof entry.after === "string" &&
-    measured(entry.path) &&
-    ownedThroughout(
-      entry.before,
-      entry.after,
-      variations(entry.before, entry.after),
-      unstable.namer,
-    );
+    ownedText(entry) && (typeof entry.before !== "number" || minted.has(recordOf(entry)));
 }
 
 /** Every offset at which `needle` occurs in `text`, overlapping ones included; none for an empty needle. */

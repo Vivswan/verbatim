@@ -227,6 +227,16 @@ export interface AdditionalToolsItem extends ItemBase {
   readonly tools: readonly JsonObject[];
 }
 
+/**
+ * The reasoning effort a turn ran under, recorded at the start of every turn under the built-in `openai` provider
+ * for a model that takes effort updates (`record_reasoning_effort_override`); the launcher's own provider records
+ * none and filters a stored one out of the request.
+ */
+export interface ConfigurationUpdateItem {
+  readonly type: "configuration_update";
+  readonly reasoning: { readonly effort: string };
+}
+
 /** A Responses API item as the rollout stores it. */
 export type ResponseItem =
   | MessageItem
@@ -235,7 +245,8 @@ export type ResponseItem =
   | CustomToolCallItem
   | CustomToolCallOutputItem
   | ReasoningItem
-  | AdditionalToolsItem;
+  | AdditionalToolsItem
+  | ConfigurationUpdateItem;
 
 /**
  * The thread's bookkeeping on a response_item line: its place in the history, who authored it, and for an item
@@ -247,6 +258,8 @@ export interface ResponseItemMetadata {
   readonly client_authored?: boolean;
   readonly retained_source?: JsonObject;
   readonly user_input_order?: number;
+  /** Set on an effort update Codex recorded itself (`record_reasoning_effort_override`); `is_api_message` replays one with it alone. */
+  readonly harness_authored_configuration?: boolean;
 }
 
 /** An event the harness showed its UI, kept in the rollout; `type` names the kind, the rest is the kind's own. */

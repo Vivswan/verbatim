@@ -178,6 +178,40 @@ test("a trajectory naming no model rejects with MissingModelError until a model 
   expect(given.request.model).toBe("given-model");
 });
 
+// The profile a request reads is keyed by the provider the trajectory's agent names where the plug-in declares it;
+// an undeclared id, or none, reads the launcher's own. The provider profile stood up here is inexact, so its
+// selection shows as the refusal the launcher's own never raises.
+test("a trajectory naming a declared provider reads the profile built under it; an undeclared one reads the launcher's own", async () => {
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
+  await writeProfile(root, { ...exampleProfile(exact, ["system"]), provider: "example-provider" });
+  const document = (await readAtifFile(fx.atif("fresh"))).document;
+  const naming = async (provider: string) => {
+    const path = join(fx.work, `${provider}.atif.jsonl`);
+    await writeFile(
+      path,
+      atifText(
+        setInUnsafe(
+          document,
+          ["trajectories", 0, "trajectory", "agent", "model", "provider"],
+          provider,
+        ),
+      ),
+    );
+
+    return path;
+  };
+
+  await expect(
+    request({ harness: example, atif: await naming("example-provider"), turn: TURN }),
+  ).rejects.toBeInstanceOf(InexactProfileError);
+  const own = await request({ harness: example, atif: await naming("other-provider"), turn: TURN });
+  expect(own.request.model).toBe("probe-model");
+});
+
 test("a profile whose derivation is inexact rejects a derived request with InexactProfileError", async () => {
   const root = cacheRoot(process.env);
   const exact = await readProfile(root, {

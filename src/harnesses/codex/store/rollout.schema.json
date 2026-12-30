@@ -866,6 +866,25 @@
         }
       }
     },
+    "configurationUpdateItem": {
+      "type": "object",
+      "required": ["type", "reasoning"],
+      "properties": {
+        "type": {
+          "const": "configuration_update"
+        },
+        "reasoning": {
+          "type": "object",
+          "required": ["effort"],
+          "properties": {
+            "effort": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
     "item": {
       "type": "object",
       "required": ["type"],
@@ -893,6 +912,9 @@
         },
         {
           "$ref": "#/$defs/additionalToolsItem"
+        },
+        {
+          "$ref": "#/$defs/configurationUpdateItem"
         }
       ],
       "properties": {

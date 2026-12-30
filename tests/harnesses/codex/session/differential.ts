@@ -9,6 +9,7 @@ import type { Sha256Urn } from "../../../../src/atif/document/records.ts";
 import type {
   ActionExtension,
   CompactionExtension,
+  ResponseItem,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
@@ -49,6 +50,11 @@ const MINTED_METADATA = [
   "x-codex-turn-metadata",
 ];
 
+/** A stored item's id; a configuration update carries none. */
+export function itemId(item: ResponseItem): string | undefined {
+  return "id" in item ? item.id : undefined;
+}
+
 /** Every item id the document keeps: its steps' items, their outputs, and its compactions' histories. */
 function keptIdsOf(document: SessionDocument): Set<string> {
   const ids = new Set<string>();
@@ -60,7 +66,7 @@ function keptIdsOf(document: SessionDocument): Set<string> {
     }
 
     const history = extensionOf<CompactionExtension>(step)?.compacted?.payload.replacement_history;
-    for (const item of history ?? []) ids.add(String(item.id));
+    for (const item of history ?? []) ids.add(String(itemId(item)));
   }
 
   return ids;

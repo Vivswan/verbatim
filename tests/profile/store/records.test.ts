@@ -12,6 +12,8 @@ import {
   type Gaps,
   type InexactProfile,
   keptDir,
+  keyFileName,
+  keyOfFileName,
   modelFileName,
   modelOfFileName,
   type Profile,
@@ -90,6 +92,17 @@ test("the profile file and the kept dir sit in the documented layout, one per ve
   expect(profilePath("/cache/verbatim", KEY)).toBe(profilePath(root, KEY));
   // @ts-expect-error the same for the kept dir
   expect(keptDir("/cache/verbatim", KEY)).toBe(keptDir(root, KEY));
+});
+
+// A profile built under a harness's own provider identity sits beside the launcher's own, the provider after the
+// model behind an `@`, which no encoded model or provider spells, so the two never share a file and a listing reads
+// the key back whole; a name with an empty provider half is no key's.
+test("a provider key's file name reads back whole, a plain one as the launcher's own, and an empty provider half is refused", () => {
+  const odd = { ...KEY, model: "vendor/model", provider: "My Provider" };
+
+  expect(keyOfFileName(KEY.harness, keyFileName(odd))).toEqual(odd);
+  expect(keyOfFileName(KEY.harness, "example-model")).toEqual(KEY);
+  expect(() => keyOfFileName(KEY.harness, "example-model@")).toThrow("is not a profile file name");
 });
 
 // A model string reaches the disk as its own name: a provider prefix carries `/` and `.`, a Bedrock id `:`, a

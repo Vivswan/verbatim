@@ -101,6 +101,14 @@ export function modelOption(verb: string): Option<"--model <id>"> {
   );
 }
 
+/** The `--provider <id>` option the profile commands take beside `--model`: the harness's provider identity the profile was built under. */
+export function providerOption(verb: string): Option<"--provider <id>"> {
+  return new Option(
+    "--provider <id>",
+    `the harness's provider identity the profile ${verb} was built under, one the plug-in declares (default: the launcher's own)`,
+  );
+}
+
 /** The `--isolate <fence>` option every runner takes; commander admits the fence names alone and defaults to auto. */
 export function isolateOption(
   around: string,

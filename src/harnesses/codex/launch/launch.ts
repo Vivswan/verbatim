@@ -7,17 +7,17 @@
 // on win32, where the sandbox has no fence.
 //
 // `latest` is the package's `latest` tag, which names the platform build's version. `env` writes the config.toml
-// a private CODEX_HOME reads: the endpoint under the provider id the thread's rollout records (the launcher's own
-// name for a thread recording none, or not yet written; `openai_base_url` for the built-in `openai`), the model,
-// analytics and web search off, a low auto-compact limit; it names HOME too, which the binary's host roots come
-// from.
+// a private CODEX_HOME reads: the endpoint under the provider id the thread's rollout records (for a thread not
+// yet written, the provider the run asks for, else the launcher's own name; `openai_base_url` for the built-in
+// `openai`), the model, analytics and web search off, a low auto-compact limit; it names HOME too, which the
+// binary's host roots come from.
 //
 // `resume` runs one more turn headless under the model the config names, passed as `--model` since `exec resume`
 // keeps the thread's recorded model over a config.toml `model` (`launch_value` in `exec/src/lib.rs` at the tag:
 // only a launch source displaces saved settings), seeding a session_meta line first when the home holds no thread
-// under the id, which is how a session starts under an id the caller chose. `compact` is a resume too: at this version
-// compaction fires at the start of the next turn once the last reported total passed the limit, so that turn's
-// first model call is the compaction.
+// under the id, under the config's provider, which is how a session starts under an id the caller chose. `compact`
+// is a resume too: at this version compaction fires at the start of the next turn once the last reported total
+// passed the limit, so that turn's first model call is the compaction.
 
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -96,12 +96,10 @@ function homesOf(placement: Roots): Record<string, string> {
 // The provider the config names is the thread's own: Codex resumes a rollout under the `model_provider_id` of
 // its last settings event, else the `model_provider` its first line records (`resumed_thread_settings` in the
 // history crate), and refuses one the config has no table for (`modelProviderNotConfigured`), so the recorder goes
-// under that id; a thread recording none, or not yet written (the seed records the launcher's name), takes the
-// launcher's name. A built-in other than `openai` takes overrides the launcher does not write, so it is refused.
-async function providerOf(home: string, sessionId: string): Promise<string> {
-  const path = locate(home, sessionId);
-  if (!existsSync(path)) return MODEL_PROVIDER;
-
+// under that id; a thread not yet written takes the provider the run asks for, else the launcher's name, and the
+// seed then records it; a thread recording none takes the launcher's name. A built-in other than `openai` takes
+// overrides the launcher does not write, so it is refused.
+async function recordedProvider(path: string): Promise<string | undefined> {
   let provider: string | undefined;
   for await (const text of fileLines(path)) {
     const line = parsedObject(text);
@@ -115,6 +113,19 @@ async function providerOf(home: string, sessionId: string): Promise<string> {
         : undefined;
     if (typeof settings === "string") provider = settings;
   }
+
+  return provider;
+}
+
+async function providerOf(
+  home: string,
+  sessionId: string,
+  asked: string | undefined,
+): Promise<string> {
+  const path = locate(home, sessionId);
+  if (!existsSync(path)) return asked ?? MODEL_PROVIDER;
+
+  const provider = await recordedProvider(path);
   if (provider !== undefined && RESERVED_PROVIDERS.includes(provider)) {
     throw new Error(
       `the thread records the model provider ${provider}, a Codex built-in the launcher does not point at the recorder`,
@@ -205,22 +216,32 @@ function run(path: string, args: readonly string[], placement: Roots): Promise<C
   });
 }
 
-// The model `env` wrote into the home's config, none when it wrote no config.
-async function configuredModel(home: string): Promise<string | undefined> {
-  const path = join(home, CONFIG_FILE);
-  if (!existsSync(path)) return undefined;
-
-  const model = parseToml(await readFile(path, "utf8")).model;
-
-  return typeof model === "string" ? model : undefined;
+/** The model and the provider `env` wrote into the home's config, each absent where it wrote none. */
+interface Configured {
+  readonly model: string | undefined;
+  readonly provider: string | undefined;
 }
 
+async function configured(home: string): Promise<Configured> {
+  const path = join(home, CONFIG_FILE);
+  if (!existsSync(path)) return { model: undefined, provider: undefined };
+
+  const { model, model_provider: provider } = parseToml(await readFile(path, "utf8"));
+
+  return {
+    model: typeof model === "string" ? model : undefined,
+    provider: typeof provider === "string" ? provider : undefined,
+  };
+}
+
+// A thread the home holds none of starts from a seed under the config's provider, so Codex resumes it under the
+// table `env` wrote.
 async function turn(input: ResumeInput): Promise<void> {
+  const { model, provider } = await configured(input.home);
   if (!existsSync(locate(input.home, input.sessionId))) {
-    await writeSeed(input.home, input.sessionId, input.workspace, input.binary.version);
+    await writeSeed(input.home, input.sessionId, input.workspace, input.binary.version, provider);
   }
 
-  const model = await configuredModel(input.home);
   const args = [
     "exec",
     ...RESUME_FLAGS,
@@ -261,7 +282,7 @@ export const launch: Launch = {
     await mkdir(input.home, { recursive: true });
     await writeFile(
       join(input.home, CONFIG_FILE),
-      configText(input, await providerOf(input.home, input.sessionId)),
+      configText(input, await providerOf(input.home, input.sessionId, input.provider)),
     );
 
     return { ...homesOf(input), [API_KEY_VARIABLE]: API_KEY };

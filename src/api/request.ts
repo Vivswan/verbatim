@@ -18,7 +18,12 @@ import {
 import type { AtifTrajectory } from "../atif/document/records.ts";
 import { readAtifFile } from "../atif/v2/read.ts";
 import type { FieldKey, Removed } from "../harnesses/contract/paths.ts";
-import { documentKeys, keysBeforeRemoval, pathBeforeRemoval } from "../harnesses/contract/paths.ts";
+import {
+  documentKeys,
+  keysBeforeRemoval,
+  pathBeforeRemoval,
+  stripFields,
+} from "../harnesses/contract/paths.ts";
 import type {
   DroppedWrite,
   Placement,
@@ -74,6 +79,7 @@ import {
   harnessId,
   heldBinary,
   type Notice,
+  namedProvider,
   pluginOf,
   profileFor,
   type ResolvedHarness,
@@ -301,6 +307,23 @@ function claimOf(settings: Settings): string | undefined {
   return claimed.source === "trajectory" ? claimed.path : undefined;
 }
 
+// The provider the written session names, which the live run resumes under: the trajectory's own where the plug-in
+// declares it, read on the document less what the writer's refusal names where a drop removes it (a store with no
+// place for the model's record loses `agent.model` whole), so the derive and the live turn read one profile.
+function writtenProvider(plugin: Plugin, settings: Settings): string | undefined {
+  const trajectory = settings.session.trajectory;
+  const target = { home: settings.home ?? "", workspace: settings.workspace ?? "" };
+  const refusal = settings.drop
+    ? refusalOf(plugin.name, trajectory, (reduced) =>
+        plugin.session.walk({ ...settings.session, trajectory: reduced }, target),
+      )
+    : undefined;
+  const written =
+    refusal === undefined ? trajectory : stripFields(trajectory, refusal.paths).document;
+
+  return namedProvider(plugin, written);
+}
+
 // The plug-in is looked up first, then the inputs are read, then the profile: an unknown harness is named before a
 // fault in the file, and a fault in the file before a missing profile.
 async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prepared> {
@@ -311,7 +334,13 @@ async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prep
   // The document comes before the profile, so a document with no trajectory is the unwritable error on every
   // path, a missing profile notwithstanding.
   const settings = await settingsOf(options, date);
-  const profile = await profileFor(resolved, settings.model, fence, notice);
+  const profile = await profileFor(
+    resolved,
+    settings.model,
+    fence,
+    notice,
+    writtenProvider(plugin, settings),
+  );
 
   return { resolved, plugin, profile, settings, fence, notice };
 }

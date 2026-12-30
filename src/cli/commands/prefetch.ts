@@ -30,6 +30,10 @@ function line() {
       [] as string[],
     )
     .option(
+      "--provider <id>",
+      "the harness's provider identity to build under, one the plug-in declares (default: the launcher's own)",
+    )
+    .option(
       "--keep",
       "build even when a profile is present, and keep the probe's evidence under the cache, a fetched binary beside it",
     )
@@ -79,6 +83,7 @@ async function runPrefetch(texts: string[], flags: FlagsOf<typeof line>): Promis
     await prefetch({
       harness,
       models: flags.model,
+      ...(flags.provider === undefined ? {} : { provider: flags.provider }),
       keep: flags.keep === true,
       rebuild: flags.rebuild === true,
       isolate: flags.isolate,

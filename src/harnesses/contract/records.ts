@@ -335,11 +335,29 @@ export interface HomePath extends PlacementPath {
   readonly root: HomeRoot;
 }
 
-/** What the harness's environment must point at: the recorder's URL and the model id to ask for, and the id of the thread the turn resumes, for a launcher whose configuration follows the thread's own record. */
+/**
+ * One of a harness's built-in provider identities: its id as the harness's configuration and session store spell
+ * it, and where the harness compacts under it: through a model turn the recorder answers (`local`), or through a
+ * provider route the recorder does not serve (`remote`), so the probe passes the compact step over there and the
+ * profile holds no compaction body.
+ */
+export interface HarnessProvider {
+  readonly id: string;
+  readonly compaction: "local" | "remote";
+}
+
+/**
+ * What the harness's environment must point at: the recorder's URL and the model id to ask for, the id of the
+ * thread the turn resumes, for a launcher whose configuration follows the thread's own record, and the provider
+ * identity a thread not yet written starts under.
+ */
 export interface EnvInput extends Roots {
   readonly recorderUrl: string;
   readonly model: string;
   readonly sessionId: string;
+
+  /** The harness's own provider identity the run goes under where the thread is not yet written, one of the plug-in's `providers`; absent, the launcher's own. */
+  readonly provider?: string;
 }
 
 /** A session to continue with one more user text, through the binary named. */
@@ -466,6 +484,13 @@ export interface Harness {
   readonly launch: Launch;
   readonly session: SessionStore;
   readonly probe: readonly ProbeSuite[];
+
+  /**
+   * The harness's built-in provider identities under which it sends another request shape than under the launcher's
+   * own: a profile is built under each on first use, and a trajectory whose agent names one is served from that
+   * profile. Absent where the harness sends one shape whatever the provider.
+   */
+  readonly providers?: readonly HarnessProvider[];
 
   /**
    * The slots this harness may print in a request: what the finder searches for and a request fills. A slot outside

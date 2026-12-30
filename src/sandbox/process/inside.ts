@@ -75,6 +75,7 @@ async function drive(
       osHome,
       workspace,
       model: input.model,
+      ...(input.provider === undefined ? {} : { provider: input.provider }),
       sessionId: input.run.sessionId,
     });
     replaceEnvironment(harnessEnvironment(process.env, input.paths, env, input.zone));

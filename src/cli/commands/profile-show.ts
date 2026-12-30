@@ -14,7 +14,7 @@ import {
   type UnstableRow,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import { action, type FlagsOf, harnessArgument, modelOption } from "../app/util.ts";
+import { action, type FlagsOf, harnessArgument, modelOption, providerOption } from "../app/util.ts";
 
 const LABEL_WIDTH = 18;
 
@@ -62,6 +62,7 @@ export function renderProfile(profile: Profile): string {
   return [
     `${printHarnessRef(profile.harness)}\n`,
     row("model", profile.model),
+    ...(profile.provider === undefined ? [] : [row("provider", profile.provider)]),
     row("binary", profile.binary),
     row("os", profile.os),
     row("built_at", profile.built_at),
@@ -109,12 +110,15 @@ function line() {
       "Print the stored profile of a harness version under a model string as a person reads it: its header, the prompt with its slots, the tools, the wrapping, the request shapes, the exemplars, the side calls, and the gaps.",
     )
     .addArgument(harnessArgument())
-    .addOption(modelOption("read"));
+    .addOption(modelOption("read"))
+    .addOption(providerOption("read"));
 }
 
 async function runProfileShow(text: string, flags: FlagsOf<typeof line>): Promise<number> {
   const harness = await resolveHarness({ harness: parseHarnessRef(text) });
-  process.stdout.write(renderProfile(await profileShow({ harness, model: flags.model })));
+  process.stdout.write(
+    renderProfile(await profileShow({ harness, model: flags.model, provider: flags.provider })),
+  );
 
   return EXIT_OK;
 }

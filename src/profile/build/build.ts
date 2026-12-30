@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, partition } from "es-toolkit";
+import { difference, partition, uniqBy } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
@@ -57,6 +57,7 @@ import {
 } from "../measure/slots.ts";
 import {
   leafPattern,
+  leafText,
   mergedSpans,
   type PlacementPiece,
   placedVariations,
@@ -65,9 +66,11 @@ import {
   variations,
 } from "../measure/unstable.ts";
 import { type WrappingReading, wrappingOf } from "../measure/wrapping.ts";
+import type { ProbeSuite } from "../probe/runner/records.ts";
 import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
 import {
   capturedTurn,
+  compactsRemotely,
   runProbe,
   runTurn,
   SUMMARY_TURN,
@@ -121,11 +124,12 @@ const TRAJECTORIES_KEY = "trajectories";
 // The key every dialect keeps a message's blocks under: the one list whose order the harness itself varies.
 const BLOCKS = "content";
 
-/** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key. */
+/** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key, and `provider` the plug-in's provider identity every run goes under, the launcher's own when absent, the key's other half. */
 export interface BuildInput {
   readonly plugin: Plugin;
   readonly binary: Binary;
   readonly model: string;
+  readonly provider?: string;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -380,37 +384,12 @@ function sameUpToPlacements(mine: unknown, theirs: unknown, pairsOf: PairsOf): b
   );
 }
 
-// Every string leaf the two wire values share a path to, in the first's key order: arrays of one length and
-// objects are walked, anything else is no leaf of both.
-function eachSharedLeaf(
-  mine: JsonValue | undefined,
-  theirs: JsonValue | undefined,
-  keys: readonly (string | number)[],
-  visit: (mine: string, theirs: string, keys: readonly (string | number)[]) => void,
-): void {
-  if (typeof mine === "string" && typeof theirs === "string") {
-    visit(mine, theirs, keys);
-    return;
-  }
-
-  if (Array.isArray(mine) && Array.isArray(theirs) && mine.length === theirs.length) {
-    for (const [index, item] of mine.entries()) {
-      eachSharedLeaf(item, theirs[index], [...keys, index], visit);
-    }
-    return;
-  }
-
-  if (isJsonObject(mine) && isJsonObject(theirs)) {
-    for (const key of Object.keys(mine))
-      eachSharedLeaf(mine[key], theirs[key], [...keys, key], visit);
-  }
-}
-
 /**
- * The string leaves of `first`'s wire body that `second`, the same turn of the other run, did not reproduce once
- * each run's placement values are masked, each with the tokens the plug-in's grammar owns in it, none where no rule
- * holds (a per-home id the derive reads back), and whether a list holding it is the same in another order; a
- * difference of shape is left to the derivation's own comparison.
+ * The string and number leaves of `first`'s wire body that `second`, the same turn of the other run, did not
+ * reproduce once each run's placement values are masked (a number by its decimal spelling: a creation time), in the
+ * diff's path order, each with the tokens the plug-in's grammar owns in it, none where no rule holds (a per-home id
+ * the derive reads back), and whether a list holding it is the same in another order; a difference of shape is left
+ * to the derivation's own comparison.
  */
 export function variedLeaves(
   plugin: Pick<Plugin, "unstableSpan" | "slots" | "slotSite">,
@@ -421,11 +400,15 @@ export function variedLeaves(
   const same = (mine: unknown, theirs: unknown): boolean =>
     sameUpToPlacements(mine, theirs, pairsOf);
   const varied: VariedLeaf[] = [];
-  eachSharedLeaf(first.body, second.body, [], (mine, theirs, keys) => {
-    if (mine === theirs) return;
+  // The leaves the two bodies differ in, as the diff walks them (a list of another length is one leaf of neither,
+  // a string against a number a difference of shape): the string and number pairs, each as its text.
+  for (const { keys, before, after } of structuralDiff(first.body, second.body)) {
+    const mine = typeof before === typeof after ? leafText(before) : undefined;
+    const theirs = leafText(after);
+    if (mine === undefined || theirs === undefined) continue;
 
     const pairs = pairsOf(mine, theirs);
-    if (pairs.length === 0) return;
+    if (pairs.length === 0) continue;
 
     const { named, unnamed } = namePlaces(plugin, mine, theirs, pairs);
     const place: VariedPlace = {
@@ -439,7 +422,7 @@ export function variedLeaves(
         ? { ...place, named: [], owned: false }
         : { ...place, named: [token, ...tokens], owned: unnamed.length === 0 },
     );
-  });
+  }
 
   return varied;
 }
@@ -516,6 +499,7 @@ async function captureRun(
       plugin: input.plugin,
       binary: input.binary,
       model: input.model,
+      ...(input.provider === undefined ? {} : { provider: input.provider }),
       fence: input.fence,
       notice: input.notice,
       sandboxes,
@@ -597,15 +581,13 @@ function allCalls(captures: readonly ProbeCapture[]): Answered[] {
   return captures.flatMap((capture) => capture.turns.flatMap((turn) => [...turn.scriptedCalls]));
 }
 
+// The side calls once each by method and path, in first-seen order.
 function sideCallsOf(captures: readonly ProbeCapture[]): SideCall[] {
-  const seen = new Map<string, SideCall>();
-  for (const capture of captures) {
-    for (const call of capture.sideCalls) {
-      seen.set(`${call.method} ${call.path}`, { method: call.method, path: call.path });
-    }
-  }
+  const calls = captures.flatMap((capture) =>
+    capture.sideCalls.map((call): SideCall => ({ method: call.method, path: call.path })),
+  );
 
-  return [...seen.values()];
+  return uniqBy(calls, (call) => `${call.method} ${call.path}`);
 }
 
 // One record of each kind across the run's suites, the first suite's record winning, as the plug-in reads them.
@@ -633,37 +615,58 @@ async function unverifiedOfRun(input: BuildInput, run: Run): Promise<Gap[]> {
   return once;
 }
 
+/** What the digest reads of a plug-in: its suites, its slot declaration, and its declared providers. */
+export type Digested = Pick<Plugin, "probe" | "slots" | "slotSite" | "providers">;
+
 /**
  * The digest a profile is built under: the plug-in's probe suites with their files laid at a fixed placement, the
- * suite trajectories, and the slot rules' identity. A stored profile under another digest is unproven and is rebuilt
- * on first use.
+ * suite trajectories, the slot rules' identity, and the declared providers (a provider whose compaction policy
+ * moved has its profile rebuilt). A stored profile under another digest is unproven and is rebuilt on first use.
  */
-export function probeDigest(plugin: Pick<Plugin, "probe" | "slots" | "slotSite">): string {
+export function probeDigest(plugin: Digested): string {
   const hash = createHash("sha256");
   const probe = plugin.probe.map((suite) => ({
     name: suite.name,
     steps: suite.steps,
     files: suite.files(DIGEST_PLACEMENT),
   }));
-  hash.update(JSON.stringify({ probe, suite: SUITE_TRAJECTORIES, slots: slotIdentity(plugin) }));
+  hash.update(
+    JSON.stringify({
+      probe,
+      suite: SUITE_TRAJECTORIES,
+      slots: slotIdentity(plugin),
+      providers: plugin.providers ?? [],
+    }),
+  );
 
   return `sha256:${hash.digest("hex")}`;
 }
 
 /** Whether a stored profile is current: built under the plug-in's probe digest as it is now. */
-export function builtUnder(
-  profile: Profile,
-  plugin: Pick<Plugin, "probe" | "slots" | "slotSite">,
-): boolean {
+export function builtUnder(profile: Profile, plugin: Digested): boolean {
   return profile.probe_digest === probeDigest(plugin);
 }
 
-function compactionGaps(captures: readonly ProbeCapture[]): Gap[] {
+// A suite's compact step is missing from its capture where the suite has none, or where a provider that compacts
+// remotely had the probe stop before it (compactsRemotely); either is this profile's unmeasured compaction.
+function compactionGaps(
+  captures: readonly ProbeCapture[],
+  suites: readonly ProbeSuite[],
+  remote: boolean,
+): Gap[] {
   const gaps: Gap[] = [];
   for (const capture of captures) {
     const compaction = capture.turns.find((turn) => turn.turn.type === "compact");
+    const scripted =
+      suites
+        .find((suite) => suite.name === capture.suite)
+        ?.steps.some((step) => step.type === "compact") === true;
     if (compaction === undefined) {
-      gaps.push({ kind: COMPACTION_KIND, note: `${capture.suite}: the suite has no compact step` });
+      const why =
+        scripted && remote
+          ? "the compact step is passed over under a provider that compacts remotely, which the recorder cannot answer"
+          : "the suite has no compact step";
+      gaps.push({ kind: COMPACTION_KIND, note: `${capture.suite}: ${why}` });
     } else if (compaction.first === undefined) {
       gaps.push({
         kind: COMPACTION_KIND,
@@ -676,10 +679,7 @@ function compactionGaps(captures: readonly ProbeCapture[]): Gap[] {
 }
 
 function unique(gaps: readonly Gap[]): Gap[] {
-  const seen = new Map<string, Gap>();
-  for (const gap of gaps) seen.set(`${gap.kind}\n${gap.note}`, gap);
-
-  return [...seen.values()];
+  return uniqBy(gaps, (gap) => `${gap.kind}\n${gap.note}`);
 }
 
 // One derived request per captured turn, against the capture, in the placement the turn ran in, with the wire
@@ -829,7 +829,8 @@ export function inDocumentOrder(document: AtifTrajectory, paths: readonly string
 // its next turn and a compaction, and derived from the trajectory as written for the turn and as the harness then
 // holds it for the compaction, which is what `request` and `to` do. The paths the writer refused are dropped first
 // and settled once per member, so the turns and the derive judge what was written; any other throw from the writer
-// is this member's open gap, not the build's failure.
+// is this member's open gap, not the build's failure. A member whose field the writer refuses under this profile (a
+// compaction where the profile holds no compacted record) is written less that field, the refusal its settled gap.
 async function writerGaps(
   input: BuildInput,
   draft: Profile,
@@ -840,13 +841,15 @@ async function writerGaps(
     homeLayout: "default",
     binary: input.binary,
     model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
     files: () => [],
     fence: input.fence,
     notice: input.notice,
   });
   const placement = sandboxPlacement(sandbox);
+  // The written session names the provider too, so the harness resumes it under the provider's own table.
   const whole: SessionDocument = {
-    trajectory: underModel(entry.trajectory, input.model),
+    trajectory: underModel(entry.trajectory, input.model, input.provider),
     blobs: new Map(),
   };
   let member: DroppedWrite;
@@ -903,6 +906,19 @@ async function writerGaps(
   return { open, settled };
 }
 
+// The writer suite's members, each judged in turn, their gaps gathered by list.
+async function suiteGaps(input: BuildInput, draft: Profile): Promise<MemberGaps> {
+  const open: Gap[] = [];
+  const settled: Gap[] = [];
+  for (const entry of SUITE_TRAJECTORIES) {
+    const member = await writerGaps(input, draft, entry);
+    open.push(...member.open);
+    settled.push(...member.settled);
+  }
+
+  return { open, settled };
+}
+
 /**
  * What a fenced run needs fetched before the fence besides the binary: the container image when the fence is the
  * container, which the fence never pulls itself, once per process; `auto` pulls nothing, a runtime without the
@@ -944,6 +960,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
     model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
     binary: input.binary.path,
     os: first.base.os,
     built_at: new Date().toISOString(),
@@ -1033,23 +1050,25 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     open: [],
     unverified: [
       ...reading.unverified,
-      ...compactionGaps(first.captures),
+      ...compactionGaps(
+        first.captures,
+        input.plugin.probe,
+        compactsRemotely(input.plugin, input.provider),
+      ),
       ...(await unverifiedOfRun(input, first)),
     ],
     settled: [],
   };
   const draft = profileOf(fields, known);
-
-  const open = [...probeGaps(input, draft, paired)];
-  const settled: Gap[] = [];
-  for (const entry of SUITE_TRAJECTORIES) {
-    const member = await writerGaps(input, draft, entry);
-    open.push(...member.open);
-    settled.push(...member.settled);
-  }
+  const members = await suiteGaps(input, draft);
 
   return {
-    profile: profileOf(fields, { ...known, open: unique(open), settled: unique(settled) }),
+    profile: profileOf(fields, {
+      ...known,
+      open: unique([...probeGaps(input, draft, paired), ...members.open]),
+      unverified: unique(known.unverified),
+      settled: unique(members.settled),
+    }),
     varied: lists.varied,
   };
 }

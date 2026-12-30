@@ -208,6 +208,23 @@ test("a profile for one version or one model string is not served for another", 
   expect(await storedProfile(root, NAMED)).toBeUndefined();
 });
 
+// A profile built under a harness's own provider identity is its own file beside the launcher's, read under its
+// key alone, listed with its provider, and asked for with `--provider` where it is missing.
+test("a provider profile is stored, read, listed, and asked for under its key alone", async () => {
+  const under = { ...KEY, provider: "openai" };
+  await writeProfile(root, exampleProfile({ provider: "openai" }));
+
+  expect(await readProfile(root, under)).toMatchObject({ provider: "openai" });
+  expect(await storedProfile(root, KEY)).toBeUndefined();
+  expect(await storedProfiles(root, "example")).toEqual([under]);
+  const missing = await readProfile(root, { ...NAMED, provider: "openai" }).catch(
+    (error: unknown) => error,
+  );
+  expect((missing as Error).message).toBe(
+    `no profile for example@1.0.0 under the model example-model[1m] under the provider openai at ${profilePath(root, { ...NAMED, provider: "openai" })}; run \`verbatim prefetch example@1.0.0 --model 'example-model[1m]' --provider openai\``,
+  );
+});
+
 test.each(CORRUPT)("%s is refused, naming the rebuild command", async (_name, text, message) => {
   const path = profilePath(root, KEY);
   await writeProfile(root, exampleProfile());

@@ -168,10 +168,11 @@ export interface Gaps<Open extends readonly Gap[] = readonly Gap[]> {
   readonly settled: readonly Gap[];
 }
 
-/** What names one profile: the harness version and the model string its build asked the harness for, as given. */
+/** What names one profile: the harness version and the model string its build asked the harness for, as given, and the harness's provider identity the build ran under where the plug-in declares one; absent, the launcher's own. */
 export interface ProfileKey {
   readonly harness: HarnessId;
   readonly model: string;
+  readonly provider?: string;
 }
 
 /** What the probe established about a harness version under a model string, before the gaps decide which profile shape it is. */
@@ -188,7 +189,11 @@ export interface ProfileFields extends ProfileKey {
   readonly exemplars: Exemplars;
   readonly side_calls: readonly SideCall[];
 
-  /** The wire paths (an index as `*`) of the string leaves the two probe runs disagreed in under a token the grammar names: `request --check` settles a difference there by the grammar; `profile check` sets one aside whole unless `owned_leaves` has it. */
+  /**
+   * The wire paths (an index as `*`) of the string and number leaves the two probe runs disagreed in under a token
+   * the grammar names (a number by its decimal spelling, a creation time): `request --check` settles a difference
+   * there by the grammar; `profile check` sets one aside whole unless `owned_leaves` has it.
+   */
   readonly unstable_leaves: readonly string[];
 
   /** The unstable leaves the grammar owned throughout (every difference between the two runs a token it names, no leaf under the pattern varying past it): `profile check` holds one to the grammar, the fixed text judged and the token set aside. */
@@ -285,9 +290,41 @@ export function modelOfFileName(name: string): string {
   return model;
 }
 
+// The provider follows the model in a file or folder name after this, which no encoded model or provider spells.
+const PROVIDER_SEPARATOR = "@";
+
+/** A key's file or folder name: the model's file name, then `@` and the provider's where the key has one. */
+export function keyFileName(key: ProfileKey): string {
+  const model = modelFileName(key.model);
+
+  return key.provider === undefined
+    ? model
+    : `${model}${PROVIDER_SEPARATOR}${modelFileName(key.provider)}`;
+}
+
+/**
+ * The key a file or folder name spells under a harness version: the canonical inverse of `keyFileName`.
+ *
+ * @throws {Error} the name is not one `keyFileName` wrote
+ */
+export function keyOfFileName(harness: HarnessId, name: string): ProfileKey {
+  const at = name.indexOf(PROVIDER_SEPARATOR);
+  const model = modelOfFileName(at === -1 ? name : name.slice(0, at));
+  if (at === -1) return { harness, model };
+
+  const provider = modelOfFileName(name.slice(at + 1));
+  if (provider === "") throw new Error(`${name} is not a profile file name`);
+
+  return { harness, model, provider };
+}
+
 /** The key a profile is stored and read under. */
 export function profileKeyOf(profile: ProfileKey): ProfileKey {
-  return { harness: profile.harness, model: profile.model };
+  return {
+    harness: profile.harness,
+    model: profile.model,
+    ...(profile.provider === undefined ? {} : { provider: profile.provider }),
+  };
 }
 
 /** A model string as a listing or a label shows it: JSON-spelled, so one with a comma or a space reads as one entry. */
@@ -295,17 +332,26 @@ export function printModel(model: string): string {
   return JSON.stringify(model);
 }
 
-/** The reference and the model string as `prefetch` takes them on a command line, the model quoted for a shell. */
-export function printProfileKey(key: ProfileKey): string {
-  return `${printHarnessRef(key.harness)} --model ${quote(key.model)}`;
+/** A key as a listing shows it under its version: the model JSON-spelled, then `under <provider>` where the key has one. */
+export function printKeyModel(key: ProfileKey): string {
+  return key.provider === undefined
+    ? printModel(key.model)
+    : `${printModel(key.model)} under ${key.provider}`;
 }
 
-/** The one file a conversion reads for a harness version under a model string. */
+/** The reference, the model string and the provider as `prefetch` takes them on a command line, each quoted for a shell. */
+export function printProfileKey(key: ProfileKey): string {
+  const provider = key.provider === undefined ? "" : ` --provider ${quote(key.provider)}`;
+
+  return `${printHarnessRef(key.harness)} --model ${quote(key.model)}${provider}`;
+}
+
+/** The one file a conversion reads for a harness version under a model string and a provider. */
 export function profilePath(root: CacheRoot, key: ProfileKey): string {
-  return join(root, PROFILES_DIR, printHarnessRef(key.harness), `${modelFileName(key.model)}.json`);
+  return join(root, PROFILES_DIR, printHarnessRef(key.harness), `${keyFileName(key)}.json`);
 }
 
 /** Where `prefetch --keep` leaves the fetched binary and the probe's session files and requests. */
 export function keptDir(root: CacheRoot, key: ProfileKey): string {
-  return join(root, KEPT_DIR, printHarnessRef(key.harness), modelFileName(key.model));
+  return join(root, KEPT_DIR, printHarnessRef(key.harness), keyFileName(key));
 }

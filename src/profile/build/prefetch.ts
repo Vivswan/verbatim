@@ -29,10 +29,15 @@ const LATEST = "latest";
 const KEPT_BINARY = "binary";
 const KEPT_EVIDENCE = "evidence";
 
-/** What a prefetch runs with; `models` is each model string to build a profile under, in order, at least one; `each` hears every outcome as it is settled. */
+/**
+ * What a prefetch runs with; `models` is each model string to build a profile under, in order, at least one,
+ * `provider` the plug-in's provider identity every build runs under (the launcher's own when absent); `each` hears
+ * every outcome as it is settled.
+ */
 export interface PrefetchOptions {
   readonly root: CacheRoot;
   readonly models: readonly [string, ...string[]];
+  readonly provider?: string;
   readonly keep: boolean;
   readonly rebuild: boolean;
   readonly fence: FenceChoice;
@@ -138,6 +143,7 @@ async function buildAndKeep(
     plugin,
     binary: source.binary,
     model: key.model,
+    ...(key.provider === undefined ? {} : { provider: key.provider }),
     fence: options.fence,
     notice: options.notice,
     env: options.env,
@@ -223,11 +229,12 @@ export async function prefetch(
     return source;
   };
 
+  const provider = options.provider === undefined ? {} : { provider: options.provider };
   const [first, ...rest] = options.models;
-  const head = await outcomeOf(plugin, { harness, model: first }, options, sourceOf);
+  const head = await outcomeOf(plugin, { harness, model: first, ...provider }, options, sourceOf);
   const tail: PrefetchOutcome[] = [];
   for (const model of rest) {
-    tail.push(await outcomeOf(plugin, { harness, model }, options, sourceOf));
+    tail.push(await outcomeOf(plugin, { harness, model, ...provider }, options, sourceOf));
   }
 
   return [head, ...tail];

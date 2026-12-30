@@ -76,6 +76,7 @@ test("inventory lists the profiles stored and the binaries kept, by plug-in in r
     const harness = { name: plugin.name, version: "9.9.9" };
     await writeProfile(root, exampleProfile({ harness }));
     await writeProfile(root, exampleProfile({ harness, model: "a-model[1m]" }));
+    await writeProfile(root, exampleProfile({ harness, provider: "openai" }));
     await mkdir(
       keptDir(root, { harness: { name: plugin.name, version: "9.9.8" }, model: "probe-model" }),
       {
@@ -88,6 +89,11 @@ test("inventory lists the profiles stored and the binaries kept, by plug-in in r
     profiles: HARNESSES.flatMap((plugin) => [
       { harness: { name: plugin.name, version: "9.9.9" }, model: "a-model[1m]" },
       { harness: { name: plugin.name, version: "9.9.9" }, model: "probe-model" },
+      {
+        harness: { name: plugin.name, version: "9.9.9" },
+        model: "probe-model",
+        provider: "openai",
+      },
     ]),
     kept: HARNESSES.map((plugin) => ({
       harness: { name: plugin.name, version: "9.9.8" },

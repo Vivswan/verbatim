@@ -18,6 +18,9 @@ export const harness: Harness = {
   launch,
   session: { mint, pick, read: readSession, files, walk, write, exemplars },
   probe,
+  // The example sends one shape under either identity; the declaration shows the field, and the profile commands
+  // and `request` have a declared provider to run under in the unit tier.
+  providers: [{ id: "example-provider", compaction: "local" }],
   slots: ["cwd", "home", "model", "date"],
   placementPaths,
   unstableSpan,

@@ -42,6 +42,9 @@
       "type": "string",
       "minLength": 1
     },
+    "provider": {
+      "type": "string"
+    },
     "binary": {
       "type": "string"
     },
@@ -295,7 +298,9 @@
     },
     "tool": {
       "type": "object",
-      "discriminator": { "propertyName": "type" },
+      "discriminator": {
+        "propertyName": "type"
+      },
       "oneOf": [
         {
           "additionalProperties": false,

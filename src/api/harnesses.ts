@@ -3,6 +3,9 @@
 // inventory is listed apart, so a plug-in is found without reading the cache. The plug-in itself never leaves this
 // folder, and nothing here remembers the machine between calls: a caller settles once and passes the settled harness
 // to each operation.
+
+import { rootTrajectory } from "../atif/document/model.ts";
+import type { AtifTrajectory } from "../atif/document/records.ts";
 import {
   type Binary,
   type HarnessRef,
@@ -15,6 +18,7 @@ import { buildProfile, builtUnder } from "../profile/build/build.ts";
 import { temporaryBinary } from "../profile/build/prefetch.ts";
 import { cacheRoot, type Profile, type ProfileKey, profilePath } from "../profile/store/records.ts";
 import {
+  describeKey,
   keptProfiles,
   MissingProfileError,
   StaleProfileError,
@@ -141,10 +145,44 @@ export async function heldBinary(resolved: ResolvedHarness, notice: Notice): Pro
 }
 
 /**
- * The stored profile of the version under `model`, built under that model on first use when the binary is installed;
- * one built under other probe suites or slot rules is unproven and rebuilt the same way.
+ * The provider identity a trajectory's agent names, when the plug-in declares it as one it builds a profile under;
+ * nothing for a trajectory naming none, or one the plug-in sends its launcher's own shape for.
+ */
+export function namedProvider(
+  plugin: Pick<Plugin, "providers">,
+  trajectory: AtifTrajectory,
+): string | undefined {
+  const named = rootTrajectory(trajectory).trajectory.agent.model?.provider;
+
+  return plugin.providers?.some((provider) => provider.id === named) === true ? named : undefined;
+}
+
+/**
+ * A provider a command names, held to the plug-in's declared ones at the boundary, so no profile is built or read
+ * under an identity `request` never selects; none when none is named.
  *
- * @throws {MissingProfileError} no profile is stored under the model and no binary of that version is installed
+ * @throws {Error} the plug-in declares no such provider
+ */
+export function declaredProvider(
+  plugin: Pick<Plugin, "name" | "providers">,
+  provider: string | undefined,
+): string | undefined {
+  if (provider === undefined) return undefined;
+
+  const declared = (plugin.providers ?? []).map((own) => own.id);
+  if (declared.includes(provider)) return provider;
+
+  const list = declared.length === 0 ? "none" : declared.join(", ");
+  throw new Error(
+    `${plugin.name} declares no provider ${provider} to build a profile under; it declares ${list}`,
+  );
+}
+
+/**
+ * The stored profile of the version under `model` and `provider`, built under them on first use when the binary is
+ * installed; one built under other probe suites or slot rules is unproven and rebuilt the same way.
+ *
+ * @throws {MissingProfileError} no profile is stored under the key and no binary of that version is installed
  * @throws {StaleProfileError} the stored profile was built under other probe suites or slot rules and no binary of
  *   that version is installed
  */
@@ -153,10 +191,15 @@ export async function profileFor(
   model: string,
   fence: FenceChoice,
   notice: Notice,
+  provider?: string,
 ): Promise<Profile> {
   const plugin = pluginOf(resolved);
   const root = cacheRoot(process.env);
-  const key: ProfileKey = { harness: harnessId(resolved), model };
+  const key: ProfileKey = {
+    harness: harnessId(resolved),
+    model,
+    ...(provider === undefined ? {} : { provider }),
+  };
   const stored = await storedProfile(root, key);
   if (stored !== undefined && builtUnder(stored, plugin)) return stored;
 
@@ -167,7 +210,7 @@ export async function profileFor(
       : new StaleProfileError(key, path);
   }
 
-  const ref = `${printHarnessRef(resolved)} under the model ${model}`;
+  const ref = describeKey(key);
   notice(
     stored === undefined
       ? `building the profile of ${ref} on first use`
@@ -177,6 +220,7 @@ export async function profileFor(
     plugin,
     binary: resolved.binary,
     model,
+    ...(provider === undefined ? {} : { provider }),
     fence,
     notice,
     env: process.env,

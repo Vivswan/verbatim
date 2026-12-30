@@ -781,6 +781,33 @@ test("a message's blocks in another order are judged by an assignment, not a gre
   expect(withinReordered(keys, body(["second", "second"]), mine, same)).toBe(false);
 });
 
+// Codex under its built-in provider stamps a fresh item with its creation time in fractional seconds, a number leaf,
+// which varies between two runs as a clock does: the walk reads a number pair by its decimal spellings and the
+// grammar names it, where a string against a number is a difference of shape and no leaf of both.
+test("a number leaf the two runs disagree in is a varied leaf by its decimal spelling, named by the grammar; a string against a number is none", () => {
+  const seconds = {
+    slots: [] as const,
+    unstableSpan: spanNamer([{ pattern: /^\d+(?:\.\d+)?$/g, kind: "seconds" }]),
+  };
+  const stamped = (createTime: number | string): RunBody => ({
+    body: { input: [{ role: "user", passthrough: { create_time: createTime } }] },
+    values: {},
+    sessionId: "",
+  });
+
+  expect(variedLeaves(seconds, stamped(1798603765.1653333), stamped(1798603771.5691824))).toEqual([
+    {
+      path: "input[0].passthrough.create_time",
+      text: "1798603765.1653333",
+      named: [{ start: 0, end: 18, kind: "seconds" }],
+      owned: true,
+      reordered: false,
+    },
+  ]);
+  expect(variedLeaves(seconds, stamped(7), stamped(7))).toEqual([]);
+  expect(variedLeaves(seconds, stamped(7), stamped("7"))).toEqual([]);
+});
+
 // The two reminders a compaction leaves for the files read before it came back in opposite orders in two builds of
 // claude-code 2.1.353, under its plug-in's own grammar: the profile keeps the leaf as the grammar measured it, for
 // `request --check`, and as the grammar's own throughout, for `profile check`; the check's own list leaves a
@@ -861,6 +888,47 @@ test(
     expect(written.length).toBeGreaterThanOrEqual(SUITE_TRAJECTORIES.length);
     expect(written.flat()).toEqual(written.flat().map(() => "other-model"));
     expect(written.some((names) => names.length > 1)).toBe(true);
+  },
+  BUILD_CAP,
+);
+
+// A profile under a declared provider is the same build under that identity: the written suite names it on every
+// trajectory so the harness resumes under it (the launcher's environment hears it inside the fence, which the
+// codex launcher test pins), the profile carries it as its key's other half, and a provider that compacts remotely
+// leaves no compaction body, the compact step passed over and said so.
+test(
+  "a build under a declared provider names it on every written trajectory and in the profile, and passes the probe's remote compaction over",
+  async () => {
+    const written: (string | undefined)[][] = [];
+    const plugin: Harness = {
+      ...example,
+      providers: [{ id: "remote", compaction: "remote" }],
+      session: {
+        ...example.session,
+        write: async (document, profile, target) => {
+          written.push(
+            document.trajectory.trajectories.map(
+              (entry) => entry.trajectory.agent?.model?.provider,
+            ),
+          );
+
+          return example.session.write(document, profile, target);
+        },
+      },
+    };
+
+    const profile = await buildProfile({ ...input(plugin, "other-model"), provider: "remote" });
+
+    expect(profile.provider).toBe("remote");
+    expect(profile.model).toBe("other-model");
+    expect(profile.request.compact).toBeNull();
+    expect(profile.gaps.unverified.map((gap) => gap.kind)).toContain("compaction");
+    expect(profile.gaps.unverified.map((gap) => gap.note).join("\n")).toContain("passed over");
+    // Every member reached the writer under the provider, the compacting one twice: whole, refused at its planted
+    // field, then less it, the refusal settled.
+    expect(profile.gaps.settled).toContainEqual(SETTLED);
+    expect(written.length).toBe(SUITE_TRAJECTORIES.length + 1);
+    expect(written.flat()).toEqual(written.flat().map(() => "remote"));
   },
   BUILD_CAP,
 );

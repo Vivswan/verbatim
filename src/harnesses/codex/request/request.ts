@@ -18,16 +18,22 @@
 // the turn item's, the turn's own in `client_metadata`) are UUIDv7, random on its side too: the build names them
 // as the harness's own variation and the comparison lets the grammar below settle them; everything else follows
 // a rule here.
+//
+// The built-in `openai` provider keeps Codex's own request shape (`is_openai` in `client.rs`), which the profile
+// built under it shows and the derivation reads off its live body: every message, call and output carries
+// `internal_chat_message_metadata_passthrough` (a stored item's as stored, a message without content kinds given
+// `unknown` per part; a fresh item's minted here with the turn's id, its creation time, and the kind and provenance
+// of each block), and the turn's reasoning effort closes the input as a `configuration_update` item for a model
+// that takes effort updates, the stored ones sent at their places; the launcher's own provider sends none of it.
 
 import { createHash, randomUUID } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { partitionBy, partitionWhen } from "@thi.ng/transducers";
-import { omit } from "es-toolkit";
+import { mapValues, uniqBy } from "es-toolkit";
 import { XMLParser } from "fast-xml-parser";
 import { encode as encodeEntities } from "html-entities";
-import { parse as parseToml, TomlError } from "smol-toml";
 import { v5, v7 } from "uuid";
 import {
   type Document,
@@ -67,15 +73,7 @@ import {
   type Turn,
 } from "../../contract/records.ts";
 import { BASE_INSTRUCTIONS, injectedOpening } from "../harness/blocks.ts";
-import {
-  AUTO_COMPACT_TOKEN_LIMIT,
-  COMPACTION_TURN_TEXT,
-  type CompactionExtension,
-  type InjectedKind,
-  OPENAI_PROVIDER,
-  PASSTHROUGH_KEY,
-  type StepExtension,
-} from "../harness/records.ts";
+import type { CompactionExtension, InjectedKind } from "../harness/records.ts";
 import { baseInstructionsOf } from "../session/assignments.ts";
 import {
   type BuiltItem,
@@ -92,12 +90,37 @@ import {
   planLines,
   writesTurnContext,
 } from "../store/plan.ts";
-import { extensionOf, foldWorld, keptExtension, threadIdOf, usageOf } from "../store/util.ts";
+import { extensionOf, foldWorld, keptExtension, threadIdOf } from "../store/util.ts";
+import { fileBytes, fileText, isAbsent } from "./files.ts";
+import {
+  BLOCK_ATTRIBUTION,
+  CONFIGURATION_UPDATE_TYPE,
+  freshItem,
+  harnessAuthored,
+  latestAdjacentUpdates,
+  MESSAGE_ID,
+  type Minted,
+  type OriginatedItem,
+  sentItem,
+  turnEntries,
+  type WireShape,
+  wireShape,
+} from "./passthrough.ts";
+import {
+  askedTurn,
+  CONFIG_FILE,
+  checkRequestSettings,
+  homeConfig,
+  isUserTurn,
+  resumeState,
+} from "./settings.ts";
 
 // What Codex mints anew at every turn, told from what it derives: the turn's id, the injected items' ids, a new
 // context window's id, and a new window's tools declaration and base item (`at_`, `msg_`) are UUIDv7
 // (`thread-context-ids`), where the thread's id, the plain route's base item and a legacy window's pair are v5 by
-// content; the turn's start rides as a millisecond count inside the turn metadata string. An item id is owned
+// content; the turn's start rides as a millisecond count inside the turn metadata string, and under the built-in
+// provider a fresh item's creation time as a number leaf of fractional seconds, the one bare number the body varies in.
+// An item id is owned
 // with the prefix Codex spells its kind under (`id_prefix` in protocol/src/models.rs at the tag), one rule per
 // prefix so the kind must agree on both sides: the word diff keeps the prefix glued to the id's first segment,
 // the timestamp's top 32 bits, so a derived id minted in another 65.536-second window than the live one differs.
@@ -126,9 +149,8 @@ const UNSTABLE_RULES: readonly UnstableRule[] = [
   })),
   { pattern: new RegExp(`(?<![0-9a-z_])${V7_ID}`, "g"), kind: MINTED_ID_KIND },
   { pattern: /(?<="turn_started_at_unix_ms":)\d+/g, kind: "turn-start" },
+  { pattern: /^\d+(?:\.\d+)?$/g, kind: "create-time" },
 ];
-const MESSAGE_ID = "msg";
-
 // The tools declaration item of the Responses Lite route, and the prefix of its id.
 const DECLARATION_TYPE = "additional_tools";
 const DECLARATION_ID = "at";
@@ -180,11 +202,6 @@ const AGENTS_REPLACED =
   "These AGENTS.md instructions replace all previously provided AGENTS.md instructions.";
 const AGENTS_REMOVED = "The previously provided AGENTS.md instructions no longer apply.";
 const INSTALLATION_FILE = "installation_id";
-const CONFIG_FILE = "config.toml";
-const TOKEN_COUNT = "token_count";
-
-// The key at the top level of config.toml, as the launcher writes it; a profile's or a project's layer is not read.
-const AUTO_COMPACT_KEY = "model_auto_compact_token_limit";
 const SKILLS_HEADING = "## Skills";
 const ROOTS_HEADING = "### Skill roots";
 const LIST_HEADING = "### Available skills";
@@ -214,9 +231,6 @@ const WINDOW_KEY = "x-codex-window-id";
 const INSTALLATION_KEY = "x-codex-installation-id";
 const THREAD_KEYS = ["thread_id", "session_id"];
 const TURN_KEYS = ["turn_id", "root_turn_id"];
-
-// Absent, or a directory where a file is read: Codex lists no skill for a SKILL.md that is a directory.
-const ABSENT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 
 /**
  * One skill as the listing names it: under the directory that holds its SKILL.md, relative to its root, and the
@@ -264,14 +278,6 @@ interface Fragment {
   readonly block: Block;
 }
 
-/** An item of the request with what it was rendered from, at each part's index the origin a part of its message has of its own, and whether it is the base fragment a lite window persisted. */
-interface OriginatedItem {
-  readonly item: JsonObject;
-  readonly origin: Origin;
-  readonly parts: readonly (Origin | undefined)[];
-  readonly baseFragment: boolean;
-}
-
 /** The window the turn runs in, as Codex opens it (`current_window_uses_incremental_tools`): no history yet, a history holding the tools declaration, or one without it. */
 type Window = "new" | "incremental" | "legacy";
 
@@ -279,6 +285,21 @@ type Window = "new" | "incremental" | "legacy";
 interface Opening {
   readonly declaration: JsonObject | undefined;
   readonly base: JsonObject;
+}
+
+/** The window the turn runs in, as the prefix reads it: its kind, whether Codex opens it anew behind the history, and the thread it belongs to. */
+interface WindowState {
+  readonly kind: Window;
+  readonly anew: boolean;
+  readonly threadId: string;
+}
+
+/** The ids the client metadata carries for this turn: the thread's, the turn's, the window count so far, and the context window's. */
+interface TurnIds {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly windows: number;
+  readonly contextWindow: string;
 }
 
 /**
@@ -317,25 +338,6 @@ interface Scan {
   readonly walk: Walk;
   readonly visited: Set<string>;
   readonly queue: Level[];
-}
-
-function isAbsent(error: unknown): boolean {
-  return ABSENT_CODES.has(String((error as NodeJS.ErrnoException).code));
-}
-
-// A file that is not there is nothing; any other failure to read it is raised, as Codex raises it.
-function fileBytes(path: string): Buffer | undefined {
-  try {
-    return readFileSync(path);
-  } catch (error) {
-    if (isAbsent(error)) return undefined;
-
-    throw error;
-  }
-}
-
-function fileText(path: string): string | undefined {
-  return fileBytes(path)?.toString("utf8");
 }
 
 // The environment block's elements by name, from one parse: each value whole, its entities decoded.
@@ -748,17 +750,15 @@ function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
     ...repositoryDirectories(placement.tree).map(repository),
   ];
   const seen = new Set<string>();
-  const once = roots
-    .filter((root, index) => roots.findIndex((other) => other.path === root.path) === index)
-    .map((root) => ({
-      ...root,
-      skills: root.skills.filter((skill) => {
-        if (skill.canonical !== "" && seen.has(skill.canonical)) return false;
+  const once = uniqBy(roots, (root) => root.path).map((root) => ({
+    ...root,
+    skills: root.skills.filter((skill) => {
+      if (skill.canonical !== "" && seen.has(skill.canonical)) return false;
 
-        seen.add(skill.canonical);
-        return true;
-      }),
-    }));
+      seen.add(skill.canonical);
+      return true;
+    }),
+  }));
 
   return once.filter((root) => root.skills.length > 0);
 }
@@ -1079,17 +1079,6 @@ function previousTurnModel(
   return writesTurnContext(plan) ? (modelOf(document.trajectory) ?? readModel) : undefined;
 }
 
-// The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`): measured, item metadata
-// with turn ids and create times on every item, and a `configuration_update` item, none of which the derivation
-// renders, so a thread naming it is served by the live path alone.
-function refuseBuiltInProvider(trajectory: TrajectoryWithSteps): void {
-  if (trajectory.trajectory.agent.model?.provider === OPENAI_PROVIDER) {
-    throw new Error(
-      `the thread names the model provider ${OPENAI_PROVIDER}, under which Codex attaches item metadata and a configuration_update item the derivation has no copy of; use --live`,
-    );
-  }
-}
-
 // A call of the active history no output of its own kind answers: Codex normalizes the reconstructed history
 // with an aborted output for it, a `function_call_output` or a `custom_tool_call_output` by the call's kind
 // (`ensure_call_outputs_present` in `normalize.rs`, run by `normalize_history` in `history.rs`), which the
@@ -1118,40 +1107,6 @@ function refuseDanglingCalls(history: readonly OriginatedItem[]): void {
 // replay segment; its rollback event (`ThreadRolledBack`), which drops user turns the derivation keeps.
 const TURN_STARTED = "task_started";
 const THREAD_ROLLED_BACK = "thread_rolled_back";
-
-// The user-role fragments Codex tells by their markers (`matches_marked_text` in `context-fragments`: the trimmed
-// text opens with the first and closes with the second, case apart): the AGENTS.md block (`user_instructions.rs`),
-// the environment context (`environment.rs`), and the notice of an aborted turn (`turn_aborted.rs`). The other
-// matchers of `CONTEXTUAL_USER_FRAGMENT_MATCHERS` (`contextual_user_message.rs`) are under GAPS `reconstruction`.
-const CONTEXTUAL_USER_MARKERS: readonly (readonly [string, string])[] = [
-  ["# AGENTS.md instructions", "</INSTRUCTIONS>"],
-  ["<environment_context>", "</environment_context>"],
-  ["<turn_aborted>", "</turn_aborted>"],
-];
-
-function matchesMarked(text: string, [open, close]: readonly [string, string]): boolean {
-  const trimmed = text.trim();
-
-  return (
-    trimmed.slice(0, open.length).toLowerCase() === open.toLowerCase() &&
-    trimmed.slice(-close.length).toLowerCase() === close.toLowerCase()
-  );
-}
-
-// Whether a step's message is a user turn boundary as Codex counts one (`is_user_turn_boundary`): a user message
-// no part of whose text is a contextual fragment (`is_contextual_user_message_content` excludes the whole message
-// at one, read from the text whatever its retention), an empty one included.
-function isUserTurn(step: Step): boolean {
-  return (
-    step.source === "user" &&
-    step.compaction === undefined &&
-    !(step.content ?? []).some(
-      (part) =>
-        part.type === "text" &&
-        CONTEXTUAL_USER_MARKERS.some((markers) => matchesMarked(part.text, markers)),
-    )
-  );
-}
 
 function isFullSnapshot(line: PlannedLine): boolean {
   return line.kind === "context" && line.line.type === "world_state" && line.line.payload.full;
@@ -1239,26 +1194,32 @@ function behindTheTurn(lines: readonly PlannedLine[], steps: readonly Step[]): B
 // `client.rs` prepends none).
 function windowPrefix(
   opening: Opening,
-  window: Window,
-  anew: boolean,
-  threadId: string,
+  window: WindowState,
   text: Instructions,
   turn: Turn & { readonly history: readonly OriginatedItem[] },
+  minted: Minted,
 ): { readonly front: OriginatedItem[]; readonly behind: OriginatedItem[] } {
+  const { kind, anew, threadId } = window;
   if (turn.type === "compact") {
     const front = turn.history.some(
       (entry) => entry.baseFragment || entry.item.type === DECLARATION_TYPE,
     )
       ? []
-      : prefixItems(opening, window, threadId, text.inherited, turn);
+      : prefixItems(opening, kind, threadId, text.inherited, turn, minted);
 
     return { front, behind: [] };
   }
   if (!anew || opening.declaration === undefined) {
-    return { front: prefixItems(opening, window, threadId, text.inherited, turn), behind: [] };
+    return {
+      front: prefixItems(opening, kind, threadId, text.inherited, turn, minted),
+      behind: [],
+    };
   }
 
-  return { front: [], behind: prefixItems(opening, "new", threadId, text.incremental, turn) };
+  return {
+    front: [],
+    behind: prefixItems(opening, "new", threadId, text.incremental, turn, minted),
+  };
 }
 
 /** What Codex injects at this turn: each block whose state differs from the stored world, every block without one. */
@@ -1327,7 +1288,12 @@ function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
 // The items the blocks ride in (`merge_world_state_updates`): a run of blocks under one role is one item.
 // Measured: the first context's developer item before its user item; on a session moved to another workspace the
 // removal notice first, the developer item, then the environment in a user item of its own.
-function injectedItems(profile: Profile, delta: Delta, first: boolean): OriginatedItem[] {
+function injectedItems(
+  profile: Profile,
+  delta: Delta,
+  first: boolean,
+  minted: Minted,
+): OriginatedItem[] {
   const runs = partitionBy((fragment: Fragment) => fragment.role, fragmentsOf(delta, first));
 
   return [...runs].flatMap((run) => {
@@ -1339,16 +1305,18 @@ function injectedItems(profile: Profile, delta: Delta, first: boolean): Originat
           profile,
           first.role,
           run.map((fragment) => fragment.block),
+          minted,
         );
   });
 }
 
-// An injected item takes the exemplar's keys without the passthrough, as the live ones have them, under an id
-// minted as Codex mints it at the turn; it is the blocks it carries, each part naming its own kind.
+// An injected item takes the exemplar's keys, under an id minted as Codex mints it at the turn and the passthrough
+// the provider's shape asks for; it is the blocks it carries, each part naming its own kind.
 function injectedItem(
   profile: Profile,
   role: "developer" | "user",
   blocks: readonly Block[],
+  minted: Minted,
 ): OriginatedItem[] {
   if (blocks.length === 0) return [];
 
@@ -1357,14 +1325,20 @@ function injectedItem(
     throw new Error(`exemplar "response_item.message.${role}" has no payload`);
 
   const parts = blocks.map((block): Origin => ({ from: "injected", kind: block.kind }));
+  const item = freshItem(
+    {
+      ...payload,
+      id: `${MESSAGE_ID}_${v7()}`,
+      content: blocks.map((block) => ({ type: "input_text", text: block.text })),
+    },
+    minted,
+    true,
+    blocks.map((block) => BLOCK_ATTRIBUTION[block.kind]),
+  );
 
   return [
     {
-      item: {
-        ...omit(payload, [PASSTHROUGH_KEY]),
-        id: `${MESSAGE_ID}_${v7()}`,
-        content: blocks.map((block) => ({ type: "input_text", text: block.text })),
-      },
+      item,
       origin: { from: "injected", kind: blocks.map((block) => block.kind).join(", ") },
       parts,
       baseFragment: false,
@@ -1392,13 +1366,16 @@ function openingOf(liveInput: readonly JsonValue[]): Opening {
 // both derived in a legacy window (the declaration's id from its tools' JSON, the base's from its text), and
 // neither in an incremental window, whose history carries the persisted pair. A compaction request declares no
 // tools (its prompt is `Default` in `compact.rs`), so a legacy window's carries the base alone; an empty base
-// text makes no item on either path.
+// text makes no item on either path. Under the built-in provider the base item carries its kind and provenance,
+// and a new lite window's, which Codex records before sending, the turn's stamp too; the plain route's is rebuilt
+// per request and never recorded, so it carries no stamp.
 function prefixItems(
   opening: Opening,
   window: Window,
   threadId: string,
   text: string,
   turn: Turn,
+  minted: Minted,
 ): OriginatedItem[] {
   const namespace = v5(threadId, NAMESPACE_OID);
   const base = (id: string): OriginatedItem[] =>
@@ -1406,7 +1383,12 @@ function prefixItems(
       ? []
       : [
           {
-            item: { ...opening.base, id, content: [{ type: "input_text", text }] },
+            item: freshItem(
+              { ...opening.base, id, content: [{ type: "input_text", text }] },
+              minted,
+              window === "new" && opening.declaration !== undefined,
+              [BLOCK_ATTRIBUTION[BASE_INSTRUCTIONS]],
+            ),
             origin: { from: "injected", kind: BASE_INSTRUCTIONS },
             parts: [],
             baseFragment: false,
@@ -1524,28 +1506,18 @@ function checkStoredModel(
   }
 }
 
-// The live turn item stands, text swapped for this turn's; the compaction prompt is the live item as it is.
-function turnItem(turn: Turn, liveInput: readonly JsonValue[]): JsonObject {
-  const last = liveInput.at(-1);
-  if (!isJsonObject(last)) throw new Error("the live request has no turn item last in input");
-
-  if (turn.type === "compact") return last;
-
-  const item: Record<string, JsonValue> = {
-    ...last,
-    content: [{ type: "input_text", text: turn.text }],
-  };
-  if (last.id !== undefined) item.id = `${MESSAGE_ID}_${v7()}`;
-
-  return item;
-}
-
+// The live body of the turn's kind. Under the built-in provider the compaction goes through the provider's own
+// route (`compact_remote_v2`), which the recorder cannot answer, so the profile built there holds no compaction
+// body and a fenced live run fails the turn before sampling: a thread past its limit refuses by name there.
 function liveBody(profile: Profile, turn: Turn): JsonObject {
   const body = turn.type === "compact" ? profile.request.compact : profile.request.turn;
   if (body === null) {
-    throw new Error(
-      `the profile of ${profile.harness.name}@${profile.harness.version} holds no live compaction request; use --live`,
-    );
+    const ref = `${profile.harness.name}@${profile.harness.version}`;
+    const route =
+      profile.provider === undefined
+        ? "use --live"
+        : `under the provider ${profile.provider} Codex compacts through the provider's own route (compact_remote_v2), which the recorder cannot answer, so no fenced run measures it, --live included`;
+    throw new Error(`the profile of ${ref} holds no live compaction request; ${route}`);
   }
 
   return body;
@@ -1596,12 +1568,20 @@ function originatedItems(ids: StepIds, step: Step, items: readonly BuiltItem[]):
   const blocks = storedPartOrigins(step);
   const message = items.findIndex(({ item }) => item.type === "message");
 
-  return items.map(({ item }, index) => ({
-    item: omit(item, [PASSTHROUGH_KEY]) as JsonObject,
-    origin: itemOrigin(item, stepId),
-    parts: index === message ? blocks : [],
-    baseFragment: isBaseFragmentItem(item),
-  }));
+  return items.flatMap(({ item, line }, index) => {
+    if (item.type === CONFIGURATION_UPDATE_TYPE && !harnessAuthored(line?.metadata)) {
+      return [];
+    }
+
+    return [
+      {
+        item,
+        origin: itemOrigin(item, stepId),
+        parts: index === message ? blocks : [],
+        baseFragment: isBaseFragmentItem(item),
+      },
+    ];
+  });
 }
 
 // A step's items, then the outputs of its calls. A base step's go like any other's: Codex replays a stored base
@@ -1624,23 +1604,41 @@ function historyOf(
   const retained = retainedAcross(since).flatMap((step) =>
     originatedItems(ids, step, builder.items(step).items),
   );
-  const items = builder.history(compaction, since).items;
+  const { items, rebuilt } = builder.history(compaction, since);
   if (items.length !== retained.length + 1) {
     throw new Error(
       `the replacement history holds ${items.length} items for ${retained.length} retained and one summary`,
     );
   }
 
-  return items.map((item, index) => ({
-    item: omit(item, [PASSTHROUGH_KEY]) as JsonObject,
-    origin: retained[index]?.origin ?? summary,
-    parts: retained[index]?.parts ?? [],
-    baseFragment: isBaseFragmentItem(item),
-  }));
+  // A kept history's effort update carries its flag in the history's own metadata list, at the same index.
+  const metadata = rebuilt
+    ? []
+    : (extensionOf<CompactionExtension>(compaction)?.compacted?.payload
+        .replacement_history_metadata ?? []);
+
+  return items.flatMap((item, index) => {
+    if (item.type === CONFIGURATION_UPDATE_TYPE && !harnessAuthored(metadata[index])) return [];
+
+    return [
+      {
+        item,
+        origin: retained[index]?.origin ?? summary,
+        parts: retained[index]?.parts ?? [],
+        baseFragment: isBaseFragmentItem(item),
+      },
+    ];
+  });
 }
 
-// The rollout's items: at each compaction its replacement history in place of all before it.
-function historyItems(trajectory: TrajectoryWithSteps, builder: ItemBuilder): OriginatedItem[] {
+// The rollout's items: at each compaction its replacement history in place of all before it; each as the provider
+// receives it, a stored effort update among them only where the model takes effort updates
+// (`build_responses_request_base` filters them out otherwise).
+function historyItems(
+  trajectory: TrajectoryWithSteps,
+  builder: ItemBuilder,
+  shape: WireShape,
+): OriginatedItem[] {
   const ids = stepIdsOf(trajectory);
   let items: OriginatedItem[] = [];
   let since: Step[] = [];
@@ -1655,7 +1653,11 @@ function historyItems(trajectory: TrajectoryWithSteps, builder: ItemBuilder): Or
     since.push(step);
   }
 
-  return items;
+  return items
+    .filter(
+      (entry) => shape.effortUpdate !== undefined || entry.item.type !== CONFIGURATION_UPDATE_TYPE,
+    )
+    .map((entry) => ({ ...entry, item: sentItem(entry.item, shape) }));
 }
 
 // The window the turn opens (`current_window_uses_incremental_tools`): new with no step at all, incremental while
@@ -1668,89 +1670,7 @@ function windowOf(trajectory: TrajectoryWithSteps, history: readonly OriginatedI
 
 // The object with each key it has that `values` names set to that value; a key it lacks is not added.
 function replacing(object: JsonObject, values: Readonly<Record<string, JsonValue>>): JsonObject {
-  return Object.fromEntries(
-    Object.entries(object).map(([key, value]) => [key, key in values ? values[key] : value]),
-  ) as JsonObject;
-}
-
-// The count of the last kept token_count event, which the kept lines hold after the last kept record; nothing
-// where the rollout kept none.
-function keptCount(document: SessionDocument, trajectoryId: string): number | undefined {
-  const lines = keptExtension(document, trajectoryId)?.rollout.lines ?? [];
-  const last = lines.findLast(
-    (line) => line.type === "event_msg" && line.payload.type === TOKEN_COUNT,
-  );
-  const payload = last === undefined ? {} : (last.payload as unknown as JsonObject);
-  const usage =
-    isJsonObject(payload.info) && isJsonObject(payload.info.last_token_usage)
-      ? payload.info.last_token_usage
-      : {};
-
-  return typeof usage.total_tokens === "number" ? usage.total_tokens : undefined;
-}
-
-// The context Codex counts at the turn: the last token_count event the written rollout holds, which the resume
-// seeds its token info from (`last_token_info_from_rollout`). A fresh last response writes its own event, so its
-// usage decides; a kept one leaves the kept event after it standing (after Codex's own compaction, the summary
-// call's); a trajectory with no response counts zero.
-function countedContext(document: SessionDocument, trajectory: TrajectoryWithSteps): number {
-  const last = trajectory.steps.findLast(
-    (step) => step.source === "agent" && step.metrics !== undefined,
-  );
-  if (last === undefined) return keptCount(document, trajectory.trajectory_id) ?? 0;
-
-  const kept = extensionOf<StepExtension>(last)?.usage !== undefined;
-
-  return (
-    (kept ? keptCount(document, trajectory.trajectory_id) : undefined) ?? usageOf(last).total_tokens
-  );
-}
-
-// config.toml as TOML; a file Codex itself could not load is refused by its path and the parse position alone,
-// since the parser quotes the file's lines in its message and a config.toml can hold private values.
-function configOf(path: string, text: string): Record<string, unknown> {
-  try {
-    return parseToml(text);
-  } catch (error) {
-    const position = error instanceof TomlError ? `:${error.line}:${error.column}` : "";
-    throw new Error(`${path}${position} is not TOML`);
-  }
-}
-
-// config.toml's own `model_auto_compact_token_limit`; the launcher's where the home has no config.toml, since the
-// only Codex such a home has run is the launcher's, whose config sets it; a config.toml without the key leaves the
-// limit to the model's, from a catalog the derivation has no copy of.
-function autoCompactLimit(home: string): number | undefined {
-  const path = join(home, CONFIG_FILE);
-  const text = fileText(path);
-  if (text === undefined) return AUTO_COMPACT_TOKEN_LIMIT;
-
-  const limit = configOf(path, text)[AUTO_COMPACT_KEY];
-  if (limit === undefined) return undefined;
-  if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
-    throw new Error(
-      `${path} sets ${AUTO_COMPACT_KEY} to ${JSON.stringify(limit)}; Codex reads a positive integer there`,
-    );
-  }
-
-  return limit;
-}
-
-// Whether a compact turn compacts: Codex compacts at the start of a resumed turn once the context it last counted
-// reaches the limit (`run_pre_sampling_compact`, `context_window_token_status`), else the turn runs plain.
-function compactsNow(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
-  home: string,
-): boolean {
-  const limit = autoCompactLimit(home);
-  if (limit === undefined) {
-    throw new Error(
-      `${join(home, CONFIG_FILE)} sets no model_auto_compact_token_limit; Codex takes the model's own limit from its catalog, which the derivation cannot read, so set the key or use --live`,
-    );
-  }
-
-  return countedContext(document, trajectory) >= limit;
+  return mapValues(object, (value, key) => (key in values ? (values[key] ?? value) : value));
 }
 
 // The context window Codex is in: the newest compaction's, else the thread's first from session_meta, else one
@@ -1773,16 +1693,9 @@ function contextWindowId(document: SessionDocument, trajectory: TrajectoryWithSt
 // The thread's own keys follow the thread, the window key the compactions so far, the installation key the id
 // Codex wrote into the home (a fresh one where it has not run yet); the turn's own ids are minted here as Codex
 // mints them there, and the turn metadata string is the live one with the same keys replaced.
-function clientMetadata(
-  live: JsonObject,
-  threadId: string,
-  home: string,
-  model: string,
-  windows: number,
-  contextWindow: string,
-): JsonObject {
+function clientMetadata(live: JsonObject, ids: TurnIds, home: string, model: string): JsonObject {
+  const { threadId, turnId, windows, contextWindow } = ids;
   const installation = fileText(join(home, INSTALLATION_FILE))?.trim() || randomUUID();
-  const turnId = v7();
   const window = `${threadId}:${windows}`;
   const derived: Record<string, JsonValue> = {
     ...Object.fromEntries(THREAD_KEYS.map((key) => [key, threadId])),
@@ -1809,6 +1722,27 @@ function clientMetadata(
   return { ...metadata, [TURN_METADATA]: JSON.stringify(replacing(turnMetadata, inner)) };
 }
 
+// The live body with this turn's input and model, the thread's cache key, and the metadata minted for the turn.
+function requestBody(
+  wire: JsonObject,
+  input: readonly OriginatedItem[],
+  model: string,
+  home: string,
+  ids: TurnIds,
+): JsonObject {
+  const body: Record<string, JsonValue> = {
+    ...wire,
+    model,
+    input: input.map((entry) => entry.item),
+  };
+  if (wire.prompt_cache_key !== undefined) body.prompt_cache_key = ids.threadId;
+  if (isJsonObject(wire.client_metadata)) {
+    body.client_metadata = clientMetadata(wire.client_metadata, ids, home, model);
+  }
+
+  return body;
+}
+
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest.
@@ -1827,22 +1761,36 @@ export function deriveRequest(
   slots: SlotValues,
 ): Request {
   const trajectory = rootTrajectory(document.trajectory);
-  refuseBuiltInProvider(trajectory);
-  const asked: Turn =
-    turn.type === "compact" && !compactsNow(document, trajectory, placement.home)
-      ? { type: "user", text: COMPACTION_TURN_TEXT }
-      : turn;
+  const config = homeConfig(placement.home);
+  const threadId = threadIdOf(trajectory.trajectory_id);
+  const kept = keptExtension(document, trajectory.trajectory_id);
+  const context = kept?.rollout.lines ?? [];
+  const plan = planLines(trajectory.steps, context);
+  const recordedUnder = kept?.rollout.meta.payload.id;
+  const resumed = resumeState(
+    trajectory,
+    plan.lines,
+    typeof recordedUnder === "string" ? [threadId, recordedUnder] : [threadId],
+    profile,
+  );
+  const asked = askedTurn(turn, resumed.count, config);
   const wire = structuredClone(liveBody(profile, asked));
   const liveInput = Array.isArray(wire.input) ? wire.input : [];
+  const turnInput = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
+  // The turn's id and its creation time are minted once: the metadata and every fresh item's passthrough carry them.
+  const minted: Minted = {
+    shape: wireShape(liveInput, turnInput),
+    turnId: v7(),
+    createTime: Date.now() / 1000,
+  };
   const opening = openingOf(liveInput);
-  const threadId = threadIdOf(trajectory.trajectory_id);
-  const context = keptExtension(document, trajectory.trajectory_id)?.rollout.lines ?? [];
+  checkRequestSettings(config, resumed.record, wire, profile.provider !== undefined);
   const builder = new ItemBuilder(profile, document.blobs, {
     id: threadId,
     steps: trajectory.steps,
     context,
   });
-  const history = historyItems(trajectory, builder);
+  const history = historyItems(trajectory, builder, minted.shape);
   refuseDanglingCalls(history);
   const window = windowOf(trajectory, history);
   // An incremental window of the lite route carries the persisted pair as history and compares its stored
@@ -1853,7 +1801,6 @@ export function deriveRequest(
   const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
   const model =
     slots.model ?? modelOf(document.trajectory) ?? readModel ?? String(wire.model ?? "");
-  const plan = planLines(trajectory.steps, context);
   const behind = behindTheTurn(plan.lines, trajectory.steps);
   const stored = behind.world;
   // The model the thread resumes under is checked on every turn, since Codex restores the persisted one and a
@@ -1877,36 +1824,35 @@ export function deriveRequest(
             },
           ),
           !behind.reference,
+          minted,
         );
-  const prefix = windowPrefix(opening, window, !behind.reference, threadId, text, {
-    ...asked,
-    history,
-  });
-  const input: OriginatedItem[] = [
+  const prefix = windowPrefix(
+    opening,
+    { kind: window, anew: !behind.reference, threadId },
+    text,
+    { ...asked, history },
+    minted,
+  );
+  const input = latestAdjacentUpdates([
     ...prefix.front,
     ...history,
     ...prefix.behind,
     ...injected,
-    { item: turnItem(asked, liveInput), origin: { from: "turn" }, parts: [], baseFragment: false },
-  ];
-  const body: Record<string, JsonValue> = {
-    ...wire,
-    model,
-    input: input.map((entry) => entry.item),
-  };
-  if (wire.prompt_cache_key !== undefined) body.prompt_cache_key = threadId;
-  if (isJsonObject(wire.client_metadata)) {
-    body.client_metadata = clientMetadata(
-      wire.client_metadata,
-      threadId,
-      placement.home,
-      model,
-      windows,
-      contextWindowId(document, trajectory),
-    );
-  }
+    ...turnEntries(asked, liveInput, minted),
+  ]);
+  const body = requestBody(wire, input, model, placement.home, {
+    threadId,
+    turnId: minted.turnId,
+    windows,
+    contextWindow: contextWindowId(document, trajectory),
+  });
 
-  return withOrigins(openaiResponses.parse(body, profile.harness), {
+  return originated(openaiResponses.parse(body, profile.harness), input);
+}
+
+// The parsed request with each message's origin and each part's, in input order.
+function originated(parsed: Request, input: readonly OriginatedItem[]): Request {
+  return withOrigins(parsed, {
     system: [],
     messages: input.map((entry) => entry.origin),
     parts: input.flatMap((entry, message) =>
@@ -1951,5 +1897,5 @@ export function placementPaths(): readonly HomePath[] {
   ];
 }
 
-/** What varies where the two probe runs disagreed, by the token around the span: a UUIDv7 is `minted-id`, the turn's millisecond start `turn-start`; anything else is nobody's. */
+/** What varies where the two probe runs disagreed, by the token around the span: a UUIDv7 is `minted-id`, the turn's millisecond start `turn-start`, a bare number leaf (a fresh item's creation time) `create-time`; anything else is nobody's. */
 export const unstableSpan = spanNamer(UNSTABLE_RULES);

@@ -219,6 +219,7 @@ const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: n
   ["tool-calls.jsonl", 19, 158],
   ["reasoning-and-custom-tool.jsonl", 15, 102],
   ["compaction.jsonl", 16, 143],
+  ["openai.jsonl", 16, 142],
 ];
 
 test.each(ROLLOUTS)(

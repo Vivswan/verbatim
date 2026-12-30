@@ -10,6 +10,7 @@ import {
   isolateOption,
   modelOption,
   notice,
+  providerOption,
 } from "../app/util.ts";
 
 function line() {
@@ -20,14 +21,21 @@ function line() {
     )
     .addArgument(harnessArgument())
     .addOption(modelOption("rebuilt"))
+    .addOption(providerOption("rebuilt"))
     .addOption(isolateOption("the rebuild"));
 }
 
 // The harness settles inside the action, after commander has read the whole line; the profile is read after it.
 async function runProfileCheck(text: string, flags: FlagsOf<typeof line>): Promise<number> {
   const harness = await resolveHarness({ harness: parseHarnessRef(text) });
-  const drift = await profileCheck({ harness, model: flags.model, isolate: flags.isolate, notice });
-  const key = printProfileKey({ harness: drift.harness, model: drift.model });
+  const drift = await profileCheck({
+    harness,
+    model: flags.model,
+    provider: flags.provider,
+    isolate: flags.isolate,
+    notice,
+  });
+  const key = printProfileKey(drift);
   if (drift.entries.length > 0) {
     process.stdout.write(`${key}: drift\n${drift.report}`);
     return EXIT_DRIFT;

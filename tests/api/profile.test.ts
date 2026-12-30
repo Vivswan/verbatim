@@ -77,6 +77,15 @@ test(
   2 * BUILD_CAP,
 );
 
+// A provider the plug-in does not declare is refused at the boundary, before any build, under the id as given.
+test("prefetch refuses a provider the plug-in does not declare, by its name and the declared list", async () => {
+  process.env.XDG_CACHE_HOME = cache;
+
+  await expect(prefetch({ harness: EXAMPLE, provider: "nobody" })).rejects.toThrow(
+    "example declares no provider nobody to build a profile under; it declares example-provider",
+  );
+});
+
 test("profileShow returns the stored profile of the settled version and refuses one with none by type", async () => {
   const profile = await profileShow({ harness: example });
   const missing = await profileShow({

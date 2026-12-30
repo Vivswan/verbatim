@@ -251,6 +251,7 @@ async function runOnce(
     harness: options.harness.name,
     binary: options.binary,
     model: options.model,
+    ...(options.provider === undefined ? {} : { provider: options.provider }),
     fence: backend.name,
     paths,
     logDirectory: join(runDir, LOG_DIR),

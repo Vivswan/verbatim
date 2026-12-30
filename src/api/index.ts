@@ -112,6 +112,7 @@ export type {
 } from "../profile/store/records.ts";
 export {
   PROBE_MODEL,
+  printKeyModel,
   printModel,
   printProfileKey,
   printUnstableRow,

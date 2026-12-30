@@ -53,7 +53,7 @@ import {
   type TurnContextLine,
 } from "../harness/records.ts";
 import { readRollout, refusal } from "../store/rollout.ts";
-import { exitedNonZero, imageSourceOf } from "../store/util.ts";
+import { exitedNonZero, imageSourceOf, isBareItem } from "../store/util.ts";
 import { files } from "./locate.ts";
 
 const SOURCE_BY_ROLE: Readonly<Record<MessageItem["role"], StepSource>> = {
@@ -395,7 +395,7 @@ class Walk {
       this.steps.push(messageStep(line, item, this.#baseText, this.blobs));
     } else if (item.type === "message") {
       addAssistantMessage(this.#response(line), line, item, this.blobs);
-    } else if (item.type === "additional_tools") {
+    } else if (isBareItem(item)) {
       this.close();
       this.steps.push(bareStep(line));
     } else {

@@ -81,6 +81,7 @@ const WORD = /[A-Za-z0-9_]/;
 const FIELD_KINDS = {
   harness: "identity",
   model: "identity",
+  provider: "identity",
   binary: "identity",
   os: "identity",
   built_at: "identity",

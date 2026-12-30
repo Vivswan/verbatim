@@ -52,7 +52,7 @@ import {
   withRoot,
   withSteps,
 } from "../harness/fixtures.ts";
-import { runCase } from "./differential.ts";
+import { itemId, runCase } from "./differential.ts";
 import { ATIF_FIELDS } from "./expected.ts";
 
 // The cases write a rollout per edit and read it back, hundreds per fixture, so the file, its two in-memory tests
@@ -1669,7 +1669,9 @@ function compactionCases(document: SessionDocument, steps: readonly Step[]): Cas
 
     const history = kept.payload.replacement_history;
     const summaryAt = history.length - 1;
-    const retained = history.find((item, index) => index !== summaryAt && item.id !== "")?.id;
+    const retained = history
+      .map(itemId)
+      .find((id, index) => index !== summaryAt && id !== undefined && id !== "");
     const later = steps.slice(at + 1).find((s) => s.metrics?.response_id !== undefined)
       ?.metrics?.response_id;
     if (retained === undefined || later === undefined) return [];

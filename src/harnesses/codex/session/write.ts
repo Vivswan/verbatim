@@ -48,7 +48,7 @@ import {
   uuidSpelled,
 } from "../store/util.ts";
 import { baseInstructionsOf } from "./assignments.ts";
-import { type Admission, admission } from "./unsupported.ts";
+import { type Admission, admission, unwritableCompactions } from "./unsupported.ts";
 
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";
@@ -199,6 +199,8 @@ export const CONTENT_FIELDS: Readonly<
   "response_item.summary.text": "trajectory",
   "response_item.encrypted_content": "trajectory",
   "response_item.tools": "kept",
+  "response_item.reasoning": "kept",
+  "response_item.reasoning.effort": "kept",
   "response_item.metadata.client_authored": "kept",
   "compacted.replacement_history_metadata.client_authored": "kept",
   "compacted.replacement_history_metadata.retained_source": "kept",
@@ -242,6 +244,8 @@ export const CONTENT_FIELDS: Readonly<
   "compacted.replacement_history.role": "trajectory",
   "compacted.replacement_history.status": "kept",
   "compacted.replacement_history.tools": "kept",
+  "compacted.replacement_history.reasoning": "kept",
+  "compacted.replacement_history.reasoning.effort": "kept",
   "compacted.replacement_history.content": "trajectory",
   "compacted.replacement_history.content.type": "trajectory",
   "compacted.replacement_history.content.text": "trajectory",
@@ -1233,6 +1237,7 @@ export async function writeSeed(
   id: string,
   workspace: string,
   cliVersion: string,
+  provider: string = MODEL_PROVIDER,
 ): Promise<string> {
   const timestamp = new Date().toISOString();
   const payload: Record<string, JsonValue> = {
@@ -1246,7 +1251,7 @@ export async function writeSeed(
     cli_version: cliVersion,
     source: "exec",
     thread_source: "user",
-    model_provider: MODEL_PROVIDER,
+    model_provider: provider,
     history_mode: "paginated",
     context_window: { window_id: v7() },
   };
@@ -1257,16 +1262,29 @@ export async function writeSeed(
   return path;
 }
 
-// The admission: the shared helper runs the walk to its fixed point (one pass when nothing goes), and the last
-// pass, on the document the drops leave, resolves the model every turn context and usage record carries, none
-// when the document writes neither.
-function admitted(document: SessionDocument): string | undefined {
+// The admission under the profile: the shared helper runs the walk to its fixed point (one pass when nothing goes),
+// the walk being the store's own plus a compaction step with no kept record refused by name where the profile holds
+// no compacted record to write it from (one built under a provider whose compaction the recorder cannot answer; a
+// kept record is written as read), so every caller writing
+// under such a profile (the writer suite, `request` under the provider's) meets one refusal through one path and a
+// drop removes the step's compaction; `to` writes under the launcher's own profile, which holds the record. The last
+// pass, on the document the drops leave, resolves the model every turn context and usage record carries, none when
+// the document writes neither.
+function admitted(document: SessionDocument, profile: Profile): string | undefined {
   const passes: Admission[] = [];
+  const under = profile.provider === undefined ? "" : ` under the provider ${profile.provider}`;
+  const noRecord =
+    profile.exemplars[COMPACTED] === undefined
+      ? `the profile of ${profile.harness.name}@${profile.harness.version}${under} holds no compacted record, ` +
+        "Codex compacting through the provider's own route there, which no fenced run measures (remote-compaction)"
+      : undefined;
   const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) => {
     const pass = admission(reduced, document.blobs);
     passes.push(pass);
 
-    return pass.fields;
+    return noRecord === undefined
+      ? pass.fields
+      : [...pass.fields, ...unwritableCompactions(reduced, noRecord)];
   });
   if (refusal !== undefined) throw refusal;
 
@@ -1386,7 +1404,7 @@ export async function write(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const model = admitted(document);
+  const model = admitted(document, profile);
   const trajectory = rootTrajectory(document.trajectory);
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
