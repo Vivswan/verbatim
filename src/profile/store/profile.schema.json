@@ -130,10 +130,10 @@
       "required": ["turn", "compact"],
       "properties": {
         "turn": {
-          "type": "object"
+          "$ref": "#/$defs/liveRequest"
         },
         "compact": {
-          "type": ["object", "null"]
+          "oneOf": [{ "$ref": "#/$defs/liveRequest" }, { "type": "null" }]
         }
       }
     },
@@ -162,14 +162,14 @@
     "unstable_leaves": {
       "type": "array",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/leafPattern"
       },
       "uniqueItems": true
     },
     "owned_leaves": {
       "type": "array",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/leafPattern"
       },
       "uniqueItems": true
     },
@@ -216,6 +216,30 @@
     }
   },
   "$defs": {
+    "leafPattern": {
+      "description": "A wire leaf named from the live request's root: under its body, one of its headers, or the query.",
+      "type": "string",
+      "pattern": "^(body\\.|headers\\.|query$)"
+    },
+    "liveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query", "headers", "body"],
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "type": "object"
+        }
+      }
+    },
     "slotName": {
       "enum": [
         "cwd",

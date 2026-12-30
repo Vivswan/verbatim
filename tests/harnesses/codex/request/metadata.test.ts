@@ -31,7 +31,10 @@ test("a configured effort lands in the turn metadata string: replaced in place, 
       ...PROFILE.request,
       turn: {
         ...PROFILE.request.turn,
-        client_metadata: { "x-codex-turn-metadata": JSON.stringify(live) },
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: { "x-codex-turn-metadata": JSON.stringify(live) },
+        },
       },
     },
   });
@@ -98,9 +101,12 @@ test("client_metadata.originator is the kept session_meta's where it names one, 
       ...PROFILE.request,
       turn: {
         ...PROFILE.request.turn,
-        client_metadata: {
-          ...(PROFILE.request.turn.client_metadata as JsonObject),
-          originator: "example_process",
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: {
+            ...(PROFILE.request.turn.body.client_metadata as JsonObject),
+            originator: "example_process",
+          },
         },
       },
     },
@@ -137,11 +143,16 @@ test("a configured effort stays out of a compaction request's turn metadata", as
     analytics_enabled: "false",
     compaction: { trigger: "auto" },
   });
+  const compact = PROFILE.request.compact;
+  if (compact === null) throw new Error("the fixture measured no compaction");
   const profile: Profile = {
     ...PROFILE,
     request: {
       ...PROFILE.request,
-      compact: { ...PROFILE.request.compact, client_metadata: { "x-codex-turn-metadata": live } },
+      compact: {
+        ...compact,
+        body: { ...compact.body, client_metadata: { "x-codex-turn-metadata": live } },
+      },
     },
   };
   await withPlacement(
@@ -180,12 +191,15 @@ test("responses_api_metadata rides in the turn metadata string among the extras 
       ...PROFILE.request,
       turn: {
         ...PROFILE.request.turn,
-        client_metadata: {
-          "x-codex-turn-metadata": JSON.stringify({
-            turn_id: "t",
-            analytics_enabled: "false",
-            model: "probe-model",
-          }),
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: {
+            "x-codex-turn-metadata": JSON.stringify({
+              turn_id: "t",
+              analytics_enabled: "false",
+              model: "probe-model",
+            }),
+          },
         },
       },
     },
@@ -231,11 +245,16 @@ test("a configured model and effort entry stand in a compaction request's turn m
     request_kind: "compaction",
     analytics_enabled: "false",
   });
+  const compactLive = PROFILE.request.compact;
+  if (compactLive === null) throw new Error("the fixture measured no compaction");
   const profile: Profile = {
     ...PROFILE,
     request: {
       ...PROFILE.request,
-      compact: { ...PROFILE.request.compact, client_metadata: { "x-codex-turn-metadata": live } },
+      compact: {
+        ...compactLive,
+        body: { ...compactLive.body, client_metadata: { "x-codex-turn-metadata": live } },
+      },
     },
   };
   const config = [

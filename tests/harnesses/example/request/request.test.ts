@@ -211,7 +211,10 @@ test("a step's results of two calls are one user message, which names the step a
 test("the clone keeps what the live body carries beyond the recomputed fields, and takes the trajectory's model", () => {
   const profile = exampleProfile({
     ...LIVE_REQUESTS,
-    turn: { ...LIVE_REQUESTS.turn, metadata: { user_id: "u" } },
+    turn: {
+      ...LIVE_REQUESTS.turn,
+      body: { ...LIVE_REQUESTS.turn.body, metadata: { user_id: "u" } },
+    },
   });
 
   const derived = deriveRequest(sessionWith([], "other-model"), profile, THANKS, BARE, {});

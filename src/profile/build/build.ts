@@ -1,8 +1,9 @@
 // Builds the profile of one harness version under one model string: the plug-in's probe suites run twice, each in a
 // sandbox of its own and as many at once as the fence's pool admits (the cap, unless a build sized it), asking for that model; the prompt,
-// tools, wrapping, and side calls are read off the first run, the exemplars off its session files through the
-// plug-in, and the unstable spans off the two runs' disagreement, the first turn's framing diffed as the prompt
-// is; derived_exact is decided by deriving every
+// tools, wrapping, side calls, and each live request with the head it was sent under are read off the first run,
+// the exemplars off its session files through the plug-in, and the unstable spans off the two runs' disagreement
+// (a header's value among them, named like a body's), the first turn's framing diffed as the prompt is;
+// derived_exact is decided by deriving every
 // captured turn, and every trajectory of the writer's suite written through the plug-in, and comparing with the
 // live capture after the slot rules fill the marks; a message text the two runs disagreed on (a wall clock stamped
 // into the turn) is unstable where it sits, as a prompt span is, each span widened to the token the plug-in's
@@ -49,7 +50,7 @@ import {
   findSlots,
   localDate,
   type MarkingValues,
-  markBody,
+  markLive,
   markMeasured,
   markStrings,
   profileSlots,
@@ -102,6 +103,7 @@ import {
   type FirstTurnFraming,
   type Gap,
   type Gaps,
+  type LiveRequest,
   type NamedSpan,
   type Profile,
   type ProfileFields,
@@ -164,6 +166,9 @@ const TRAJECTORIES_KEY = "trajectories";
 // The key every dialect keeps a message's blocks under: the one list whose order the harness itself varies.
 const BLOCKS = "content";
 
+// The live request's own key for its body, under which the body's leaves are named; its head's leaves stand beside.
+const BODY = "body" satisfies keyof LiveRequest;
+
 /** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key, and `provider` the plug-in's provider identity every run goes under, the launcher's own when absent, the key's other half. */
 export interface BuildInput {
   readonly plugin: Plugin;
@@ -201,9 +206,9 @@ interface Run {
   readonly base: ProbeCapture;
 }
 
-/** One run's live wire body, with what reads as placement in it, not variation: its slot values and its session id. */
-export interface RunBody {
-  readonly body: JsonValue;
+/** One run's live request, with what reads as placement in it, not variation: its slot values and its session id. */
+export interface RunRequest {
+  readonly live: LiveRequest;
   readonly values: SlotValues;
   readonly sessionId: string;
 }
@@ -442,7 +447,7 @@ function spanRows(text: string, named: readonly NamedSpan[], where: string): Uns
 // them, and the run's session id wherever it stands; an id inside a slot value is the slot's.
 function placementPieces(
   text: string,
-  run: RunBody,
+  run: RunRequest,
   render: SlotRenderer,
   leaf: string | undefined,
 ): PlacementPiece[] {
@@ -478,10 +483,11 @@ function samePermutation(
 
 /**
  * Whether the blocks of one message (the `content` list of an element of the body's own list) holding a differing
- * leaf at `keys`, read from the body's root, hold the same elements under `same` on both sides, so their order
- * alone differs: two tool results of one turn land as they finish, and a compaction's reminders came back in
+ * leaf at `keys`, read from the live request's root, hold the same elements under `same` on both sides, so their
+ * order alone differs: two tool results of one turn land as they finish, and a compaction's reminders came back in
  * either order. Every other list (the body's own items, messages, tools and system blocks, a namespace's tools, a
- * schema's required names) is the request's order, which the derive reads, so a swap there is a difference.
+ * schema's required names) is the request's order, which the derive reads, so a swap there is a difference; a
+ * head's leaf is never in a list.
  */
 export function withinReordered(
   keys: readonly (string | number)[],
@@ -489,15 +495,16 @@ export function withinReordered(
   theirs: unknown,
   same: (mine: unknown, theirs: unknown) => boolean = isDeepStrictEqual,
 ): boolean {
-  const [list, element, blocks, block] = keys;
+  const [root, list, element, blocks, block] = keys;
   const inBlocks =
+    root === BODY &&
     typeof list === "string" &&
     typeof element === "number" &&
     blocks === BLOCKS &&
     typeof block === "number";
   if (!inBlocks) return false;
 
-  const path = [list, element, blocks];
+  const path = [root, list, element, blocks];
 
   // Own properties alone (`valueAt`), as the diff walked them: `@thi.ng/paths` getInUnsafe follows inherited
   // ones, so a parsed `__proto__` key reads apart.
@@ -505,7 +512,7 @@ export function withinReordered(
 }
 
 // The masked comparison of the two runs' strings, prepared once per turn pair.
-function placedPairs(first: RunBody, second: RunBody, render: SlotRenderer): PairsOf {
+function placedPairs(first: RunRequest, second: RunRequest, render: SlotRenderer): PairsOf {
   return (mine, theirs, leaf) =>
     placedVariations(
       mine,
@@ -529,24 +536,24 @@ function sameUpToPlacements(mine: unknown, theirs: unknown, pairsOf: PairsOf): b
 }
 
 /**
- * The string and number leaves of `first`'s wire body that `second`, the same turn of the other run, did not
- * reproduce once each run's placement values are masked (a number by its decimal spelling: a creation time), in the
- * diff's path order, each with the tokens the plug-in's grammar owns in it, none where no rule holds (a per-home id
- * the derive reads back), and whether a list holding it is the same in another order; a difference of shape is left
- * to the derivation's own comparison.
+ * The string and number leaves of `first`'s live request, head and body, that `second`, the same turn of the other
+ * run, did not reproduce once each run's placement values are masked (a number by its decimal spelling: a creation
+ * time), in the diff's path order, each with the tokens the plug-in's grammar owns in it, none where no rule holds
+ * (a per-home id the derive reads back), and whether a list holding it is the same in another order; a difference
+ * of shape is left to the derivation's own comparison.
  */
 export function variedLeaves(
   plugin: Pick<Plugin, "unstableSpan" | "slots" | "slotSite">,
-  first: RunBody,
-  second: RunBody,
+  first: RunRequest,
+  second: RunRequest,
 ): VariedLeaf[] {
   const pairsOf = placedPairs(first, second, rendererOf(plugin));
   const same = (mine: unknown, theirs: unknown): boolean =>
     sameUpToPlacements(mine, theirs, pairsOf);
   const varied: VariedLeaf[] = [];
-  // The leaves the two bodies differ in, as the diff walks them (a list of another length is one leaf of neither,
+  // The leaves the two live requests differ in, as the diff walks them (a list of another length is one leaf of neither,
   // a string against a number a difference of shape): the string and number pairs, each as its text.
-  for (const { keys, before, after } of structuralDiff(first.body, second.body)) {
+  for (const { keys, before, after } of structuralDiff(first.live, second.live)) {
     const mine = typeof before === typeof after ? leafText(before) : undefined;
     const theirs = leafText(after);
     if (mine === undefined || theirs === undefined) continue;
@@ -558,7 +565,7 @@ export function variedLeaves(
     const place: VariedPlace = {
       path: pathOf(keys),
       text: mine,
-      reordered: withinReordered(keys, first.body, second.body, same),
+      reordered: withinReordered(keys, first.live, second.live, same),
     };
     const [token, ...tokens] = named;
     varied.push(
@@ -815,8 +822,13 @@ function firstCompaction(captures: readonly ProbeCapture[]): CapturedCompaction 
   return undefined;
 }
 
-function parsedBody(call: Answered): JsonObject {
-  return JSON.parse(call.body) as JsonObject;
+// A call's live request: the head the recorder kept, and the body read off the bytes as sent.
+function liveOf(call: Answered): LiveRequest {
+  return {
+    query: call.request.query,
+    headers: call.request.headers,
+    body: JSON.parse(call.body) as JsonObject,
+  };
 }
 
 // The turn whose live body the plug-ins clone from: the base suite's last user turn that drew a call. draftFields
@@ -830,15 +842,15 @@ function lastUserTurn(base: ProbeCapture): AnsweredTurn {
   return lastUser;
 }
 
-// The live compaction body marked under its own placement's values; none where no suite compacted.
+// The live compaction request marked under its own placement's values; none where no suite compacted.
 function markedCompaction(
   compaction: CapturedCompaction | undefined,
   values: SlotValues,
   render: SlotRenderer,
-): JsonObject | null {
+): LiveRequest | null {
   if (compaction === undefined) return null;
 
-  return markBody(parsedBody(compaction.turn.first), values, render, "compact");
+  return markLive(liveOf(compaction.turn.first), values, render, "compact");
 }
 
 function allCalls(captures: readonly ProbeCapture[]): Answered[] {
@@ -970,39 +982,40 @@ function turnGaps(
   return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}` }));
 }
 
-// One turn's live body as the harness sent it, with the placement's slot values and the session the run continued;
-// the values under the requested string, as `request` fills (the wire's model may be the harness's rewriting of it).
-function runBody(first: Answered, capture: ProbeCapture, input: BuildInput): RunBody {
+// One turn's live request as the harness sent it, with the placement's slot values and the session the run
+// continued; the values under the requested string, as `request` fills (the wire's model may be the harness's
+// rewriting of it).
+function runRequest(first: Answered, capture: ProbeCapture, input: BuildInput): RunRequest {
   return {
-    body: JSON.parse(first.body) as JsonValue,
+    live: liveOf(first),
     values: slotValues(inputsOf(capture, input.model, input.env, first)),
     sessionId: capture.files.sessionId,
   };
 }
 
 // The same turn of the same suite in the other run, when it drew a call.
-function otherBody(
+function otherRequest(
   other: Run,
   suite: string,
   index: number,
   input: BuildInput,
-): RunBody | undefined {
+): RunRequest | undefined {
   const capture = other.captures.find((candidate) => candidate.suite === suite);
   const turn = capture?.turns[index];
   if (capture === undefined || turn?.first === undefined) return undefined;
 
-  return runBody(turn.first, capture, input);
+  return runRequest(turn.first, capture, input);
 }
 
 // Every captured turn of the first run paired with the second run's same turn.
 function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   return first.captures.flatMap((capture) =>
     capture.turns.map((turn, index) => {
-      const other = otherBody(second, capture.suite, index, input);
+      const other = otherRequest(second, capture.suite, index, input);
       const leaves =
         turn.first === undefined || other === undefined
           ? []
-          : variedLeaves(input.plugin, runBody(turn.first, capture, input), other);
+          : variedLeaves(input.plugin, runRequest(turn.first, capture, input), other);
 
       return {
         capture,
@@ -1253,7 +1266,8 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],
     wrapping: reading.wrapping,
-    request: { turn: {}, compact: null },
+    // The turn is marked below under its own call's values, where the day is the call's.
+    request: { turn: { query: "", headers: {}, body: {} }, compact: null },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
     unstable_leaves: lists.unstable,
@@ -1273,7 +1287,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
         : slotValues(inputsOf(compaction.capture, input.model, input.env, compaction.turn.first)),
   };
   const marked = markMeasured(unmarked, values.prompt, render);
-  const turnBody = markBody(parsedBody(lastUser.first), values.turn, render, "turn");
+  const turn = markLive(liveOf(lastUser.first), values.turn, render, "turn");
   // The second run's prompt and first-turn framing, marked with that run's values, against the first run's marked
   // ones: the prompt's variation must be named, since the prompt is cloned; the framing's is recorded named or not,
   // the first run's framing the profile's marked one where its reading found one, else that reading.
@@ -1299,7 +1313,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     fields: {
       ...marked,
       prompt,
-      request: { turn: turnBody, compact: markedCompaction(compaction, values.compact, render) },
+      request: { turn, compact: markedCompaction(compaction, values.compact, render) },
     },
     promptNamed,
     framing,

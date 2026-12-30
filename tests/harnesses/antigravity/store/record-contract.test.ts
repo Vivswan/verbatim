@@ -17,7 +17,7 @@ import type { FieldKey } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { variedLeaves } from "../../../../src/profile/build/build.ts";
 import { alignRequest, compareRequests } from "../../../../src/profile/measure/compare.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
+import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
@@ -217,10 +217,15 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const unnamed = compareRequests(derived, captured, profile.prompt, dialect, none, alignment);
     expect(unnamed.entries.length).toBeGreaterThan(0);
 
+    const liveOf = (request: Request): LiveRequest => ({
+      query: request.query,
+      headers: request.headers,
+      body: dialect.render(request),
+    });
     const leaves = variedLeaves(
       harness,
-      { body: dialect.render(derived), values, sessionId: "" },
-      { body: dialect.render(live), values, sessionId: "" },
+      { live: liveOf(derived), values, sessionId: "" },
+      { live: liveOf(live), values, sessionId: "" },
     );
     expect(leaves.map((leaf) => leaf.named.map((span) => span.kind))).toEqual([["timestamp"]]);
     const known = { paths: leaves.map((leaf) => leaf.path), namer: harness };

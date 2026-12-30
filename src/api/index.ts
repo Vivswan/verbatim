@@ -103,7 +103,6 @@ export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
 export type {
-  BodySessions,
   ExactProfile,
   Exemplars,
   Fence,
@@ -111,11 +110,13 @@ export type {
   Gap,
   Gaps,
   InexactProfile,
+  LiveRequest,
   LiveRequests,
   Profile,
   ProfileFields,
   ProfileKey,
   Prompt,
+  RequestSessions,
   SideCall,
   SlotName,
   Span,

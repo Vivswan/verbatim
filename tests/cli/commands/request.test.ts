@@ -15,6 +15,7 @@ import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
+  EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
   READ_FILE_TOOL,
 } from "../../../src/harnesses/example/harness/records.ts";
@@ -498,8 +499,9 @@ test("--as neutral and --as anthropic print the same request in the two shapes; 
     messages: expect.any(Array),
   });
   expect(JSON.parse(anthropic.stdout)).toMatchObject({
-    model: "cli-other-model",
-    max_tokens: 1024,
+    path: "/v1/messages",
+    ...EXAMPLE_HEAD,
+    body: { model: "cli-other-model", max_tokens: 1024 },
   });
   expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
     role: "user",
@@ -571,7 +573,7 @@ test("--check with a planted difference in a message names the step beside it: t
 
   expect(check.code).toBe(1);
   expect(check.stdout).toContain(
-    "--- messages[2].content (the turn)\tderived\n+++ messages[2].content (the turn)\tlive\n",
+    "--- body.messages[2].content (the turn)\tderived\n+++ body.messages[2].content (the turn)\tlive\n",
   );
   expect(check.stdout).toContain("-Summarize everything.");
 });
@@ -702,7 +704,7 @@ test("--check on a profile forced inexact still runs both paths and prints the r
 
   expect(check.code).toBe(1);
   expect(check.stdout).toContain(
-    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+    "--- body.system (the profile's prompt)\tderived\n+++ body.system (the profile's prompt)\tlive\n",
   );
   expect(check.stdout).toContain("Be brief.");
   expect(derived.code).toBe(2);
@@ -746,7 +748,7 @@ test("--check with a derive that disagrees prints the wire diff, the prompt name
 
   expect(check.code).toBe(1);
   expect(check.stdout).toContain(
-    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+    "--- body.system (the profile's prompt)\tderived\n+++ body.system (the profile's prompt)\tlive\n",
   );
   expect(check.stdout).toContain("Be brief.");
 });
@@ -970,9 +972,9 @@ test.for([
 );
 
 // A real plug-in's own words in another provider's shape: claude-code's derived request carries keys of the
-// Anthropic shape alone (cache_control among them), so `--as openai-chat` refuses them by path as `to` refuses a
-// field, and --drop-unsupported drops and lists them, the chat body carrying none; the live request takes the same
-// path through the same flag.
+// Anthropic shape alone (cache_control among them) and headers of its provider (anthropic-beta), so `--as
+// openai-chat` refuses them by path as `to` refuses a field, and --drop-unsupported drops and lists them, the chat
+// body and head carrying none; the live request takes the same path through the same flag.
 test("request claude-code --as openai-chat refuses the harness's own keys by path and, with --drop-unsupported, drops and lists them", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
   using cache = cacheScope();
@@ -998,31 +1000,35 @@ test("request claude-code --as openai-chat refuses the harness's own keys by pat
   expect(dropped.code).toBe(0);
   expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(refused.stderr));
   expect(dropped.stdout).not.toContain("cache_control");
+  expect(dropped.stdout).not.toContain("anthropic-beta");
   expect(JSON.parse(dropped.stdout)).toMatchObject({
-    model: expect.any(String),
-    messages: expect.any(Array),
+    path: "/v1/chat/completions",
+    body: { model: expect.any(String), messages: expect.any(Array) },
   });
 });
 
 // The example's own request names nothing beyond the neutral fields, so its live request respelled for chat
 // carries the chat keys alone (its system prompt a system turn, its token limit max_completion_tokens, its tools
-// under function) and drops nothing, with no flag.
-test("request --live --as openai-chat prints the example's live request in the chat shape alone, dropping nothing", async () => {
-  const outcome = await verbatim(
-    "request",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--turn",
-    "Next.",
-    "--live",
-    "--as",
-    "openai-chat",
-  );
-  const body = JSON.parse(outcome.stdout);
+// under function); its head carries the API version header of its own provider, which the chat shape has no place
+// for, so that one header is refused by path and, with the flag, dropped and listed, the rest of the head kept.
+test("request --live --as openai-chat prints the example's live request in the chat shape alone, its provider's one header refused by path and dropped under the flag", async () => {
+  const line = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next.", "--live"];
+  const refused = await verbatim(...line, "--as", "openai-chat");
+  const outcome = await verbatim(...line, "--as", "openai-chat", "--drop-unsupported");
+  const printed = JSON.parse(outcome.stdout);
+  const { body } = printed;
 
-  expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([0, []]);
-  expect(outcome.stderr).not.toContain("--drop-unsupported");
+  expect([refused.code, refused.stdout]).toEqual([1, ""]);
+  expect(refusedPaths(refused.stderr)).toEqual(['headers["anthropic-version"]']);
+  expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([
+    0,
+    ['headers["anthropic-version"]'],
+  ]);
+  expect(printed).toMatchObject({
+    path: "/v1/chat/completions",
+    query: "",
+    headers: { "content-type": "application/json" },
+  });
   expect(Object.keys(body).sort()).toEqual(["max_completion_tokens", "messages", "model", "tools"]);
   expect(body.max_completion_tokens).toBe(EXAMPLE_MAX_TOKENS);
   expect(body.messages[0]).toEqual({ role: "system", content: expect.any(String) });
@@ -1059,7 +1065,7 @@ test("request claude-code --as openai-chat --drop-unsupported lists the store's 
     "--drop-unsupported",
   );
   const paths = droppedPaths(outcome.stderr);
-  const body = JSON.parse(outcome.stdout);
+  const { body } = JSON.parse(outcome.stdout);
 
   const stores = paths.filter((path) => path.startsWith("steps["));
 

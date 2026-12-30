@@ -32,7 +32,7 @@ import {
   composeMessages,
   type TurnAttachment,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
-import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { projectSlug, sessionIdOf } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
@@ -138,6 +138,12 @@ test("a session the store wrote: its messages composed from the store's rows in 
     // agents listings whole (the skills listing is empty for the placement, so it is dropped), and the attribution
     // (GAPS `model-switch`, `listings`).
     expect(request.model).toBe("probe-model");
+    // The head is the probe's, the session named in its header with the session's own id (measured on 2.1.353).
+    expect(request.query).toBe("beta=true");
+    expect(request.headers).toEqual({
+      ...profile().request.turn.headers,
+      "x-claude-code-session-id": sessionIdOf(rootTrajectory(document.trajectory).trajectory_id),
+    });
     expect(texts(messages[0])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(texts(messages[0]).at(-1)).toBe("Read notes.txt and summarize it.");
     expect(messages[1]).toMatchObject({ role: "user", extras: { role: "system" } });
@@ -256,14 +262,17 @@ function withSnapshot(
 function otherModelProfile(placement: Placement): Profile {
   const filled = filledProfile(placement, { model: "other-model" });
   const marks = [undefined, " Other preamble.", " Other model."];
-  const system = (filled.request.turn.system as JsonObject[]).map((block, at) =>
+  const system = (filled.request.turn.body.system as JsonObject[]).map((block, at) =>
     marks[at] === undefined ? block : { ...block, text: `${String(block.text)}${marks[at]}` },
   );
 
   return {
     ...filled,
     model: "other-model",
-    request: { ...filled.request, turn: { ...filled.request.turn, system } },
+    request: {
+      ...filled.request,
+      turn: { ...filled.request.turn, body: { ...filled.request.turn.body, system } },
+    },
   };
 }
 
@@ -458,7 +467,10 @@ function ownProfileOf(placement: Placement, tools: readonly JsonObject[]): Profi
 
   return {
     ...fixture,
-    request: { ...fixture.request, turn: { ...fixture.request.turn, tools } },
+    request: {
+      ...fixture.request,
+      turn: { ...fixture.request.turn, body: { ...fixture.request.turn.body, tools } },
+    },
   };
 }
 
@@ -521,7 +533,7 @@ test("a snapshot row's extra tools follow the own tool each followed in the row,
         ...own.request,
         turn: {
           ...own.request.turn,
-          tools: [...ownTools, { type: "web_search_20250305" }],
+          body: { ...own.request.turn.body, tools: [...ownTools, { type: "web_search_20250305" }] },
         },
       },
     };
@@ -2426,7 +2438,10 @@ test("a response's reasoning parts go out as stored under its row's own model st
     const under = (model: string): Profile => ({
       ...base,
       model,
-      request: { ...base.request, turn: { ...base.request.turn, model } },
+      request: {
+        ...base.request,
+        turn: { ...base.request.turn, body: { ...base.request.turn.body, model } },
+      },
     });
     const thinking = {
       type: "reasoning",
@@ -2484,7 +2499,10 @@ test("a snapshot row's MCP tools ride after the own tools in name order with the
 
       return {
         ...profile,
-        request: { ...profile.request, compact: compact === null ? null : { ...compact, tools } },
+        request: {
+          ...profile.request,
+          compact: compact === null ? null : { ...compact, body: { ...compact.body, tools } },
+        },
       };
     };
     const own = withTools(["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool));
@@ -2699,7 +2717,10 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
       model: MODEL,
       request: {
         ...base.request,
-        turn: { ...base.request.turn, model: MODEL, tools: ownNames.map(ownTool) },
+        turn: {
+          ...base.request.turn,
+          body: { ...base.request.turn.body, model: MODEL, tools: ownNames.map(ownTool) },
+        },
       },
     };
     const entry = (name: string): JsonObject => ({
@@ -2751,7 +2772,13 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     // No placeholder: an unlisted loaded tool follows the own tools; an own tool without a name refuses as such.
     const toolsOf = (names: readonly string[]): Profile => ({
       ...own,
-      request: { ...own.request, turn: { ...own.request.turn, tools: names.map(ownTool) } },
+      request: {
+        ...own.request,
+        turn: {
+          ...own.request.turn,
+          body: { ...own.request.turn.body, tools: names.map(ownTool) },
+        },
+      },
     });
     const bare = toolsOf(["Agent", "Bash", "Write"]);
     expect(sent(loaded([search("s1", [alpha], 1)], [alpha]), placement, bare)).toEqual(
@@ -2763,7 +2790,13 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
         ...bare.request,
         turn: {
           ...bare.request.turn,
-          tools: [...(bare.request.turn.tools as JsonObject[]), { type: "web_search_20250305" }],
+          body: {
+            ...bare.request.turn.body,
+            tools: [
+              ...(bare.request.turn.body.tools as JsonObject[]),
+              { type: "web_search_20250305" },
+            ],
+          },
         },
       },
     };
@@ -3123,7 +3156,10 @@ async function settingsLab(scratch: string): Promise<SettingsLab> {
       ...base.request,
       turn: {
         ...base.request.turn,
-        tools: [...(base.request.turn.tools as JsonObject[]), agentTool],
+        body: {
+          ...base.request.turn.body,
+          tools: [...(base.request.turn.body.tools as JsonObject[]), agentTool],
+        },
       },
     },
   };

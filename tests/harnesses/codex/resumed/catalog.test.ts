@@ -55,7 +55,7 @@ const FIELD_CATALOG = {
 };
 
 function declarationOf(profile: typeof PROFILE_LITE): JsonObject[] {
-  const input = profile.request.turn.input as JsonObject[];
+  const input = profile.request.turn.body.input as JsonObject[];
 
   return input[0]?.tools as JsonObject[];
 }
@@ -332,7 +332,11 @@ test("a home away from the launcher's own keys refuses on every window; a retain
   ];
   const hashes = Object.fromEntries(declaredHashes(renamed));
   const noExec = setInUnsafe(
-    setInUnsafe(structuredClone(PROFILE_LITE), ["request", "turn", "input", 0, "tools"], renamed),
+    setInUnsafe(
+      structuredClone(PROFILE_LITE),
+      ["request", "turn", "body", "input", 0, "tools"],
+      renamed,
+    ),
     ["exemplars", "world_state", "payload", "state", "top_level_tools"],
     hashes,
   ) as typeof PROFILE_LITE;
@@ -467,7 +471,7 @@ test("write_stdin is exposed by the default namespace's exec or write_stdin memb
     const profile = setInUnsafe(
       setInUnsafe(
         structuredClone(PROFILE_LITE),
-        ["request", "turn", "input", 0, "tools"],
+        ["request", "turn", "body", "input", 0, "tools"],
         declaration,
       ),
       ["exemplars", "world_state", "payload", "state", "top_level_tools"],
@@ -565,10 +569,13 @@ test("the shapes no probe measured are refused by name: an exec snapshot, a rout
       ...PROFILE_LITE.request,
       turn: {
         ...PROFILE_LITE.request.turn,
-        input: [
-          { ...(PROFILE_LITE.request.turn.input as JsonObject[])[0], tools: [functions] },
-          ...(PROFILE_LITE.request.turn.input as JsonObject[]).slice(1),
-        ],
+        body: {
+          ...PROFILE_LITE.request.turn.body,
+          input: [
+            { ...(PROFILE_LITE.request.turn.body.input as JsonObject[])[0], tools: [functions] },
+            ...(PROFILE_LITE.request.turn.body.input as JsonObject[]).slice(1),
+          ],
+        },
       },
     },
   };

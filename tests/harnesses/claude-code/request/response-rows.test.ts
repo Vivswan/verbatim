@@ -761,7 +761,7 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
   // opening request's blob, so every hash every request names is answered; without it, the control blob alone is
   // unanswered, on the opening request and on the resume's, which names the whole history.
   const controlled = profileWithControl({ effort: "medium" });
-  const control = turnControlOf(controlled.request.turn);
+  const control = turnControlOf(controlled.request.turn.body);
   if (control === undefined) throw new Error("the controlled profile shows no control");
   const placed = composeMessages(
     main,

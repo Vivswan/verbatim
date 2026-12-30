@@ -37,7 +37,7 @@ import {
   rendererOf,
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
-import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import type { LiveRequest, Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import type { Message, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
@@ -349,7 +349,7 @@ export function profile(): Profile {
 export function profileWithControl(control: JsonObject): Profile {
   const base = profile();
   const turn = base.request.turn;
-  const messages = Array.isArray(turn.messages) ? turn.messages : [];
+  const messages = Array.isArray(turn.body.messages) ? turn.body.messages : [];
   const system = messages[1];
   if (!isJsonObject(system) || system.role !== "system") {
     throw new Error("the fixture profile's turn body has no system message second");
@@ -359,7 +359,10 @@ export function profileWithControl(control: JsonObject): Profile {
     ...base,
     request: {
       ...base.request,
-      turn: { ...turn, messages: messages.with(1, { ...system, output_config: control }) },
+      turn: {
+        ...turn,
+        body: { ...turn.body, messages: messages.with(1, { ...system, output_config: control }) },
+      },
     },
   };
 }
@@ -810,18 +813,26 @@ export function systemTurnsProfile(
   compactControl = control,
 ): Profile {
   const fixture = profile();
-  const turnMessages = fixture.request.turn.messages as JsonObject[];
-  const compactMessages = (fixture.request.compact?.messages ?? []) as JsonObject[];
+  const compactLive = fixture.request.compact;
+  if (compactLive === null) throw new Error("the fixture profile measured no compaction");
+  const turnMessages = fixture.request.turn.body.messages as JsonObject[];
+  const compactMessages = (compactLive.body.messages ?? []) as JsonObject[];
   const turn = {
     ...fixture.request.turn,
-    messages: turnMessages.with(1, controlledSystemTurn(pieces.join("\n\n"), control)),
+    body: {
+      ...fixture.request.turn.body,
+      messages: turnMessages.with(1, controlledSystemTurn(pieces.join("\n\n"), control)),
+    },
   };
   const compact = {
-    ...fixture.request.compact,
-    messages:
-      compactControl === undefined
-        ? compactMessages
-        : compactMessages.toSpliced(1, 0, controlledSystemTurn(PIECES.date, compactControl)),
+    ...compactLive,
+    body: {
+      ...compactLive.body,
+      messages:
+        compactControl === undefined
+          ? compactMessages
+          : compactMessages.toSpliced(1, 0, controlledSystemTurn(PIECES.date, compactControl)),
+    },
   };
 
   return { ...fixture, request: { turn, compact } };
@@ -850,8 +861,11 @@ export function remindersProfile(model: string, bodyModel = model): Profile {
   const fixture = profile();
   const turn = {
     ...fixture.request.turn,
-    model: bodyModel,
-    messages: [opening, { role: "assistant", content: [textBlock("Done.")] }, last],
+    body: {
+      ...fixture.request.turn.body,
+      model: bodyModel,
+      messages: [opening, { role: "assistant", content: [textBlock("Done.")] }, last],
+    },
   };
 
   return { ...fixture, model, request: { ...fixture.request, turn } };
@@ -865,11 +879,14 @@ export function remindersProfile(model: string, bodyModel = model): Profile {
 export function underSessionModel(profile: Profile): Profile {
   const turn = mapStrings(profile.request.turn, (text) =>
     text.replaceAll(PROFILE_ATTRIBUTION_LINES.commit, SESSION_COMMIT_LINE),
-  ) as JsonObject;
+  ) as LiveRequest;
 
   return {
     ...profile,
-    request: { ...profile.request, turn: { ...turn, model: SESSION_MODEL } },
+    request: {
+      ...profile.request,
+      turn: { ...turn, body: { ...turn.body, model: SESSION_MODEL } },
+    },
   };
 }
 

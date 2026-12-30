@@ -6,12 +6,12 @@ import { openaiChatVoice } from "../../src/recorder/openai-chat.ts";
 import type { ScriptedTurn, SseEvent, Stamp, StopReason } from "../../src/recorder/records.ts";
 import { openaiChat } from "../../src/request/openai-chat.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
-import { fixtures, HARNESS } from "../request/fixtures.ts";
+import { HEAD as BARE_HEAD, fixtures, HARNESS } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
 
 const WIRES = new Map(fixtures("openai-chat"));
 const TOOL_CALL_WIRE = WIRES.get("tool-call") as JsonObject;
-const REQUEST = openaiChat.parse(TOOL_CALL_WIRE, HARNESS);
+const REQUEST = openaiChat.parse(TOOL_CALL_WIRE, HARNESS, BARE_HEAD);
 const STAMP: Stamp = { serial: 7, time: new Date("2026-01-02T03:04:05Z") };
 const CREATED = 1_767_323_045;
 const USAGE = {
@@ -86,7 +86,7 @@ test.each(FINISH_REASONS)(
 test.each(USAGE_ROWS)(
   "the chunk stream with %s: role, text, each tool call in two pieces, finish, the usage chunk only when asked, [DONE]",
   (_name, extra, counted) => {
-    const request = openaiChat.parse({ ...TOOL_CALL_WIRE, ...extra }, HARNESS);
+    const request = openaiChat.parse({ ...TOOL_CALL_WIRE, ...extra }, HARNESS, BARE_HEAD);
     const head = {
       index: 0,
       id: "call_1",

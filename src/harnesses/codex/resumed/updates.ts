@@ -213,13 +213,14 @@ export function retainsFragment(
 // Whether the profile's catalog exposes `write_stdin` to the model: the declaration's default namespace and the
 // live body's own tools, read as `exposes_tool` reads them (catalog.ts).
 function exposesWriteStdin(profile: Profile): boolean {
-  const input = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
+  const { body } = profile.request.turn;
+  const input = Array.isArray(body.input) ? body.input : [];
   const declaration = input.flatMap((item) =>
     isJsonObject(item) && item.type === DECLARATION_TYPE && Array.isArray(item.tools)
       ? item.tools.filter(isJsonObject)
       : [],
   );
-  const tools = Array.isArray(profile.request.turn.tools) ? profile.request.turn.tools : [];
+  const tools = Array.isArray(body.tools) ? body.tools : [];
 
   return exposesTool(declaration, tools.filter(isJsonObject), WRITE_STDIN);
 }

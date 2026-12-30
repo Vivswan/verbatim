@@ -62,6 +62,7 @@ import { DIALECTS, reparsed } from "../request/dialects.ts";
 import {
   type DialectName,
   type HarnessId,
+  type Head,
   type Origin,
   originsOf,
   type Request,
@@ -179,8 +180,11 @@ export interface RenderRequestOptions {
   readonly dropUnsupported?: boolean;
 }
 
-/** A request rendered in a provider's shape: the body, and the fields of the request the shape could not carry. */
-export interface RenderedRequest {
+/** A request rendered in a provider's shape: where it goes and what it carries above the body, the body, and the fields of the request the shape could not carry. */
+export interface RenderedRequest extends Head {
+  /** The shape's path, which the query follows. */
+  readonly path: string;
+
   /** The body in the shape asked for. */
   readonly body: JsonObject;
 
@@ -714,7 +718,8 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
 
 /**
  * The request in a provider's wire shape: its own dialect's as it is; another's in that shape's vocabulary alone,
- * the source's own keys and the parts the shape cannot spell dropped and listed, or refused by path.
+ * the source's own keys, its provider's own headers, and the parts the shape cannot spell dropped and listed, or
+ * refused by path. The path is the shape's, the query and the headers the request's as the shape keeps them.
  *
  * @throws {UnsupportedFieldsError} the shape has no place for a field of the request and `dropUnsupported` is not set
  * @throws {Error} the shape requires a field the request does not name
@@ -725,5 +730,14 @@ export function renderRequest(options: RenderRequestOptions): RenderedRequest {
     throw new UnsupportedFieldsError(`the ${options.dialect} shape`, dropped, "the request");
   }
 
-  return { body: DIALECTS[options.dialect].render(request), dropped, mapped };
+  const dialect = DIALECTS[options.dialect];
+
+  return {
+    path: dialect.path,
+    query: request.query,
+    headers: request.headers,
+    body: dialect.render(request),
+    dropped,
+    mapped,
+  };
 }

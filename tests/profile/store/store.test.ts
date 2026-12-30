@@ -104,7 +104,10 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     "a profile whose compaction body has no session",
     JSON.stringify({
       ...exampleProfile(),
-      request: { ...exampleProfile().request, compact: { model: "{model}" } },
+      request: {
+        ...exampleProfile().request,
+        compact: { ...exampleProfile().request.turn, body: { model: "{model}" } },
+      },
     }),
     /is not a profile at \/sessions\/compact/,
   ],

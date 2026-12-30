@@ -11,7 +11,7 @@ import { type SpanNamer, spanNamer, UUID_PATTERN } from "../../../src/profile/me
 export const MINTING_SCRIPT = resolve(import.meta.dir, "minting_example.ts");
 
 /** The wire leaf the script mints, as the profile's `unstable_leaves` spell it. */
-export const MINTED_LEAF = "metadata.user_id";
+export const MINTED_LEAF = "body.metadata.user_id";
 
 /** The kind the minting example's gap rows carry for the id. */
 export const MINTED_KIND = "minted-id";

@@ -357,7 +357,9 @@ test.concurrent(
       );
       expect((await readProfile(root, outcome.key)).model).toBe(outcome.key.model);
     }
-    expect((await readProfile(root, { harness, model: "a-model" })).request.turn).toMatchObject({
+    expect(
+      (await readProfile(root, { harness, model: "a-model" })).request.turn.body,
+    ).toMatchObject({
       model: "{model}",
     });
 

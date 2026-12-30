@@ -12,7 +12,15 @@ const HARNESS = { name: "example", version: "1.0.0" };
 const NO_FRAMING = { blocks_before: [], text: { prefix: "", suffix: "" }, blocks_after: [] };
 
 function request(messages: Message[]): Request {
-  return { harness: HARNESS, dialect: "anthropic", model: "m", messages, params: {} };
+  return {
+    harness: HARNESS,
+    dialect: "anthropic",
+    query: "",
+    headers: {},
+    model: "m",
+    messages,
+    params: {},
+  };
 }
 
 let calls = 0;

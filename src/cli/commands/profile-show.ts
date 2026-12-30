@@ -3,6 +3,7 @@
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   type Gap,
+  type LiveRequest,
   type Profile,
   parseHarnessRef,
   printHarnessRef,
@@ -23,6 +24,13 @@ const LABEL_WIDTH = BLOCKS_BEFORE_LABEL.length + 2;
 
 function row(label: string, value: string): string {
   return `  ${label.padEnd(LABEL_WIDTH - 1)} ${value}\n`;
+}
+
+// One live request as a line: the body's top-level keys counted, the head apart (its headers counted, its query as sent).
+function liveLine(live: LiveRequest): string {
+  const query = live.query === "" ? "no query" : `query ${live.query}`;
+
+  return `${Object.keys(live.body).length} body keys, ${Object.keys(live.headers).length} headers, ${query}`;
 }
 
 function toolLine(tool: Tool): string {
@@ -87,13 +95,8 @@ export function renderProfile(profile: Profile): string {
     row("tool_result", JSON.stringify(wrapping.tool_result)),
     row("compaction_prompt", JSON.stringify(wrapping.compaction_prompt)),
     "\nrequest\n",
-    row("turn", `${Object.keys(profile.request.turn).length} wire keys`),
-    row(
-      "compact",
-      profile.request.compact === null
-        ? "none"
-        : `${Object.keys(profile.request.compact).length} wire keys`,
-    ),
+    row("turn", liveLine(profile.request.turn)),
+    row("compact", profile.request.compact === null ? "none" : liveLine(profile.request.compact)),
     "\nexemplars\n",
     row("kinds", Object.keys(profile.exemplars).join(", ") || "-"),
     `\nside_calls (${profile.side_calls.length})\n`,

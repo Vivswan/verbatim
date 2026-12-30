@@ -15,15 +15,17 @@ import {
 import { translate } from "../../src/request/translate.ts";
 import { compact } from "../../src/request/util.ts";
 import type { JsonObject, JsonValue } from "../../src/shared/json.ts";
-import { HARNESS } from "./fixtures.ts";
+import { HARNESS, HEAD } from "./fixtures.ts";
 
 test("a required field the request lacks refuses toward the shape, naming it, and no value is invented", () => {
   const chat = DIALECTS["openai-chat"].parse(
     { model: "m", messages: [{ role: "user", content: "hi" }] },
     HARNESS,
+    HEAD,
   );
   const bare: Request = {
     harness: HARNESS,
+    ...HEAD,
     dialect: "anthropic",
     model: "m",
     params: { max_tokens: 1 },
@@ -32,6 +34,7 @@ test("a required field the request lacks refuses toward the shape, naming it, an
   const instructed = DIALECTS["openai-responses"].parse(
     { model: "m", max_output_tokens: 1, instructions: "go" },
     HARNESS,
+    HEAD,
   );
 
   expect(() => translate(chat, "anthropic")).toThrow(
@@ -66,7 +69,7 @@ test("chat: a custom tool call the neutral form carries opaque goes, and its res
       { role: "tool", tool_call_id: "x", content: "found" },
     ],
   };
-  const parsed = DIALECTS["openai-chat"].parse(wire, HARNESS);
+  const parsed = DIALECTS["openai-chat"].parse(wire, HARNESS, HEAD);
 
   const { request, dropped } = translate(parsed, "openai-responses");
 
@@ -101,6 +104,7 @@ test("chat: adjacent assistant messages become one, with the merged message's or
       ],
     },
     HARNESS,
+    HEAD,
   );
   const [user, first, second, text, ...results] = parsed.messages as Message[];
   // The run opens on the action origin of c1, so a merge that kept the first origin would show it.
@@ -144,6 +148,7 @@ test("reasoning across providers: an unsigned part goes whole toward anthropic, 
       ],
     },
     HARNESS,
+    HEAD,
   );
   const budgeted = DIALECTS.anthropic.parse(
     {
@@ -153,6 +158,7 @@ test("reasoning across providers: an unsigned part goes whole toward anthropic, 
       messages: [],
     },
     HARNESS,
+    HEAD,
   );
 
   const toAnthropic = translate(unsigned, "anthropic");
@@ -201,6 +207,7 @@ test("chat: an image in a tool result goes and is listed, and a result left empt
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(parsed, "openai-chat");
@@ -222,7 +229,7 @@ test("chat: an image in a tool result goes and is listed, and a result left empt
     expect.objectContaining({ role: "assistant" }),
     { role: "tool", tool_call_id: "d", content: "" },
   ]);
-  expect(() => DIALECTS["openai-chat"].parse(body, HARNESS)).not.toThrow();
+  expect(() => DIALECTS["openai-chat"].parse(body, HARNESS, HEAD)).not.toThrow();
 });
 
 test("roles: developer and system turns keep their role toward the OpenAI pair and are Anthropic's system turn after a user turn; chat's legacy function role is listed", () => {
@@ -239,6 +246,7 @@ test("roles: developer and system turns keep their role toward the OpenAI pair a
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const toResponses = translate(chat, "openai-responses");
@@ -292,6 +300,7 @@ test("anthropic: the instruction turns that open the conversation become system 
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(responses, "anthropic");
@@ -322,7 +331,7 @@ test("anthropic: the instruction turns that open the conversation become system 
       why: "an instruction turn out of the position this translation places one in: right after a user turn, ending the list or right before an assistant turn",
     },
   ]);
-  expect(() => DIALECTS.anthropic.parse(body, HARNESS)).not.toThrow();
+  expect(() => DIALECTS.anthropic.parse(body, HARNESS, HEAD)).not.toThrow();
 });
 
 test("chat: an image outside a user turn goes and is listed, since the chat shape takes images in user content alone", () => {
@@ -345,6 +354,7 @@ test("chat: an image outside a user turn goes and is listed, since the chat shap
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(responses, "openai-chat");
@@ -369,6 +379,7 @@ test("stop: the source's own null, empty string, or empty list is the absence to
       DIALECTS["openai-chat"].parse(
         { model: "m", max_completion_tokens: 1, stop, messages: [{ role: "user", content: "hi" }] },
         HARNESS,
+        HEAD,
       ),
       "anthropic",
     );
@@ -377,6 +388,7 @@ test("stop: the source's own null, empty string, or empty list is the absence to
       DIALECTS.anthropic.parse(
         { model: "m", max_tokens: 1, stop_sequences, messages: [{ role: "user", content: "hi" }] },
         HARNESS,
+        HEAD,
       ),
       "openai-chat",
     );
@@ -385,12 +397,13 @@ test("stop: the source's own null, empty string, or empty list is the absence to
     DIALECTS["openai-chat"].parse(
       { model: "m", stop: null, messages: [{ role: "user", content: "hi" }] },
       HARNESS,
+      HEAD,
     ),
     "openai-responses",
   );
 
   const foreign = translate(
-    DIALECTS["openai-responses"].parse({ model: "m", input: "hi", stop: null }, HARNESS),
+    DIALECTS["openai-responses"].parse({ model: "m", input: "hi", stop: null }, HARNESS, HEAD),
     "openai-chat",
   );
 
@@ -406,6 +419,7 @@ test("stop: the source's own null, empty string, or empty list is the absence to
       DIALECTS["openai-chat"].parse(
         { model: "m", stop: [42], messages: [{ role: "user", content: "hi" }] },
         HARNESS,
+        HEAD,
       ),
       "openai-responses",
     ).dropped[0]?.why,
@@ -424,6 +438,7 @@ test("a tool choice's stray keys are listed by the source's own spelling, and a 
       messages: [{ role: "user", content: "hi" }],
     },
     HARNESS,
+    HEAD,
   );
   const bogus = (tool_choice: string) =>
     DIALECTS["openai-chat"].parse(
@@ -434,6 +449,7 @@ test("a tool choice's stray keys are listed by the source's own spelling, and a 
         messages: [{ role: "user", content: "hi" }],
       },
       HARNESS,
+      HEAD,
     );
 
   const strays = translate(chat, "openai-responses");
@@ -470,6 +486,7 @@ test("a retained arguments text lists every number the object form sends otherwi
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   expect(translate(parsed, "openai-chat").dropped).toEqual([
@@ -497,6 +514,7 @@ test("a tool choice is held to the tools that stand: a named tool that went is l
       messages: [{ role: "user", content: "hi" }],
     },
     HARNESS,
+    HEAD,
   );
   const any = DIALECTS.anthropic.parse(
     {
@@ -508,6 +526,7 @@ test("a tool choice is held to the tools that stand: a named tool that went is l
       messages: [{ role: "user", content: "hi" }],
     },
     HARNESS,
+    HEAD,
   );
 
   const chosen = translate(named, "openai-chat");
@@ -533,6 +552,7 @@ test("stop sequences map to chat up to its limit of four, and beyond it go whole
     DIALECTS.anthropic.parse(
       { model: "m", max_tokens: 1, stop_sequences, messages: [{ role: "user", content: "hi" }] },
       HARNESS,
+      HEAD,
     );
 
   expect(translate(body(["a", "b", "c", "d"]), "openai-chat").request.params.extras).toEqual({
@@ -562,6 +582,7 @@ test("responses: an assistant message of several texts is one assistant message 
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const body = DIALECTS["openai-responses"].render(translate(chat, "openai-responses").request);
@@ -586,6 +607,7 @@ test.each([
         messages: [{ role: "user", content: "hi" }],
       },
       HARNESS,
+      HEAD,
     );
 
     expect(() => translate(chat, "anthropic")).toThrow(
@@ -619,6 +641,7 @@ test("chat wrappers: a key inside a system content part, an outer strict beside 
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped, mapped } = translate(chat, "openai-responses");
@@ -643,6 +666,7 @@ test("a request the drops leave without a message refuses toward the shapes that
       input: [{ role: "user", content: [{ type: "input_file", file_id: "file_1" }] }],
     },
     HARNESS,
+    HEAD,
   );
 
   expect(() => translate(files, "openai-chat")).toThrow(
@@ -654,6 +678,7 @@ test("a request the drops leave without a message refuses toward the shapes that
   const stripped = DIALECTS["openai-responses"].parse(
     { model: "m", max_output_tokens: 8, x_null: null, input: [{ role: "user", content: "hi" }] },
     HARNESS,
+    HEAD,
   );
   expect(translate(stripped, "openai-chat").dropped.map((entry) => entry.path)).toEqual([
     "params.extras.x_null",
@@ -670,6 +695,7 @@ test("a retained arguments text is read only while it still encodes the object: 
       ],
     },
     HARNESS,
+    HEAD,
   );
   const stale: ToolCallPart = {
     type: "tool_call",
@@ -713,6 +739,7 @@ test("anthropic: a mid-conversation instruction turn carries text alone, an imag
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(responses, "anthropic");
@@ -746,6 +773,7 @@ test("a message with no parts goes and is listed toward every other shape, and a
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(anthropic, "openai-chat");
@@ -778,6 +806,7 @@ test("a retained role that no longer speaks for the message's neutral role is no
       ],
     },
     HARNESS,
+    HEAD,
   );
   const [first, second] = parsed.messages as Message[];
   const edited: Request = {
@@ -805,6 +834,7 @@ test("a leading instruction turn with an injected origin keeps it on the system 
       ],
     },
     HARNESS,
+    HEAD,
   );
   const [first, second] = parsed.messages as Message[];
   const origin = { from: "injected", kind: "base" } as const;
@@ -834,6 +864,7 @@ test("a leading instruction turn with no parts, or with none that stands, goes w
         ],
       },
       HARNESS,
+      HEAD,
     );
 
   expect(translate(body([]), "anthropic").dropped).toEqual([
@@ -860,6 +891,7 @@ test("a result answers a call sent before it: a continuation's result without it
       ],
     },
     HARNESS,
+    HEAD,
   );
   const referenced = DIALECTS["openai-responses"].parse(
     {
@@ -872,6 +904,7 @@ test("a result answers a call sent before it: a continuation's result without it
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const anthropic = translate(continued, "anthropic");
@@ -902,6 +935,7 @@ test("a reasoning setting naming both units keeps the target's and lists the oth
   const parsed = DIALECTS["openai-responses"].parse(
     { model: "m", max_output_tokens: 64, input: "hi", reasoning: { effort: "high" } },
     HARNESS,
+    HEAD,
   );
   const both: Request = {
     ...parsed,
@@ -941,11 +975,13 @@ test("parallel_tool_calls maps between the OpenAI pair, where both take it, its 
       messages: [{ role: "user", content: "hi" }],
     },
     HARNESS,
+    HEAD,
   );
 
   const nulled = DIALECTS["openai-responses"].parse(
     { model: "m", input: "hi", parallel_tool_calls: null },
     HARNESS,
+    HEAD,
   );
 
   expect(translate(chat, "openai-responses").request.params.extras).toEqual({
@@ -964,6 +1000,7 @@ test("a call outside an assistant turn, or a result outside a user turn, goes to
   const parsed = DIALECTS["openai-responses"].parse(
     { model: "m", max_output_tokens: 16, input: [{ role: "user", content: "hi" }] },
     HARNESS,
+    HEAD,
   );
   const call: ToolCallPart = { type: "tool_call", id: "c", name: "n", arguments: {} };
   const result: Part = { type: "tool_result", call_id: "c", parts: [{ type: "text", text: "A" }] };
@@ -1021,6 +1058,7 @@ test("anthropic and chat: a call whose first result comes later than the next me
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped, mapped } = translate(parsed, "anthropic");
@@ -1064,7 +1102,7 @@ test("a request that crossed a JSON boundary (the recorder's log) reads as edite
       { type: "function_call_output", call_id: "c", output: "ok" },
     ],
   };
-  const parsed = DIALECTS["openai-responses"].parse(wire, HARNESS);
+  const parsed = DIALECTS["openai-responses"].parse(wire, HARNESS, HEAD);
   const crossed: Request = JSON.parse(JSON.stringify(parsed));
 
   expect(translate(crossed, "openai-chat").dropped).toEqual([]);
@@ -1079,6 +1117,7 @@ test("anthropic and chat pair each call of an assistant turn with one result rig
   const parsed = DIALECTS["openai-responses"].parse(
     { model: "m", max_output_tokens: 16, input: [{ role: "user", content: "hi" }] },
     HARNESS,
+    HEAD,
   );
   const call = (id: string): ToolCallPart => ({ type: "tool_call", id, name: "n", arguments: {} });
   const result = (call_id: string, text: string): Part => ({
@@ -1154,6 +1193,7 @@ test("anthropic: consecutive user messages are one turn, so a result in the seco
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped, mapped } = translate(parsed, "anthropic");
@@ -1184,6 +1224,7 @@ test("a call of a tool whose definition the target cannot carry goes with the de
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(anthropic, "openai-chat");
@@ -1236,6 +1277,7 @@ test("strict takes a boolean (null the absence, which chat's default then spells
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped, mapped } = translate(chat, "openai-responses");
@@ -1269,6 +1311,7 @@ test("chat: a result in an instruction turn goes, since the chat shape takes a r
   const parsed = DIALECTS["openai-responses"].parse(
     { model: "m", input: [{ role: "user", content: "hi" }] },
     HARNESS,
+    HEAD,
   );
   const given: Request = {
     ...parsed,
@@ -1322,6 +1365,7 @@ test("a call of a tool declared inside a namespace or a toolset goes with the de
       ],
     },
     HARNESS,
+    HEAD,
   );
   const anthropic = DIALECTS.anthropic.parse(
     {
@@ -1340,6 +1384,7 @@ test("a call of a tool declared inside a namespace or a toolset goes with the de
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const chat = translate(responses, "openai-chat");
@@ -1403,6 +1448,7 @@ test("anthropic: a second call under an id already made in its turn goes, so one
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(chat, "anthropic");
@@ -1430,6 +1476,7 @@ test("a content list kept on a chat system block that no longer spells its edite
       ],
     },
     HARNESS,
+    HEAD,
   );
   const [block] = chat.system ?? [];
   const edited: Request = { ...chat, system: [{ ...(block as SystemBlock), text: "new" }] };
@@ -1464,6 +1511,7 @@ test("a call that goes is no longer sent, whatever earlier call shared its id, s
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(responses, "openai-chat");
@@ -1487,6 +1535,7 @@ test("a system block of another dialect keeps the chat spellings' names as forei
       messages: [{ role: "user", content: "go" }],
     },
     HARNESS,
+    HEAD,
   );
 
   expect(translate(anthropic, "openai-chat").dropped.map((entry) => entry.path)).toEqual([
@@ -1513,6 +1562,7 @@ test("a chat custom tool's call goes with its declaration, by the name the decla
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(chat, "openai-responses");
@@ -1538,6 +1588,7 @@ test("a tool name respelled for chat (64 characters) is respelled in a named too
       messages: [{ role: "user", content: "hi" }],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped, mapped } = translate(anthropic, "openai-chat");
@@ -1565,6 +1616,7 @@ test("a call id respelled for Responses (64 characters) is cut at a character bo
       ],
     },
     HARNESS,
+    HEAD,
   );
   const unanswered = DIALECTS["openai-chat"].parse(
     {
@@ -1579,6 +1631,7 @@ test("a call id respelled for Responses (64 characters) is cut at a character bo
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, mapped } = translate(chat, "openai-responses");
@@ -1601,6 +1654,7 @@ test("a deeply nested arguments object, numerically unchanged, renders and lists
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { dropped } = translate(parsed, "openai-chat");
@@ -1627,6 +1681,7 @@ test("a user message the pairing inserts carries the moved result's origin, two 
       ],
     },
     HARNESS,
+    HEAD,
   );
   const originated: Request = {
     ...parsed,
@@ -1666,6 +1721,7 @@ test("call ids are respelled over the calls that stand: an unanswered call whose
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped, mapped } = translate(parsed, "anthropic");
@@ -1692,6 +1748,7 @@ test("tool names are respelled by the target's grammar over the declared tools a
       ],
     },
     HARNESS,
+    HEAD,
   );
   const long = "x".repeat(129);
   const lengthy = DIALECTS["openai-responses"].parse(
@@ -1702,6 +1759,7 @@ test("tool names are respelled by the target's grammar over the declared tools a
       input: "hi",
     },
     HARNESS,
+    HEAD,
   );
   const prefix = "x".repeat(64);
   const colliding = DIALECTS.anthropic.parse(
@@ -1728,6 +1786,7 @@ test("tool names are respelled by the target's grammar over the declared tools a
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const chat = DIALECTS["openai-chat"].render(translate(dotted, "openai-chat").request);
@@ -1769,6 +1828,7 @@ test.each([
         ],
       },
       HARNESS,
+      HEAD,
     );
 
     expect(() => translate(chat, to)).toThrow(refusal);
@@ -1792,6 +1852,7 @@ test("a wide arguments object is walked and a deep retained arguments text is co
       ],
     },
     HARNESS,
+    HEAD,
   );
   const deep = DIALECTS["openai-responses"].parse(
     {
@@ -1807,6 +1868,7 @@ test("a wide arguments object is walked and a deep retained arguments text is co
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   expect(translate(wide, "openai-chat").dropped).toEqual([]);
@@ -1828,6 +1890,7 @@ test("chat: results gathered into one answering message give it the origin the o
       ],
     },
     HARNESS,
+    HEAD,
   );
   const origins: Message["origin"][] = [
     { from: "step", step: 1 },
@@ -1864,6 +1927,7 @@ test("responses: a tool name outside its letters or over 128 characters is respe
       messages: [{ role: "user", content: "hi" }],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, mapped } = translate(anthropic, "openai-responses");
@@ -1892,6 +1956,7 @@ test("tool names are respelled over the calls that stand: a dropped call's name 
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { dropped, mapped } = translate(responses, "openai-chat");
@@ -1917,6 +1982,7 @@ test("a call whose arguments are text and no JSON object goes toward Anthropic a
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   for (const to of ["anthropic", "openai-chat"] as const) {
@@ -1958,6 +2024,7 @@ test("an answering message emptied of its own parts (a dropped second result, or
         ],
       },
       HARNESS,
+      HEAD,
     ),
   );
   const moved = steps(
@@ -1974,6 +2041,7 @@ test("an answering message emptied of its own parts (a dropped second result, or
         ],
       },
       HARNESS,
+      HEAD,
     ),
   );
 
@@ -2007,6 +2075,7 @@ test("a call of a tool no declaration names, respelled for the target, is listed
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, mapped } = translate(responses, "openai-chat");
@@ -2027,6 +2096,7 @@ test("a leading instruction turn with no parts is listed whole alone, its keys n
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   expect(translate(responses, "anthropic").dropped.map((entry) => entry.path)).toEqual([
@@ -2045,6 +2115,7 @@ test("an edited deep argument is honored: the retained text no longer encodes th
       ],
     },
     HARNESS,
+    HEAD,
   );
   const [call, answer] = parsed.messages as Message[];
   const [part] = (call as Message).parts as ToolCallPart[];
@@ -2087,6 +2158,7 @@ test.each(['{"id":1,"id":2}', '{"id":1,"id":1}', '{"id":[],"id":{}}'])(
         ],
       },
       HARNESS,
+      HEAD,
     );
 
     expect(translate(parsed, "openai-chat").dropped).toEqual([
@@ -2115,6 +2187,7 @@ test("a merged user turn emptied by one member's dropped result and another's mo
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { dropped, mapped } = translate(parsed, "anthropic");
@@ -2137,6 +2210,7 @@ test("a wide user message merged into a run toward Anthropic does not overflow t
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   const { request, dropped } = translate(parsed, "anthropic");
@@ -2162,6 +2236,7 @@ test("anthropic: an answering turn merged from consecutive user messages carries
       ],
     },
     HARNESS,
+    HEAD,
   );
   const originated: Request = {
     ...parsed,
@@ -2191,6 +2266,7 @@ test.each<[Message["origin"]]>([[{ from: "action", step: 2, action: "b" }], [und
         ],
       },
       HARNESS,
+      HEAD,
     );
     const origins: Message["origin"][] = [
       { from: "step", step: 0 },
@@ -2232,6 +2308,7 @@ test.each<[Message["origin"]]>([[{ from: "step", step: 6 }], [undefined]])(
         ],
       },
       HARNESS,
+      HEAD,
     );
     const origins: Message["origin"][] = [
       { from: "step", step: 1 },
@@ -2271,6 +2348,7 @@ test("an answering message merged from a user text and the result after it takes
       ],
     },
     HARNESS,
+    HEAD,
   );
   const originated: Request = {
     ...parsed,
@@ -2299,6 +2377,7 @@ test("a translation of a translated request keeps the origins' action ids, which
       ],
     },
     HARNESS,
+    HEAD,
   );
   const origins: Message["origin"][] = [
     { from: "step", step: 1 },
@@ -2341,6 +2420,7 @@ test("a message left with one call by the drops takes that call's action origin,
       ],
     },
     HARNESS,
+    HEAD,
   );
   const origins: Message["origin"][] = [
     { from: "step", step: 1 },
@@ -2374,6 +2454,7 @@ test("strict: a chat function tool with none is spelled strict false toward Resp
         ],
       },
       HARNESS,
+      HEAD,
     );
   const responses = DIALECTS["openai-responses"].parse(
     {
@@ -2382,6 +2463,7 @@ test("strict: a chat function tool with none is spelled strict false toward Resp
       tools: [{ type: "function", name: "f", parameters: { type: "object" } }],
     },
     HARNESS,
+    HEAD,
   );
 
   const spelled = translate(tool(), "openai-responses");
@@ -2419,6 +2501,7 @@ test("a wide retained arguments text still encoding its object is compared witho
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   expect(translate(parsed, "openai-chat").dropped).toEqual([]);

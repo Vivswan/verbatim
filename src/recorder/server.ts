@@ -6,17 +6,11 @@
 // Loopback only; the server opens no connection.
 import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
-import {
-  createServer,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseCount } from "../request/anthropic.ts";
-import type { DialectName, HarnessId, Request } from "../request/records.ts";
+import type { DialectName, HarnessId, Head, Request } from "../request/records.ts";
 import { messageOf } from "../shared/error.ts";
 import { type JsonObject, losslessJson } from "../shared/json.ts";
 import { anthropicVoice, countTokens } from "./anthropic.ts";
@@ -27,8 +21,25 @@ import type { Recorded, RecorderOptions, ScriptedTurn, SseEvent, Stamp, Voice } 
 import { Script } from "./script.ts";
 
 const HOST = "127.0.0.1";
-const KEPT_HEADERS = ["content-type", "anthropic-version", "anthropic-beta", "openai-beta"];
+// The log keeps every header but two kinds, neither the harness's own to send again: the credential, kept as a
+// presence flag so its value reaches no line, and what the sender's connection frames each message with: RFC 9110
+// section 7.6.1's fields (Connection, the options it names, and the fields intermediaries remove before
+// forwarding), the host, and the body's length.
 const CREDENTIAL_HEADERS = ["authorization", "x-api-key"];
+const CONNECTION_HEADER = "connection";
+const CONNECTION_HEADERS = [
+  CONNECTION_HEADER,
+  "content-length",
+  "host",
+  "keep-alive",
+  "proxy-connection",
+  "te",
+  "transfer-encoding",
+  "upgrade",
+];
+// How a Connection header lists its options, and a header's repeated values rejoin: one line, comma separated.
+const LIST_SEPARATOR = /\s*,\s*/;
+const JOINED = ", ";
 const JSON_TYPE = "application/json";
 const SSE_TYPE = "text/event-stream; charset=utf-8";
 const LINE_BREAK = /\r\n|\r|\n/;
@@ -59,26 +70,34 @@ const ROUTES_BY_PATH = new Map(ROUTES.map((route) => [route.path, route]));
 interface RouteBase {
   readonly path: string;
   readonly voice: Voice;
-  readonly parse: (wire: unknown, harness: HarnessId) => Request;
+  readonly parse: (wire: unknown, harness: HarnessId, head: Head) => Request;
 }
 
 type Route =
   | (RouteBase & { readonly kind: "turn" })
   | (RouteBase & { readonly kind: "side"; readonly answer: (next: ScriptedTurn) => JsonObject });
 
-interface Head {
+/** The head as node reads it: every header's values, one list per lowercase name, no value lost to a repeat. */
+type DistinctHeaders = IncomingMessage["headersDistinct"];
+
+interface IncomingHead {
   readonly method: string;
   readonly path: string;
-  readonly headers: IncomingHttpHeaders;
+  readonly headers: DistinctHeaders;
 }
 
-type BodyRead = Head & { readonly body: string };
+type BodyRead = IncomingHead & { readonly body: string };
 
-type BodyLost = Head & { readonly body: null; readonly failure: string };
+type BodyLost = IncomingHead & { readonly body: null; readonly failure: string };
 
 type Arrival = BodyRead | BodyLost;
 
-type Call = Arrival & Stamp;
+// The head the server resolved once, on arrival, for the log line and the parse alike.
+interface Resolved {
+  readonly head: Head;
+}
+
+type Call = Arrival & Stamp & Resolved;
 
 interface Reply {
   readonly status: number;
@@ -109,7 +128,11 @@ function asError(error: unknown): Error {
 
 // A client that drops the connection mid-body leaves nothing to parse; the call is still one of the log's lines.
 async function readArrival(request: IncomingMessage): Promise<Arrival> {
-  const head = { method: request.method ?? "", path: request.url ?? "/", headers: request.headers };
+  const head = {
+    method: request.method ?? "",
+    path: request.url ?? "/",
+    headers: request.headersDistinct,
+  };
   try {
     return { ...head, body: await text(request) };
   } catch (error) {
@@ -117,14 +140,32 @@ async function readArrival(request: IncomingMessage): Promise<Arrival> {
   }
 }
 
-function keptHeaders(headers: IncomingHttpHeaders): Record<string, string> {
-  const kept = KEPT_HEADERS.flatMap((name) => {
-    const value = headers[name];
+// The options a Connection header names, lowercase: fields of this connection alone, which go with it.
+function connectionOptions(headers: DistinctHeaders): string[] {
+  return (headers[CONNECTION_HEADER] ?? [])
+    .flatMap((line) => line.split(LIST_SEPARATOR))
+    .map((option) => option.trim().toLowerCase())
+    .filter((option) => option !== "");
+}
 
-    return typeof value === "string" ? [[name, value] as const] : [];
+// Node lowercases every name; a repeated header's values rejoin as one comma-separated line, every value kept.
+function keptHeaders(headers: DistinctHeaders): Record<string, string> {
+  const connection = connectionOptions(headers);
+  const kept = Object.entries(headers).flatMap(([name, values]) => {
+    if (values === undefined || CREDENTIAL_HEADERS.includes(name)) return [];
+    if (CONNECTION_HEADERS.includes(name) || connection.includes(name)) return [];
+
+    return [[name, values.join(JOINED)] as const];
   });
 
   return Object.fromEntries(kept);
+}
+
+// The head a call was sent with, as the parsed request carries it: the query after the path, the kept headers.
+function headOf(call: IncomingHead): Head {
+  const at = call.path.indexOf("?");
+
+  return { query: at === -1 ? "" : call.path.slice(at + 1), headers: keptHeaders(call.headers) };
 }
 
 function json(status: number, body: JsonObject, contentType = JSON_TYPE): Reply {
@@ -144,9 +185,9 @@ function sse(events: readonly SseEvent[]): Reply {
   return { status: 200, contentType: SSE_TYPE, body: events.map(frame).join("") };
 }
 
-function parse(body: string, route: Route, harness: HarnessId): Request | Error {
+function parse(call: BodyRead & Resolved, route: Route, harness: HarnessId): Request | Error {
   try {
-    return route.parse(losslessJson(body), harness);
+    return route.parse(losslessJson(call.body), harness, call.head);
   } catch (error) {
     return asError(error);
   }
@@ -158,13 +199,13 @@ function recordedBase(call: Call): Omit<Recorded, "dialect" | "request" | "answe
     time: call.time.toISOString(),
     method: call.method,
     path: call.path,
-    headers: keptHeaders(call.headers),
+    headers: call.head.headers,
     authorization: CREDENTIAL_HEADERS.some((name) => call.headers[name] !== undefined),
     body: call.body ?? "",
   };
 }
 
-function unreadable(call: BodyLost & Stamp): Outcome {
+function unreadable(call: BodyLost & Stamp & Resolved): Outcome {
   const message = `the request body could not be read: ${call.failure}`;
 
   return {
@@ -242,7 +283,7 @@ function outcome(call: Call, script: Script, harness: HarnessId): Outcome {
   const route = ROUTES_BY_PATH.get(pathname);
   if (route === undefined || call.method !== "POST") return notFound(call);
 
-  const request = parse(call.body, route, harness);
+  const request = parse(call, route, harness);
   if (request instanceof Error) return rejected(call, route.voice, request);
 
   return answered(call, route, request, script);
@@ -272,7 +313,7 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
 
   const settle = async (arrival: Arrival, time: Date): Promise<Reply> => {
     serial += 1;
-    const call = { ...arrival, serial, time };
+    const call = { ...arrival, serial, time, head: headOf(arrival) };
     const { recorded, reply } = outcome(call, script, options.harness);
 
     try {

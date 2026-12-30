@@ -39,7 +39,7 @@ import {
   namePlaces,
   probeDigest,
   promptSpans,
-  type RunBody,
+  type RunRequest,
   sandboxCap,
   settledInOrder,
   variedLeaves,
@@ -213,8 +213,8 @@ function failingFill(): Harness {
 
       return [
         derived
-          ? { at: "model", before: "", text: value, form: "flipped" }
-          : { at: "model", before: "", text: value },
+          ? { at: "body.model", before: "", text: value, form: "flipped" }
+          : { at: "body.model", before: "", text: value },
       ];
     },
     deriveRequest: (document, profile, turn, placement, slots) => {
@@ -243,8 +243,8 @@ test.concurrent(
     expect(profile.sessions.compact).toBe(profile.sessions.turn);
     expect(profile.tools).toEqual(EXAMPLE_TOOLS);
     expect(profile.wrapping.compaction_prompt).toBe(EXAMPLE_COMPACTION_PROMPT);
-    expect(profile.request.turn).toMatchObject({ model: "{model}", system: EXAMPLE_PROMPT });
-    expect(profile.request.compact).toMatchObject({ model: "{model}" });
+    expect(profile.request.turn.body).toMatchObject({ model: "{model}", system: EXAMPLE_PROMPT });
+    expect(profile.request.compact).toMatchObject({ body: { model: "{model}" } });
     expect(["bwrap", "unshare", "container", "none"]).toContain(profile.fence);
     expect(profile.probe_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(profile.gaps.open).toEqual([]);
@@ -290,8 +290,7 @@ test.concurrent(
     const profile = await buildProfile(input({ ...example, probe: [uncompacted, naming] }));
 
     expect(profile.request.compact).toMatchObject({
-      model: "{model}",
-      system: `${EXAMPLE_PROMPT}\n\nWork in {cwd}.\n`,
+      body: { model: "{model}", system: `${EXAMPLE_PROMPT}\n\nWork in {cwd}.\n` },
     });
     expect(profile.gaps.unverified.filter((gap) => gap.kind === "compaction")).toEqual([
       { kind: "compaction", note: `${bare.name}: the suite has no compact step` },
@@ -812,8 +811,8 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       },
     ],
   });
-  const run = (text: string, workspace: string, sessionId = ""): RunBody => ({
-    body: body(text),
+  const run = (text: string, workspace: string, sessionId = ""): RunRequest => ({
+    live: { query: "", headers: {}, body: body(text) },
     values: { cwd: workspace },
     sessionId,
   });
@@ -831,14 +830,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     ),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: first,
       named: [stamp],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: first,
       named: [stamp],
       owned: true,
@@ -857,14 +856,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     ),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
       owned: true,
@@ -873,14 +872,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   ]);
   expect(variedLeaves(clockNaming, run("id-abc", one), run("id-xyz", two))).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: "id-abc",
       named: [],
       owned: false,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: "id-abc",
       named: [],
       owned: false,
@@ -888,33 +887,49 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     },
   ]);
 
-  const results = (texts: readonly string[], workspace: string): RunBody => ({
-    body: {
-      messages: [
-        {
-          role: "user",
-          content: texts.map((text) => ({ type: "tool_result", content: text })),
-        },
-      ],
+  const results = (texts: readonly string[], workspace: string): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: {
+        messages: [
+          {
+            role: "user",
+            content: texts.map((text) => ({ type: "tool_result", content: text })),
+          },
+        ],
+      },
     },
     values: { cwd: workspace },
     sessionId: "",
   });
 
   expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "x"], two))).toEqual([
-    { path: "messages[0].content[0].content", text: "x", named: [], owned: false, reordered: true },
-    { path: "messages[0].content[1].content", text: "y", named: [], owned: false, reordered: true },
+    {
+      path: "body.messages[0].content[0].content",
+      text: "x",
+      named: [],
+      owned: false,
+      reordered: true,
+    },
+    {
+      path: "body.messages[0].content[1].content",
+      text: "y",
+      named: [],
+      owned: false,
+      reordered: true,
+    },
   ]);
   expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "z"], two))).toEqual([
     {
-      path: "messages[0].content[0].content",
+      path: "body.messages[0].content[0].content",
       text: "x",
       named: [],
       owned: false,
       reordered: false,
     },
     {
-      path: "messages[0].content[1].content",
+      path: "body.messages[0].content[1].content",
       text: "y",
       named: [],
       owned: false,
@@ -931,7 +946,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   expect(
     variedLeaves(
       clockNaming,
-      { ...run("at 10:00:07", one), body: { messages: [] } },
+      { ...run("at 10:00:07", one), live: { query: "", headers: {}, body: { messages: [] } } },
       run("at 10:00:12", two),
     ),
   ).toEqual([]);
@@ -950,20 +965,20 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
 
   expect(
     variedLeaves(asIs, run("id-abc /tmp/run1 end", "/tmp/run1"), {
-      body: body("id-abc /tmp/run22 end"),
+      live: { query: "", headers: {}, body: body("id-abc /tmp/run22 end") },
       values: { home: "/tmp/run22" },
       sessionId: "",
     }),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
       owned: true,
@@ -982,14 +997,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     ),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
       owned: true,
@@ -998,14 +1013,46 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   ]);
 });
 
+// A header's value is a leaf of the live request as a body's is: the two runs' disagreement inside it is named by
+// the grammar at the header's own path, a query that differs is a leaf no rule names, and the placements (a
+// session id in a header) are masked there too.
+test("two runs' heads vary like bodies: an owned token in a header is its leaf, a changed query is an unnamed one, and a session id in a header is no variation", () => {
+  const request = (headers: Record<string, string>, query = "", sessionId = ""): RunRequest => ({
+    live: { query, headers, body: { model: "m" } },
+    values: {},
+    sessionId,
+  });
+  const first = request({ "x-request-id": "req=10:00:07" });
+
+  expect(variedLeaves(clockNaming, first, request({ "x-request-id": "req=10:00:12" }))).toEqual([
+    {
+      path: "headers.x-request-id",
+      text: "req=10:00:07",
+      named: [{ start: 4, end: 12, kind: "stamp" }],
+      owned: true,
+      reordered: false,
+    },
+  ]);
+  expect(variedLeaves(clockNaming, request({}, "beta=true"), request({}, ""))).toEqual([
+    { path: "query", text: "beta=true", named: [], owned: false, reordered: false },
+  ]);
+  expect(
+    variedLeaves(
+      clockNaming,
+      request({ "x-session": "ses-one" }, "", "ses-one"),
+      request({ "x-session": "ses-two" }, "", "ses-two"),
+    ),
+  ).toEqual([]);
+});
+
 // `same` is directional (each side masked by its own run's placements), so one element may match two of the
 // other side's while a sibling matches one: a greedy walk that pairs the first match strands the sibling, and the
 // assignment pairs them all.
 test("a message's blocks in another order are judged by an assignment, not a greedy walk: an element matching two of the other side's leaves the sibling the one it alone matches", () => {
   const body = (texts: readonly string[]): JsonObject => ({
-    messages: [{ role: "user", content: [...texts] }],
+    body: { messages: [{ role: "user", content: [...texts] }] },
   });
-  const keys = ["messages", 0, "content", 0];
+  const keys = ["body", "messages", 0, "content", 0];
   const same = (mine: unknown, theirs: unknown): boolean =>
     mine === theirs || (mine === "both" && theirs === "second");
   const mine = body(["both", "second"]);
@@ -1014,6 +1061,8 @@ test("a message's blocks in another order are judged by an assignment, not a gre
   expect(withinReordered(keys, mine, theirs, same)).toBe(true);
   expect(withinReordered(keys, mine, body(["both", "both"]), same)).toBe(false);
   expect(withinReordered(keys, body(["second", "second"]), mine, same)).toBe(false);
+  // A head's leaf is in no list of blocks, whatever stands at its path.
+  expect(withinReordered(["headers", "x-example"], mine, theirs, same)).toBe(false);
 });
 
 // Codex under its built-in provider stamps a fresh item with its creation time in fractional seconds, a number leaf,
@@ -1025,15 +1074,19 @@ test("a number leaf the two runs disagree in is a varied leaf by its decimal spe
     slotSite: example.slotSite,
     unstableSpan: spanNamer([{ pattern: /^\d+(?:\.\d+)?$/g, kind: "seconds" }]),
   };
-  const stamped = (createTime: number | string): RunBody => ({
-    body: { input: [{ role: "user", passthrough: { create_time: createTime } }] },
+  const stamped = (createTime: number | string): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: { input: [{ role: "user", passthrough: { create_time: createTime } }] },
+    },
     values: {},
     sessionId: "",
   });
 
   expect(variedLeaves(seconds, stamped(1798603765.1653333), stamped(1798603771.5691824))).toEqual([
     {
-      path: "input[0].passthrough.create_time",
+      path: "body.input[0].passthrough.create_time",
       text: "1798603765.1653333",
       named: [{ start: 0, end: 18, kind: "seconds" }],
       owned: true,
@@ -1050,8 +1103,14 @@ test("a number leaf the two runs disagree in is a varied leaf by its decimal spe
 // reorder out, since it reads the reorder itself. A pattern is owned only where every leaf under it was: the
 // check would otherwise hold a leaf under it to a grammar the build saw fail at a sibling.
 test("the build's three leaf lists: grammar-named leaves (reorders among them) for request --check, leaves owned throughout for profile check (none under a pattern a sibling varied past), and varied, every other disagreement less a reorder", () => {
-  const blocks = (texts: readonly string[]): RunBody => ({
-    body: { messages: [{ role: "user", content: texts.map((text) => ({ type: "text", text })) }] },
+  const blocks = (texts: readonly string[]): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: {
+        messages: [{ role: "user", content: texts.map((text) => ({ type: "text", text })) }],
+      },
+    },
     values: {},
     sessionId: "",
   });
@@ -1062,7 +1121,7 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
     slotSite: example.slotSite,
     unstableSpan: claudeCodeSpans,
   };
-  const pattern = "messages[*].content[*].text";
+  const pattern = "body.messages[*].content[*].text";
   const swapped = variedLeaves(
     reminders,
     blocks([note("a.txt"), note("b.txt")]),
@@ -1088,8 +1147,8 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
       leaf.named.map((span) => span.kind),
     ]),
   ).toEqual([
-    ["messages[0].content[0].text", true, true, ["file-reference"]],
-    ["messages[0].content[1].text", true, true, ["file-reference"]],
+    ["body.messages[0].content[0].text", true, true, ["file-reference"]],
+    ["body.messages[0].content[1].text", true, true, ["file-reference"]],
   ]);
   expect(leafLists(swapped)).toEqual({ unstable: [pattern], owned: [pattern], varied: [] });
   expect(leafLists(unnamed)).toEqual({ unstable: [], owned: [], varied: [pattern] });
@@ -1123,7 +1182,7 @@ test(
 
     expect(profile.model).toBe("other-model");
     expect(profile.derived_exact).toBe(true);
-    expect(profile.request.turn).toMatchObject({ model: "{model}" });
+    expect(profile.request.turn.body).toMatchObject({ model: "{model}" });
     // One write per member at least: a member the writer refuses by path is written again less those paths.
     expect(written.length).toBeGreaterThanOrEqual(SUITE_TRAJECTORIES.length);
     expect(written.flat()).toEqual(written.flat().map(() => "other-model"));
@@ -1189,11 +1248,11 @@ test(
     expect(profile.derived_exact).toBe(true);
     expect(profile.prompt.text).toContain("the example harness");
     expect(profile.prompt.slots).toEqual([]);
-    expect(profile.request.turn).toMatchObject({ model: "{model}" });
+    expect(profile.request.turn.body).toMatchObject({ model: "{model}" });
     expect(undeclared(profile)).toEqual([
       'model "example" at prompt.text',
-      'model "example" at request.compact.system',
-      'model "example" at request.turn.system',
+      'model "example" at request.compact.body.system',
+      'model "example" at request.turn.body.system',
     ]);
     expect(undeclared(control)).toEqual([]);
   },

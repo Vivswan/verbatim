@@ -1378,7 +1378,7 @@ function composedUnder(
   blobs: Blobs,
   profile: Profile,
 ): Set<string> {
-  const body = profile.request.turn;
+  const { body } = profile.request.turn;
   const control = turnControlOf(body);
   const controls: TurnControls | undefined =
     control === undefined

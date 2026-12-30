@@ -1,6 +1,7 @@
 // Derived against live, on the wire: both requests go through the plug-in's dialect, the live one from the bytes it
-// sent, and the two bodies are diffed as JSON values, so a provider's spelling kept in an extra counts as much as a
-// word of the prompt.
+// sent, and the two are diffed as JSON values, each its head (the query, the headers) beside its body, so a
+// provider's spelling kept in an extra, or a header the harness sends, counts as much as a word of the prompt. A
+// leaf is named from the live request's root: `body.messages[2].content`, `headers.anthropic-beta`, `query`.
 //
 // The harness's own run-to-run variation is honored first, by where each piece sits. A system block, or a part of
 // its content list, that differs from the live one only inside the prompt's unstable spans takes the live text
@@ -29,6 +30,7 @@ import {
   BLOCK_SEPARATOR,
   callsOrigin,
   type Dialect,
+  type Head,
   type Message,
   type Origin,
   type Request,
@@ -38,8 +40,8 @@ import {
 } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import type { Gap } from "../store/records.ts";
-import { type DiffEntry, renderDiff, structuralDiff } from "./diff.ts";
+import type { Gap, LiveRequest } from "../store/records.ts";
+import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "./diff.ts";
 import { type Pair, pairBySequence, type Score } from "./pair.ts";
 import {
   agrees,
@@ -81,8 +83,9 @@ const APPEND = "append";
 // The extras key a dialect keeps a system block's content list under.
 const CONTENT_KEY = "content";
 
-// The gap kind of a refusal that names no key of the live body.
-const BODY_KIND = "body";
+// The live request's own key for its body: a leaf under it is the body's, and its gap kind is the body's top-level
+// key; a leaf beside it (the query, a header) is the head's, and its kind is that key.
+const BODY = "body" satisfies keyof LiveRequest;
 
 // The key a dialect's refusal names, as its message spells it.
 const REFUSED_KEY = /^request body: ([A-Za-z_][A-Za-z0-9_]*)\b/;
@@ -215,11 +218,11 @@ function rendered(request: Request, dialect: Dialect): JsonObject | string {
   }
 }
 
-// The derived request as the dialect sees it: parsed back from its own render, so its system has the block
-// structure the live request has (one block where the dialect joins them) and its spelling is the wire's.
-function parsed(wire: JsonObject, dialect: Dialect, harness: Request["harness"]): Request | string {
+// The derived request as the dialect sees it: parsed back from its own render under its own head, so its system
+// has the block structure the live request has (one block where the dialect joins them) and its spelling is the wire's.
+function parsed(wire: JsonObject, dialect: Dialect, derived: Request): Request | string {
   try {
-    return dialect.parse(wire, harness);
+    return dialect.parse(wire, derived.harness, derived);
   } catch (error) {
     return messageOf(error);
   }
@@ -245,25 +248,39 @@ function refused(
   liveWire: JsonValue,
 ): Remainder {
   const key = refusedKey(message, liveWire);
+  const keys = key === undefined ? [BODY] : [BODY, key];
   const entry: DiffEntry = {
-    keys: key === undefined ? [] : [key],
-    path: key ?? BODY_KIND,
+    keys,
+    path: pathOf(keys),
     before: valueAt(derivedWire, key),
     after: valueAt(liveWire, key),
   };
 
   return {
     entries: [entry],
-    gaps: [{ kind: key ?? BODY_KIND, note: `the dialect refused the derived request: ${message}` }],
+    gaps: [{ kind: kindOf(keys), note: `the dialect refused the derived request: ${message}` }],
     report: `${message}\n${renderDiff([entry], { labels: LABELS })}`,
   };
 }
 
-// One gap per top-level wire key, grouped on the key itself, so a key with a dot in it stays one key.
+// A leaf's gap kind: the body's top-level wire key, grouped on the key itself, so a key with a dot in it stays one
+// key; the body whole where the refusal named no key; the head's own key (`query`, `headers`) beside the body.
+function kindOf(keys: readonly (string | number)[]): string {
+  const [root, key] = keys;
+
+  return String(root === BODY && key !== undefined ? key : (root ?? ""));
+}
+
+// A live request's head and body as one wire value, which the diff walks; the head's leaves stand beside the body.
+function wireOf(head: Head, body: JsonValue): JsonObject {
+  return { query: head.query, headers: head.headers, [BODY]: body };
+}
+
+// One gap per kind.
 function gapsOf(entries: readonly DiffEntry[]): Gap[] {
   const byKind = new Map<string, string[]>();
   for (const entry of entries) {
-    const kind = String(entry.keys[0] ?? "");
+    const kind = kindOf(entry.keys);
     const paths = byKind.get(kind) ?? [];
     paths.push(entry.path);
     byKind.set(kind, paths);
@@ -666,13 +683,13 @@ function placeAt(alignment: Alignment, site: WireSite): string | undefined {
 }
 
 /**
- * Compare a filled derived request with the bytes the harness sent, on the wire.
+ * Compare a filled derived request with what the harness sent, on the wire: its head as the recorder kept it, its
+ * body as the bytes spell it.
  *
- * @param live - the live request as the recorder parsed it, and the body it parsed
+ * @param live - the live request as the recorder parsed it, head included, and the body it parsed
  * @param unstable - the profile's leaves the two runs showed vary, and the grammar settling a difference inside one
  * @param alignment - where the derived request's blocks and messages came from, which heads each leaf of the report
- * @returns empty everywhere when they agree; a derived request the dialect refuses to render or to read back is one
- *   entry and one gap on the key the refusal names, else on the body
+ * @returns empty everywhere when they agree; a render or a read back the dialect refuses is one entry and one gap
  * @throws {SyntaxError} the live body is not JSON
  */
 export function compareRequests(
@@ -687,18 +704,20 @@ export function compareRequests(
   const wire = rendered(derived, dialect);
   if (typeof wire === "string") return refused(wire, undefined, liveWire);
 
-  const seen = parsed(wire, dialect, derived.harness);
+  const seen = parsed(wire, dialect, derived);
   if (typeof seen === "string") return refused(seen, wire, liveWire);
 
   const system = rendered(alignedSystem(seen, live.request, prompt), dialect);
   if (typeof system === "string") return refused(system, wire, liveWire);
 
-  const differing = structuralDiff(system, liveWire);
+  const differing = structuralDiff(wireOf(derived, system), wireOf(live.request, liveWire));
   const owned = ownedVariation(unstable, differing);
   const entries = differing.filter((entry) => !owned(entry));
   const siteOf = dialect.sites(derived);
+  // A head's leaf stands behind no step; a body's is placed by its path under the body.
   const placeOf = (entry: DiffEntry): string | undefined => {
-    const site = siteOf(entry.keys);
+    const [root, ...keys] = entry.keys;
+    const site = root === BODY ? siteOf(keys) : undefined;
 
     return site === undefined ? undefined : placeAt(alignment, site);
   };

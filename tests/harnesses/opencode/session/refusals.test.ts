@@ -71,7 +71,7 @@ test(
     const source = join(root, "source");
     const target = join(root, "target");
     try {
-      const minted = createHash("sha1").update(WORKSPACE).digest("hex");
+      const minted = createHash("sha1").update(`directory:${WORKSPACE}`).digest("hex");
       const rows = fixture<RowsFixture>("session.json");
       buildStore(source, fixture<SchemaFixture>("schema.json"), {
         ...rows,

@@ -47,6 +47,7 @@ import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
 import type {
+  LiveRequest,
   Profile,
   SlotName,
   SlotSite,
@@ -121,6 +122,7 @@ import { fileBytes, fileText, isAbsent } from "./files.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
 import {
   clientMetadata,
+  headOf,
   INSTALLATION_FILE,
   TURN_METADATA,
   type TurnIds,
@@ -356,7 +358,9 @@ function findExemplarBlock(
   kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
 ): string | undefined {
   const opening = injectedOpening(kind);
-  const input = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
+  const input = Array.isArray(profile.request.turn.body.input)
+    ? profile.request.turn.body.input
+    : [];
 
   return input.flatMap(textParts).find((text) => text.startsWith(opening));
 }
@@ -1420,12 +1424,13 @@ function checkStoredBase(
   }
 }
 
-// The live body of the turn's kind. Under the built-in provider the compaction goes through the provider's own
+// The live request of the turn's kind, head and body. Under the built-in provider the compaction goes through the
+// provider's own
 // route (`compact_remote_v2`), which the recorder cannot answer, so the profile built there holds no compaction
 // body and a fenced live run fails the turn before sampling: a thread past its limit refuses by name there.
-function liveBody(profile: Profile, turn: Turn): JsonObject {
-  const body = turn.type === "compact" ? profile.request.compact : profile.request.turn;
-  if (body === null) {
+function liveRequest(profile: Profile, turn: Turn): LiveRequest {
+  const live = turn.type === "compact" ? profile.request.compact : profile.request.turn;
+  if (live === null) {
     const ref = `${profile.harness.name}@${profile.harness.version}`;
     const route =
       profile.provider === undefined
@@ -1434,7 +1439,7 @@ function liveBody(profile: Profile, turn: Turn): JsonObject {
     throw new Error(`the profile of ${ref} holds no live compaction request; ${route}`);
   }
 
-  return body;
+  return live;
 }
 
 // The history as the provider receives it: a stored effort update only where the model takes effort updates
@@ -1476,8 +1481,9 @@ function requestBody(
   return body;
 }
 
-/** The profile's live input of the turn's kind, and the body and items' shape as the thread's settings leave them. */
+/** The profile's live request of the turn's kind, its input, and the body and items' shape as the thread's settings leave them. */
 interface SettledLive {
+  readonly live: LiveRequest;
   readonly liveInput: JsonValue[];
   readonly settled: SettledRequest;
 }
@@ -1490,18 +1496,20 @@ function settledLive(
   configured: ConfiguredSettings,
   record: SettingsRecord | undefined,
 ): SettledLive {
-  const live = liveBody(profile, asked);
-  const liveInput = Array.isArray(live.input) ? live.input : [];
-  const turnInput = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
+  const live = liveRequest(profile, asked);
+  const liveInput = Array.isArray(live.body.input) ? live.body.input : [];
+  const turnInput = Array.isArray(profile.request.turn.body.input)
+    ? profile.request.turn.body.input
+    : [];
   const settled = settleRequest(
     configured,
     record,
-    structuredClone(live),
+    structuredClone(live.body),
     wireShape(liveInput, turnInput),
     profile.provider !== undefined,
   );
 
-  return { liveInput, settled };
+  return { live, liveInput, settled };
 }
 
 // The provider the launcher lays for the thread: the one the written thread resumes under (`writtenProvider`: the
@@ -1594,7 +1602,8 @@ function turnIds(threadId: string, minted: Minted, replay: Reconstruction): Turn
 
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
- * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest.
+ * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
+ * the head names the thread as the body's client metadata does.
  *
  * @param slots - the caller's fixed slot values; `model` defaults to the trajectory's, then the last kept turn
  * context's (the model in effect when the trajectory names none), then the live request's
@@ -1636,7 +1645,7 @@ export function deriveRequest(
     replay.retainedReasoning,
   );
   const asked = askedTurn(turn, resumed, configured);
-  const { liveInput, settled } = settledLive(profile, asked, configured, resumed.record);
+  const { live, liveInput, settled } = settledLive(profile, asked, configured, resumed.record);
   // The turn's id and its creation time are minted once: the metadata and every fresh item's passthrough carry them.
   const minted: Minted = { shape: settled.shape, turnId: v7(), createTime: Date.now() / 1000 };
   const opening = openingOf(liveInput);
@@ -1688,7 +1697,9 @@ export function deriveRequest(
     extras: configured.metadata,
   });
 
-  return originated(openaiResponses.parse(body, profile.harness), input);
+  const head = headOf(live, body.client_metadata, threadId);
+
+  return originated(openaiResponses.parse(body, profile.harness, head), input);
 }
 
 // The parsed request with each message's origin and each part's, in input order.
@@ -1722,9 +1733,9 @@ function asciiJsonText(value: string): string {
 export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "model") {
     return [
-      { at: "model", before: "", text: value },
+      { at: "body.model", before: "", text: value },
       {
-        at: `client_metadata.${TURN_METADATA}`,
+        at: `body.client_metadata.${TURN_METADATA}`,
         before: '"model":"',
         text: asciiJsonText(value),
         form: JSON_FORM,

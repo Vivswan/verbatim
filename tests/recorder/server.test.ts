@@ -4,6 +4,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { once } from "node:events";
 import * as fsPromises from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +25,7 @@ import { DONE_TURN } from "../../src/recorder/script.ts";
 import type { Recorder } from "../../src/recorder/server.ts";
 import { anthropic } from "../../src/request/anthropic.ts";
 import { isJsonObject, type JsonObject, losslessJson } from "../../src/shared/json.ts";
-import { fixtures, fixtureText, HARNESS } from "../request/fixtures.ts";
+import { fixtures, fixtureText, HARNESS, HEAD } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
 
 // The overlap test watches bodies arrive and holds the recorder's first append back, so the two module mocks
@@ -103,13 +104,25 @@ const VOICES = [anthropicVoice, openaiResponsesVoice, openaiChatVoice].map(
 const ANTHROPIC = new Map(fixtures("anthropic"));
 const STREAMING = ANTHROPIC.get("plain-turn") as JsonObject;
 const BUFFERED = ANTHROPIC.get("tool-call") as JsonObject;
+// What a harness sends above its body, the three bun's fetch would otherwise add on its own pinned (accept,
+// accept-encoding, user-agent), so the kept set is the whole of what was sent less the credential; the trace header
+// stands for a name no table lists.
 const HEADERS = {
   "content-type": "application/json",
   "anthropic-version": "2023-06-01",
   "anthropic-beta": "example-beta-2026-01-01",
   "openai-beta": "responses=example",
+  accept: "application/json",
+  "accept-encoding": "gzip, deflate",
+  "user-agent": "example-harness/1.0.0",
+  "x-example-trace": "trace-1",
   "x-api-key": "example-key",
 };
+// What the sender's connection frames a message with, which bun's fetch sends and the log never keeps.
+const CONNECTION_HEADERS = ["host", "content-length", "connection"];
+// The head the log keeps of a call posted under HEADERS: every header but the credential, and no query.
+const { "x-api-key": _key, ...KEPT_HEADERS } = HEADERS;
+const KEPT_HEAD = { query: "", headers: KEPT_HEADERS };
 const USAGE = {
   input_tokens: 120_000,
   output_tokens: 40,
@@ -218,6 +231,24 @@ function post(
   return fetch(`${recorder.url}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
 }
 
+// A post over node's http client, which sends a header's several values as separate lines and the Connection
+// header as given, where fetch joins the one and owns the other.
+function rawPost(
+  recorder: Recorder,
+  path: string,
+  body: JsonObject,
+  headers: Readonly<Record<string, string | string[]>>,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const sent = httpRequest(`${recorder.url}${path}`, { method: "POST", headers }, (response) => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode ?? 0));
+    });
+    sent.on("error", reject);
+    sent.end(JSON.stringify(body));
+  });
+}
+
 // Every call that got no scripted turn, as the log keeps them, which is where the probe reads them from.
 async function sideCalls(recorder: Recorder): Promise<Recorded[]> {
   return (await readLog(recorder.log)).filter((call) => call.answer !== "scripted");
@@ -251,7 +282,7 @@ test.each(VOICES)(
   "a buffered %s call gets the voice's message, stamped with the recorded time, and the next call gets the next turn",
   async (name, voice) => {
     const wire = new Map(fixtures(name)).get("tool-call") as JsonObject;
-    const request = voice.dialect.parse(wire, HARNESS);
+    const request = voice.dialect.parse(wire, HARNESS, HEAD);
 
     await withRecorder([FIRST, SECOND], async (recorder) => {
       const first = await post(recorder, voice.dialect.path, wire);
@@ -270,7 +301,7 @@ test.each(VOICES)(
   "a streaming %s call gets the voice's events framed as SSE, which parse back one for one",
   async (name, voice) => {
     const wire = new Map(fixtures(name)).get("plain-turn") as JsonObject;
-    const request = voice.dialect.parse(wire, HARNESS);
+    const request = voice.dialect.parse(wire, HARNESS, HEAD);
 
     await withRecorder([FIRST], async (recorder) => {
       const response = await post(recorder, voice.dialect.path, wire);
@@ -290,7 +321,7 @@ test("an empty queue answers the done turn and lists the call as a side call", a
     const [stamp] = await stamps(recorder);
 
     expect(await response.json()).toStrictEqual(
-      anthropicVoice.message(DONE_TURN, anthropic.parse(BUFFERED, HARNESS), stamp as Stamp),
+      anthropicVoice.message(DONE_TURN, anthropic.parse(BUFFERED, HARNESS, HEAD), stamp as Stamp),
     );
     expect((await sideCalls(recorder)).map((call) => call.answer)).toEqual(["done"]);
   });
@@ -331,6 +362,7 @@ test("count_tokens records the count body parsed as sent, with no budget the wir
     expect(line?.request).toStrictEqual({
       harness: HARNESS,
       dialect: "anthropic",
+      ...KEPT_HEAD,
       model: "example-model",
       messages: [{ role: "user", parts: [{ type: "text", text: "Hello" }] }],
       params: {},
@@ -378,7 +410,7 @@ test("a client that drops its socket mid-body is recorded as unreadable, and the
     ]);
     expect(lines[0]).toMatchObject({ request: null, body: "", failure: expect.any(String) });
     expect(await next.json()).toStrictEqual(
-      anthropicVoice.message(FIRST, anthropic.parse(BUFFERED, HARNESS), second as Stamp),
+      anthropicVoice.message(FIRST, anthropic.parse(BUFFERED, HARNESS, HEAD), second as Stamp),
     );
   });
 });
@@ -426,25 +458,52 @@ test.each(SIDE_CALLS)(
   },
 );
 
-test("requests.jsonl keeps every call: raw body, kept headers, credential presence, the parsed Request, and how it was answered", async () => {
+// The kept headers are every header the harness sent but the credential and the connection's own (host,
+// content-length, connection), which bun's fetch sends on every post here: a name no table lists is kept, so a
+// harness's own header reaches the profile. The parsed request carries that head with the query after the path.
+// A header sent on two lines keeps both values on one line (node's `headersDistinct`; its `headers` drops a
+// repeated user-agent), a field the request's own Connection header names goes with the fixed list (RFC 9110
+// section 7.6.1), and a field neither names is kept.
+test("a header sent twice keeps both values joined, a field the Connection header names is dropped, and a field neither list names is kept", async () => {
+  await withRecorder([FIRST], async (recorder) => {
+    const { "user-agent": agent, ...rest } = HEADERS;
+    const status = await rawPost(recorder, "/v1/messages", BUFFERED, {
+      ...rest,
+      "user-agent": [agent, "example-plugin/2.0.0"],
+      connection: "X-Local",
+      "x-local": "1",
+      "x-retained": "yes",
+    });
+    const [line] = await readLog(recorder.log);
+
+    expect(status).toBe(200);
+    expect(line?.headers).toEqual({
+      ...KEPT_HEADERS,
+      "user-agent": `${agent}, example-plugin/2.0.0`,
+      "x-retained": "yes",
+    });
+  });
+});
+
+test("requests.jsonl keeps every call: raw body, every header but the credential and the connection's own, credential presence, the parsed Request under its head, and how it was answered", async () => {
   await withRecorder([FIRST, SECOND], async (recorder) => {
-    const { "x-api-key": _key, ...bare } = HEADERS;
-    await post(recorder, "/v1/messages", STREAMING);
-    await post(recorder, "/v1/messages", BUFFERED, bare);
+    await post(recorder, "/v1/messages?beta=true", STREAMING);
+    await post(recorder, "/v1/messages", BUFFERED, KEPT_HEADERS);
     const lines = await readLog(recorder.log);
 
     expect((await fs.readFile(recorder.log, "utf8")).trimEnd().split("\n")).toHaveLength(2);
     for (const line of lines) expect(new Date(line.time).toISOString()).toBe(line.time);
+    for (const name of CONNECTION_HEADERS) expect(lines[0]?.headers).not.toHaveProperty(name);
     expect(lines.map(({ time: _time, ...rest }) => rest)).toStrictEqual([
       {
         serial: 1,
         method: "POST",
-        path: "/v1/messages",
+        path: "/v1/messages?beta=true",
         dialect: "anthropic",
-        headers: bare,
+        headers: KEPT_HEADERS,
         authorization: true,
         body: JSON.stringify(STREAMING),
-        request: anthropic.parse(STREAMING, HARNESS),
+        request: anthropic.parse(STREAMING, HARNESS, { query: "beta=true", headers: KEPT_HEADERS }),
         answer: "scripted",
         streamed: true,
       },
@@ -453,10 +512,10 @@ test("requests.jsonl keeps every call: raw body, kept headers, credential presen
         method: "POST",
         path: "/v1/messages",
         dialect: "anthropic",
-        headers: bare,
+        headers: KEPT_HEADERS,
         authorization: false,
         body: JSON.stringify(BUFFERED),
-        request: anthropic.parse(BUFFERED, HARNESS),
+        request: anthropic.parse(BUFFERED, HARNESS, KEPT_HEAD),
         answer: "scripted",
         streamed: false,
       },
@@ -511,10 +570,10 @@ test("overlapping calls settle in the order their bodies arrived, so the log ord
 
     expect(lines.map((line) => line.request?.model)).toEqual(["first-model", "second-model"]);
     expect(await one.json()).toStrictEqual(
-      anthropicVoice.message(FIRST, anthropic.parse(first, HARNESS), stampOne as Stamp),
+      anthropicVoice.message(FIRST, anthropic.parse(first, HARNESS, HEAD), stampOne as Stamp),
     );
     expect(await two.json()).toStrictEqual(
-      anthropicVoice.message(SECOND, anthropic.parse(second, HARNESS), stampTwo as Stamp),
+      anthropicVoice.message(SECOND, anthropic.parse(second, HARNESS, HEAD), stampTwo as Stamp),
     );
   });
 });

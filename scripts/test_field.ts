@@ -51,9 +51,9 @@ const LABEL = "test_field";
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
-// The routes a provider serves a dialect at; a base URL that already ends in one would have the harness append its
-// own route after it.
-const PROVIDER_ROUTES = ["/messages", "/responses", "/chat/completions"];
+// The routes the dialects post to; a base URL that already ends in one would have the harness append its own route
+// after it.
+const PROVIDER_ROUTES = Object.values(DIALECTS).map((dialect) => dialect.path);
 // The one variable the key rides in where a harness reads its key from its environment through its config.
 const KEY_VARIABLE = "VERBATIM_FIELD_API_KEY";
 // Codex's own openai provider, which no model_providers entry may override: it moves by openai_base_url and
@@ -64,15 +64,15 @@ const CODEX_OPENAI = "openai";
 const CODEX_BUILT_IN = ["amazon-bedrock", "amazon-bedrock-runtime", "gcp", "ollama", "lmstudio"];
 const RESUME_MS = 300_000;
 const POST_MS = 60_000;
-const ANTHROPIC_VERSION = "2023-06-01";
 const KEY_MASK = "<api-key>";
 const URL_MASK = "<base-url>";
 
-// The headers the script sends itself, by their owner, so a --header naming one is refused rather than folded in.
+// The headers the script sends by their owner, so a --header naming one is refused rather than folded in: the key's,
+// and the two every derived request carries as the harness measured them.
 const OWNED_HEADERS: Readonly<Record<string, string>> = {
   authorization: "--api-key's (sent as Bearer)",
-  "content-type": "the dialect's",
-  "anthropic-version": "the dialect's",
+  "content-type": "the request's",
+  "anthropic-version": "the request's",
 };
 
 // One reply's worth of output: the Responses API's floor for max_output_tokens, enough under every dialect.
@@ -129,7 +129,6 @@ interface Resume {
 interface Wiring {
   /** The reason a turn cannot reach the harness on its command line, or nothing; settled before anything runs. */
   readonly turnRule?: (turn: string) => string | undefined;
-  readonly route: string;
   resume(input: ResumeInput): Promise<Resume>;
 }
 
@@ -153,7 +152,6 @@ function headerLines(endpoint: Endpoint): Readonly<Record<string, string>> {
 
 const WIRINGS: Readonly<Record<string, Wiring>> = {
   "claude-code": {
-    route: "/v1/messages",
     async resume({ binary, endpoint, model, placement, sessionId, turn }) {
       const env: Record<string, string> = {
         ...CLAUDE_QUIET,
@@ -189,7 +187,6 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
     },
   },
   codex: {
-    route: "/responses",
     // The provider table entry is named after the rollout's recorded model_provider: codex resumes a thread only
     // under a provider of that name.
     async resume({ binary, endpoint, model, placement, sessionId, files, turn }) {
@@ -258,7 +255,6 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
     },
   },
   opencode: {
-    route: "/v1/messages",
     async resume({ binary, endpoint, model, placement, sessionId, turn }) {
       const configDir = join(placement.userHome, ".config", "opencode");
       const config = join(configDir, "opencode.json");
@@ -318,7 +314,6 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
     },
   },
   antigravity: {
-    route: "/chat/completions",
     // Measured on 1.6.4: agy's -p is a bare flag and the prompt a positional it reads as a flag when it starts
     // with a dash (`-p --help` printed the usage, `-p -- -x` refused `-x` as undefined), so such a turn has no line.
     turnRule: (turn) =>
@@ -358,7 +353,6 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
     },
   },
   example: {
-    route: "/v1/messages",
     async resume({ binary, endpoint, model, files, turn }) {
       return {
         argv: [process.execPath, binary, `--session=${files[0] ?? ""}`, `--text=${turn}`],
@@ -596,32 +590,31 @@ function budgetOf(made: Request): number {
 }
 
 // The derived request, its output budget cut to one reply, rendered through the plug-in's dialect and posted where
-// the harness would post it, with the key as the harness sends it; the verdict is the status and, failed, the
-// provider's error class.
+// the harness would post it, under its own path, query, and headers, with the key as the harness sends it; the
+// verdict is the status and, failed, the provider's error class.
 async function shapeVerdict(
   endpoint: Endpoint,
-  wiring: Wiring,
   plugin: Harness,
   made: Request,
 ): Promise<Verdict<"shape">> {
-  const { body } = renderRequest({
+  const rendered = renderRequest({
     request: { ...made, params: { ...made.params, max_tokens: budgetOf(made) } },
     dialect: plugin.dialect,
   });
-  // The request's own headers as the dialect spells them, the user's beside, the key as the harness sends it.
+  // The request's own headers as the derive filled them, a user's line over one of the same name, the key last.
   const headers: Record<string, string> = {
-    "content-type": DIALECTS[plugin.dialect].contentType,
-    authorization: `Bearer ${endpoint.apiKey}`,
+    ...rendered.headers,
     ...headerLines(endpoint),
+    authorization: `Bearer ${endpoint.apiKey}`,
   };
-  if (plugin.dialect === "anthropic") headers["anthropic-version"] = ANTHROPIC_VERSION;
+  const query = rendered.query === "" ? "" : `?${rendered.query}`;
 
   let response: Response;
   try {
-    response = await fetch(`${endpoint.baseUrl}${wiring.route}`, {
+    response = await fetch(`${endpoint.baseUrl}${rendered.path}${query}`, {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(rendered.body),
       signal: AbortSignal.timeout(POST_MS),
     });
   } catch (error) {
@@ -709,7 +702,7 @@ async function realVerdicts(
       isolate: flags.fence,
       live: false,
     });
-    shape = await shapeVerdict(endpoint, wiring, plugin, derived.request);
+    shape = await shapeVerdict(endpoint, plugin, derived.request);
   } catch (error) {
     shape = failedVerdict("shape", error);
   }

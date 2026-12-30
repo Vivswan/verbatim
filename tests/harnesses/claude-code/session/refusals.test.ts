@@ -1955,12 +1955,7 @@ function stepsOf(document: SessionDocument): readonly Step[] {
 }
 
 async function writtenBack(document: SessionDocument, home: string): Promise<SessionDocument> {
-  const written = await writeChecked(document, profile(), {
-    home,
-    osHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const written = await writeChecked(document, profile(), placed(home));
 
   return readSession(written.paths[0] ?? "");
 }

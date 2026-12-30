@@ -1,10 +1,10 @@
-// `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so a body
-// leaf either build measured as varying past its grammar is not drift, one the grammar owned throughout is held to
-// the grammar, a message's blocks in another order are the harness's own, each body's own session is a placement,
-// a body that carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, the first
-// turn's framing is held to the grammar, and an undeclared-site row one build alone lists at a leaf either measured
-// as varying is that build's own reading of it. The build time, the binary path, and the sessions are each build's
-// own and expected; every other difference is drift.
+// `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so a leaf
+// of a live request (its head's or its body's) either build measured as varying past its grammar is not drift, one
+// the grammar owned throughout is held to the grammar, a message's blocks in another order are the harness's own,
+// each request's own session is a placement, a body that carries the prompt is judged by the prompt's spans, an
+// exemplar is held to its shape, the first turn's framing is held to the grammar, and an undeclared-site row one
+// build alone lists at a leaf either measured as varying is that build's own reading of it. The build time, the
+// binary path, and the sessions are each build's own and expected; every other difference is drift.
 
 import { difference, differenceBy } from "es-toolkit";
 import { atOrUnder } from "../../harnesses/contract/paths.ts";
@@ -27,11 +27,11 @@ import {
   stableShape,
 } from "../measure/unstable.ts";
 import {
-  type BodySessions,
   FIRST_TURN_KEYS,
   type Gap,
   type Profile,
   type Prompt,
+  type RequestSessions,
   type UnstableRow,
 } from "../store/records.ts";
 import { type Concurrency, measureProfile, withinReordered } from "./build.ts";
@@ -48,8 +48,8 @@ const SET_ASIDE: readonly (readonly string[])[] = [
 ];
 const OPTIONS = { labels: { before: "stored", after: "rebuilt" } } as const;
 
-// The two live bodies, under `request`, each with the session it continued under `sessions`.
-const BODIES = ["turn", "compact"] as const satisfies readonly (keyof BodySessions)[];
+// The two live requests, under `request`, each with the session it continued under `sessions`.
+const REQUESTS = ["turn", "compact"] as const satisfies readonly (keyof RequestSessions)[];
 
 // The prompt's text, judged by its own spans.
 const PROMPT_TEXT = "prompt.text";
@@ -84,12 +84,12 @@ interface Sides {
   readonly varied: readonly string[];
 }
 
-/** How the builds' lists measure a body leaf: varying past the grammar in one (set aside whole), under the grammar alone (held to it), or in no list (a stored build keeps no list of the leaves no rule named; the rebuild's runs show them). */
+/** How the builds' lists measure a request leaf: varying past the grammar in one (set aside whole), under the grammar alone (held to it), or in no list (a stored build keeps no list of the leaves no rule named; the rebuild's runs show them). */
 type LeafMeasure = "unowned" | "owned" | "unlisted";
 
-// The body an entry's path sits under, if any.
-function bodyOf(path: string): keyof BodySessions | undefined {
-  return BODIES.find((body) => path.startsWith(`request.${body}.`));
+// The live request an entry's path sits under, if any.
+function requestOf(path: string): keyof RequestSessions | undefined {
+  return REQUESTS.find((kind) => path.startsWith(`request.${kind}.`));
 }
 
 // A body text's offsets against the prompt: negative where the text holds the prompt whole (the system seat, or
@@ -120,7 +120,7 @@ function promptCopy(stored: string, rebuilt: string, prompt: Prompt): boolean {
   );
 }
 
-// Whether a body leaf's difference is the harness's own: a leaf a build measured as varying past its grammar,
+// Whether a request leaf's difference is the harness's own: a leaf a build measured as varying past its grammar,
 // whatever stands there (a per-home id the derive reads back, which no grammar names); else one that reads the
 // same with each side's own session masked, as the build read it; else, at a leaf a build measured as the grammar's
 // own throughout, a difference the grammar owns on both sides, the fixed text around the token judged; else a copy
@@ -128,7 +128,7 @@ function promptCopy(stored: string, rebuilt: string, prompt: Prompt): boolean {
 function leafMeasured(
   before: string,
   after: string,
-  body: keyof BodySessions,
+  kind: keyof RequestSessions,
   sides: Sides,
   measure: LeafMeasure,
 ): boolean {
@@ -137,8 +137,8 @@ function leafMeasured(
   const pairs = placedVariations(
     before,
     after,
-    sessionPlacements(before, sides.stored.sessions[body] ?? ""),
-    sessionPlacements(after, sides.rebuilt.sessions[body] ?? ""),
+    sessionPlacements(before, sides.stored.sessions[kind] ?? ""),
+    sessionPlacements(after, sides.rebuilt.sessions[kind] ?? ""),
   );
   if (pairs.length === 0) return true;
   if (measure === "owned" && ownedThroughout(before, after, pairs, sides.namer)) return true;
@@ -160,9 +160,9 @@ function unownedLeaves(profile: Profile, varied: readonly string[] = []): string
   return difference([...profile.unstable_leaves, ...varied], profile.owned_leaves);
 }
 
-// The leaves under both bodies, as the lists spell a leaf once for either.
-function bodyPaths(leaves: readonly string[]): string[] {
-  return BODIES.flatMap((body) => leaves.map((leaf) => `request.${body}.${leaf}`));
+// The leaves under both live requests, as the lists spell a leaf once for either.
+function requestPaths(leaves: readonly string[]): string[] {
+  return REQUESTS.flatMap((kind) => leaves.map((leaf) => `request.${kind}.${leaf}`));
 }
 
 // The wire leaves either profile names and the rebuild's two runs varied in, owned by the grammar or not, as the
@@ -175,14 +175,14 @@ function measuredLeaves(sides: Sides): Set<string> {
   ]);
 }
 
-// How a body leaf was measured, by the builds' lists: one build's two runs may agree where another's did not, so a
+// How a request leaf was measured, by the builds' lists: one build's two runs may agree where another's did not, so a
 // leaf either side measured is measured, and one side's unowned reading sets the leaf aside whatever the other owned.
 function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
   const { stored, rebuilt, varied } = sides;
   const unowned = leafMatcher(
-    bodyPaths([...unownedLeaves(stored), ...unownedLeaves(rebuilt, varied)]),
+    requestPaths([...unownedLeaves(stored), ...unownedLeaves(rebuilt, varied)]),
   );
-  const owned = leafMatcher(bodyPaths([...stored.owned_leaves, ...rebuilt.owned_leaves]));
+  const owned = leafMatcher(requestPaths([...stored.owned_leaves, ...rebuilt.owned_leaves]));
 
   return (path) => {
     if (unowned(path)) return "unowned";
@@ -192,7 +192,7 @@ function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
   };
 }
 
-// Whether a difference is the harness's own, in both bodies, by how the builds measured its leaf.
+// Whether a difference is the harness's own, in either live request, by how the builds measured its leaf.
 function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
   const { stored, rebuilt } = sides;
   const measure = leafMeasures(sides);
@@ -207,9 +207,9 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
     // check's.
     if (atOrUnder(entry.keys, FIRST_TURN_KEYS)) return grammarOwned(entry, sides.namer);
 
-    const body = bodyOf(entry.path);
-    if (body === undefined) return false;
-    if (withinReordered(entry.keys.slice(2), stored.request[body], rebuilt.request[body])) {
+    const kind = requestOf(entry.path);
+    if (kind === undefined) return false;
+    if (withinReordered(entry.keys.slice(2), stored.request[kind], rebuilt.request[kind])) {
       return true;
     }
     // A number pair (a creation time in fractional seconds) is judged by its spellings, as the build measured it.
@@ -219,7 +219,7 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
       return false;
     }
 
-    return leafMeasured(before, after, body, sides, measure(entry.path));
+    return leafMeasured(before, after, kind, sides, measure(entry.path));
   };
 }
 
@@ -269,15 +269,15 @@ function rowDrift(
   return oneSided(["gaps", "unstable"], stored, rebuilt, rowKey, (row) => kinds.has(row.kind));
 }
 
-// Whether an undeclared-site row one side alone holds names a body leaf either build measured as varying: that
+// Whether an undeclared-site row one side alone holds names a request leaf either build measured as varying: that
 // build's two runs agreed on text the other's did not, so the row is its reading of the harness's own variation.
 function atMeasuredLeaf(gap: Gap, leaves: ReadonlySet<string>): boolean {
   const leaf = undeclaredSiteLeaf(gap);
   if (leaf === undefined) return false;
 
-  return BODIES.some(
-    (body) =>
-      leaf.startsWith(`request.${body}.`) && leaves.has(leaf.slice(`request.${body}.`.length)),
+  return REQUESTS.some(
+    (kind) =>
+      leaf.startsWith(`request.${kind}.`) && leaves.has(leaf.slice(`request.${kind}.`.length)),
   );
 }
 

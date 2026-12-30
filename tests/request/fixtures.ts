@@ -7,6 +7,7 @@ import { basename, join, resolve } from "node:path";
 import type {
   DialectName,
   HarnessId,
+  Head,
   Message,
   Part,
   Request,
@@ -21,6 +22,9 @@ const TRANSLATE_ROOT = join(ROOT, "translate");
 
 /** The harness every test hands to parse; no fixture names one. */
 export const HARNESS: HarnessId = { name: "example-harness", version: "1.0.0" };
+
+/** The head every test hands to parse beside the harness: the fixtures are bodies, sent under nothing of their own. */
+export const HEAD: Head = { query: "", headers: {} };
 
 /** One hand-authored wire body, named by its file. */
 export type Fixture = readonly [name: string, wire: JsonObject];
@@ -228,6 +232,7 @@ export function invented(dialect: DialectName): Request {
   return {
     harness: HARNESS,
     dialect,
+    ...HEAD,
     model: "m",
     system: [{ text: "Be brief.", extras }],
     tools: [{ type: "function", name: "read_file", parameters: { type: "object" }, extras }],

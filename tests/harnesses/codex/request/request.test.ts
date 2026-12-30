@@ -39,11 +39,11 @@ import { alignRequest } from "../../../../src/profile/measure/compare.ts";
 import {
   fillSlots,
   findSlots,
-  markBody,
+  markLive,
   rendererOf,
 } from "../../../../src/profile/measure/slots.ts";
 import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
+import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -164,18 +164,21 @@ test("the context window id is the header's when it is a UUIDv7 and a fresh UUID
   ];
   // The live turn's metadata string carries the key (0.179.0's `x-codex-turn-metadata`), which the hand
   // profile's request does not spell: the derive replaces the keys the live string names.
-  const live = PROFILE.request.turn.client_metadata as JsonObject;
+  const live = PROFILE.request.turn.body.client_metadata as JsonObject;
   const profile: Profile = {
     ...PROFILE,
     request: {
       ...PROFILE.request,
       turn: {
         ...PROFILE.request.turn,
-        client_metadata: {
-          ...live,
-          "x-codex-turn-metadata": JSON.stringify({
-            context_window_id: "00000000-0000-7000-8000-00000000ffff",
-          }),
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: {
+            ...live,
+            "x-codex-turn-metadata": JSON.stringify({
+              context_window_id: "00000000-0000-7000-8000-00000000ffff",
+            }),
+          },
         },
       },
     },
@@ -254,6 +257,18 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
     content: [{ type: "input_text", text: "Second turn." }],
   });
   expect(isUuid(input[5]?.id, 7, "msg_")).toBe(true);
+  // The head names the thread as the body's client metadata does (measured on 0.179.0): the thread id under three
+  // names, the window key spelled as the body spells it, the rest as the probe sent them.
+  const metadata = (request.params.extras?.client_metadata ?? {}) as JsonObject;
+  expect(request.query).toBe("");
+  expect(request.headers).toEqual({
+    ...PROFILE.request.turn.headers,
+    "session-id": "00000000-0000-4000-8000-000000000001",
+    "thread-id": "00000000-0000-4000-8000-000000000001",
+    "x-client-request-id": "00000000-0000-4000-8000-000000000001",
+    "x-codex-window-id": String(metadata["x-codex-window-id"]),
+    "x-codex-turn-metadata": String(metadata["x-codex-turn-metadata"]),
+  });
   expect(request.params.extras).toMatchObject({
     prompt_cache_key: "00000000-0000-4000-8000-000000000001",
     parallel_tool_calls: true,
@@ -288,6 +303,22 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
     [undefined],
     [undefined],
   ]);
+});
+
+// Codex spells the turn metadata string through its ASCII serializer (`to_ascii_json_string`,
+// utils/string/src/json.rs), in the body's client metadata and in the header alike: a model name outside ASCII is
+// escaped as UTF-16 units in both, where JSON.stringify would carry the character raw.
+test("a model name outside ASCII is \\u-escaped in the turn metadata string, in the body and in its header alike", () => {
+  const model = "mod\u00e8le";
+  const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "x" }, PLACEMENT, {
+    ...RECORDED,
+    model,
+  });
+  const spelled = String(metadataOf(request)["x-codex-turn-metadata"]);
+
+  expect(spelled).toContain('"model":"mod\\u00e8le"');
+  expect(request.headers["x-codex-turn-metadata"]).toBe(spelled);
+  expect((JSON.parse(spelled) as JsonObject).model).toBe(model);
 });
 
 test("a request read off the wire with a custom tool call is placed by the call id its opaque items carry: the call and its output name the action, the reasoning and the reply their steps", async () => {
@@ -1372,11 +1403,12 @@ test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON
   });
   const accented = "probe-\u00e9";
 
-  expect(markBody(body(accented, "probe-\\u00e9"), { model: accented }, render, "turn")).toEqual(
-    body("{model}", "{model:json}"),
-  );
-  expect(markBody(body("probe-e", "probe-e"), { model: "probe-e" }, render, "turn")).toEqual(
-    body("{model}", "{model:json}"),
+  const live = (wire: JsonObject): LiveRequest => ({ query: "", headers: {}, body: wire });
+  expect(
+    markLive(live(body(accented, "probe-\\u00e9")), { model: accented }, render, "turn"),
+  ).toEqual(live(body("{model}", "{model:json}")));
+  expect(markLive(live(body("probe-e", "probe-e")), { model: "probe-e" }, render, "turn")).toEqual(
+    live(body("{model}", "{model:json}")),
   );
   expect(
     fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: accented }, render),
@@ -1446,7 +1478,7 @@ test("a trajectory from another harness derives: Codex sends its own base text a
 // `to` writes from another harness's trajectory) resumes a legacy window, whose prefix Codex rebuilds per request
 // under ids it derives from the thread and the content; the developer blocks item gains the `<tools>` block.
 function liteTools(): JsonObject[] {
-  const [declaration] = PROFILE_LITE.request.turn.input as JsonObject[];
+  const [declaration] = PROFILE_LITE.request.turn.body.input as JsonObject[];
 
   return declaration?.tools as JsonObject[];
 }
@@ -1780,7 +1812,7 @@ test("under a lite profile the stored base hash is judged against the current mo
   ];
   const moved = setInUnsafe(
     PROFILE_LITE,
-    ["request", "turn", "input", 1, "content", 0, "text"],
+    ["request", "turn", "body", "input", 1, "content", 0, "text"],
     "Updated base.",
   ) as Profile;
   const derive = (turned: SessionDocument, profile: Profile) =>
@@ -1923,7 +1955,7 @@ test("under a lite profile the pair re-sent behind a written compaction carries 
   ]);
   const moved = setInUnsafe(
     PROFILE_LITE,
-    ["request", "turn", "input", 1, "content", 0, "text"],
+    ["request", "turn", "body", "input", 1, "content", 0, "text"],
     "Updated base.",
   ) as Profile;
   const input = inputOf(
@@ -1962,7 +1994,7 @@ test("under a lite profile a seeded thread is judged against agent.system_instru
   });
   const moved = setInUnsafe(
     PROFILE_LITE,
-    ["request", "turn", "input", 1, "content", 0, "text"],
+    ["request", "turn", "body", "input", 1, "content", 0, "text"],
     "Updated base.",
   ) as Profile;
   const derive = (turned: SessionDocument, profile = PROFILE_LITE) =>
@@ -2650,7 +2682,7 @@ test("the derived base item carries agent.system_instructions under the id of th
   // A profile whose live request sends another base text than the fixture's header, so the two sources tell apart.
   const profile = setInUnsafe(
     PROFILE,
-    ["request", "turn", "input", 0, "content", 0, "text"],
+    ["request", "turn", "body", "input", 0, "content", 0, "text"],
     "You are the live agent.",
   ) as Profile;
   const derive = (turned: SessionDocument) =>

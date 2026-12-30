@@ -12,7 +12,16 @@ import type { DialectName } from "../../src/request/records.ts";
 import { translate } from "../../src/request/translate.ts";
 import { type JsonObject, losslessJson } from "../../src/shared/json.ts";
 import { covered } from "../harnesses/census/record-census.ts";
-import { fixtures, HARNESS, invented, NAMES, PAIRS, pairFixture, REFUSED } from "./fixtures.ts";
+import {
+  fixtures,
+  HARNESS,
+  HEAD,
+  invented,
+  NAMES,
+  PAIRS,
+  pairFixture,
+  REFUSED,
+} from "./fixtures.ts";
 import { extraKeysOf, outside, SAME_DIALECT_ONLY } from "./vocabulary.ts";
 
 // A minimal body per dialect, and the same body carrying every key the same-dialect exemption names.
@@ -52,7 +61,7 @@ describe.each(PAIRS)("%s to %s", (from, to) => {
   const { source, target, dropped } = pairFixture(from, to);
 
   test("the hand-authored source body renders as the exact target body, the dropped list as written, and the target parses it back", () => {
-    const parsed = DIALECTS[from].parse(source, HARNESS);
+    const parsed = DIALECTS[from].parse(source, HARNESS, HEAD);
     const translated = translate(parsed, to);
     const body = DIALECTS[to].render(translated.request);
 
@@ -61,7 +70,7 @@ describe.each(PAIRS)("%s to %s", (from, to) => {
     // node's deepStrictEqual tells a literal from a plain object spelled like one, which bun's toEqual does not.
     deepStrictEqual(losslessJson(JSON.stringify(body)), target);
     expect(translated.dropped).toEqual(dropped);
-    expect(() => DIALECTS[to].parse(body, HARNESS)).not.toThrow();
+    expect(() => DIALECTS[to].parse(body, HARNESS, HEAD)).not.toThrow();
     expect(outside(body, to)).toEqual([]);
   });
 });
@@ -85,7 +94,7 @@ test.each(NAMES)(
 describe.each(NAMES)("%s census", (name) => {
   test("its own fixtures render within its table, the planted foreign key and its legacy keys aside", () => {
     for (const [file, wire] of fixtures(name)) {
-      const body = DIALECTS[name].render(DIALECTS[name].parse(wire, HARNESS));
+      const body = DIALECTS[name].render(DIALECTS[name].parse(wire, HARNESS, HEAD));
 
       expect([file, outside(body, name, SAME_DIALECT_ONLY[name])]).toEqual([file, []]);
     }
@@ -95,7 +104,7 @@ describe.each(NAMES)("%s census", (name) => {
     "every fixture translated to %s renders within that table, and that dialect parses the body",
     (to) => {
       for (const [file, wire] of fixtures(name)) {
-        const parsed = DIALECTS[name].parse(wire, HARNESS);
+        const parsed = DIALECTS[name].parse(wire, HARNESS, HEAD);
         const refusal = REFUSED[`${name}->${to}`]?.[file];
         if (refusal !== undefined) {
           expect(() => translate(parsed, to)).toThrow(refusal);
@@ -105,7 +114,7 @@ describe.each(NAMES)("%s census", (name) => {
         const body = DIALECTS[to].render(translate(parsed, to).request);
 
         expect([file, outside(body, to)]).toEqual([file, []]);
-        expect(() => DIALECTS[to].parse(body, HARNESS)).not.toThrow();
+        expect(() => DIALECTS[to].parse(body, HARNESS, HEAD)).not.toThrow();
       }
     },
   );

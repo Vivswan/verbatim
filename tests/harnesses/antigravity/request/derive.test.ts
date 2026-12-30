@@ -29,7 +29,7 @@ import type { Placement, SessionDocument } from "../../../../src/harnesses/contr
 import {
   fillSlots,
   findSlots,
-  markBody,
+  markLive,
   rendererOf,
 } from "../../../../src/profile/measure/slots.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
@@ -534,13 +534,18 @@ test("the model's display name is marked at the settings change as {model:displa
     `The user changed setting \`Model Selection\` from None to ${name}. No need to comment`;
   const render = rendererOf(harness);
 
-  // The id spelled bare in prose is no site: the body's `model` leaf is, which markBody reads by its path.
+  // The id spelled bare in prose is no site: the body's `model` leaf is, which markLive reads by its path.
   expect(
     findSlots(`${sentence("probe-model")} model probe-model`, { model: "probe-model" }, render),
   ).toEqual({ text: `${sentence("{model:display}")} model probe-model`, slots: ["model"] });
-  expect(markBody({ model: "probe-model" }, { model: "probe-model" }, render, "turn")).toEqual({
-    model: "{model}",
-  });
+  expect(
+    markLive(
+      { query: "", headers: {}, body: { model: "probe-model" } },
+      { model: "probe-model" },
+      render,
+      "turn",
+    ),
+  ).toEqual({ query: "", headers: {}, body: { model: "{model}" } });
   expect(findSlots(sentence("Gemini 4 Neon (High)"), { model: "gemini-4-neon" }, render)).toEqual({
     text: sentence("{model:display}"),
     slots: ["model"],
@@ -1144,18 +1149,21 @@ test("the skills block keeps its shape with one newline before its close, with n
       ...fixture.request,
       turn: {
         ...fixture.request.turn,
-        messages: [
-          {
-            role: "system",
-            content: [
-              {
-                type: "text",
-                text: "<skills>\nAvailable skills:\n- zeta-builtin ({home}/skills/zeta/SKILL.md): Z.\n- alpha-builtin ({home}/skills/alpha/SKILL.md): A.\n</skills>\n<after>\nkept\n</after>\n",
-              },
-            ],
-          },
-          { role: "user", content: "hi" },
-        ],
+        body: {
+          ...fixture.request.turn.body,
+          messages: [
+            {
+              role: "system",
+              content: [
+                {
+                  type: "text",
+                  text: "<skills>\nAvailable skills:\n- zeta-builtin ({home}/skills/zeta/SKILL.md): Z.\n- alpha-builtin ({home}/skills/alpha/SKILL.md): A.\n</skills>\n<after>\nkept\n</after>\n",
+                },
+              ],
+            },
+            { role: "user", content: "hi" },
+          ],
+        },
       },
     },
   };
@@ -1677,7 +1685,7 @@ test("a session whose rows label the model derives the body's model from the row
     const plain = await readTrajectory(fixtureDb(dir));
     const rewritten = setInUnsafe(
       fixture,
-      ["request", "turn", "model"],
+      ["request", "turn", "body", "model"],
       "gemini-3.1-pro-preview",
     ) as Profile;
     const { profile, values } = filledFor(rewritten, plain, placement, {
@@ -1862,8 +1870,10 @@ function withCompactionMessages(
   if (profile.request.compact === null)
     throw new Error("the fixture profile has no compaction body");
 
-  return updateInUnsafe(profile, ["request", "compact", "messages"], (messages: JsonValue[]) =>
-    rewrite(messages),
+  return updateInUnsafe(
+    profile,
+    ["request", "compact", "body", "messages"],
+    (messages: JsonValue[]) => rewrite(messages),
   ) as Profile;
 }
 
@@ -2409,10 +2419,13 @@ test("a rule file with no skills block to follow refuses by name, and the compac
       ...fixture.request,
       turn: {
         ...fixture.request.turn,
-        messages: [
-          { role: "system", content: "<identity>\nBare.\n</identity>\n" },
-          { role: "user", content: "hi" },
-        ],
+        body: {
+          ...fixture.request.turn.body,
+          messages: [
+            { role: "system", content: "<identity>\nBare.\n</identity>\n" },
+            { role: "user", content: "hi" },
+          ],
+        },
       },
     },
   };
@@ -2448,10 +2461,13 @@ test("the prompt names the conversation the session is written under, in place o
       ...fixture.request,
       turn: {
         ...fixture.request.turn,
-        messages: [
-          { role: "system", content: prompt },
-          { role: "user", content: "hi" },
-        ],
+        body: {
+          ...fixture.request.turn.body,
+          messages: [
+            { role: "system", content: prompt },
+            { role: "user", content: "hi" },
+          ],
+        },
       },
     },
   };

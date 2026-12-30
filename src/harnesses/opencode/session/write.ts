@@ -25,6 +25,7 @@ import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { Session } from "@opencode/schema/session";
 import { omit } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
@@ -89,6 +90,7 @@ import {
   unfinishedAs,
   usageAsRead,
 } from "../harness/records.ts";
+import { type ProjectRoots, projectIdOf } from "./project.ts";
 import { walk } from "./unsupported.ts";
 import { checkSchema, databasePath, sessionModelOf } from "./util.ts";
 
@@ -215,6 +217,40 @@ function mintId(prefix: string, at: number): string {
   }
 
   return `${prefix}${at.toString(16).padStart(12, "0")}${tail}`;
+}
+
+// The bytes of an id's digest a session id is spelled from, so one trajectory id gives one session id on every
+// write and the derive names the same session in its headers.
+const ID_TIME_BYTES = 6;
+
+// A session id's two parts from `seed`'s digest: the time as its first bytes, the tail as the next ones read into the
+// alphabet (a byte's remainder is as even as an id needs).
+function derivedParts(seed: string): { readonly time: number; readonly tail: string } {
+  const digest = createHash("sha256").update(seed).digest();
+  const time = digest.subarray(0, ID_TIME_BYTES).readUIntBE(0, ID_TIME_BYTES);
+  let tail = "";
+  for (let index = 0; index < ID_RANDOM_LENGTH; index++) {
+    tail += ID_ALPHABET[(digest[ID_TIME_BYTES + index] ?? 0) % ID_ALPHABET.length];
+  }
+
+  return { time, tail };
+}
+
+/**
+ * The session id the store holds a trajectory under: the trajectory's own id when it is in the store's grammar and
+ * well formed (the id column gives a lone surrogate back replaced); else one spelled from the trajectory alone, its
+ * start (the header's, else the first step's) as the time part and its id's digest as the tail, an untimed one
+ * taking both parts from the digest, so the writer and `deriveRequest` name one session and no clock is read.
+ */
+export function sessionIdOf(entry: TrajectoryWithSteps): string {
+  const id = entry.trajectory_id;
+  if (id.startsWith(SESSION_ID_PREFIX) && id.isWellFormed()) return id;
+
+  const parts = derivedParts(id);
+  const start = entry.trajectory.start_time ?? entry.steps[0]?.start_time;
+  const created = ms(start, parts.time);
+
+  return `${SESSION_ID_PREFIX}${created.toString(16).padStart(12, "0")}${parts.tail}`;
 }
 
 /** A fresh session slug: the writer's prefix and six lowercase letters, each drawn evenly. */
@@ -1105,15 +1141,35 @@ function bootstrap(db: DatabaseSync, schema: JsonObject): void {
   }
 }
 
+// The id the root's recorded project keeps for the workspace: its own, where the workspace is the directory it
+// recorded.
+function recordedProjectId(kept: JsonObject, workspace: string): string | undefined {
+  return kept.worktree === workspace && typeof kept.id === "string" ? kept.id : undefined;
+}
+
+/**
+ * The project id the writer gives the root's session in a store holding no project yet: the recorded one where
+ * the workspace is the directory it recorded, else the one the harness resolves at the roots (`projectIdOf`); what
+ * `deriveRequest` names in the project header, since a request's own write is into a fresh store.
+ */
+export function writtenProjectId(root: TrajectoryWithSteps, roots: ProjectRoots): string {
+  const record = (verbatimExtension("trajectory", root.trajectory)?.record ?? {}) as JsonObject;
+  const kept = (record.project ?? {}) as JsonObject;
+
+  return recordedProjectId(kept, roots.workspace) ?? projectIdOf(roots);
+}
+
 // The project row for the workspace: the one already there, else the root's recorded project over the exemplar,
 // under the id it was read with where the workspace is the directory it recorded (the row as read, byte for
-// byte), and under a digest of the workspace where the placement names another directory.
+// byte), and under the id the harness resolves at the placement's roots where it names another directory (git at
+// the tree, the claimed workspace in a digest, the OS home for git's environment).
 function projectRow(
   db: DatabaseSync,
   profile: Profile,
-  workspace: string,
+  target: Placement,
   kept: JsonObject,
 ): ProjectRow {
+  const { workspace } = target;
   const existing = db.prepare("SELECT * FROM project WHERE worktree = ?").get(workspace) as
     | ProjectRow
     | undefined;
@@ -1123,14 +1179,14 @@ function projectRow(
   const now = Date.now();
   // The recorded id stands only while no row of the destination holds it for another directory (one for this
   // directory was found above), since the store keys a project by its id.
-  const recorded = kept.worktree === workspace && typeof kept.id === "string" ? kept.id : undefined;
+  const recorded = recordedProjectId(kept, workspace);
   const taken =
     recorded !== undefined &&
     db.prepare("SELECT id FROM project WHERE id = ?").get(recorded) !== undefined;
   const id =
     recorded !== undefined && !taken
       ? recorded
-      : createHash("sha1").update(workspace).digest("hex");
+      : projectIdOf({ workspace, tree: target.tree, osHome: target.osHome });
   // The id the writer would give the workspace held by a row for another directory is the destination's state,
   // named before the store's own constraint would.
   const held = db.prepare("SELECT worktree FROM project WHERE id = ?").get(id) as
@@ -1197,18 +1253,9 @@ function openStore(database: string, created: readonly string[], profile: Profil
   return db;
 }
 
-// A session id the store keeps as given: in its grammar, and well formed, since the id column gives a lone
-// surrogate back replaced; any other trajectory id is minted anew.
+// Each trajectory's session id, by `sessionIdOf`.
 function sessionIds(document: AtifTrajectory): Map<string, string> {
-  const ids = new Map<string, string>();
-  for (const entry of document.trajectories) {
-    const id = entry.trajectory_id;
-    const created = ms(entry.trajectory.start_time, Date.now());
-    const kept = id.startsWith(SESSION_ID_PREFIX) && id.isWellFormed();
-    ids.set(id, kept ? id : mintId(SESSION_ID_PREFIX, created));
-  }
-
-  return ids;
+  return new Map(document.trajectories.map((entry) => [entry.trajectory_id, sessionIdOf(entry)]));
 }
 
 function writeSession(
@@ -1287,7 +1334,7 @@ export async function write(
       const rootRecord = (verbatimExtension("trajectory", root.trajectory)?.record ??
         {}) as JsonObject;
       const keptProject = (rootRecord.project ?? {}) as JsonObject;
-      const project = projectRow(db, profile, target.workspace, keptProject);
+      const project = projectRow(db, profile, target, keptProject);
       for (const [index, entry] of trajectory.trajectories.entries()) {
         const base = trajectoryKeys(trajectory, index);
         const row = sessionRow(entry, ids, project, profile, target, base);
@@ -1318,7 +1365,7 @@ export async function write(
   }
 }
 
-/** A new session id in the store's grammar: `ses_`, the time in hex, then random letters and digits. */
+/** A fresh session id as the harness mints one (`Session.ID.create`): a 12-hex prefix combining the descending timestamp and a counter, then 14 random characters; the harness's listing sorts by time_updated with the id as the tie-break. */
 export function mint(): string {
-  return mintId(SESSION_ID_PREFIX, Date.now());
+  return Session.ID.create();
 }

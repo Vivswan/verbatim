@@ -1,10 +1,12 @@
 // The client metadata minted for a turn: the thread's keys, the turn's, the window and the installation, the
-// originator the thread resumes under, and the `x-codex-turn-metadata` string, the live one with the same keys
-// replaced and the settled effort set among its extras as Codex serializes them.
+// originator the thread resumes under, the `x-codex-turn-metadata` string, the live one with the same keys
+// replaced and the settled effort set among its extras as Codex serializes them, and the request's head, where
+// Codex repeats the thread's id and two of the metadata's values as headers.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mapValues, omit, partition, sortBy } from "es-toolkit";
 import type { Profile } from "../../../profile/store/records.ts";
+import type { Head } from "../../../request/records.ts";
 import {
   isJsonObject,
   type JsonObject,
@@ -68,6 +70,11 @@ const INSTALLATION_KEY = "x-codex-installation-id";
 const THREAD_KEYS = ["thread_id", "session_id"];
 
 const TURN_KEYS = ["turn_id", "root_turn_id"];
+
+// The headers Codex names the thread in (measured on 0.179.0), and the two its client metadata also carries as
+// headers, spelled as the body spells them; the derive fills each where the probe's head carries it.
+const THREAD_HEADERS = ["session-id", "thread-id", "x-client-request-id"];
+const METADATA_HEADERS = [TURN_METADATA, WINDOW_KEY];
 
 /** The ids the client metadata carries for this turn: the thread's, the turn's, the window count so far, and the context window's. */
 export interface TurnIds {
@@ -210,4 +217,19 @@ function executed(object: JsonObject, live: JsonObject, effort: string | undefin
   return effective === undefined
     ? omit(object, [REASONING_EFFORT_KEY])
     : withExtra(object, REASONING_EFFORT_KEY, effective);
+}
+
+/**
+ * The probe's head with the thread's id where Codex names the thread, and the client metadata's own values where a
+ * header repeats one of its keys; a header the probe's head lacks is never added.
+ */
+export function headOf(live: Head, metadata: JsonValue | undefined, threadId: string): Head {
+  const headers = mapValues(live.headers, (value, name) => {
+    if (THREAD_HEADERS.includes(name)) return threadId;
+    const own = isJsonObject(metadata) ? metadata[name] : undefined;
+
+    return METADATA_HEADERS.includes(name) && typeof own === "string" ? own : value;
+  });
+
+  return { query: live.query, headers };
 }

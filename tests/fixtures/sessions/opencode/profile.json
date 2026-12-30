@@ -75,193 +75,225 @@
   },
   "request": {
     "turn": {
-      "model": "{model}",
-      "system": [
-        {
-          "type": "text",
-          "text": "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        },
-        {
-          "type": "text",
-          "text": "# Your Model\n- Name: {model}\n- Provider ID: anthropic\n- Model ID: {model}"
-        },
-        {
-          "type": "text",
-          "text": "# Code Mode\n\nThe tools and namespaces below cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Tools\n\n- tools.example_tool({ query: string }): Promise<string> // An example tool.\n\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n- automation // Schedule jobs.\n- opencode // Tools for managing OpenCode itself. (more: search)\n  - tools.opencode.worktree_list(): Promise<{\n    worktrees: Array<string>,\n  }> // List a repository's worktrees.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <id>opencode</id>\n    <name>OpenCode</name>\n    <description>Use this skill for any question about OpenCode itself.</description>\n  </skill>\n  <skill>\n    <id>probe-skill</id>\n    <name>probe-skill</name>\n    <description>A probe skill that marks the session</description>\n  </skill>\n  <skill>\n    <id>report</id>\n    <name>Report</name>\n    <description>Use when the user wants to report an opencode issue or bug.</description>\n  </skill>\n</available_skills>\n\nInstructions from: {home}/.config/opencode/AGENTS.md\n# Probe memory\n\nThe user prefers short answers.\n\n\nInstructions from: {cwd}/AGENTS.md\n# Probe placement\n\nAlways answer in one line.\n\n\nToday's date: {date}\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: {cwd}\n  Workspace root folder: {cwd}\n  Is directory a git repo: {git}\n  Platform: {os}\n</env>\n\nPrefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n"
-        },
-        {
-          "type": "text",
-          "text": "When you create a worktree outside the current working directory, consider making it the session's working directory.",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        }
-      ],
-      "messages": [
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "Read notes.txt and tell me what it says.",
-              "cache_control": {
-                "type": "ephemeral"
-              }
+      "query": "beta=true",
+      "headers": {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "example-beta-2026-01-01",
+        "x-opencode-client": "cli",
+        "x-opencode-project": "000000000000000000000000000000000000f1a7",
+        "x-opencode-session": "ses_0000000000000fixture",
+        "x-opencode-session-id": "ses_0000000000000fixture",
+        "x-session-affinity": "ses_0000000000000fixture",
+        "x-session-id": "ses_0000000000000fixture",
+        "b3": "000000000000000000000000000000a1-000000000000a1b2-1-000000000000c3d4",
+        "traceparent": "00-000000000000000000000000000000a1-000000000000a1b2-01"
+      },
+      "body": {
+        "model": "{model}",
+        "system": [
+          {
+            "type": "text",
+            "text": "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n",
+            "cache_control": {
+              "type": "ephemeral"
             }
-          ]
-        }
-      ],
-      "tools": [
-        {
-          "name": "read",
-          "description": "Reads a file from the local filesystem.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "path": {
-                "type": "string",
-                "description": "The path to the file to read"
-              }
-            },
-            "required": ["path"]
-          }
-        },
-        {
-          "name": "shell",
-          "description": "Execute a shell command and return its output.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "command": {
-                "type": "string",
-                "description": "The command string to execute"
-              }
-            },
-            "required": ["command"]
-          }
-        },
-        {
-          "name": "skill",
-          "description": "Load a skill's instructions into the conversation.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "description": "The ID of an available skill"
-              }
-            },
-            "required": ["id"]
           },
-          "cache_control": {
-            "type": "ephemeral"
+          {
+            "type": "text",
+            "text": "# Your Model\n- Name: {model}\n- Provider ID: anthropic\n- Model ID: {model}"
+          },
+          {
+            "type": "text",
+            "text": "# Code Mode\n\nThe tools and namespaces below cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Tools\n\n- tools.example_tool({ query: string }): Promise<string> // An example tool.\n\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n- automation // Schedule jobs.\n- opencode // Tools for managing OpenCode itself. (more: search)\n  - tools.opencode.worktree_list(): Promise<{\n    worktrees: Array<string>,\n  }> // List a repository's worktrees.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <id>opencode</id>\n    <name>OpenCode</name>\n    <description>Use this skill for any question about OpenCode itself.</description>\n  </skill>\n  <skill>\n    <id>probe-skill</id>\n    <name>probe-skill</name>\n    <description>A probe skill that marks the session</description>\n  </skill>\n  <skill>\n    <id>report</id>\n    <name>Report</name>\n    <description>Use when the user wants to report an opencode issue or bug.</description>\n  </skill>\n</available_skills>\n\nInstructions from: {home}/.config/opencode/AGENTS.md\n# Probe memory\n\nThe user prefers short answers.\n\n\nInstructions from: {cwd}/AGENTS.md\n# Probe placement\n\nAlways answer in one line.\n\n\nToday's date: {date}\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: {cwd}\n  Workspace root folder: {cwd}\n  Is directory a git repo: {git}\n  Platform: {os}\n</env>\n\nPrefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n"
+          },
+          {
+            "type": "text",
+            "text": "When you create a worktree outside the current working directory, consider making it the session's working directory.",
+            "cache_control": {
+              "type": "ephemeral"
+            }
           }
-        }
-      ],
-      "stream": true,
-      "max_tokens": 4000
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Read notes.txt and tell me what it says.",
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "read",
+            "description": "Reads a file from the local filesystem.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "The path to the file to read"
+                }
+              },
+              "required": ["path"]
+            }
+          },
+          {
+            "name": "shell",
+            "description": "Execute a shell command and return its output.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "The command string to execute"
+                }
+              },
+              "required": ["command"]
+            }
+          },
+          {
+            "name": "skill",
+            "description": "Load a skill's instructions into the conversation.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "The ID of an available skill"
+                }
+              },
+              "required": ["id"]
+            },
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ],
+        "stream": true,
+        "max_tokens": 4000
+      }
     },
     "compact": {
-      "model": "{model}",
-      "system": [
-        {
-          "type": "text",
-          "text": "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        },
-        {
-          "type": "text",
-          "text": "# Your Model\n- Name: {model}\n- Provider ID: anthropic\n- Model ID: {model}"
-        },
-        {
-          "type": "text",
-          "text": "# Code Mode\n\nThe tools and namespaces below cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Tools\n\n- tools.example_tool({ query: string }): Promise<string> // An example tool.\n\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n- automation // Schedule jobs.\n- opencode // Tools for managing OpenCode itself. (more: search)\n  - tools.opencode.worktree_list(): Promise<{\n    worktrees: Array<string>,\n  }> // List a repository's worktrees.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <id>opencode</id>\n    <name>OpenCode</name>\n    <description>Use this skill for any question about OpenCode itself.</description>\n  </skill>\n  <skill>\n    <id>probe-skill</id>\n    <name>probe-skill</name>\n    <description>A probe skill that marks the session</description>\n  </skill>\n  <skill>\n    <id>report</id>\n    <name>Report</name>\n    <description>Use when the user wants to report an opencode issue or bug.</description>\n  </skill>\n</available_skills>\n\nInstructions from: {home}/.config/opencode/AGENTS.md\n# Probe memory\n\nThe user prefers short answers.\n\n\nInstructions from: {cwd}/AGENTS.md\n# Probe placement\n\nAlways answer in one line.\n\n\nToday's date: {date}\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: {cwd}\n  Workspace root folder: {cwd}\n  Is directory a git repo: {git}\n  Platform: {os}\n</env>\n\nPrefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n"
-        },
-        {
-          "type": "text",
-          "text": "When you create a worktree outside the current working directory, consider making it the session's working directory.",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        }
-      ],
-      "messages": [
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "Thanks."
+      "query": "beta=true",
+      "headers": {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "example-beta-2026-01-01",
+        "x-opencode-client": "cli",
+        "x-opencode-project": "000000000000000000000000000000000000f1a7",
+        "x-opencode-session": "ses_0000000000000fixture",
+        "x-opencode-session-id": "ses_0000000000000fixture",
+        "x-session-affinity": "ses_0000000000000fixture",
+        "x-session-id": "ses_0000000000000fixture",
+        "b3": "000000000000000000000000000000a1-000000000000a1b2-1-000000000000c3d4",
+        "traceparent": "00-000000000000000000000000000000a1-000000000000a1b2-01"
+      },
+      "body": {
+        "model": "{model}",
+        "system": [
+          {
+            "type": "text",
+            "text": "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n",
+            "cache_control": {
+              "type": "ephemeral"
             }
-          ]
-        },
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "You MUST summarize the conversation above into a structured summary that will be given to another agent to resume the work.\n\nYou MUST use this format for your response.\n<template>\n## Objective\n- [one or two brief sentences]\n\n## Work State\n### Completed\n- [goals that have been completed; otherwise \"(none)\"]\n</template>\n\nReturn only the structured summary in the requested format.",
-              "cache_control": {
-                "type": "ephemeral"
-              }
-            }
-          ]
-        }
-      ],
-      "tools": [
-        {
-          "name": "read",
-          "description": "Reads a file from the local filesystem.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "path": {
-                "type": "string",
-                "description": "The path to the file to read"
-              }
-            },
-            "required": ["path"]
-          }
-        },
-        {
-          "name": "shell",
-          "description": "Execute a shell command and return its output.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "command": {
-                "type": "string",
-                "description": "The command string to execute"
-              }
-            },
-            "required": ["command"]
-          }
-        },
-        {
-          "name": "skill",
-          "description": "Load a skill's instructions into the conversation.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "description": "The ID of an available skill"
-              }
-            },
-            "required": ["id"]
           },
-          "cache_control": {
-            "type": "ephemeral"
+          {
+            "type": "text",
+            "text": "# Your Model\n- Name: {model}\n- Provider ID: anthropic\n- Model ID: {model}"
+          },
+          {
+            "type": "text",
+            "text": "# Code Mode\n\nThe tools and namespaces below cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Tools\n\n- tools.example_tool({ query: string }): Promise<string> // An example tool.\n\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n- automation // Schedule jobs.\n- opencode // Tools for managing OpenCode itself. (more: search)\n  - tools.opencode.worktree_list(): Promise<{\n    worktrees: Array<string>,\n  }> // List a repository's worktrees.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <id>opencode</id>\n    <name>OpenCode</name>\n    <description>Use this skill for any question about OpenCode itself.</description>\n  </skill>\n  <skill>\n    <id>probe-skill</id>\n    <name>probe-skill</name>\n    <description>A probe skill that marks the session</description>\n  </skill>\n  <skill>\n    <id>report</id>\n    <name>Report</name>\n    <description>Use when the user wants to report an opencode issue or bug.</description>\n  </skill>\n</available_skills>\n\nInstructions from: {home}/.config/opencode/AGENTS.md\n# Probe memory\n\nThe user prefers short answers.\n\n\nInstructions from: {cwd}/AGENTS.md\n# Probe placement\n\nAlways answer in one line.\n\n\nToday's date: {date}\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: {cwd}\n  Workspace root folder: {cwd}\n  Is directory a git repo: {git}\n  Platform: {os}\n</env>\n\nPrefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n"
+          },
+          {
+            "type": "text",
+            "text": "When you create a worktree outside the current working directory, consider making it the session's working directory.",
+            "cache_control": {
+              "type": "ephemeral"
+            }
           }
-        }
-      ],
-      "stream": true,
-      "max_tokens": 3000
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Thanks."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "You MUST summarize the conversation above into a structured summary that will be given to another agent to resume the work.\n\nYou MUST use this format for your response.\n<template>\n## Objective\n- [one or two brief sentences]\n\n## Work State\n### Completed\n- [goals that have been completed; otherwise \"(none)\"]\n</template>\n\nReturn only the structured summary in the requested format.",
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "read",
+            "description": "Reads a file from the local filesystem.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "The path to the file to read"
+                }
+              },
+              "required": ["path"]
+            }
+          },
+          {
+            "name": "shell",
+            "description": "Execute a shell command and return its output.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "The command string to execute"
+                }
+              },
+              "required": ["command"]
+            }
+          },
+          {
+            "name": "skill",
+            "description": "Load a skill's instructions into the conversation.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "The ID of an available skill"
+                }
+              },
+              "required": ["id"]
+            },
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ],
+        "stream": true,
+        "max_tokens": 3000
+      }
     }
   },
   "exemplars": {

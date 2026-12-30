@@ -70,6 +70,13 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 {
   "harness": { "name": "claude-code", "version": "2.1.0" },
   "dialect": "anthropic",
+  "query": "beta=true",
+  "headers": {
+    "content-type": "application/json",
+    "anthropic-version": "2023-06-01",
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "x-claude-code-session-id": "..."
+  },
   "model": "claude-sonnet-4-5",
   "system": [{ "text": "You are Claude Code, ..." }],
   "tools": [
@@ -115,7 +122,7 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 }
 ```
 
-A real one carries the whole system prompt and every tool as the harness sends them.
+A real one carries the whole system prompt, every tool, and every header as the harness sends them.
 
 `--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice). The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
 
@@ -123,9 +130,11 @@ A live run whose trajectory records a cwd, or whose caller names a directory, ha
 
 Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--isolate none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
 
-`request --as` renders a provider's shape instead (`wire`, `anthropic`, `openai-responses`, or `openai-chat`); the wire is the provider's body as sent.
+`request --as` renders a provider's shape instead: `wire` is the provider's body as sent; `anthropic`, `openai-responses`, or `openai-chat` is the path, the query, the headers, and the body in that provider's words.
 
-Another provider's shape is the request respelled in that provider's words: a key only the harness's dialect has, a part the shape cannot spell, or a signature another provider cannot verify is refused by its path, and `--drop-unsupported` drops each and lists it, as `to` does. A field the shape requires and the request lacks (Anthropic's `max_tokens`) is refused outright.
+The query and the headers are the harness's own as the build measured them under the model string: every header it sent (the content type, the API version, the betas, the user agent, its client and session headers, the last filled by the derive) but the credential (`x-api-key`, `authorization`) and the connection's own (`host`, `content-length`, `connection` and the options it names, `keep-alive`, `proxy-connection`, `te`, `transfer-encoding`, `upgrade`).
+
+Another provider's shape is the request respelled in that provider's words: a key only the harness's dialect has, a header of its provider (`anthropic-beta`), a part the shape cannot spell, or a signature another provider cannot verify is refused by its path, and `--drop-unsupported` drops each and lists it, as `to` does. A field the shape requires and the request lacks (Anthropic's `max_tokens`) is refused outright.
 
 What the shape carries otherwise than given is listed as `mapped` on stderr and refuses nothing: a tool result moved to right after its call's turn, a call id or tool name respelled in the shape's letters.
 
@@ -157,11 +166,11 @@ A live message takes the first derived message these rules give it, in sequence:
 
 System blocks pair by sequence by their texts alone: the same, else the closest in the gap, and nothing with nothing in common. Nothing stands against a block. Where the plug-in cannot build the derived request, a notice says so and every message maps by its call ids and the order.
 
-`request --check` runs the derived and the live request and prints what differs between them on the wire, a difference inside an aligned message headed by the step it came from, one outside any (a message only the live request holds) by its path alone:
+`request --check` runs the derived and the live request and prints what differs between them on the wire, each leaf named from the live request's root (`body.<path>` for the body, `headers.<name>`, `query`), a difference inside an aligned message headed by the step it came from, one outside any (a message only the live request holds, a header) by its path alone:
 
 ```text
---- messages[2].content[0].content (step 2, action call_1)	derived
-+++ messages[2].content[0].content (step 2, action call_1)	live
+--- body.messages[2].content[0].content (step 2, action call_1)	derived
++++ body.messages[2].content[0].content (step 2, action call_1)	live
 ```
 
 A call carries `arguments`, the object the model's text encodes, or `arguments_text`, that text itself where it encodes no object (`not json`), never both; the Responses dialect sends the text as the model wrote it, and the Anthropic and chat dialects take the object form alone and refuse such a call by its id.
@@ -225,7 +234,7 @@ The `version` cell is the version the plug-in is verified at: the one its shapes
 
 The `request` cell above follows that measurement: the end-to-end tier builds each harness's profiles at its verified version, under the probe name and under each string its `models` cell lists, and fails when the cell says derived is served and any of them is not exact, or the reverse.
 
-The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/gate/pins.json): for each, the gate requires the derived request body to equal the live one on the probe suite, inside the fence, at the verified version.
+The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/gate/pins.json): for each, the gate requires the derived request's query, headers, and body to equal the live request's on the probe suite, inside the fence, at the verified version.
 
 Any other string builds its own profile on first use where its version is installed (`prefetch --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
 

@@ -17,11 +17,12 @@ import {
   stringLeaves,
 } from "../../shared/json.ts";
 import type {
-  BodySessions,
   Gap,
+  LiveRequest,
   LiveRequests,
   ProfileFields,
   Prompt,
+  RequestSessions,
   SlotName,
   SlotSite,
   SlotSites,
@@ -242,7 +243,7 @@ type MeasuredText = Omit<MeasuredFields, "prompt"> & { readonly prompt: Pick<Pro
 export interface Varying {
   readonly prompt: readonly Span[];
   readonly leaves: readonly string[];
-  readonly sessions: BodySessions;
+  readonly sessions: RequestSessions;
 }
 
 /**
@@ -589,23 +590,24 @@ function straddled(prompt: Prompt): string | undefined {
 
 /**
  * Every string leaf of a JSON-shaped value marked where the harness prints a slot value, in one pass; a site at a
- * wire leaf is held to the leaf's path under a live body.
+ * wire leaf is held to the leaf's path under a live request. The walk keeps the value's shape, each string leaf
+ * rewritten, which the one cast here says of its result.
  *
  * @throws {Error} a string already spells a marker, named by its path under the keys the caller's root names
  */
-export function markStrings(
-  value: JsonValue,
+export function markStrings<T extends JsonValue>(
+  value: T,
   values: SlotValues,
   render: SlotRenderer,
   root: JsonKeys,
-): JsonValue {
+): T {
   const sites = sitesOf(values, render);
 
   return mapStrings(
     value,
     (text, keys) => markWith(text, sites, pathOf(keys), wirePathOf(keys)).text,
     root,
-  );
+  ) as T;
 }
 
 /**
@@ -702,18 +704,18 @@ export function markMeasured<T extends MeasuredFields>(
 }
 
 /**
- * One live request body marked with the slot values of the placement it was captured in; `name` is the body's place
- * in the profile, which a refusal names and a site at a wire leaf is read under.
+ * One live request, head and body, marked with the slot values of the placement it was captured in; `name` is the
+ * request's place in the profile, which a refusal names and a site at a wire leaf is read under.
  *
- * @throws {Error} a string of the body already spells a marker
+ * @throws {Error} a string of the request already spells a marker
  */
-export function markBody(
-  body: JsonObject,
+export function markLive(
+  live: LiveRequest,
   values: SlotValues,
   render: SlotRenderer,
   name: keyof LiveRequests,
-): JsonObject {
-  return markStrings(body, values, render, ["request", name]) as JsonObject;
+): LiveRequest {
+  return markStrings(live, values, render, ["request", name]);
 }
 
 // A leaf's text around a spelling, cut where the excerpt's reach ends.

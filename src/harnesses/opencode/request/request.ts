@@ -1,16 +1,21 @@
 // The next-turn request derived from a trajectory: the probe's live request cloned from the profile, which
 // arrives with its slots filled, with only what varies by the placement's files and the trajectory recomputed by
 // rule. The skill listing and the instruction sections take the placement's files, the messages come from the
-// trajectory the way the store renders them, and the last block carries the cache mark the harness puts there.
+// trajectory the way the store renders them, the last block carries the cache mark the harness puts there, and the
+// head names the written session and project in the harness's own headers, under a trace context minted here.
 // A compaction, asked for or due at the turn, follows 2.6.7's own rules (compaction.ts, recent-text.ts): the prompt
 // measured by the last counted response, the ceiling, the fit beside the summary prompt, and the kept tail.
 
+import { randomBytes } from "node:crypto";
 import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
+import { SessionAffinity } from "@opencode/core/session/affinity";
 import { Permission } from "@opencode/schema/permission";
+import { Session } from "@opencode/schema/session";
+import { SessionFork } from "@opencode/schema/session-fork";
 import { Option, Schema } from "effect";
-import { partition } from "es-toolkit";
+import { mapValues, partition } from "es-toolkit";
 import { parse as parseYaml } from "yaml";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { markedContent, modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
@@ -24,10 +29,17 @@ import type {
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
+import type {
+  LiveRequest,
+  Profile,
+  SlotName,
+  SlotSites,
+  SlotValues,
+} from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
   callsOrigin,
+  type Head,
   type Origin,
   type Request,
   type SystemBlock,
@@ -62,12 +74,29 @@ import {
   toolOutcome,
 } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
+import { sessionIdOf, writtenProjectId } from "../session/write.ts";
 
 const UNSTABLE_RULES: readonly UnstableRule[] = [
   { pattern: /(?<![0-9A-Za-z_])ses_[0-9A-Za-z]+/g, kind: "session-id" },
   { pattern: /(?<![0-9A-Za-z_])(?:msg|prt)_[0-9A-Za-z]+/g, kind: "message-id" },
   { pattern: /(?<!\d)\d{13}(?!\d)/g, kind: "timestamp" },
+  // The trace context 2.6.7 mints per request in two headers (measured), each in its whole form: B3's single header
+  // as trace, span, the sampled flag, and the parent span; W3C's traceparent as version 00, trace, span, and flags 01.
+  {
+    pattern: /(?<![0-9a-f])[0-9a-f]{32}-[0-9a-f]{16}-1-[0-9a-f]{16}(?![0-9a-f])/g,
+    kind: "trace-id",
+  },
+  { pattern: /(?<![0-9a-f])00-[0-9a-f]{32}-[0-9a-f]{16}-01(?![0-9a-f])/g, kind: "trace-id" },
 ];
+// The headers 2.6.7 names a session in (measured under the probe name; session/model-request.ts): the session's own
+// id in one, in three the session the provider's cache follows (session/affinity.ts), and the project's id in one;
+// the derive fills each with the writer's own id, where the probe's head carries it.
+const SESSION_HEADER = "x-opencode-session-id";
+const AFFINITY_HEADERS = ["x-session-affinity", "x-session-id", "x-opencode-session"];
+const PROJECT_HEADER = "x-opencode-project";
+// The two trace headers, minted afresh at every request as the harness mints them; the grammar above sets them aside.
+const B3_HEADER = "b3";
+const TRACEPARENT_HEADER = "traceparent";
 // 2.6.7 replays a reasoning row by rules of its own (as its thinking block with its signature on the same model and
 // credential, measured; after a switch, or cut, by the model's rule), none of which this derivation renders.
 const REASONING_UNDERIVED =
@@ -101,6 +130,18 @@ const NO_GUIDANCE =
   "the rules deny every skill, and the prompt lacks the skill guidance's opening line, so what the harness drops of it is unmeasured";
 // Ruleset is built on the effect version @opencode/schema pins exactly, so package.json pins effect to the same one.
 const decodeRules = Schema.decodeUnknownOption(Schema.fromJsonString(Permission.Ruleset));
+// The fork columns as session/info.ts reads them: the source a session id, the boundary JSON text, a null or empty
+// one no fork; a column outside its grammar refuses the record by path.
+const FORK_SOURCE_PATH = fieldPath(...RECORD_KEYS, "fork_session_id");
+const NOT_SESSION_ID = "the column is no session id: one opening with ses";
+const FORK_BOUNDARY_PATH = fieldPath(...RECORD_KEYS, "fork_boundary");
+const NOT_BOUNDARY =
+  "the column is no fork boundary: JSON null, or {type: before | through, messageID}";
+const decodeSessionId = Schema.decodeUnknownOption(Session.ID);
+const decodeBoundary = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.NullOr(SessionFork.Boundary)),
+);
+const sessionId = Schema.decodeUnknownSync(Session.ID);
 // The desktop browser's skill and tool namespace (plugin-browser/src/skill.ts, tools.ts): registered by every run of
 // the default plugin set (a config's `-opencode.browser` entry removes it, which no placement here reads), and denied
 // to every agent by the plugin (connection.ts, machine.ts ACCESS), so only a session rule shows them.
@@ -282,9 +323,10 @@ interface Entry {
   readonly input: boolean;
 }
 
-/** A live body cloned for a turn kind: as sent with its tools narrowed, those tools, and its system blocks regenerated for the placement and the session. */
+/** A live request cloned for a turn kind: its body as sent with its tools narrowed, those tools, its head as sent, and its system blocks regenerated for the placement and the session. */
 interface Cloned {
   readonly body: JsonObject;
+  readonly head: Head;
   readonly tools: readonly JsonObject[];
   readonly system: readonly SystemBlock[];
 }
@@ -318,7 +360,7 @@ function dateText(value: string): string {
 export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "model") {
     return [
-      { at: "model", before: "", text: value },
+      { at: "body.model", before: "", text: value },
       { before: MODEL_NAME_PREFIX, text: value },
       { before: MODEL_ID_PREFIX, text: value },
     ];
@@ -336,15 +378,86 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   return [{ before: GIT_PREFIX, text: git }];
 }
 
-function liveRequest(profile: Profile, kind: Turn["type"]): JsonObject {
-  const body = kind === "user" ? profile.request.turn : profile.request.compact;
-  if (body === null) {
+// A trace context as the harness mints one per request: the trace, the span, and B3's parent span, each random.
+// 2.6.7 spells the pair through effect's HttpTraceContext.toHeaders, which takes a tracer's Span and appends the
+// parent span to b3 only when that Span has one; the measured form carries the parent on every request, and no
+// Span built from minted ids has one, so the two forms are spelled here as measured.
+function mintedTrace(): { readonly b3: string; readonly traceparent: string } {
+  const trace = randomBytes(16).toString("hex");
+  const span = randomBytes(8).toString("hex");
+  const parent = randomBytes(8).toString("hex");
+
+  return { b3: `${trace}-${span}-1-${parent}`, traceparent: `00-${trace}-${span}-01` };
+}
+
+// The session ids the harness names in a head: the session itself, and the one the provider's cache follows,
+// `SessionAffinity.get` over the row as session/info.ts reads it (a fork where the record carries
+// `fork_session_id` with a decoded `fork_boundary`); a parented root is refused before this.
+interface SessionIds {
+  readonly session: Session.ID;
+  readonly affinity: Session.ID;
+}
+
+function sessionIdsOf(root: TrajectoryWithSteps): SessionIds {
+  const session = sessionId(sessionIdOf(root));
+  const record = verbatimExtension("trajectory", root.trajectory)?.record;
+  const source = forkSource(isJsonObject(record) ? record.fork_session_id : undefined);
+  const boundary = forkBoundary(isJsonObject(record) ? record.fork_boundary : undefined);
+  const fork = source !== null && boundary !== null ? { sessionID: source, boundary } : undefined;
+
+  return {
+    session,
+    affinity: SessionAffinity.get({ id: session, ...(fork === undefined ? {} : { fork }) }),
+  };
+}
+
+// The record's `fork_session_id` column as a session id: null where the column is null or empty, or the document
+// carries no record.
+function forkSource(column: unknown): Session.ID | null {
+  if (column === undefined || column === null || column === "") return null;
+  const decoded = decodeSessionId(column);
+  if (Option.isNone(decoded)) throw refusal(FORK_SOURCE_PATH, NOT_SESSION_ID);
+
+  return decoded.value;
+}
+
+// The record's `fork_boundary` column decoded as the harness decodes it: null where the column is null or the
+// document carries no record.
+function forkBoundary(column: unknown): SessionFork.Boundary | null {
+  if (column === undefined || column === null) return null;
+  const decoded = typeof column === "string" ? decodeBoundary(column) : Option.none();
+  if (Option.isNone(decoded)) throw refusal(FORK_BOUNDARY_PATH, NOT_BOUNDARY);
+
+  return decoded.value;
+}
+
+// The probe's head with the session's and the project's own ids where the harness names them, and a trace context
+// of this request's own where it sends one; a header the probe's head lacks is never added.
+function headOf(live: Head, ids: SessionIds, projectId: string): Head {
+  const trace = mintedTrace();
+  const filled: Record<string, string> = {
+    [SESSION_HEADER]: ids.session,
+    ...Object.fromEntries(AFFINITY_HEADERS.map((name) => [name, ids.affinity])),
+    [PROJECT_HEADER]: projectId,
+    [B3_HEADER]: trace.b3,
+    [TRACEPARENT_HEADER]: trace.traceparent,
+  };
+
+  return {
+    query: live.query,
+    headers: mapValues(live.headers, (value, name) => filled[name] ?? value),
+  };
+}
+
+function liveRequest(profile: Profile, kind: Turn["type"]): LiveRequest {
+  const live = kind === "user" ? profile.request.turn : profile.request.compact;
+  if (live === null) {
     throw new Error(
       `profile ${profile.harness.name}@${profile.harness.version} holds no live ${kind} request to clone`,
     );
   }
 
-  return structuredClone(body);
+  return structuredClone(live);
 }
 
 // The frontmatter as gray-matter reads it, or nothing where it does not parse, which skips the file.
@@ -1335,8 +1448,9 @@ function markLast(messages: WireMessage[]): JsonObject[] {
   return messages.map((message) => ({ role: message.role, content: message.content }));
 }
 
-// A live body for a turn kind: parsed as sent, so the dialect refuses a malformed body first, then its tools narrowed
-// by the session's rules and its system blocks regenerated for the placement and the session.
+// A live request for a turn kind: its body parsed under its head as sent, so the dialect refuses a malformed body
+// first, then its tools narrowed by the session's rules and its system blocks regenerated for the placement and
+// the session.
 function cloneLive(
   profile: Profile,
   kind: Turn["type"],
@@ -1344,8 +1458,9 @@ function cloneLive(
   policy: PermissionPolicy.Policy,
   harness: { readonly name: string; readonly version: string },
 ): Cloned {
-  const sent = liveRequest(profile, kind);
-  const parsed = anthropic.parse(sent, harness);
+  const live = liveRequest(profile, kind);
+  const sent = live.body;
+  const parsed = anthropic.parse(sent, harness, live);
   // The parse refused a malformed tool list, so the read below only types what it accepted.
   const tools = narrowedTools(
     Array.isArray(sent.tools) ? sent.tools.filter(isJsonObject) : [],
@@ -1359,7 +1474,7 @@ function cloneLive(
     origin: { from: "prompt" } as const,
   }));
 
-  return { body, tools, system };
+  return { body, tools, system, head: { query: live.query, headers: live.headers } };
 }
 
 /**
@@ -1424,7 +1539,8 @@ export function deriveRequest(
   const messages = compacting
     ? compactionMessages({ rendered: context, steps, from, size, frame, turnText }, profile)
     : [...rendered.map((entry) => entry.message), turnMessage];
-  const carried = anthropic.parse({ ...chosen.body, messages: markLast(messages) }, harness);
+  const head = headOf(chosen.head, sessionIdsOf(root), writtenProjectId(root, placement));
+  const carried = anthropic.parse({ ...chosen.body, messages: markLast(messages) }, harness, head);
 
   return withOrigins(
     { ...carried, model, system: chosen.system },
@@ -1448,7 +1564,8 @@ export function placementPaths(): readonly HomePath[] {
 
 /**
  * What varies where the two probe runs disagreed, by the token around the span and the store's own grammars: a
- * `ses_` id is `session-id`, a `msg_` or `prt_` id is `message-id`, a millisecond epoch is `timestamp`.
+ * `ses_` id is `session-id`, a `msg_` or `prt_` id is `message-id`, a millisecond epoch is `timestamp`, a B3 or
+ * W3C trace context is `trace-id`.
  *
  * Nothing comes back for a variation no rule holds on both sides.
  */

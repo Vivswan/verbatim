@@ -4,6 +4,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts
 import {
   type Dialect,
   type HarnessId,
+  type Head,
   type ImagePart,
   type ImageSource,
   type Message,
@@ -205,7 +206,7 @@ function refuseCreateOnlyKeys(read: WireReader): void {
   }
 }
 
-function parseBody(read: WireReader, harness: HarnessId, max_tokens?: number): Request {
+function parseBody(read: WireReader, harness: HarnessId, head: Head, max_tokens?: number): Request {
   const model = read.string("model");
   const system = parseSystem(read);
   const tools = read.optionalList("tools")?.map(parseTool);
@@ -214,6 +215,8 @@ function parseBody(read: WireReader, harness: HarnessId, max_tokens?: number): R
   return compact({
     harness,
     dialect: NAME,
+    query: head.query,
+    headers: head.headers,
     model,
     system,
     tools,
@@ -222,10 +225,10 @@ function parseBody(read: WireReader, harness: HarnessId, max_tokens?: number): R
   });
 }
 
-function parse(value: unknown, harness: HarnessId): Request {
+function parse(value: unknown, harness: HarnessId, head: Head): Request {
   const read = new WireReader(value, "request body");
 
-  return parseBody(read, harness, read.number("max_tokens"));
+  return parseBody(read, harness, head, read.number("max_tokens"));
 }
 
 /**
@@ -234,11 +237,11 @@ function parse(value: unknown, harness: HarnessId): Request {
  *
  * @throws {Error} a key only a Messages body takes, named, or whatever the Messages reader refuses
  */
-export function parseCount(value: unknown, harness: HarnessId): Request {
+export function parseCount(value: unknown, harness: HarnessId, head: Head): Request {
   const read = new WireReader(value, "count_tokens body");
   refuseCreateOnlyKeys(read);
 
-  return parseBody(read, harness);
+  return parseBody(read, harness, head);
 }
 
 function renderText(part: TextPart): JsonObject {

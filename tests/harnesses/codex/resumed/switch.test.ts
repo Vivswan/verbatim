@@ -194,7 +194,7 @@ test(
     // opened anew behind a plain-written compaction, and an incremental one behind a lite-written compaction (the
     // declaration kept in the history), take the incremental tools and announce nothing.
     const liteBase = String(
-      getInUnsafe(PROFILE_LITE, ["request", "turn", "input", 1, "content", 0, "text"]),
+      getInUnsafe(PROFILE_LITE, ["request", "turn", "body", "input", 1, "content", 0, "text"]),
     );
     const other = { ...RECORDED, model: "other-model" };
     expectAnnounced(
@@ -377,7 +377,7 @@ test("with no settings restored the kept header's provenance model stands for th
   // is a difference.
   const structured = setInUnsafe(
     PROFILE,
-    ["request", "turn", "input", 0, "content", 0, "text"],
+    ["request", "turn", "body", "input", 0, "content", 0, "text"],
     "# Agent\nYou are an example coding agent.\n\n# Work\nImplement.\n",
   ) as Profile;
   const planned = planted(
@@ -457,7 +457,7 @@ test("the prefix carries a model-provenance header's text without the checklist-
   expect(firstText(inputOf(switchDerive(unmarked, RECORDED))[0])).toBe(guided);
   const structured = setInUnsafe(
     PROFILE,
-    ["request", "turn", "input", 0, "content", 0, "text"],
+    ["request", "turn", "body", "input", 0, "content", 0, "text"],
     stripped,
   ) as Profile;
   expect(() => switchDerive(unmarked, RECORDED, USER_X, structured)).toThrow(

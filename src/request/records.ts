@@ -185,12 +185,22 @@ export interface Params {
 }
 
 /**
- * One model call, in the shape every dialect parses into and renders from. Each list is absent where the provider's
- * body had no such key and empty where it had an empty one, so render writes back exactly what was there. `dialect`
- * names whose words the extras are: the dialect that parsed the request sets it, and another renders the request
- * only once `translate` has respelled it.
+ * What the harness sends above the body: the query after the dialect's path, empty for none, and its headers
+ * besides the credential and the connection's own, names lowercase and a repeated name's values rejoined as one
+ * comma-separated line, every value kept. The path is the dialect's.
  */
-export interface Request {
+export type Head = {
+  readonly query: string;
+  readonly headers: Readonly<Record<string, string>>;
+};
+
+/**
+ * One model call, in the shape every dialect parses into and renders from: the head, which no dialect reads or
+ * writes, and the body's fields. Each list is absent where the provider's body had no such key and empty where it
+ * had an empty one, so render writes back exactly what was there. `dialect` names whose words the extras are: the
+ * dialect that parsed the request sets it, and another renders the request only once `translate` has respelled it.
+ */
+export interface Request extends Head {
   readonly harness: HarnessId;
   readonly dialect: DialectName;
   readonly model: string;
@@ -229,7 +239,11 @@ export interface Dialect<N extends DialectName = DialectName> {
   readonly name: N;
   readonly path: string;
   readonly contentType: string;
-  parse(wire: unknown, harness: HarnessId): Request;
+
+  /** The request `head` was sent with, its body read off `wire`. */
+  parse(wire: unknown, harness: HarnessId, head: Head): Request;
+
+  /** The body, which the head rides above. */
   render(request: Request): JsonObject;
 
   /**

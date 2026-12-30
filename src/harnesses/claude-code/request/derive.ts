@@ -1,8 +1,9 @@
 // The request Claude Code would send at the next turn, built the way the harness builds it: the probe's own live
 // request cloned from the profile the profile module handed over filled, its conversation replaced by the one the
 // steps compose with the turn, the file-quoting reminders regenerated from the placement, the billing header's
-// suffix recomputed for the conversation's first message, and the messages sent in the forms the harness gives
-// them. The profile was built under the model string the request names, so what it shows is what that model
+// suffix recomputed for the conversation's first message, the messages sent in the forms the harness gives
+// them, and the HTTP head (the query, the headers with their betas) as the probe sent it under the string. The
+// profile was built under the model string the request names, so what it shows is what that model
 // draws: where the context pieces go (a system turn, bare or each piece in a reminder, or wrapped blocks of the user message), whether a token
 // budget reminder rides with every turn, whether the task reminder fires, whether an auto-mode note goes out with
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
@@ -32,6 +33,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import type {
+  LiveRequest,
   LiveRequests,
   Profile,
   SlotName,
@@ -40,6 +42,7 @@ import type {
 } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
+  type Head,
   type Injected,
   type Origin,
   type PartOrigin,
@@ -149,6 +152,10 @@ const INSTRUCTIONS_ROW_KIND = "instructions";
 const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
 const RECORD_KIND = "deferred_tools_record";
 const TOOL_REFERENCE = "tool_reference";
+
+// The header the harness names the session in on every call (measured on 2.1.353 under every string built): the
+// derive puts the session's own id there, as it does in the billing metadata, where the probe's head carries it.
+const SESSION_HEADER = "x-claude-code-session-id";
 
 // The system-side pieces the harness opens a session with, by their openings: the context pieces, which it writes
 // at a session's first turn and again after a compaction of its own; the token budget, which some models draw with
@@ -1215,7 +1222,7 @@ function openingAttachments(
 }
 
 function promptText(exemplars: LiveRequests, prompts: number): string {
-  const last = bodyMessages(exemplars.compact ?? {}).at(-1);
+  const last = bodyMessages(exemplars.compact?.body ?? {}).at(-1);
   const block = last?.content.at(-1);
   if (last?.role !== "user" || block?.type !== TEXT || typeof block.text !== "string") {
     throw new Error("the profile's compaction request does not end in the compaction prompt");
@@ -1777,6 +1784,17 @@ function metadataOf(values: Values, sessionId: string, deviceId: string): JsonOb
   };
 }
 
+// The probe's head with the session's own id where the harness names the session; a head without the header (a
+// profile of a version that sends none) is sent as measured.
+function headOf(live: LiveRequest, sessionId: string): Head {
+  const headers =
+    live.headers[SESSION_HEADER] === undefined
+      ? live.headers
+      : { ...live.headers, [SESSION_HEADER]: sessionId };
+
+  return { query: live.query, headers };
+}
+
 /**
  * Where the harness prints a slot: a path as it is wherever it refers to it, the workspace besides as its projects/
  * folder slug, which the memory directory the system prompt names carries; the model in the body's `model` and in
@@ -1790,7 +1808,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   }
   if (name === "model") {
     return [
-      { at: "model", before: "", text: value },
+      { at: "body.model", before: "", text: value },
       { before: MODEL_NAME_LABEL, text: value },
       { before: MODEL_ID_LABEL, text: value },
       { before: MODEL_SENTENCE_LABEL, text: `${value}.`, form: SENTENCE_FORM },
@@ -1875,14 +1893,16 @@ export function deriveRequest(
   const loaded = loadedToolsOf(main);
   refuseDroppedLoaded(snapshot, loaded);
   const exemplars = profile.request;
-  const body =
+  // The live request of the turn's kind: its body is cloned below, and its head goes out as measured.
+  const live =
     turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
+  const { body } = live;
   const model = String(body.model ?? profile.model);
   const values: Values = {
     placement,
     entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
   };
-  const turnMessages = bodyMessages(exemplars.turn);
+  const turnMessages = bodyMessages(exemplars.turn.body);
   const layout: Layout = layoutOf(turnMessages);
   // The probe's turn body is read once here for every reader: the opening's pieces under its layout, and the
   // deferred listing as the settings leave it.
@@ -1930,15 +1950,16 @@ export function deriveRequest(
   );
   const messages = withTurnBreakpoint(composition.messages, turn);
   const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);
+  const sessionId = sessionIdOf(main.trajectory_id);
   const wire: JsonObject = {
     ...shaped,
     ...(system === undefined ? {} : { system }),
     ...(tools === undefined ? {} : { tools }),
     model,
-    metadata: metadataOf(values, sessionIdOf(main.trajectory_id), settings.deviceId),
+    metadata: metadataOf(values, sessionId, settings.deviceId),
     messages: messages.map(asSent),
   };
-  const parsed = anthropic.parse(wire, profile.harness);
+  const parsed = anthropic.parse(wire, profile.harness, headOf(live, sessionId));
 
   return withOrigins(
     parsed,

@@ -37,6 +37,8 @@ const CALL: Answered = {
   request: {
     harness: { name: "example", version: "1.0.0" },
     dialect: "anthropic",
+    query: "",
+    headers: {},
     model: "probe-model",
     params: {},
   },

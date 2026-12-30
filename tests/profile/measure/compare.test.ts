@@ -31,6 +31,8 @@ const PROMPT: FilledPrompt = { text: "Session abc. Be brief.", unstable: [{ star
 const DERIVED: Request = {
   harness: { name: "example", version: "1.0.0" },
   dialect: "anthropic",
+  query: "",
+  headers: {},
   model: "probe-model",
   system: [{ text: "Session abc. Be brief." }],
   tools: [{ type: "function", name: "read_file", parameters: { type: "object" } }],
@@ -46,7 +48,7 @@ const NOTHING: UnstableLeaves = { paths: [], namer: NONE };
 const RUN_ONE = stamped("The current local time is 10:00:07. Say hello.");
 // The leaf the build keeps once two runs stamped different seconds there: the user text, which the dialect renders
 // as the message's content.
-const STAMP = ["messages[0].content"];
+const STAMP = ["body.messages[0].content"];
 
 // The live side as the recorder gives it: the body the harness sent, and the request the dialect parses from it.
 // A harness that stamps the wall clock into the turn: the derived stamp is this run's, the live one the harness's.
@@ -60,8 +62,79 @@ function stamped(text: string): Request {
 function body(request: Request, dialect: Dialect = ANTHROPIC): { request: Request; body: string } {
   const wire = dialect.render({ ...request, dialect: dialect.name });
 
-  return { request: dialect.parse(wire, request.harness), body: JSON.stringify(wire) };
+  return { request: dialect.parse(wire, request.harness, request), body: JSON.stringify(wire) };
 }
+
+// The head is compared beside the body: a header the derived request lacks or spells otherwise, or another query,
+// is a leaf of its own kind, placed behind no step; a header the two runs showed vary (a request id the grammar
+// owns) is set aside as a body's varying leaf is, and a difference beside the owned token is not.
+test("a header or the query that differs is a remainder of its own kind with no step, and a header inside an owned token is the harness's own", () => {
+  const sent = {
+    ...DERIVED,
+    query: "beta=true",
+    headers: { "anthropic-version": "2023-06-01", "anthropic-beta": "example-beta-2026-01-01" },
+  };
+  const derived = { ...sent, headers: { "anthropic-version": "2023-06-01" } };
+  const queried = { ...sent, query: "" };
+
+  expect(compareRequests(sent, body(sent), PROMPT, ANTHROPIC, NOTHING, UNPLACED).entries).toEqual(
+    [],
+  );
+  const remainder = compareRequests(derived, body(sent), PROMPT, ANTHROPIC, NOTHING, UNPLACED);
+  expect(remainder.entries).toEqual([
+    {
+      keys: ["headers", "anthropic-beta"],
+      path: "headers.anthropic-beta",
+      before: undefined,
+      after: "example-beta-2026-01-01",
+    },
+  ]);
+  expect(remainder.gaps).toEqual([
+    { kind: "headers", note: "derived differs from live at headers.anthropic-beta" },
+  ]);
+  expect(remainder.report).toContain(
+    "--- headers.anthropic-beta\tderived\n+++ headers.anthropic-beta\tlive\n",
+  );
+  expect(compareRequests(queried, body(sent), PROMPT, ANTHROPIC, NOTHING, UNPLACED).gaps).toEqual([
+    { kind: "query", note: "derived differs from live at query" },
+  ]);
+
+  const minted = (id: string, prefix = "req="): Request => ({
+    ...sent,
+    headers: { ...sent.headers, "x-request-id": `${prefix}${id}` },
+  });
+  const owned: UnstableLeaves = { paths: ["headers.x-request-id"], namer: clockNaming };
+  expect(
+    compareRequests(
+      minted("10:00:07"),
+      body(minted("10:00:12")),
+      PROMPT,
+      ANTHROPIC,
+      owned,
+      UNPLACED,
+    ).entries,
+  ).toEqual([]);
+  expect(
+    compareRequests(
+      minted("10:00:07"),
+      body(minted("10:00:12", "Req=")),
+      PROMPT,
+      ANTHROPIC,
+      owned,
+      UNPLACED,
+    ).gaps.map((gap) => gap.kind),
+  ).toEqual(["headers"]);
+  expect(
+    compareRequests(
+      minted("10:00:07"),
+      body(minted("10:00:12")),
+      PROMPT,
+      ANTHROPIC,
+      NOTHING,
+      UNPLACED,
+    ).gaps.map((gap) => gap.kind),
+  ).toEqual(["headers"]);
+});
 
 test("equal requests leave nothing, and so does a live prompt that differs only inside the unstable span", () => {
   const varied = { ...DERIVED, system: [{ text: "Session 9f3e71. Be brief." }] };
@@ -89,8 +162,10 @@ test("a prompt that differs outside the span is one system gap, reported as its 
 
   const remainder = compareRequests(DERIVED, body(changed), PROMPT, ANTHROPIC, NOTHING, UNPLACED);
 
-  expect(remainder.gaps).toEqual([{ kind: "system", note: "derived differs from live at system" }]);
-  expect(remainder.report).toContain("--- system\tderived\n+++ system\tlive\n");
+  expect(remainder.gaps).toEqual([
+    { kind: "system", note: "derived differs from live at body.system" },
+  ]);
+  expect(remainder.report).toContain("--- body.system\tderived\n+++ body.system\tlive\n");
   expect(remainder.report).toContain(
     "-Session abc. Be brief.\n\\ No newline at end of file\n+Session abc. Be terse.\n",
   );
@@ -116,7 +191,7 @@ test("a provider spelling kept in an extra is on the wire and counts", () => {
   const remainder = compareRequests(DERIVED, body(spelled), PROMPT, ANTHROPIC, NOTHING, UNPLACED);
 
   expect(remainder.gaps).toEqual([
-    { kind: "messages", note: "derived differs from live at messages[0].content" },
+    { kind: "messages", note: "derived differs from live at body.messages[0].content" },
   ]);
 });
 
@@ -450,7 +525,7 @@ test.each([
       UNPLACED,
     );
 
-    expect(remainder.entries.map((entry) => entry.path)).toEqual([key]);
+    expect(remainder.entries.map((entry) => entry.path)).toEqual([`body.${key}`]);
     expect(remainder.gaps).toEqual([
       {
         kind: key,
@@ -515,7 +590,7 @@ test.each([
     );
 
     expect(remainder.entries).toEqual([
-      { keys: [], path: "body", before: undefined, after: JSON.parse(live.body) },
+      { keys: ["body"], path: "body", before: undefined, after: JSON.parse(live.body) },
     ]);
     expect(remainder.gaps.map((gap) => gap.kind)).toEqual(["body"]);
     expect(remainder.report).toMatch(/^(chat|responses): a \w+ part has no place in /);
@@ -534,7 +609,12 @@ test("a refusal that names no key of the live body is the body's, with both wire
   const remainder = compareRequests(DERIVED, live, PROMPT, refusing, NOTHING, UNPLACED);
 
   expect(remainder.entries).toEqual([
-    { keys: [], path: "body", before: ANTHROPIC.render(DERIVED), after: JSON.parse(live.body) },
+    {
+      keys: ["body"],
+      path: "body",
+      before: ANTHROPIC.render(DERIVED),
+      after: JSON.parse(live.body),
+    },
   ]);
   expect(remainder.gaps).toEqual([
     {
@@ -558,11 +638,11 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
   const remainder = compareRequests(DERIVED, body(other), PROMPT, ANTHROPIC, NOTHING, UNPLACED);
 
   expect(remainder.gaps).toEqual([
-    { kind: "max_tokens", note: "derived differs from live at max_tokens" },
-    { kind: "messages", note: "derived differs from live at messages[0].content" },
-    { kind: "model", note: "derived differs from live at model" },
-    { kind: "stream", note: "derived differs from live at stream" },
-    { kind: "tools", note: "derived differs from live at tools[0].description" },
+    { kind: "max_tokens", note: "derived differs from live at body.max_tokens" },
+    { kind: "messages", note: "derived differs from live at body.messages[0].content" },
+    { kind: "model", note: "derived differs from live at body.model" },
+    { kind: "stream", note: "derived differs from live at body.stream" },
+    { kind: "tools", note: "derived differs from live at body.tools[0].description" },
   ]);
 });
 
@@ -583,31 +663,31 @@ test.each([
     case: "the same stamp with no leaf known is a messages gap: the control",
     derived: stamped("The current local time is 10:00:00. Say hello."),
     leaves: [],
-    gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
+    gaps: [{ kind: "messages", note: "derived differs from live at body.messages[0].content" }],
   },
   {
     case: "drift outside the clock is a messages gap, the leaf notwithstanding",
     derived: stamped("The current local time is 10:00:00. Say hi."),
     leaves: STAMP,
-    gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
+    gaps: [{ kind: "messages", note: "derived differs from live at body.messages[0].content" }],
   },
   {
     case: "a word where the live has a clock is a gap in a known leaf: the grammar must own both sides",
     derived: stamped("The current local time is noon. Say hello."),
     leaves: STAMP,
-    gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
+    gaps: [{ kind: "messages", note: "derived differs from live at body.messages[0].content" }],
   },
   {
     case: "a difference beside an equal clock shows, the leaf known",
     derived: stamped("The current local time is 10:00:07. Say goodbye."),
     leaves: STAMP,
-    gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
+    gaps: [{ kind: "messages", note: "derived differs from live at body.messages[0].content" }],
   },
   {
     case: "a clock and a word apart: the clock is set aside and the word still shows",
     derived: stamped("The current local time is 00:00:00. Say goodbye."),
     leaves: STAMP,
-    gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
+    gaps: [{ kind: "messages", note: "derived differs from live at body.messages[0].content" }],
   },
 ])("$case", ({ derived, leaves, gaps }) => {
   expect(
@@ -634,7 +714,7 @@ test("a grammar that owns nothing sets nothing aside, the leaf known: the contro
       { paths: STAMP, namer: NONE },
       UNPLACED,
     ).gaps,
-  ).toEqual([{ kind: "messages", note: "derived differs from live at messages[0].content" }]);
+  ).toEqual([{ kind: "messages", note: "derived differs from live at body.messages[0].content" }]);
 });
 
 test("a leaf aligns at its own path alone: a pattern on the result's text leaves the message text's difference standing", () => {
@@ -655,8 +735,8 @@ test("a leaf aligns at its own path alone: a pattern on the result's text leaves
   });
   const derived = withResult("Again at 10:00:07.");
   const live = withResult("Again at 10:00:12.");
-  const onText = ["messages[*].content[0].text"];
-  const onResult = ["messages[1].content[1].content[0].text"];
+  const onText = ["body.messages[*].content[0].text"];
+  const onResult = ["body.messages[1].content[1].content[0].text"];
 
   expect(
     compareRequests(
@@ -678,7 +758,7 @@ test("a leaf aligns at its own path alone: a pattern on the result's text leaves
       UNPLACED,
     ).gaps,
   ).toEqual([
-    { kind: "messages", note: "derived differs from live at messages[1].content[0].text" },
+    { kind: "messages", note: "derived differs from live at body.messages[1].content[0].text" },
   ]);
 });
 
@@ -994,11 +1074,13 @@ test("the report heads each leaf with its place: a message's step, a part's own 
   );
 
   expect(report).toContain(
-    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+    "--- body.system (the profile's prompt)\tderived\n+++ body.system (the profile's prompt)\tlive\n",
   );
-  expect(report).toContain("--- messages[0].content[0].text (injected reminder)\tderived\n");
-  expect(report).toContain("--- messages[0].content[1].text (step 1)\tderived\n");
-  expect(report).toContain("--- messages[1].content[0].content (step 2, action call_1)\tderived\n");
+  expect(report).toContain("--- body.messages[0].content[0].text (injected reminder)\tderived\n");
+  expect(report).toContain("--- body.messages[0].content[1].text (step 1)\tderived\n");
+  expect(report).toContain(
+    "--- body.messages[1].content[0].content (step 2, action call_1)\tderived\n",
+  );
 });
 
 test("a message the provider gave a harness role (chat's system, responses' developer) takes a system step, never the user's", () => {

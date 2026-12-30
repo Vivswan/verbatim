@@ -11,6 +11,7 @@ import { UNDECLARED_SITE_KIND } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
 import {
   type Gap,
+  type LiveRequest,
   type Profile,
   type Prompt,
   profileOf,
@@ -43,6 +44,16 @@ const ONE = "11111111-1111-4111-8111-111111111111";
 const TWO = "22222222-2222-4222-8222-222222222222";
 const THREE = "33333333-3333-4333-8333-333333333333";
 const FOUR = "44444444-4444-4444-8444-444444444444";
+// The head every hand-authored live request below is sent under unless a case names its own.
+const BARE_HEAD = { query: "", headers: {} } as const;
+
+/** A live request of `body` under the bare head, or under `head`. */
+function live(
+  body: JsonObject,
+  head: Pick<LiveRequest, "query" | "headers"> = BARE_HEAD,
+): LiveRequest {
+  return { ...head, body };
+}
 
 // An exemplar as one probe run leaves it and as the other run would: what a blanker leaves of a string or a number
 // (an id under a key its list does not name, the probe's temp path, a duration) is the run's own, so the check
@@ -91,8 +102,10 @@ test.concurrent(
     const [stored, rebuilt] = await minting();
 
     expect(stored.unstable_leaves).toEqual([MINTED_LEAF]);
-    expect(stored.request.turn.metadata).not.toEqual(rebuilt.request.turn.metadata);
-    expect(stored.request.compact?.metadata).not.toEqual(rebuilt.request.compact?.metadata);
+    expect(stored.request.turn.body.metadata).not.toEqual(rebuilt.request.turn.body.metadata);
+    expect(stored.request.compact?.body.metadata).not.toEqual(
+      rebuilt.request.compact?.body.metadata,
+    );
     expect(stored.gaps.unstable).not.toEqual(rebuilt.gaps.unstable);
     expect(profileDrift(stored, rebuilt, mintingExample())).toEqual({ entries: [], report: "" });
   },
@@ -131,7 +144,7 @@ test.concurrent(
 function minted(id: string, rows: readonly Partial<UnstableRow>[] = [{}]): Profile {
   return exampleProfile(
     {
-      request: { turn: { model: "{model}", metadata: { user_id: id } }, compact: null },
+      request: { turn: live({ model: "{model}", metadata: { user_id: id } }), compact: null },
       unstable_leaves: [MINTED_LEAF],
     },
     [],
@@ -153,8 +166,8 @@ function copying(text: string): Profile {
   return exampleProfile({
     prompt: { ...SPANNED, text },
     request: {
-      turn: { model: "{model}", messages: [{ role: "system", content: text }] },
-      compact: { model: "{model}", system: `${text}\n\nWork in {cwd}.\n` },
+      turn: live({ model: "{model}", messages: [{ role: "system", content: text }] }),
+      compact: live({ model: "{model}", system: `${text}\n\nWork in {cwd}.\n` }),
     },
     sessions: { turn: "session-example", compact: "session-example" },
   });
@@ -166,14 +179,14 @@ function copying(text: string): Profile {
 function reminded(file: string, row: boolean): Profile {
   const text = `Note: the file "${file}" was read or changed before this conversation was summarized`;
   const span = { start: 0, end: text.length };
-  const where = "fresh-session user turn 1: messages[0].content";
+  const where = "fresh-session user turn 1: body.messages[0].content";
   const rows: UnstableRow[] = [{ kind: "file-reference", where, span, excerpt: text.slice(0, 40) }];
   const body = { model: "{model}", messages: [{ role: "user", content: text }] };
-  const leaves = row ? ["messages[*].content"] : [];
+  const leaves = row ? ["body.messages[*].content"] : [];
 
   return exampleProfile(
     {
-      request: { turn: body, compact: body },
+      request: { turn: live(body), compact: live(body) },
       unstable_leaves: leaves,
       owned_leaves: leaves,
       sessions: { turn: "session-example", compact: "session-example" },
@@ -187,10 +200,10 @@ function reminded(file: string, row: boolean): Profile {
 // A profile whose turn body carries the session its build continued inside a longer value, as claude-code's
 // `metadata.user_id` does inside a JSON string: the build masked the id where it measured the bodies, so no leaf
 // pattern names it.
-function identified(session: string, account = "account"): Profile {
+function continued(session: string, account = "account"): Profile {
   return exampleProfile({
     request: {
-      turn: { model: "{model}", metadata: { user_id: JSON.stringify({ account, session }) } },
+      turn: live({ model: "{model}", metadata: { user_id: JSON.stringify({ account, session }) } }),
       compact: null,
     },
     sessions: { turn: session, compact: null },
@@ -202,8 +215,8 @@ function identified(session: string, account = "account"): Profile {
 function twoSessions(turn: string, compact: string, carried = turn): Profile {
   return exampleProfile({
     request: {
-      turn: { model: "{model}", metadata: { user_id: carried } },
-      compact: { model: "{model}", metadata: { user_id: compact } },
+      turn: live({ model: "{model}", metadata: { user_id: carried } }),
+      compact: live({ model: "{model}", metadata: { user_id: compact } }),
     },
     sessions: { turn, compact },
   });
@@ -214,7 +227,7 @@ function twoSessions(turn: string, compact: string, carried = turn): Profile {
 function stamped(session: string, stamp: string): Profile {
   return exampleProfile({
     request: {
-      turn: { model: "{model}", metadata: { user_id: `sid=${session};stamp=${stamp}` } },
+      turn: live({ model: "{model}", metadata: { user_id: `sid=${session};stamp=${stamp}` } }),
       compact: null,
     },
     unstable_leaves: [MINTED_LEAF],
@@ -222,13 +235,28 @@ function stamped(session: string, stamp: string): Profile {
   });
 }
 
-// A header leaf carrying an id the grammar owns inside fixed text, as a request id minted under a key; `owned`
-// is whether the build measured every variation there as the grammar's, or saw one it does not name beside it.
-function headed(id: string, owned: boolean, prefix = "req="): Profile {
+// The leaf a request id the harness mints into fixed text sits at: a body key, or a header, each named from the
+// live request's root as the build keeps it.
+const HEADER_LEAF = "headers.x-request-id";
+const LOCATIONS = [
+  ["a body leaf", MINTED_LEAF],
+  ["a header leaf", HEADER_LEAF],
+] as const;
+
+/** A live request carrying `${prefix}${id}` at `leaf`, the body's key or the header. */
+function identified(leaf: string, id: string, prefix: string): LiveRequest {
+  return leaf === HEADER_LEAF
+    ? live({ model: "{model}" }, { query: "", headers: { "x-request-id": `${prefix}${id}` } })
+    : live({ model: "{model}", metadata: { user_id: `${prefix}${id}` } });
+}
+
+// A profile whose request carries an id the grammar owns inside fixed text at `leaf`; `owned` is whether the build
+// measured every variation there as the grammar's, or saw one it does not name beside it.
+function marked(leaf: string, id: string, owned: boolean, prefix = "req="): Profile {
   return exampleProfile({
-    request: { turn: { model: "{model}", metadata: { user_id: `${prefix}${id}` } }, compact: null },
-    unstable_leaves: [MINTED_LEAF],
-    owned_leaves: owned ? [MINTED_LEAF] : [],
+    request: { turn: identified(leaf, id, prefix), compact: null },
+    unstable_leaves: [leaf],
+    owned_leaves: owned ? [leaf] : [],
   });
 }
 
@@ -269,15 +297,15 @@ test("the prompt copied into either live body is judged by the stored spans too:
     prompt: stored.prompt,
     request: {
       ...rebuilt.request,
-      turn: {
-        ...rebuilt.request.turn,
+      turn: live({
+        ...rebuilt.request.turn.body,
         messages: [{ role: "system", content: "Session xyz. Be terse." }],
-      },
+      }),
     },
   };
 
   expect(profileDrift(stored, edited, example).entries.map((entry) => entry.path)).toEqual([
-    "request.turn.messages[0].content",
+    "request.turn.body.messages[0].content",
   ]);
 });
 
@@ -285,7 +313,10 @@ test("the prompt copied into either live body is judged by the stored spans too:
 function seated(prompt: Prompt, content: string): Profile {
   return exampleProfile({
     prompt,
-    request: { turn: { model: "{model}", messages: [{ role: "system", content }] }, compact: null },
+    request: {
+      turn: live({ model: "{model}", messages: [{ role: "system", content }] }),
+      compact: null,
+    },
   });
 }
 
@@ -298,7 +329,7 @@ test("a prompt with two blocks spelled alike, one unstable: a body carrying one 
     profileDrift(seated(twin, "fixed"), seated(twin, "different"), example).entries.map(
       (entry) => entry.path,
     ),
-  ).toEqual(["request.turn.messages[0].content"]);
+  ).toEqual(["request.turn.body.messages[0].content"]);
 });
 
 // One block of a prompt carried alone, as a dialect's system seat carries each block: judged by the block's spans.
@@ -314,7 +345,7 @@ test("a body carrying one whole block of the prompt is judged by that block's sp
       seated(blocks, "Session abc!"),
       example,
     ).entries.map((entry) => entry.path),
-  ).toEqual(["request.turn.messages[0].content"]);
+  ).toEqual(["request.turn.body.messages[0].content"]);
 });
 
 // A body text that is only a piece of the prompt is no copy of it: a user message spelling the three characters
@@ -323,21 +354,24 @@ test("a body text that is a piece of the prompt inside its span is not judged by
   const piece = (content: string): Profile =>
     exampleProfile({
       prompt: SPANNED,
-      request: { turn: { model: "{model}", messages: [{ role: "user", content }] }, compact: null },
+      request: {
+        turn: live({ model: "{model}", messages: [{ role: "user", content }] }),
+        compact: null,
+      },
     });
 
   expect(
     profileDrift(piece("abc"), piece("changed"), example).entries.map((entry) => entry.path),
-  ).toEqual(["request.turn.messages[0].content"]);
+  ).toEqual(["request.turn.body.messages[0].content"]);
 });
 
 test("each side's own session in its bodies is masked as the build masked it: two builds' sessions are no drift, another id beside them in the same leaf is, whatever the grammar owns", () => {
-  expect(profileDrift(identified(ONE), identified(TWO), example).entries).toEqual([]);
+  expect(profileDrift(continued(ONE), continued(TWO), example).entries).toEqual([]);
   expect(
-    profileDrift(identified(ONE, THREE), identified(TWO, FOUR), MINTING_NAMER).entries.map(
+    profileDrift(continued(ONE, THREE), continued(TWO, FOUR), MINTING_NAMER).entries.map(
       (entry) => entry.path,
     ),
-  ).toEqual(["request.turn.metadata.user_id"]);
+  ).toEqual(["request.turn.body.metadata.user_id"]);
 });
 
 test("each body masks the session it continued, not the other body's: a turn body naming the compaction's session is drift", () => {
@@ -348,7 +382,7 @@ test("each body masks the session it continued, not the other body's: a turn bod
     profileDrift(twoSessions(ONE, TWO), twoSessions(THREE, FOUR, FOUR), example).entries.map(
       (entry) => entry.path,
     ),
-  ).toEqual(["request.turn.metadata.user_id"]);
+  ).toEqual(["request.turn.body.metadata.user_id"]);
 });
 
 test("an unowned measured leaf is the harness's own whatever the grammar owns: a per-home value no rule names (a device id) is no drift at a leaf either profile names or the rebuild's runs varied in, and drift at one neither did", () => {
@@ -366,31 +400,49 @@ test("an unowned measured leaf is the harness's own whatever the grammar owns: a
   );
   expect(
     profileDrift(unlisted("a1b2"), unlisted("c3d4"), example).entries.map((entry) => entry.path),
-  ).toEqual(["request.turn.metadata.user_id"]);
+  ).toEqual(["request.turn.body.metadata.user_id"]);
 });
 
 // The fixed text around an owned token is the check's to judge: a changed character beside the id passed while
 // every measured leaf was set aside whole. A leaf either build measured as varying past its grammar is still set
 // aside whole, and so is one the rebuild's runs varied in without owning it; `bare` is a build with neither
 // pattern persisted. A rebuild that measured the leaf, owned or not, varied in it too, so its `varied` list names
-// the leaf as the build's does: the owned leaves come out of that list, never the list out of them.
-test("an owned leaf is held to the grammar: another id is no drift, a fixed character changed beside it is that leaf's drift, and the same change at a leaf a build saw vary past the grammar is set aside whole", () => {
-  const path = `request.turn.${MINTED_LEAF}`;
-  const bare = (id: string, prefix?: string): Profile => ({
-    ...headed(id, false, prefix),
-    unstable_leaves: [],
-  });
-  const paths = (stored: Profile, rebuilt: Profile, varied: string[] = []): string[] =>
-    profileDrift(stored, rebuilt, MINTING_NAMER, varied).entries.map((entry) => entry.path);
+// the leaf as the build's does: the owned leaves come out of that list, never the list out of them. A header is
+// such a leaf as a body key is, and an unlisted leaf changed is drift.
+test.each(LOCATIONS)(
+  "an owned token at %s is held to the grammar: another id is no drift, a fixed character changed beside it is that leaf's drift, the same change at a leaf a build saw vary past the grammar is set aside whole, and an unlisted leaf changed is drift",
+  (_where, leaf) => {
+    const path = `request.turn.${leaf}`;
+    const bare = (id: string, prefix?: string): Profile => ({
+      ...marked(leaf, id, false, prefix),
+      unstable_leaves: [],
+    });
+    const paths = (stored: Profile, rebuilt: Profile, varied: string[] = []): string[] =>
+      profileDrift(stored, rebuilt, MINTING_NAMER, varied).entries.map((entry) => entry.path);
 
-  expect(paths(headed(ONE, true), headed(TWO, true), [MINTED_LEAF])).toEqual([]);
-  expect(paths(headed(ONE, true), headed(TWO, true, "Req="), [MINTED_LEAF])).toEqual([path]);
-  expect(paths(headed(ONE, true), bare(TWO, "Req="))).toEqual([path]);
-  expect(paths(bare(ONE), headed(TWO, true, "Req="), [MINTED_LEAF])).toEqual([path]);
-  expect(paths(headed(ONE, false), headed(TWO, false, "Req="), [MINTED_LEAF])).toEqual([]);
-  expect(paths(headed(ONE, true), headed(TWO, false, "Req="), [MINTED_LEAF])).toEqual([]);
-  expect(paths(headed(ONE, false), headed(TWO, true, "Req="), [MINTED_LEAF])).toEqual([]);
-  expect(paths(headed(ONE, true), bare(TWO, "Req="), [MINTED_LEAF])).toEqual([]);
+    expect(paths(marked(leaf, ONE, true), marked(leaf, TWO, true), [leaf])).toEqual([]);
+    expect(paths(marked(leaf, ONE, true), marked(leaf, TWO, true, "Req="), [leaf])).toEqual([path]);
+    expect(paths(marked(leaf, ONE, true), bare(TWO, "Req="))).toEqual([path]);
+    expect(paths(bare(ONE), marked(leaf, TWO, true, "Req="), [leaf])).toEqual([path]);
+    expect(paths(marked(leaf, ONE, false), marked(leaf, TWO, false, "Req="), [leaf])).toEqual([]);
+    expect(paths(marked(leaf, ONE, true), marked(leaf, TWO, false, "Req="), [leaf])).toEqual([]);
+    expect(paths(marked(leaf, ONE, false), marked(leaf, TWO, true, "Req="), [leaf])).toEqual([]);
+    expect(paths(marked(leaf, ONE, true), bare(TWO, "Req="), [leaf])).toEqual([]);
+    expect(paths(bare(ONE), bare(TWO))).toEqual([path]);
+  },
+);
+
+// The query is a leaf of the live request too, one no grammar names and no build measures as varying.
+test("a changed query is drift of the request's query leaf", () => {
+  const queried = (query: string): Profile =>
+    exampleProfile({
+      request: { turn: live({ model: "{model}" }, { query, headers: {} }), compact: null },
+    });
+  const paths = (stored: Profile, rebuilt: Profile): string[] =>
+    profileDrift(stored, rebuilt, MINTING_NAMER).entries.map((entry) => entry.path);
+
+  expect(paths(queried("beta=true"), queried("beta=true"))).toEqual([]);
+  expect(paths(queried("beta=true"), queried(""))).toEqual(["request.turn.query"]);
 });
 
 test("a first-turn framing is held to the grammar: another clock inside its text or its blocks is no drift, a character changed beside the clock is that text's drift, and under a grammar naming no clock the clock is drift", () => {
@@ -437,7 +489,7 @@ test("a measured leaf with no pattern stored is drift; a row the rebuild gained 
       { ...minted(TWO), unstable_leaves: [] },
       MINTING_NAMER,
     ).entries.map((entry) => entry.path),
-  ).toEqual(["request.turn.metadata.user_id"]);
+  ).toEqual(["request.turn.body.metadata.user_id"]);
   expect(
     profileDrift(minted(ONE), minted(TWO, [{}, { where: "prompt" }]), MINTING_NAMER).entries,
   ).toEqual([]);
@@ -464,8 +516,8 @@ test("a row and a leaf one build alone measured are no drift either way where th
       (entry) => entry.path,
     ),
   ).toEqual([
-    "request.compact.messages[0].content",
-    "request.turn.messages[0].content",
+    "request.compact.body.messages[0].content",
+    "request.turn.body.messages[0].content",
     "gaps.unstable[0]",
   ]);
 });
@@ -480,7 +532,7 @@ function withUnverified(profile: Profile, unverified: readonly Gap[]): Profile {
 function censused(
   row: boolean,
   leaf: boolean,
-  note = 'model "notes" at request.turn.messages[*].content',
+  note = 'model "notes" at request.turn.body.messages[*].content',
 ): Profile {
   const wrapping: Gap = {
     kind: "wrapping",
@@ -515,7 +567,7 @@ test("an undeclared-site row one build alone lists at a leaf the other measured 
 function resulted(blocks: readonly JsonObject[]): Profile {
   return exampleProfile({
     request: {
-      turn: { model: "{model}", messages: [{ role: "user", content: [...blocks] }] },
+      turn: live({ model: "{model}", messages: [{ role: "user", content: [...blocks] }] }),
       compact: null,
     },
   });
@@ -545,7 +597,7 @@ test("a message's blocks in another order are the harness's own: two tool result
       resulted([first, { ...second, content: "gamma" }]),
       example,
     ).entries.map((entry) => entry.path),
-  ).toEqual(["request.turn.messages[0].content[1].content"]);
+  ).toEqual(["request.turn.body.messages[0].content[1].content"]);
 
   const tools = exampleProfile().tools;
   const writer = { ...tools[0], name: "write_file" } as Tool;
@@ -568,7 +620,9 @@ test("the body's own lists keep their order: two input items swapped are drift, 
     content: [{ type: "input_text", text }],
   });
   const turn = (input: readonly JsonObject[]): Profile =>
-    exampleProfile({ request: { turn: { model: "{model}", input: [...input] }, compact: null } });
+    exampleProfile({
+      request: { turn: live({ model: "{model}", input: [...input] }), compact: null },
+    });
   const user = item("user", "First.");
   const reply = item("assistant", "Done.");
   const parts = (texts: readonly string[]): JsonObject => ({
@@ -581,10 +635,10 @@ test("the body's own lists keep their order: two input items swapped are drift, 
       (entry) => entry.path,
     ),
   ).toEqual([
-    "request.turn.input[0].content[0].text",
-    "request.turn.input[0].role",
-    "request.turn.input[1].content[0].text",
-    "request.turn.input[1].role",
+    "request.turn.body.input[0].content[0].text",
+    "request.turn.body.input[0].role",
+    "request.turn.body.input[1].content[0].text",
+    "request.turn.body.input[1].role",
   ]);
   expect(
     profileDrift(turn([parts(["a", "b"])]), turn([parts(["b", "a"])]), example).entries,
@@ -595,7 +649,7 @@ test("the body's own lists keep their order: two input items swapped are drift, 
       turn([user, { ...reply, type: "function_call" }]),
       example,
     ).entries.map((entry) => entry.path),
-  ).toEqual(["request.turn.input[1].type"]);
+  ).toEqual(["request.turn.body.input[1].type"]);
 
   const namespace = (names: readonly string[]): JsonObject => ({
     type: "namespace",
@@ -604,7 +658,10 @@ test("the body's own lists keep their order: two input items swapped are drift, 
   });
   const tooled = (tools: readonly JsonObject[]): Profile =>
     exampleProfile({
-      request: { turn: { model: "{model}", input: [user], tools: [...tools] }, compact: null },
+      request: {
+        turn: live({ model: "{model}", input: [user], tools: [...tools] }),
+        compact: null,
+      },
     });
 
   expect(
@@ -613,7 +670,10 @@ test("the body's own lists keep their order: two input items swapped are drift, 
       tooled([namespace(["send", "spawn"])]),
       example,
     ).entries.map((entry) => entry.path),
-  ).toEqual(["request.turn.tools[0].tools[0].name", "request.turn.tools[0].tools[1].name"]);
+  ).toEqual([
+    "request.turn.body.tools[0].tools[0].name",
+    "request.turn.body.tools[0].tools[1].name",
+  ]);
 });
 
 test.each([

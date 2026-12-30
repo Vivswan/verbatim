@@ -7,7 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { uniq } from "es-toolkit";
 import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
-import type { HarnessId, TextPart, Tool } from "../../request/records.ts";
+import type { HarnessId, Head, TextPart, Tool } from "../../request/records.ts";
 import type { JsonKeys, JsonObject } from "../../shared/json.ts";
 
 const CACHE_DIR = "verbatim";
@@ -136,17 +136,23 @@ export interface Wrapping {
 export type Exemplars = Readonly<Record<string, JsonObject>>;
 
 /**
- * The live wire bodies of the probe's next-turn request and its compaction request, slot values replaced by their
- * markers. The build captures them from the recorder log, and `deriveRequest` clones from them. `compact` is null
- * where the harness made no compaction request.
+ * One live request of the probe as the profile keeps it: its head, and its wire body, slot values replaced by
+ * their markers throughout. The build captures it from the recorder log, and `deriveRequest` clones from it; a
+ * wire leaf is named by its path from here (`body.messages[0].content`, `headers.anthropic-beta`, `query`). The
+ * type is a JSON object's shape, so a walk over JSON values takes the record as it is.
  */
+export type LiveRequest = Head & {
+  readonly body: JsonObject;
+};
+
+/** The probe's next-turn request and its compaction request; `compact` is null where the harness made no compaction request. */
 export interface LiveRequests {
-  readonly turn: JsonObject;
-  readonly compact: JsonObject | null;
+  readonly turn: LiveRequest;
+  readonly compact: LiveRequest | null;
 }
 
-/** The session each live body continued, `compact` null where there is no compaction body. */
-export interface BodySessions {
+/** The session each live request continued, `compact` null where there is no compaction request. */
+export interface RequestSessions {
   readonly turn: string;
   readonly compact: string | null;
 }
@@ -215,7 +221,7 @@ export interface ProfileFields extends ProfileKey {
   readonly owned_leaves: readonly string[];
 
   /** The session each live body continued: what the build masked where it measured the bodies, and `profile check` masks in each. */
-  readonly sessions: BodySessions;
+  readonly sessions: RequestSessions;
 }
 
 /** A profile whose derived request matched the live one byte for byte after slots; `open` is empty by type. */

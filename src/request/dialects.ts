@@ -17,8 +17,8 @@ export const DIALECTS: { readonly [N in DialectName]: Dialect<N> } = {
 /**
  * The request as its wire `body` spells it, for one that crossed a JSON boundary (the recorder's log): a negative
  * zero or a number no double holds survives in the body's text alone, so the request is read off the bytes again,
- * each such number kept as its literal.
+ * under the head it was sent with.
  */
 export function reparsed(request: Request, body: string): Request {
-  return DIALECTS[request.dialect].parse(losslessJson(body), request.harness);
+  return DIALECTS[request.dialect].parse(losslessJson(body), request.harness, request);
 }

@@ -10,6 +10,7 @@ import { prefetch } from "../../../src/api/index.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
 import { type BuildInput, probeDigest } from "../../../src/profile/build/build.ts";
 import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
@@ -73,9 +74,12 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   },
   request: {
     turn: {
-      model: "{model}",
-      system: "You are example, working in {cwd}.",
-      messages: [],
+      ...EXAMPLE_HEAD,
+      body: {
+        model: "{model}",
+        system: "You are example, working in {cwd}.",
+        messages: [],
+      },
     },
     compact: null,
   },

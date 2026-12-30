@@ -41,7 +41,7 @@ import {
 
 /** The plain route under openai: the launcher's plain profile (no tools declaration opens its body) with the passthrough on every item and no provenance, as the plain route's live body shows it. */
 function plainOpenaiProfile(): Profile {
-  const plainInput = PROFILE.request.turn.input as JsonObject[];
+  const plainInput = PROFILE.request.turn.body.input as JsonObject[];
   const plainKind = (at: number): string => {
     if (at === 0) return "model.base_instructions";
 
@@ -55,14 +55,17 @@ function plainOpenaiProfile(): Profile {
       ...PROFILE.request,
       turn: {
         ...PROFILE.request.turn,
-        input: plainInput.map((item, at) => ({
-          ...item,
-          [PASSTHROUGH]: {
-            turn_id: "00000000-0000-7000-8000-0000000000aa",
-            create_time: 1772643600.1,
-            content_item_kinds: [plainKind(at)],
-          },
-        })),
+        body: {
+          ...PROFILE.request.turn.body,
+          input: plainInput.map((item, at) => ({
+            ...item,
+            [PASSTHROUGH]: {
+              turn_id: "00000000-0000-7000-8000-0000000000aa",
+              create_time: 1772643600.1,
+              content_item_kinds: [plainKind(at)],
+            },
+          })),
+        },
       },
     },
   };

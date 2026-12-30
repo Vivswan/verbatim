@@ -94,7 +94,7 @@ test.each([
 
       expect(profile.prompt.text).toEndWith(DATED_PROMPT_END);
       expect(profile.prompt.slots).toEqual(["date"]);
-      expect(String(profile.request.turn.system)).toEndWith(DATED_PROMPT_END);
+      expect(String(profile.request.turn.body.system)).toEndWith(DATED_PROMPT_END);
       expect(profile.gaps.open).toEqual([]);
       expect(profile.derived_exact).toBe(true);
     } finally {

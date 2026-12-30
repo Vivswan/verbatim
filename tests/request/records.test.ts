@@ -14,6 +14,8 @@ import {
 const BARE: Request = {
   harness: { name: "example-harness", version: "1.0.0" },
   dialect: "anthropic",
+  query: "",
+  headers: {},
   model: "m",
   system: [{ text: "Be brief." }],
   messages: [

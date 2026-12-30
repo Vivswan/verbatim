@@ -125,7 +125,7 @@ test.each([
   [
     "a base URL ending in a provider route",
     ["--base-url", "http://127.0.0.1:1/v1/chat/completions", "--api-key", KEY],
-    /already ends in the provider route \/chat\/completions/,
+    /already ends in the provider route \/v1\/chat\/completions/,
   ],
   [
     "a base URL with credentials in it",
@@ -179,7 +179,7 @@ test.each([
   [
     "a --header naming content-type",
     ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "content-type: text/plain"],
-    /content-type is the dialect's/,
+    /content-type is the request's/,
   ],
   [
     "a --header naming anthropic-version",
@@ -191,7 +191,7 @@ test.each([
       "--header",
       "ANTHROPIC-VERSION: 2023-01-01",
     ],
-    /ANTHROPIC-VERSION is the dialect's/,
+    /ANTHROPIC-VERSION is the request's/,
   ],
 ])(
   "%s is a usage refusal with exit 2 before anything runs, the key in no line",

@@ -152,7 +152,7 @@ export function losslessJson(text: string): JsonValue {
 }
 
 /** A record's own value at `key`: a key the record lacks is absent, whatever its prototype answers (`__proto__`). */
-export function ownValue(record: Record<string, unknown>, key: string): unknown {
+export function ownValue<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 

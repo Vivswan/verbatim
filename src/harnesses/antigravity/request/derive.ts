@@ -106,8 +106,8 @@ interface ConversationName {
   readonly id: string;
 }
 
-/** The profile's live bodies, each parsed once: the turn's, and the compaction's where the probe made one. */
-interface LiveBodies {
+/** The profile's live requests, each parsed once: the turn's, and the compaction's where the probe made one. */
+interface ParsedRequests {
   readonly turn: Request;
   readonly compact: Request | undefined;
 }
@@ -133,7 +133,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "model") {
     return [
       { before: SETTINGS_FROM_NONE, text: modelDisplayOf(value), form: "display" },
-      { at: "model", before: "", text: value },
+      { at: "body.model", before: "", text: value },
     ];
   }
   if (name === "os") {
@@ -418,12 +418,13 @@ function turnSettingsChange(
   return last ? "" : settingsChange(change, OTHER_MODEL, display);
 }
 
-function liveBodies(profile: Profile): LiveBodies {
+function parsedRequests(profile: Profile): ParsedRequests {
   const { turn, compact } = profile.request;
 
   return {
-    turn: openaiChat.parse(turn, profile.harness),
-    compact: compact === null ? undefined : openaiChat.parse(compact, profile.harness),
+    turn: openaiChat.parse(turn.body, profile.harness, turn),
+    compact:
+      compact === null ? undefined : openaiChat.parse(compact.body, profile.harness, compact),
   };
 }
 
@@ -441,7 +442,7 @@ function besideFunction(call: ToolCallPart | undefined): Extras {
 // placeholder on the first call of each message and nothing on the calls after it, under the probe model and
 // claude-sonnet-5-5 nothing (measured on 1.6.5, the probe's parallel pair among the calls). The profile's own
 // replayed messages show both positions, so a rendered call carries what the matching position carries there.
-function replayedCallExtras(bodies: LiveBodies): CallExtras {
+function replayedCallExtras(bodies: ParsedRequests): CallExtras {
   const calls: ToolCallPart[][] = [];
   for (const body of [bodies.turn, bodies.compact]) {
     for (const message of body?.messages ?? []) {
@@ -464,7 +465,7 @@ function contextBoundOf(compact: Request | undefined): number | undefined {
 
 // Whether the last reply agy recorded puts the history past the bound; under a model whose bound is unmeasured,
 // a prompt past the one the build measured derives nothing.
-function pastBound(bodies: LiveBodies, reported: Reported, model: string): boolean {
+function pastBound(bodies: ParsedRequests, reported: Reported, model: string): boolean {
   const bound = contextBoundOf(bodies.compact);
   if (bound !== undefined) return reported.prompt + reported.completion > bound;
   if (reported.prompt <= PROBE_INPUT_TOKENS) return false;
@@ -497,8 +498,8 @@ function plainText(turn: Turn): string {
   return turn.type === "compact" ? COMPACT_TURN : turn.text;
 }
 
-// The live body the turn clones from: the compaction body for a compaction, else the turn body.
-function baseOf(bodies: LiveBodies, turn: Turn): Request {
+// The parsed request the turn clones from: the compaction's for a compaction, else the turn's.
+function baseOf(bodies: ParsedRequests, turn: Turn): Request {
   if (turn.type !== "compact") return bodies.turn;
   if (bodies.compact === undefined) {
     throw new Error(
@@ -552,7 +553,7 @@ export function deriveRequest(
     steps.length === 0
       ? []
       : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
-  const bodies = liveBodies(profile);
+  const bodies = parsedRequests(profile);
   const generations = keptGenerations(trajectory, profile);
   // agy prints a model by its label where it gives one (`model-labels`), so the blocks compare and print that name.
   const display = modelDisplayOf(model);
