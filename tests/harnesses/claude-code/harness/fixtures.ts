@@ -6,12 +6,15 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   type Block,
+  COMPACT_BOUNDARY,
   isChainKind,
   type Row,
   SESSION_FILE_SUFFIX,
@@ -35,6 +38,7 @@ import {
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import { wire } from "../../../../src/request/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
@@ -52,6 +56,9 @@ export const AGENT_ID = "aaaa000000000001";
 
 /** The example workspace the full fixture's rows claim. */
 export const WORKSPACE = "/home/example/project";
+
+/** The model the full fixture's rows name, under which a derive of it announces no model switch. */
+export const SESSION_MODEL = "example-model";
 
 /** The hand-authored home holding one session with one sidechain. */
 export const FULL_HOME = join(ROOT, "full", "home");
@@ -179,6 +186,34 @@ export function foreignDocument(): SessionDocument {
 
 /** A hand-authored ATIF document whose model created, updated, and deleted tasks, then read a file past the reminder's count. */
 export const TASKS_ATIF = join(ROOT, "tasks.atif.jsonl");
+
+/**
+ * The system-side pieces the hand-authored profiles share, one opening each: the reminders layout's, as a model the
+ * harness sends no system turns to draws them (measured on 2.1.353 under claude-sonnet-4-5), and the auto-mode note
+ * of the system-turns layout under claude-opus-5-5.
+ */
+export const PIECES = {
+  environment: "# Environment\nPlatform: linux",
+  model: "You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5.",
+  deferred: "The following deferred tools are now available via ToolSearch.\nWebFetch\nWebSearch",
+  agents: "Available agent types for the Agent tool:\n- Explore: searches the tree",
+  skills: "The following skills are available for use with the Skill tool:\n\n- dataviz: Charts",
+  budget: "<total_tokens>15000000 tokens left</total_tokens>",
+  date: "Today's date is 2026-01-02.",
+  attribution: "Attribution for git commits and pull requests you create from here on.",
+  task: "The task tools haven't been used recently. Consider using TaskCreate.\n",
+  autoMode:
+    "While bypass permissions mode is active:\n\nYou can do much of your work through the Bash tool when it is the simpler route.",
+} as const;
+
+/** The context pieces in the order the harness writes them, which both layouts share. */
+export const CONTEXT_PIECES = [
+  PIECES.environment,
+  PIECES.model,
+  PIECES.deferred,
+  PIECES.agents,
+  PIECES.skills,
+];
 
 /** The hand-authored profile for the fixture's store version, under the current probe digest so it reads as current. */
 export function profile(): Profile {
@@ -476,5 +511,144 @@ export function settingsPlacement(scratch: string): SettingsPlacement {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, typeof settings === "string" ? settings : JSON.stringify(settings));
     },
+  };
+}
+
+/** `text` inside the harness's system-reminder wrapper. */
+export function wrapped(text: string): string {
+  return `<system-reminder>\n${text}\n</system-reminder>`;
+}
+
+/** A text block of a captured body. */
+export function textBlock(text: string): JsonObject {
+  return { type: "text", text };
+}
+
+/** A step's extensions as the reader keeps them: its one chain row, and the side rows before it; the rows are JSON, as read. */
+export function kept(
+  row: StoreRow,
+  before: readonly StoreRow[] = [],
+  line = 0,
+): Step["extensions"] {
+  const record = { entries: [{ line, before, row }] } as unknown as JsonObject;
+
+  return { [VERBATIM_EXTENSION_NAMESPACE]: { record } };
+}
+
+/** A system step over the attachment row the harness wrote: rendered on `role`'s side with the wrapped text as its one part, or, with no role, a row the harness kept unrendered. */
+export function attachmentStep(
+  uuid: string,
+  attachment: JsonObject,
+  text?: string,
+  role?: string,
+): Step {
+  const row = {
+    type: "attachment",
+    uuid,
+    attachment,
+    ...(role === undefined
+      ? {}
+      : { renderedRole: role, rendered: [{ content: wrapped(text ?? "") }] }),
+  } as unknown as StoreRow;
+
+  return {
+    source: "system",
+    ...(text === undefined ? {} : { content: [{ type: "text", text: wrapped(text) }] }),
+    extensions: kept(row),
+  };
+}
+
+/** `document` with the root trajectory's steps replaced. */
+export function withSteps(document: SessionDocument, steps: readonly Step[]): SessionDocument {
+  return setInUnsafe(document, ["trajectory", "trajectories", 0, "steps"], [...steps]);
+}
+
+/** `document` with `step` inserted before its last step. */
+export function withStepBeforeLast(document: SessionDocument, step: Step): SessionDocument {
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+
+  return withSteps(document, steps.toSpliced(-1, 0, step));
+}
+
+/**
+ * The full fixture written under `home` up to its last response, before the compaction that follows it; `efforts`
+ * sets `perTurnEffort` on each response's rows in order of first appearance, a response past the list keeping its
+ * rows as they are. The written file's path comes back for the reader.
+ */
+export async function beforeCompaction(
+  home: string,
+  efforts: readonly string[] = [],
+): Promise<string> {
+  const all = await rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
+  const boundary = all.findIndex(
+    (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
+  );
+  const rows = all.slice(0, boundary);
+  const responses = [
+    ...new Set(rows.flatMap((row) => (row.type === "assistant" ? [row.message?.id] : []))),
+  ];
+  const path = sessionPath(home, WORKSPACE, SESSION_ID);
+  await writeRows(
+    path,
+    rows.map((row) => {
+      const effort =
+        row.type === "assistant" ? efforts[responses.indexOf(row.message?.id)] : undefined;
+
+      return effort === undefined ? row : { ...row, perTurnEffort: effort };
+    }),
+  );
+
+  return path;
+}
+
+// A system turn of one text block as a captured body carries it, with its control where one is given.
+function controlledSystemTurn(text: string, control: JsonObject | undefined): JsonObject {
+  return wire({ role: "system", content: [textBlock(text)], output_config: control });
+}
+
+/**
+ * A profile whose bodies show the system-turns layout: the turn body's second message becomes the system turn of
+ * `pieces`, the compaction body gets a system turn of its own text after its first message, and each carries its
+ * control where one is given.
+ */
+export function systemTurnsProfile(
+  pieces: readonly string[],
+  control?: JsonObject,
+  compactControl = control,
+): Profile {
+  const fixture = profile();
+  const turnMessages = fixture.request.turn.messages as JsonObject[];
+  const compactMessages = (fixture.request.compact?.messages ?? []) as JsonObject[];
+  const turn = {
+    ...fixture.request.turn,
+    messages: turnMessages.with(1, controlledSystemTurn(pieces.join("\n\n"), control)),
+  };
+  const compact = {
+    ...fixture.request.compact,
+    messages:
+      compactControl === undefined
+        ? compactMessages
+        : compactMessages.toSpliced(1, 0, controlledSystemTurn(PIECES.date, compactControl)),
+  };
+
+  return { ...fixture, request: { turn, compact } };
+}
+
+/** `profile` with its turn body under the fixture session's own model, so a derive of that session announces nothing. */
+export function underSessionModel(profile: Profile): Profile {
+  return {
+    ...profile,
+    request: { ...profile.request, turn: { ...profile.request.turn, model: SESSION_MODEL } },
+  };
+}
+
+/** The two placements the control and note tests use: one with everything under the scratch dir, and one for the fixture session's workspace, as the tests of that session place it. */
+export function placementsUnder(scratch: string): {
+  readonly placement: Placement;
+  readonly fixturePlacement: Placement;
+} {
+  return {
+    placement: { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
+    fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
   };
 }

@@ -16,11 +16,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
-import {
-  type Block,
-  COMPACT_BOUNDARY,
-  type StoreRow,
-} from "../../../../src/harnesses/claude-code/harness/records.ts";
+import type { Block, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   instructionsText,
   memoryPath,
@@ -32,7 +28,7 @@ import {
   composeMessages,
   type TurnAttachment,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
-import { projectSlug, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
@@ -57,23 +53,35 @@ import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
-import { wire } from "../../../../src/request/util.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
+  attachmentStep,
+  beforeCompaction,
+  CONTEXT_PIECES,
   FULL_SESSION,
   FULL_SLOTS,
   FULL_TREE,
   filledProfile,
   fixtureValues,
   foreignDocument,
+  kept,
+  PIECES,
+  placementsUnder,
   profile,
   rowsOf,
   SESSION_ID,
+  SESSION_MODEL,
   settingsPlacement,
+  systemTurnsProfile,
+  textBlock,
+  underSessionModel,
   WORKSPACE,
   withScratch,
+  withStepBeforeLast,
+  withSteps,
+  wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
 
@@ -92,7 +100,6 @@ function derive(
 
 // The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
 // without the sentence on the summarization request itself, which the harness adds at two user turns or more.
-const SESSION_MODEL = "example-model";
 const RECORD_PATHS = keysTo(RECORD_KEYS);
 const COMPACTION_PROMPT =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
@@ -103,31 +110,6 @@ function texts(message: Message | undefined): string[] {
   return (message?.parts ?? [])
     .filter((part): part is TextPart => part.type === "text")
     .map((part) => part.text);
-}
-
-// The full fixture up to its last response, before the compaction that follows it; `efforts` sets `perTurnEffort`
-// on each response's rows in order of first appearance, a response past the list keeping its rows as they are.
-async function beforeCompaction(home: string, efforts: readonly string[] = []): Promise<string> {
-  const all = await rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
-  const boundary = all.findIndex(
-    (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
-  );
-  const rows = all.slice(0, boundary);
-  const responses = [
-    ...new Set(rows.flatMap((row) => (row.type === "assistant" ? [row.message?.id] : []))),
-  ];
-  const path = sessionPath(home, WORKSPACE, SESSION_ID);
-  await writeRows(
-    path,
-    rows.map((row) => {
-      const effort =
-        row.type === "assistant" ? efforts[responses.indexOf(row.message?.id)] : undefined;
-
-      return effort === undefined ? row : { ...row, perTurnEffort: effort };
-    }),
-  );
-
-  return path;
 }
 
 test("a session the store wrote: its messages composed from the store's rows in order, then the new turn, then the announcement its model row draws under the profile's model", async () => {
@@ -1076,13 +1058,6 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
   });
 });
 
-// A step as the reader keeps it: its one chain row, and the side rows before it; the rows are JSON, as read.
-function kept(row: StoreRow, before: readonly StoreRow[] = [], line = 0): Step["extensions"] {
-  const record = { entries: [{ line, before, row }] } as unknown as JsonObject;
-
-  return { [VERBATIM_EXTENSION_NAMESPACE]: { record } };
-}
-
 function textStep(source: "user" | "agent", text: string, extensions: Step["extensions"]): Step {
   return { source, content: [{ type: "text", text }], extensions };
 }
@@ -1246,11 +1221,6 @@ test("an image block in a reminder the user's message carries names the step and
     ]);
   });
 });
-
-// The fixture's document with the root trajectory's steps replaced.
-function withSteps(document: SessionDocument, steps: readonly Step[]): SessionDocument {
-  return setInUnsafe(document, ["trajectory", "trajectories", 0, "steps"], [...steps]);
-}
 
 // The first message's steps of the foreign fixture, before its compaction, opening with `text`; none for an empty history.
 function openingWith(document: SessionDocument, text: string, count = 4): SessionDocument {
@@ -1567,40 +1537,6 @@ test("the compaction request leaves out the response after the last call's resul
     expect(texts(continued.messages?.at(-3))).toEqual(["Done."]);
   });
 });
-
-// The system-side pieces the hand-authored fixtures share, one opening each: the reminders layout's, as a model the
-// harness sends no system turns to draws them (measured on 2.1.353 under claude-sonnet-4-5), and the auto-mode note
-// of the system-turns layout under claude-opus-5-5.
-const PIECES = {
-  environment: "# Environment\nPlatform: linux",
-  model: "You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5.",
-  deferred: "The following deferred tools are now available via ToolSearch.\nWebFetch\nWebSearch",
-  agents: "Available agent types for the Agent tool:\n- Explore: searches the tree",
-  skills: "The following skills are available for use with the Skill tool:\n\n- dataviz: Charts",
-  budget: "<total_tokens>15000000 tokens left</total_tokens>",
-  date: "Today's date is 2026-01-02.",
-  attribution: "Attribution for git commits and pull requests you create from here on.",
-  task: "The task tools haven't been used recently. Consider using TaskCreate.\n",
-  autoMode:
-    "While bypass permissions mode is active:\n\nYou can do much of your work through the Bash tool when it is the simpler route.",
-} as const;
-
-// The context pieces in the order the harness writes them, which both layouts share.
-const CONTEXT_PIECES = [
-  PIECES.environment,
-  PIECES.model,
-  PIECES.deferred,
-  PIECES.agents,
-  PIECES.skills,
-];
-
-function wrapped(text: string): string {
-  return `<system-reminder>\n${text}\n</system-reminder>`;
-}
-
-function textBlock(text: string): JsonObject {
-  return { type: "text", text };
-}
 
 // A profile whose turn body shows the reminders layout: the opening message carries the pieces as wrapped
 // blocks, no system message follows, and the last user turn carries the task reminder and the budget.
@@ -2112,57 +2048,6 @@ const CONTROL = { effort: "medium" };
 // compaction turn is seen to copy the body it clones.
 const COMPACT_CONTROL = { effort: "low" };
 
-// A system turn of one text block as a captured body carries it, with its control where one is given.
-function controlledSystemTurn(text: string, control: JsonObject | undefined): JsonObject {
-  return wire({ role: "system", content: [textBlock(text)], output_config: control });
-}
-
-// A profile whose bodies show the system-turns layout: the turn body's second message becomes the system turn of
-// `pieces`, the compaction body gets a system turn of its own text after its first message, and each carries its
-// control where one is given.
-function systemTurnsProfile(
-  pieces: readonly string[],
-  control?: JsonObject,
-  compactControl = control,
-): Profile {
-  const fixture = profile();
-  const turnMessages = fixture.request.turn.messages as JsonObject[];
-  const compactMessages = (fixture.request.compact?.messages ?? []) as JsonObject[];
-  const turn = {
-    ...fixture.request.turn,
-    messages: turnMessages.with(1, controlledSystemTurn(pieces.join("\n\n"), control)),
-  };
-  const compact = {
-    ...fixture.request.compact,
-    messages:
-      compactControl === undefined
-        ? compactMessages
-        : compactMessages.toSpliced(1, 0, controlledSystemTurn(PIECES.date, compactControl)),
-  };
-
-  return { ...fixture, request: { turn, compact } };
-}
-
-// `profile` with its turn body under the fixture session's own model, so a derive of that session announces nothing.
-function underSessionModel(profile: Profile): Profile {
-  return {
-    ...profile,
-    request: { ...profile.request, turn: { ...profile.request.turn, model: SESSION_MODEL } },
-  };
-}
-
-// The two placements the control and note tests use: one with everything under the scratch dir, and one for the
-// fixture session's workspace, as the file's other tests of that session place it.
-function placementsUnder(scratch: string): {
-  readonly placement: Placement;
-  readonly fixturePlacement: Placement;
-} {
-  return {
-    placement: { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
-    fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
-  };
-}
-
 // The messages as the dialect renders them for the wire, each role and key as sent.
 function wireMessagesOf(request: Request): JsonObject[] {
   return anthropic.render(request).messages as JsonObject[];
@@ -2340,13 +2225,6 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
   });
 });
 
-// `document` with `step` inserted before its last step.
-function withStepBeforeLast(document: SessionDocument, step: Step): SessionDocument {
-  const steps = document.trajectory.trajectories[0]?.steps ?? [];
-
-  return withSteps(document, steps.toSpliced(-1, 0, step));
-}
-
 // Measured on 2.1.353 by fenced resumes of the harness's own sessions under another model string (fable under
 // sonnet-5-5 and sonnet-4-5, sonnet-5-5 under fable; GAPS `model-switch`): a turn announces the string's model
 // piece and its deferred listing cut to the names the session's rows never listed, before the task reminder, the
@@ -2466,25 +2344,6 @@ const INSTRUCTIONS_TEXT =
   "Codebase and user instructions are shown below.\n\nContents of /w/CLAUDE.md (project instructions, checked into the codebase):\n\nAnswer tersely.";
 const GIT_CONTEXT =
   "As you answer the user's questions, you can use the following context:\n# gitStatus\nCurrent branch: main";
-
-// A system step over the attachment row the harness wrote: rendered on `role`'s side with the wrapped text as its
-// one part, or, with no role, a row the harness kept unrendered.
-function attachmentStep(uuid: string, attachment: JsonObject, text?: string, role?: string): Step {
-  const row = {
-    type: "attachment",
-    uuid,
-    attachment,
-    ...(role === undefined
-      ? {}
-      : { renderedRole: role, rendered: [{ content: wrapped(text ?? "") }] }),
-  } as unknown as StoreRow;
-
-  return {
-    source: "system",
-    ...(text === undefined ? {} : { content: [{ type: "text", text: wrapped(text) }] }),
-    extensions: kept(row),
-  };
-}
 
 // The first turn of a session the harness opened: the rules row right after the prompt where the harness writes it,
 // the context pieces, two user-side reminders, the date, then the response.
