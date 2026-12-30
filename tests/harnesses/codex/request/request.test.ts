@@ -59,21 +59,11 @@ import {
   RECORDED,
   texts,
   withPlacement,
+  worldStatePath,
 } from "./helpers.ts";
 
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 
-/** The path to the state of the document's first full world_state line, or of its first partial one. */
-function worldStatePath(document: SessionDocument, full: boolean): (string | number)[] {
-  const { path, lines } = keptRollout(document);
-  const index = lines.findIndex(
-    (line) => line.type === "world_state" && line.payload.full === full,
-  );
-  if (index < 0)
-    throw new Error(`the document keeps no ${full ? "full" : "partial"} world_state line`);
-
-  return [...path, "lines", index, "payload", "state"];
-}
 const BASE_TEXT = "You are an example coding agent.";
 // Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
 // namespace (codex-rs/thread-context-ids); these are that derivation for the fixture's thread and four texts.
@@ -417,11 +407,11 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
     deriveRequest(document, PROFILE, { type: "compact" }, { ...PLACEMENT, home }, RECORDED);
   const cases: [string, (home: string) => void][] = [
     [
-      '# by hand\n  model_auto_compact_token_limit = 1_28 # the count\n\n[model_providers.verbatim]\nname = "verbatim"\n',
+      '# by hand\n  model_auto_compact_token_limit = 1_28 # the count\n\n[model_providers.verbatim]\nname = "verbatim"\nbase_url = "http://127.0.0.1:43121/v1"\nenv_key = "OPENAI_API_KEY"\nwire_api = "responses"\n',
       (home) => expect(compact(home).tools).toEqual([]),
     ],
     [
-      "[model_providers.verbatim]\nmodel_auto_compact_token_limit = 1\n",
+      "[tui]\nmodel_auto_compact_token_limit = 1\n",
       (home) => expect(firstText(inputOf(compact(home)).at(-1))).toBe("Continue."),
     ],
     [
@@ -1409,20 +1399,17 @@ test("under a lite profile a base step the trajectory carries gives the legacy p
   expect(isUuid(input[1]?.id, 5, "msg_")).toBe(true);
 });
 
-// The world state a lite rollout keeps names the declared tools by their hashes (`top_level_tools`), the deferred
-// namespaces (`tools`), and the base text's hash beside the model (`model.instructions`); Codex renders a delta
-// for each that moved (changed declarations, removal notices, replacement instructions), which the derivation has
-// no copy of, so a stored state that disagrees with the profile's is refused by name; one that names no
-// deferred namespaces draws the `<tools>` block, as the first turn did.
-test("under a lite profile a stored tool catalog or base hash that differs from the profile's is refused by name, and a stored world naming no deferred namespaces draws the tools block alone", async () => {
+// The world state a lite rollout keeps names the base text's hash beside the model (`model.instructions`) and the
+// deferred namespaces (`tools`); Codex re-sends its instructions where the hash moved, which the derivation has no
+// copy of, so that state is refused by name; a stored world naming no deferred namespaces draws the `<tools>`
+// block as the first turn did, and one naming an empty set lists the profile's as added (the declared tools'
+// catalog is catalog.test.ts's).
+test("under a lite profile a stored base hash that differs from this turn's is refused by name, a stored world naming no deferred namespaces draws the tools block alone, and an empty stored set lists the profile's namespaces as added", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const derive = (edited: SessionDocument) =>
     deriveRequest(edited, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
 
-  expect(() =>
-    derive(planted(document, [...state, "top_level_tools", "functions.exec"], "f".repeat(40))),
-  ).toThrow("tool catalog");
   expect(() =>
     derive(planted(document, [...state, "model", "instructions"], "f".repeat(40))),
   ).toThrow("base instructions");
@@ -1440,13 +1427,13 @@ test("under a lite profile a stored tool catalog or base hash that differs from 
     { from: "injected", kind: "tools" },
   ]);
   // A stored namespace set under a profile naming none: Codex lists the removals and says none remain
-  // (`tools.rs`), an item the derivation has no copy of; a stored empty set is a known state to Codex, whose
-  // block announces the added namespaces under another heading than a first turn's.
+  // (`tools.rs`), a line no probe has measured; a stored empty set is a known state to Codex (`Known({})`), whose
+  // block lists the profile's namespaces as added.
   expect(() =>
     deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("deferred tool namespaces");
-  expect(() => derive(planted(document, [...state, "tools"], {}))).toThrow(
-    "an empty set of deferred tool namespaces",
+  ).toThrow("deferred tool namespaces where the profile lists none");
+  expect(firstText(inputOf(derive(planted(document, [...state, "tools"], {}))).at(-2))).toBe(
+    TOOLS_BLOCK.replace("Deferred tool namespaces:", "Added deferred tool namespaces:"),
   );
   // A stored value Codex's section cannot read as a map of strings is unknown to it, and the first turn's block
   // comes back (`world_state/mod.rs`), as with no stored state at all.
@@ -1487,7 +1474,8 @@ test("under a lite profile the stored world folds its partial lines as merge pat
     },
   };
   const restored = inserting(broken, patch);
-  expect(() => derive(broken)).toThrow("tool catalog");
+  // The wrong hash alone draws the hint and the member's declaration; the restoring line takes both back.
+  expect(inputOf(derive(broken))).toHaveLength(9);
   expect(inputOf(derive(restored)).at(-1)?.content).toEqual([{ type: "input_text", text: "x" }]);
   expect(inputOf(derive(restored))).toHaveLength(7);
 

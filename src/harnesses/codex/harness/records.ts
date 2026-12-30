@@ -4,6 +4,7 @@
 // plus the thread's own `metadata`. The named keys are the ones a conversion reads; the harness adds more by
 // configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
 
+import type { Trajectory } from "../../../atif/document/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import type { EncodingLimits } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
@@ -34,6 +35,17 @@ export const SESSIONS_DIR = "sessions";
 /** The rollout file name: a local-time stamp and the thread's UUID. */
 export const ROLLOUT_FILE_NAME =
   /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+
+/**
+ * The provider a written thread resumes under, one rule for the writer, the launcher and the derivation: the
+ * trajectory's agent provider, else the launcher's own name. The writer puts the trajectory's provider on the
+ * header when it names one and this value on every settings event; Codex reads the header's `model_provider`,
+ * then each `thread_settings_applied` event's `model_provider_id`, and the config's provider where both are empty
+ * (`extract.rs` in the state crate).
+ */
+export function writtenProvider(trajectory: Pick<Trajectory, "agent">): string {
+  return trajectory.agent.model?.provider ?? MODEL_PROVIDER;
+}
 
 /** Where a thread's base instructions came from, as Codex's `BaseInstructionsProvenance` serializes it. */
 export type BaseInstructionsProvenance =
@@ -365,6 +377,9 @@ export type RolloutLine =
   | EventMsgLine
   | TokenUsageLine
   | CompactedLine;
+
+/** The kind of the command sessions block (`command_sessions.rs`), which a retained fragment draws anew on resume. */
+export const COMMAND_SESSIONS_KIND = "command_sessions";
 
 /** A block the harness wrote into the conversation, named by the text it opens with; `tools` is the deferred namespaces block of the Responses Lite route. */
 export type InjectedKind =

@@ -30,7 +30,7 @@ import { createHash } from "node:crypto";
 import { type Dirent, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { partitionBy, partitionWhen } from "@thi.ng/transducers";
+import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
 import { XMLParser } from "fast-xml-parser";
 import { encode as encodeEntities } from "html-entities";
@@ -73,7 +73,36 @@ import {
   type Turn,
 } from "../../contract/records.ts";
 import { BASE_INSTRUCTIONS, injectedOpening } from "../harness/blocks.ts";
-import type { CompactionExtension, InjectedKind } from "../harness/records.ts";
+import {
+  type CompactionExtension,
+  type InjectedKind,
+  writtenProvider,
+} from "../harness/records.ts";
+import { launchedProvider } from "../launch/launch.ts";
+import {
+  byUtf8Bytes,
+  type CatalogUpdate,
+  catalogUpdates,
+  namespacesListing,
+  stringMap,
+} from "../resumed/catalog.ts";
+import {
+  homeDifference,
+  laidTable,
+  refuseHomeDifference,
+  refuseRestoredTools,
+  restoredDynamicTools,
+} from "../resumed/home.ts";
+import {
+  type Block,
+  type ContextUpdate,
+  catalogContext,
+  DECLARATION_ID,
+  DECLARATION_TYPE,
+  type Fragment,
+  mergeUpdates,
+  sessionsBlock,
+} from "../resumed/updates.ts";
 import { baseInstructionsOf } from "../session/assignments.ts";
 import {
   type BuiltItem,
@@ -161,9 +190,6 @@ const UNSTABLE_RULES: readonly UnstableRule[] = [
   { pattern: /(?<="turn_started_at_unix_ms":)\d+/g, kind: "turn-start" },
   { pattern: /^\d+(?:\.\d+)?$/g, kind: "create-time" },
 ];
-// The tools declaration item of the Responses Lite route, and the prefix of its id.
-const DECLARATION_TYPE = "additional_tools";
-const DECLARATION_ID = "at";
 
 // How Codex hashes a world-state fragment (`WorldStateHash::from_fragment` in `context/world_state/mod.rs`): a
 // salt, then the role and the text, each as its byte count and its bytes, a CRLF folded to LF first.
@@ -258,24 +284,14 @@ interface Walk {
   readonly directChildren: boolean;
 }
 
-/** One block Codex injects at a turn: its text and its kind. */
-interface Block {
-  readonly kind: InjectedKind;
-  readonly text: string;
-}
-
-/** The blocks Codex injects at a turn: the developer sections, the AGENTS.md section's render, the environment block, and the deferred namespaces block. */
+/** What Codex injects at a turn: the command sessions block, the developer sections, the AGENTS.md section's render, the environment block, the deferred namespaces block, and the tool catalog's updates. */
 interface Delta {
   readonly developer: readonly Block[];
   readonly agents: AgentsDelta;
   readonly environment: Block | undefined;
   readonly tools: Block | undefined;
-}
-
-/** One block as Codex's world state renders it, under its role. */
-interface Fragment {
-  readonly role: "developer" | "user";
-  readonly block: Block;
+  readonly sessions: Block | undefined;
+  readonly catalog: readonly CatalogUpdate[];
 }
 
 /** The window the turn runs in, as Codex opens it (`current_window_uses_incremental_tools`): no history yet, a history holding the tools declaration, or one without it. */
@@ -354,10 +370,18 @@ function textParts(item: JsonValue): string[] {
 
 // The live request carries the block of each kind the probe's first turn injected; it is the exemplar of the
 // block's text, filled by the profile for this placement, and the derivation recomputes only what the files decide.
-function exemplarBlock(profile: Profile, kind: Exclude<InjectedKind, "base_instructions">): string {
+function findExemplarBlock(
+  profile: Profile,
+  kind: Exclude<InjectedKind, "base_instructions">,
+): string | undefined {
   const opening = injectedOpening(kind);
   const input = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
-  const found = input.flatMap(textParts).find((text) => text.startsWith(opening));
+
+  return input.flatMap(textParts).find((text) => text.startsWith(opening));
+}
+
+function exemplarBlock(profile: Profile, kind: Exclude<InjectedKind, "base_instructions">): string {
+  const found = findExemplarBlock(profile, kind);
   if (found === undefined) {
     throw new Error(
       `the profile of ${profile.harness.name}@${profile.harness.version} holds no ${kind} block to derive from`,
@@ -571,11 +595,6 @@ function listed(directory: string): boolean {
   return policy?.allow_implicit_invocation !== false;
 }
 
-// UTF-8 byte order, as Codex compares the names and the paths.
-function byBytes(a: string, b: string): number {
-  return Buffer.compare(Buffer.from(a), Buffer.from(b));
-}
-
 // What a directory entry is to the walk: a directory, through a symlink when the walk follows them, or a file
 // that is no symlink; anything else (a file symlink, a socket, a dangling link) is passed over.
 function entryKind(
@@ -596,7 +615,7 @@ function entryKind(
 // A directory's entries in byte order of their names, the order the walk reads them in.
 function sortedEntries(directory: string): Dirent[] {
   return readdirSync(directory, { withFileTypes: true }).toSorted((a, b) =>
-    byBytes(a.name, b.name),
+    byUtf8Bytes(a.name, b.name),
   );
 }
 
@@ -793,7 +812,8 @@ function skillsBlock(profile: Profile, placement: Placement, bounds: ListingBoun
       }),
     )
     .toSorted(
-      (a, b) => a.rank - b.rank || byBytes(a.name, b.name) || byBytes(a.canonical, b.canonical),
+      (a, b) =>
+        a.rank - b.rank || byUtf8Bytes(a.name, b.name) || byUtf8Bytes(a.canonical, b.canonical),
     );
   const table = roots.map((root, index) => `- \`r${index}\` = \`${root.named}\``);
   checkListing(intro, table, entries, bounds.budget);
@@ -978,41 +998,18 @@ function profileWorld(profile: Profile): JsonObject {
   return isJsonObject(payload) && isJsonObject(payload.state) ? payload.state : {};
 }
 
-// The stored namespace state as Codex reads it: a map of strings, or none where the world keeps no such state or
-// anything its section fails to deserialize, which it reads as unknown (`world_state/mod.rs` L255-274).
-function knownNamespaces(stored: JsonObject | undefined): JsonObject | undefined {
-  const kept = stored?.tools;
-
-  return isJsonObject(kept) && Object.values(kept).every((value) => typeof value === "string")
-    ? kept
-    : undefined;
-}
-
-// The deferred tool namespaces block (`tools.rs` L194-199): the exemplar's where the stored world keeps no
-// namespace state Codex can read, none where it names the profile's. Another set, an empty one, or a profile
-// naming none against a stored set draws a listing of the added and removed namespaces, which the derivation
-// has no copy of, so it is refused by name.
+// The deferred tool namespaces block (`tools.rs`), rendered by the port on every turn: at a first one it must be
+// the block the profile's live body carries, or the port does not hold for this profile.
 function toolsDelta(stored: JsonObject | undefined, profile: Profile): Block | undefined {
-  const namespaces = profileWorld(profile).tools;
-  const known = knownNamespaces(stored);
-  if (known === undefined) {
-    return namespaces === undefined
-      ? undefined
-      : { kind: "tools", text: exemplarBlock(profile, "tools") };
-  }
-  if (isDeepStrictEqual(known, namespaces)) return undefined;
-  if (namespaces === undefined && Object.keys(known).length === 0) return undefined;
-  // A stored empty set is a known state to Codex (`Known({})`), whose block announces the added namespaces
-  // under another heading than the first turn's; the derivation has no copy of it.
-  if (Object.keys(known).length === 0) {
+  const known = stringMap(stored?.tools);
+  const text = namespacesListing(known, stringMap(profileWorld(profile).tools) ?? {});
+  if (known === undefined && text !== findExemplarBlock(profile, "tools")) {
     throw new Error(
-      "the stored world names an empty set of deferred tool namespaces; Codex announces the added namespaces in a block the derivation has no copy of, so use --live",
+      "the deferred namespaces listing the derivation renders from the profile's world differs from the block its live body carries, so the port of Codex's listing does not hold for this profile; use --live",
     );
   }
 
-  throw new Error(
-    "the stored world names deferred tool namespaces that differ from the profile's; Codex lists the added and removed namespaces in a block the derivation has no copy of, so use --live",
-  );
+  return text === undefined ? undefined : { kind: "tools", text };
 }
 
 // The model a stored world names: the plain string of an ordinary window, the `model` key beside the
@@ -1032,13 +1029,14 @@ interface ComparedTurn {
   readonly opening: Opening;
 }
 
-/** The document the blocks are derived from, with the profile and the placement they are rendered under, and the home's config.toml as read. */
+/** The document the blocks are derived from, with the profile and the placement they are rendered under, the home's config.toml as read, and the history as sent. */
 interface DerivedFrom {
   readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
   readonly profile: Profile;
   readonly placement: Placement;
   readonly configured: ConfiguredSettings;
+  readonly history: readonly OriginatedItem[];
 }
 
 /** What the file holds after its last compaction: the world its latest full snapshot and later patches fold to, and whether Codex restores a turn reference. */
@@ -1050,30 +1048,40 @@ interface Behind {
 // The blocks of an ordinary turn, once the stored world is held to what the derivation can render. With no turn
 // reference Codex opens the window anew and renders every block as at a first turn. With one but no snapshot the
 // baseline is gone: the history's difference against none, which on an incremental window re-sends the catalog in
-// items the derivation has no measured copy of. Otherwise an incremental window compares its stored catalog.
+// items the derivation has no measured copy of. Otherwise an incremental window compares its stored catalog and
+// its stored base hash, and renders what the catalog comparison draws.
 function checkedDelta(
   stored: JsonObject | undefined,
   from: DerivedFrom,
   turn: ComparedTurn,
 ): Delta {
+  const uncompared = { catalog: [] };
   if (!turn.behind.reference) {
-    return deltaBlocks(undefined, from, true);
+    return { ...deltaBlocks(undefined, from, true), ...uncompared };
   }
   if (turn.carried && turn.behind.world === undefined) {
     throw new Error(
       "an incremental window with a turn reference and no world baseline; Codex re-sends its tools declaration and base instructions there in items the derivation has no measured copy of, so use --live",
     );
   }
-  if (turn.carried) {
-    checkStoredCatalog(
-      stored,
-      from.profile,
-      turn.model,
-      incrementalInstructions(from.document, from.trajectory, turn.opening),
-    );
+  if (!turn.carried || turn.opening.declaration === undefined) {
+    return { ...deltaBlocks(stored, from), ...uncompared };
   }
 
-  return deltaBlocks(stored, from);
+  checkStoredBase(
+    stored,
+    turn.model,
+    incrementalInstructions(from.document, from.trajectory, turn.opening),
+  );
+  const world = profileWorld(from.profile);
+  const catalog = catalogUpdates(
+    turn.opening.declaration,
+    world.top_level_tools,
+    stored?.top_level_tools,
+    new Set(Object.keys(stringMap(world.tools) ?? {})),
+  );
+
+  return { ...deltaBlocks(stored, from), catalog };
 }
 
 // The model the thread resumes under (`previous_turn_settings`, from the last turn context): the document's,
@@ -1231,8 +1239,12 @@ function windowPrefix(
 }
 
 /** What Codex injects at this turn: each block whose state differs from the stored world, every block without one. */
-function deltaBlocks(stored: JsonObject | undefined, from: DerivedFrom, opened = false): Delta {
-  const { trajectory, profile, placement, configured } = from;
+function deltaBlocks(
+  stored: JsonObject | undefined,
+  from: DerivedFrom,
+  opened = false,
+): Omit<Delta, "catalog"> {
+  const { trajectory, profile, placement, configured, history } = from;
   // A project the `projects` table marks untrusted loads no project document (`load_project_instructions` returns
   // before reading), whatever the budget.
   const untrusted = projectTrust(configured.projects, trustLookup(placement)) === "untrusted";
@@ -1274,6 +1286,7 @@ function deltaBlocks(stored: JsonObject | undefined, from: DerivedFrom, opened =
     environment:
       environment === undefined ? undefined : { kind: "environment_context", text: environment },
     tools: toolsDelta(stored, profile),
+    sessions: opened ? undefined : sessionsBlock(history, profile),
   };
 }
 
@@ -1299,29 +1312,41 @@ function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
     : [...agents, ...developer, ...environment, ...tools];
 }
 
-// The items the blocks ride in (`merge_world_state_updates`): a run of blocks under one role is one item.
-// Measured: the first context's developer item before its user item; on a session moved to another workspace the
-// removal notice first, the developer item, then the environment in a user item of its own.
+// The items the blocks ride in: the command sessions block first (its section renders before every other), then
+// the tool catalog's updates, then the blocks in their order, each run of blocks under one role an item.
+// Measured: the first context's developer item before its user item; on a session moved to another workspace
+// the removal notice first, the developer item, then the environment in a user item of its own; the catalog's
+// items before them all; the sessions block before the catalog's items.
 function injectedItems(
   profile: Profile,
   delta: Delta,
   first: boolean,
   minted: Minted,
 ): OriginatedItem[] {
-  const runs = partitionBy((fragment: Fragment) => fragment.role, fragmentsOf(delta, first));
+  const mergeable = (fragment: Fragment): ContextUpdate => ({ placement: "mergeable", fragment });
+  // The sessions fragment's section renders before the catalog's, the blocks' sections after.
+  const sessions =
+    delta.sessions === undefined ? [] : [mergeable({ role: "developer", block: delta.sessions })];
+  const blocks = fragmentsOf(delta, first).map(mergeable);
+  const catalog = catalogContext(delta.catalog, minted);
 
-  return [...runs].flatMap((run) => {
-    const [first] = run;
+  return mergeUpdates([...sessions, ...catalog, ...blocks]).flatMap((run) =>
+    "item" in run ? [run.item] : injectedItem(profile, run.role, run.blocks, minted),
+  );
+}
 
-    return first === undefined
-      ? []
-      : injectedItem(
-          profile,
-          first.role,
-          run.map((fragment) => fragment.block),
-          minted,
-        );
-  });
+// The passthrough a harness block carries under the built-in provider; a catalog block never reaches here under
+// one, catalogContext having refused the turn.
+function blockAttribution(
+  kind: Block["kind"],
+): (typeof BLOCK_ATTRIBUTION)[keyof typeof BLOCK_ATTRIBUTION] {
+  if (!(kind in BLOCK_ATTRIBUTION)) {
+    throw new Error(
+      `the ${kind} block's passthrough under the built-in provider is unmeasured, so use --live`,
+    );
+  }
+
+  return BLOCK_ATTRIBUTION[kind as keyof typeof BLOCK_ATTRIBUTION];
 }
 
 // An injected item takes the exemplar's keys, under an id minted as Codex mints it at the turn and the passthrough
@@ -1347,7 +1372,7 @@ function injectedItem(
     },
     minted,
     true,
-    blocks.map((block) => BLOCK_ATTRIBUTION[block.kind]),
+    minted.shape.attributed ? blocks.map((block) => blockAttribution(block.kind)) : [],
   );
 
   return [
@@ -1481,21 +1506,14 @@ function incrementalInstructions(
     : inheritedInstructions(trajectory, opening);
 }
 
-// An incremental window compares its stored tool catalog (`top_level_tools`, each declaration by its hash) and
-// its stored model and base hash (`model`) with the current ones (`top_level_tools.rs`, `model.rs`), and sends what
-// moved as items the derivation has no copy of (changed declarations, removal notices, replacement
-// instructions), so a stored world that disagrees with the profile's is refused by name.
-function checkStoredCatalog(
+// An incremental window compares its stored model and base hash (`model`) with the current ones (`model.rs`), and
+// sends replacement instructions the derivation has no copy of where they moved, so a stored world that disagrees
+// with this turn's is refused by name.
+function checkStoredBase(
   stored: JsonObject | undefined,
-  profile: Profile,
   model: string,
   instructions: string,
 ): void {
-  if (!isDeepStrictEqual(stored?.top_level_tools, profileWorld(profile).top_level_tools)) {
-    throw new Error(
-      "the stored world's tool catalog differs from the profile's; Codex declares the changed tools and withdraws the missing ones in items the derivation has no copy of, so use --live",
-    );
-  }
   if (!isDeepStrictEqual(stored?.model, { model, instructions: fragmentHash(instructions) })) {
     throw new Error(
       "the stored world's model and base instructions hash differ from this turn's; Codex re-sends its instructions in an item the derivation has no copy of, so use --live",
@@ -1751,6 +1769,28 @@ function settledLive(
   return { liveInput, settled };
 }
 
+// The provider the launcher lays for the thread: the one the written thread resumes under (`writtenProvider`: the
+// trajectory's provider on the header where it names one, that value on every settings event), under the
+// launcher's rule on a built-in (`launchedProvider`); the kept header's own is rewritten, so it is not read.
+function laidProvider(trajectory: TrajectoryWithSteps): string {
+  return launchedProvider(writtenProvider(trajectory.trajectory));
+}
+
+// What the resumed home and thread bring that the fence's never did stops every turn kind, a compaction too: the
+// dynamic tools the thread restores, and one of the launcher's own config.toml keys set away from the laid value.
+function refuseUnmeasuredResume(
+  trajectory: TrajectoryWithSteps,
+  kept: ReturnType<typeof keptExtension>,
+  profile: Profile,
+  config: ReturnType<typeof homeConfig>,
+  model: string,
+): void {
+  refuseRestoredTools(
+    restoredDynamicTools(trajectory.steps, kept, profile, trajectory.trajectory_id),
+  );
+  refuseHomeDifference(homeDifference(config, laidTable(model, laidProvider(trajectory))));
+}
+
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest.
@@ -1770,7 +1810,8 @@ export function deriveRequest(
   slots: SlotValues,
 ): Request {
   const trajectory = rootTrajectory(document.trajectory);
-  const configured = configuredSettings(homeConfig(placement.home));
+  const config = homeConfig(placement.home);
+  const configured = configuredSettings(config);
   const threadId = threadIdOf(trajectory.trajectory_id);
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
@@ -1805,6 +1846,7 @@ export function deriveRequest(
     slots.model ?? modelOf(document.trajectory) ?? readModel ?? String(settled.wire.model ?? "");
   const behind = behindTheTurn(plan.lines, trajectory.steps);
   const stored = behind.world;
+  refuseUnmeasuredResume(trajectory, kept, profile, config, model);
   // The model the thread resumes under is checked on every turn, since Codex restores the persisted one and a
   // `--model` naming another announces the switch.
   checkStoredModel(stored, model, previousTurnModel(plan, document, readModel));
@@ -1817,13 +1859,8 @@ export function deriveRequest(
           profile,
           checkedDelta(
             stored,
-            { document, trajectory, profile, placement, configured },
-            {
-              carried,
-              behind,
-              model,
-              opening,
-            },
+            { document, trajectory, profile, placement, configured, history },
+            { carried, behind, model, opening },
           ),
           !behind.reference,
           minted,

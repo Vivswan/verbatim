@@ -9,7 +9,7 @@ import { v7 } from "uuid";
 import type { Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { Turn } from "../../contract/records.ts";
-import { type InjectedKind, PASSTHROUGH_KEY } from "../harness/records.ts";
+import { COMMAND_SESSIONS_KIND, type InjectedKind, PASSTHROUGH_KEY } from "../harness/records.ts";
 
 export const MESSAGE_ID = "msg";
 
@@ -25,8 +25,11 @@ interface ContentAttribution {
 const HARNESS_PROVENANCE: JsonObject = { type: "harness", hook: false };
 
 // What each block carries in the passthrough (`content_kind` and `content_metadata` of its fragment in the source:
-// `base_instructions.rs`, `world_state/{mod,permissions,tools,agents_md,environment}.rs`, `user_instructions.rs`).
-export const BLOCK_ATTRIBUTION: Readonly<Record<InjectedKind, ContentAttribution>> = {
+// `base_instructions.rs`, `world_state/{mod,permissions,tools,agents_md,environment,command_sessions}.rs`,
+// `user_instructions.rs`); the command sessions block's measured on a retained fragment under the built-in provider.
+export const BLOCK_ATTRIBUTION: Readonly<
+  Record<InjectedKind | typeof COMMAND_SESSIONS_KIND, ContentAttribution>
+> = {
   base_instructions: { kind: "model.base_instructions", provenance: HARNESS_PROVENANCE },
   skills_instructions: { kind: "host_skills.instructions", provenance: { type: "skills" } },
   permissions_instructions: { kind: "permissions.instructions", provenance: HARNESS_PROVENANCE },
@@ -39,6 +42,7 @@ export const BLOCK_ATTRIBUTION: Readonly<Record<InjectedKind, ContentAttribution
     kind: "environments.environment_context",
     provenance: HARNESS_PROVENANCE,
   },
+  [COMMAND_SESSIONS_KIND]: { kind: "exec.command_sessions", provenance: HARNESS_PROVENANCE },
 };
 
 // The person's text at the turn (`response_item_from_user_input` in `session/mod.rs`).

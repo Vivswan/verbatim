@@ -187,6 +187,36 @@ test("under openai on the plain route a stored call's provenance goes, and its p
   ).toEqual({ turn_id: "00000000-0000-4000-8000-0000000000bb" });
 });
 
+// A retained <command_sessions> fragment under the built-in provider: Codex renders the block anew as a developer
+// item of its own before the turn's other items, under the harness provenance (measured in the fence).
+test("under openai a retained command_sessions fragment renders anew as the turn's first item, attributed to the harness", async () => {
+  const document = await read(join(FIXTURES, "openai.jsonl"));
+  const blocks = ["trajectories", 0, "steps", 2, "content"];
+  const parts = getInUnsafe(document.trajectory, blocks) as JsonObject[];
+  const sessions = planted(document, blocks, [
+    ...parts,
+    { type: "text", text: "<command_sessions>running 1</command_sessions>" },
+  ]);
+  const items = inputOf(
+    deriveRequest(sessions, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+  const fresh = items.findIndex(
+    (item) =>
+      item.role === "developer" &&
+      Array.isArray(item.content) &&
+      JSON.stringify(item.content).includes("<command_sessions>none</command_sessions>"),
+  );
+  expect(fresh).toBeGreaterThan(0);
+  expect(items[fresh]?.content).toEqual([
+    { type: "input_text", text: "<command_sessions>none</command_sessions>" },
+  ]);
+  expect(items[fresh]?.internal_chat_message_metadata_passthrough).toMatchObject({
+    content_item_kinds: ["exec.command_sessions"],
+    content_item_metadata: [{ provenance: { hook: false, type: "harness" } }],
+  });
+  expect(items.slice(fresh + 1).map((item) => item.role)).toEqual(["user"]);
+});
+
 // A stored effort update replays only with the flag Codex set on its line (`is_api_message`), and of two adjacent
 // the latest alone is sent (`dedup_by` in `build_responses_request_base`).
 test("under openai a stored effort update without harness_authored_configuration goes unsent, and of two adjacent the latest alone is sent", async () => {

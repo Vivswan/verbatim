@@ -33,6 +33,7 @@ import {
   type StepExtension,
   type TokenUsage,
   type TrajectoryExtension,
+  writtenProvider,
 } from "../harness/records.ts";
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { compareKeys, type Key } from "../store/ordinals.ts";
@@ -1295,19 +1296,19 @@ function admitted(document: SessionDocument, profile: Profile): string | undefin
   return last.model;
 }
 
-/** Where a settings event is moved to: the target workspace, the trajectory's provider, and the model as settled. */
+/** Where a settings event is moved to: the target workspace, the provider the thread resumes under, and the model as settled. */
 interface SettledSettings {
   readonly workspace: string;
-  readonly provider: string | undefined;
+  readonly provider: string;
   readonly model: string | undefined;
   readonly readModel: JsonValue | undefined;
 }
 
 // A settings event's cwd and workspace roots under the target workspace, the roots that named the old cwd moved
-// with it as session_meta's are; its provider the trajectory's (Codex resumes under the last settings event's
-// `model_provider_id` before session_meta's `model_provider`), the launcher's own where the trajectory names none,
-// since the snapshot requires one (`ThreadSettingsSnapshot` in `protocol.rs`) and Codex skips a line it cannot
-// read; and its model as the turn contexts' where it carried the model the trajectory was read with.
+// with it as session_meta's are; its provider the one the thread resumes under (`writtenProvider`: Codex resumes
+// under the last settings event's `model_provider_id` before session_meta's `model_provider`), since the snapshot
+// requires one (`ThreadSettingsSnapshot` in `protocol.rs`) and Codex skips a line it cannot read; and its model as
+// the turn contexts' where it carried the model the trajectory was read with.
 function movedSettings(
   settings: JsonObject,
   from: JsonValue | undefined,
@@ -1321,7 +1322,7 @@ function movedSettings(
 
   return {
     ...settings,
-    model_provider_id: to.provider ?? MODEL_PROVIDER,
+    model_provider_id: to.provider,
     ...(model === undefined ? {} : { model }),
     cwd: to.workspace,
     runtime_workspace_roots: roots.map((root) =>
@@ -1340,7 +1341,7 @@ function placeHead(
   settled: {
     readonly model: string | undefined;
     readonly workspace: string;
-    readonly provider: string | undefined;
+    readonly provider: string;
   },
 ): void {
   const turns = plan.lines.flatMap((planned) =>
@@ -1418,7 +1419,7 @@ export async function write(
   placeHead(lines, plan, metaLine, {
     model,
     workspace: target.workspace,
-    provider: trajectory.trajectory.agent.model?.provider,
+    provider: writtenProvider(trajectory.trajectory),
   });
   const windowId = isJsonObject(meta.context_window) ? String(meta.context_window.window_id) : "";
   const body = new Body({

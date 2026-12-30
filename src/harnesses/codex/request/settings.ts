@@ -322,7 +322,8 @@ function reasoningTokens(encoded: string): number {
   return Math.floor((bytes + 3) / 4);
 }
 
-function matchesMarked(text: string, [open, close]: readonly [string, string]): boolean {
+/** Whether `text`, trimmed, opens and closes on the markers, case aside, as Codex recognizes a contextual fragment. */
+export function matchesMarked(text: string, [open, close]: readonly [string, string]): boolean {
   const trimmed = text.trim();
 
   return (

@@ -454,6 +454,11 @@ test("env on a home without the thread names the asked provider, and resume seed
   await envUnder("openai");
   expect(configured().model_provider).toBe("openai");
   expect(configured().openai_base_url).toBe("http://127.0.0.1:4242/v1");
+  // An asked built-in other than openai is refused on the fresh home as a recorded one is, never written as a
+  // custom table Codex rejects.
+  await expect(envUnder("ollama")).rejects.toThrow(
+    "a Codex built-in the launcher does not point at the recorder",
+  );
 
   await launch.resume({ home, osHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary });
   const [meta] = readFileSync(locate(home, SESSION), "utf8").trimEnd().split("\n");
