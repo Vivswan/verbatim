@@ -2,12 +2,9 @@
 // manifest rebuilt from the body, and every line read back through the reader before any byte leaves, so the whole
 // text passed the record schema and every cross-line rule. The text is given line by line, spelled once to check it
 // and again as it is written, so no string ever holds a document whole. Same document, same bytes.
-import { createWriteStream } from "node:fs";
 import { dirname } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import type { JsonObject, JsonValue } from "../../shared/json.ts";
-import { framed } from "../../shared/lines.ts";
+import { framed, writeStaged } from "../../shared/lines.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "../document/blobs.ts";
 import {
   AtifError,
@@ -249,7 +246,9 @@ export function writeAtifV2(document: AtifTrajectory): AtifText {
 /**
  * Writes `document` to `path` line by line: a .atif.tar.zst archive holding the document and `blobs`, or a
  * .atif.jsonl file with the blobs stored in a blobs/ tree beside it. The document and every blob are checked before
- * the first byte is written, so a refusal leaves whatever was at `path` as it was.
+ * the first byte is written. A regular file at `path`, or none yet, is replaced through a sibling renamed into place,
+ * so a refusal, a failure mid-stream, or a signal leaves whatever was at `path` as it was. A link or a FIFO there is
+ * written through directly. A regular file reached through a link is truncated first; a FIFO is not.
  *
  * @throws {AtifError} the document would not read back as valid ATIF, or a blob does not hash to its digest
  */
@@ -261,11 +260,10 @@ export async function writeAtifFile(
   const text = writeAtifV2(document);
 
   if (path.endsWith(ARCHIVE_SUFFIX)) {
-    const archive = writeArchive(text, blobs);
-    await pipeline(archive, createWriteStream(path));
+    await writeStaged(path, writeArchive(text, blobs));
     return;
   }
 
   if (blobs.size > 0) writeBlobDirectory(dirname(path), blobs);
-  await pipeline(Readable.from(text), createWriteStream(path));
+  await writeStaged(path, text);
 }

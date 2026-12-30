@@ -6,7 +6,7 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const STDERR = 2;
@@ -23,7 +23,8 @@ const REMOVAL_ATTEMPTS = 5;
 const REMOVAL_PAUSE_MS = 20;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
-// The roots and staged files on disk right now, by canonical path, and the processes writing under the roots.
+// The roots (by canonical path) and staged files (as given) on disk right now, and the processes writing under the
+// roots.
 const live = new Set<string>();
 const writers = new Set<Writer>();
 
@@ -204,20 +205,20 @@ export function rootWriter(writer: Writer): Disposable {
 
 /**
  * Own `path`, the file a write stages beside its destination before renaming it into place, until dispose, which
- * removes whatever is still there: the destination, under its own name by then, is not. The directory is
- * canonicalized, as a root's parent is, since the file itself is not there yet.
+ * removes whatever is still there: the destination, under its own name by then, is not. The path stays as given,
+ * for the kernel to resolve: a canonical form is a string, and an ancestor's name with a byte outside UTF-8 does
+ * not survive one.
  */
 export function stagedFile(path: string): Disposable {
-  const canonical = join(realpathSync(dirname(path)), basename(path));
-  live.add(canonical);
+  live.add(path);
   watch();
 
   return {
     [Symbol.dispose]() {
       try {
-        rmSync(canonical, { force: true });
+        rmSync(path, { force: true });
       } finally {
-        live.delete(canonical);
+        live.delete(path);
         settle();
       }
     },

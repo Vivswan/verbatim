@@ -17,7 +17,7 @@ import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.t
 import type { Profile } from "../../../profile/store/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { framed, writeLines } from "../../../shared/lines.ts";
+import { framed, writeStaged } from "../../../shared/lines.ts";
 import {
   refusalOf,
   type SessionDocument,
@@ -1416,7 +1416,7 @@ export async function write(
 
   const path = rolloutPath(target.home, id, startTime, keptNameOf(kept, id));
   await mkdir(dirname(path), { recursive: true });
-  await writeLines(
+  await writeStaged(
     path,
     lines.file({
       firstWindowId: windowId,

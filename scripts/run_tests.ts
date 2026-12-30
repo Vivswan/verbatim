@@ -26,7 +26,8 @@ const TIER_MARK = "VERBATIM_TEST_TIER";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
 // The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
-// rmdir through the same PATH, so a host that can mount shows it in the unit tier.
+// rmdir through the same PATH, so a host that can mount shows it in the unit tier. mkfifo makes the FIFO destination
+// the staged write's tests hand to a reader.
 const UNIT_TOOLS = [
   "node",
   "git",
@@ -42,6 +43,7 @@ const UNIT_TOOLS = [
   "mountpoint",
   "umount",
   "rmdir",
+  "mkfifo",
 ];
 const HOME_PREFIX = "verbatim-test-home-";
 const HOME_NAME = new RegExp(`^${HOME_PREFIX}([1-9]\\d*)-[A-Za-z0-9]{6}$`);

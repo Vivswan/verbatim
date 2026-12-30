@@ -15,30 +15,37 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { framed, lines, writeLines } from "../../src/shared/lines.ts";
+import { framed, lines, writeStaged } from "../../src/shared/lines.ts";
+import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../helpers/host/child.ts";
 
 // A child under node, the shipped runtime, writing lines that never end, so a signal finds the write in flight:
 // the first line written, then a pause the signal lands in, then lines without end.
 const ENDLESS_WRITE = `
-  const { writeLines } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/shared/lines.ts"))});
+  const { writeStaged } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/shared/lines.ts"))});
   function* endless() {
     yield "1\\n";
-    process.stdout.write("ready\\n");
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    ${READY_THEN_HOLD}
     while (true) yield "more\\n";
   }
-  await writeLines(process.argv[1], endless());
+  await writeStaged(process.argv[1], endless());
 `;
+// A child under node writing two lines to /dev/stdout, as `verbatim from --out /dev/stdout` does, behind a shell's
+// pipe into a second node that forwards them: a spawned child's own stdout is a socket, which no open reaches.
+const STDOUT_WRITE = `
+  const { framed, writeStaged } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/shared/lines.ts"))});
+  await writeStaged("/dev/stdout", framed([1, 2]));
+`;
+const FORWARD = "process.stdin.pipe(process.stdout);";
+const PIPED_STDOUT_WRITE = 'node --input-type=module -e "$0" | node -e "$1"';
 
 const TEXT = 'first\r\n{"text":"\u00e9\u2028\u00e8"}\n\nlast';
 const LINES = ["first\r", '{"text":"\u00e9\u2028\u00e8"}', "", "last"];
+const WIDTHS = Array.from({ length: Buffer.byteLength(TEXT) }, (_, index) => index + 1);
 
 async function* pieces(text: string, width: number): AsyncGenerator<Buffer> {
   const bytes = Buffer.from(text);
   for (let at = 0; at < bytes.length; at += width) yield bytes.subarray(at, at + width);
 }
-
-const WIDTHS = Array.from({ length: Buffer.byteLength(TEXT) }, (_, index) => index + 1);
 
 test.each(WIDTHS)("the lines come whole from pieces of %d bytes", async (width) => {
   expect(await Array.fromAsync(lines(pieces(TEXT, width)))).toEqual(LINES);
@@ -61,11 +68,11 @@ test("a line source that fails midway leaves the destination as it was and nothi
     throw new Error("the source broke");
   }
 
-  await expect(writeLines(path, failing())).rejects.toThrow("the source broke");
+  await expect(writeStaged(path, failing())).rejects.toThrow("the source broke");
   expect(readFileSync(path, "utf8")).toBe("old\n");
   expect(readdirSync(scratch.path)).toEqual(["rows.jsonl"]);
 
-  await writeLines(path, framed([1, 2]));
+  await writeStaged(path, framed([1, 2]));
   expect(readFileSync(path, "utf8")).toBe("1\n2\n");
   expect(readdirSync(scratch.path)).toEqual(["rows.jsonl"]);
   expect(statSync(path).mode & 0o7777).toBe(0o600);
@@ -80,28 +87,130 @@ test.skipIf(process.getuid?.() === 0)(
     const path = join(scratch.path, "rows.jsonl");
     writeFileSync(path, "old\n", { mode: 0o400 });
 
-    await expect(writeLines(path, framed([1]))).rejects.toMatchObject({ code: "EACCES" });
+    await expect(writeStaged(path, framed([1]))).rejects.toMatchObject({ code: "EACCES" });
     expect(readFileSync(path, "utf8")).toBe("old\n");
     expect(readdirSync(scratch.path)).toEqual(["rows.jsonl"]);
   },
 );
 
-// A rename over a link replaces the link and leaves its target stale, where a direct write follows the link.
-test("a destination that is a link keeps the link and updates its target", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
-  const target = join(scratch.path, "real", "rows.jsonl");
-  const link = join(scratch.path, "rows.jsonl");
-  mkdirSync(dirname(target));
-  writeFileSync(target, "old\n");
-  symlinkSync(target, link);
+// A rename over a link replaces the link and leaves its target stale, or absent, where a direct write goes through
+// the link to the target; the kernel resolves the link, so the write reaches what a direct write would.
+test.each([
+  ["present", "old\n"],
+  ["absent", undefined],
+])(
+  "a destination that is a link to a target that is %s keeps the link and writes the target",
+  async (_kind, before) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
+    const target = join(scratch.path, "real", "rows.jsonl");
+    const link = join(scratch.path, "rows.jsonl");
+    mkdirSync(dirname(target));
+    if (before !== undefined) writeFileSync(target, before);
+    symlinkSync(target, link);
 
-  await writeLines(link, framed([1, 2]));
-  expect(lstatSync(link).isSymbolicLink()).toBe(true);
-  expect(readFileSync(target, "utf8")).toBe("1\n2\n");
-  expect([readdirSync(scratch.path).sort(), readdirSync(dirname(target))]).toEqual([
-    ["real", "rows.jsonl"],
+    await writeStaged(link, framed([1, 2]));
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("1\n2\n");
+    expect([readdirSync(scratch.path).sort(), readdirSync(dirname(target))]).toEqual([
+      ["real", "rows.jsonl"],
+      ["rows.jsonl"],
+    ]);
+  },
+);
+
+// The sibling must sit in the directory the kernel reaches for the destination: a `..` after a linked directory
+// steps out of the link's target, where a lexical collapse of the spelling steps out of the link itself.
+test("a destination spelled through a linked directory and `..` is staged where the kernel puts it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
+  const out = join(scratch.path, "real", "out");
+  mkdirSync(join(scratch.path, "real", "sub"), { recursive: true });
+  mkdirSync(out);
+  writeFileSync(join(out, "rows.jsonl"), "old\n");
+  symlinkSync(join(scratch.path, "real", "sub"), join(scratch.path, "linked"));
+
+  await writeStaged(`${scratch.path}/linked/../out/rows.jsonl`, framed([1, 2]));
+
+  expect(readFileSync(join(out, "rows.jsonl"), "utf8")).toBe("1\n2\n");
+  expect([readdirSync(scratch.path).sort(), readdirSync(out)]).toEqual([
+    ["linked", "real"],
     ["rows.jsonl"],
   ]);
+});
+
+// A link's target is the kernel's to resolve: a relative `..` counts from the link's own directory, not from a path
+// that reaches it through a linked directory, and a target name is bytes, not text. Reading the link and resolving
+// it in the process would put the file elsewhere, or under a name with the bytes replaced.
+test("a link is written through as the kernel resolves it: a relative target under a linked directory, and a target name outside UTF-8", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
+  const physical = join(scratch.path, "real", "sub");
+  const linkedDirectory = join(scratch.path, "linked");
+  mkdirSync(physical, { recursive: true });
+  symlinkSync(physical, linkedDirectory);
+  symlinkSync(join("..", "rows.jsonl"), join(physical, "rows.jsonl"));
+
+  await writeStaged(join(linkedDirectory, "rows.jsonl"), framed([1, 2]));
+
+  expect(readFileSync(join(scratch.path, "real", "rows.jsonl"), "utf8")).toBe("1\n2\n");
+  expect([readdirSync(scratch.path).sort(), readdirSync(physical)]).toEqual([
+    ["linked", "real"],
+    ["rows.jsonl"],
+  ]);
+
+  const bytesName = Buffer.from([0x74, 0xff, 0x2e, 0x6a, 0x73, 0x6f, 0x6e, 0x6c]);
+  const bytesLink = join(scratch.path, "bytes.jsonl");
+  symlinkSync(bytesName, bytesLink);
+
+  await writeStaged(bytesLink, framed([3]));
+
+  expect(readFileSync(Buffer.concat([Buffer.from(`${scratch.path}/`), bytesName]), "utf8")).toBe(
+    "3\n",
+  );
+  expect([
+    lstatSync(bytesLink).isSymbolicLink(),
+    readdirSync(scratch.path, { encoding: "buffer" }).length,
+  ]).toEqual([true, 4]);
+});
+
+// A path with no last component names nothing a sibling could stand beside: staging one would write it under a
+// name of its own (the directory's, or one in the working directory) before the rename failed.
+test.each([
+  ["an empty path", () => ""],
+  ["a path ending in a separator", (scratch: string) => `${scratch}/rows.jsonl/`],
+])("%s is refused before a chunk is read, with nothing staged anywhere", async (_kind, pathOf) => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
+  let pulled = false;
+  function* source(): Generator<string> {
+    pulled = true;
+    yield "1\n";
+  }
+
+  await expect(writeStaged(pathOf(scratch.path), source())).rejects.toThrow();
+
+  expect([pulled, readdirSync(scratch.path)]).toEqual([false, []]);
+  expect(readdirSync(process.cwd()).filter((name) => name.endsWith(".part"))).toEqual([]);
+});
+
+// A rename over a FIFO would put a file where a reader's pipe was and leave the reader nothing; /dev/stdout, a link
+// to the pipe, is written through the same way.
+test("a destination that is a FIFO, /dev/stdout behind a pipe included, is written as it stands with nothing staged beside it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
+  const fifo = join(scratch.path, "rows.jsonl");
+  await using reader = fifoReader(fifo);
+
+  await writeStaged(fifo, framed([1, 2]));
+
+  expect([await new Response(reader.stdout).text(), await reader.exited]).toEqual(["1\n2\n", 0]);
+  expect([readdirSync(scratch.path), lstatSync(fifo).isFIFO()]).toEqual([["rows.jsonl"], true]);
+
+  await using child = Bun.spawn(["sh", "-c", PIPED_STDOUT_WRITE, STDOUT_WRITE, FORWARD], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect([
+    await new Response(child.stdout).text(),
+    await new Response(child.stderr).text(),
+    await child.exited,
+  ]).toEqual(["1\n2\n", "", 0]);
 });
 
 // A signal's default disposition unwinds nothing, so a staged sibling a thrown error removes would stay beside the
@@ -110,17 +219,14 @@ test("a process ended by SIGTERM mid-stream leaves the destination as it was and
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
   const path = join(scratch.path, "rows.jsonl");
   writeFileSync(path, "old\n");
-  await using child = Bun.spawn(["node", "--input-type=module", "-e", ENDLESS_WRITE, path], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const ready = await child.stdout.getReader().read();
-  expect(new TextDecoder().decode(ready.value)).toBe("ready\n");
-  expect(readdirSync(scratch.path).length).toBe(2);
 
-  child.kill("SIGTERM");
-  await child.exited;
-  expect([child.signalCode, await new Response(child.stderr).text()]).toEqual(["SIGTERM", ""]);
-  expect(readdirSync(scratch.path)).toEqual(["rows.jsonl"]);
-  expect(readFileSync(path, "utf8")).toBe("old\n");
+  const left = await interruptedWrite(ENDLESS_WRITE, path);
+
+  expect(left.besideAtReady).toHaveLength(2);
+  expect(left).toMatchObject({
+    ready: "ready\n",
+    ended: ["SIGTERM", ""],
+    beside: ["rows.jsonl"],
+    content: "old\n",
+  });
 });

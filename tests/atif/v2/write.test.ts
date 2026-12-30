@@ -3,16 +3,19 @@
 // tree and a .atif.tar.zst archive, each reading back to the same document and bytes.
 import { expect, test } from "bun:test";
 import {
+  lstatSync,
+  mkdirSync,
   mkdtempDisposableSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { blobPath, sha256Urn } from "../../../src/atif/document/blobs.ts";
 import type {
   AtifTrajectory,
@@ -23,7 +26,9 @@ import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
+import { spelledTwice } from "../../helpers/atif/spelled_twice.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../../helpers/host/child.ts";
 
 const META = { schema_version: "ATIF-v2.0", document_type: "trajectories" } as const;
 const USER_STEP: Step = {
@@ -149,12 +154,43 @@ const WRITE_PROBE = `
   const whole = heapUsed() - before;
   process.stdout.write(JSON.stringify({ made, written, whole, length: held.length }));
 `;
+// A child under node, the shipped runtime, writing a document whose last record pauses on the pass that writes, so
+// a signal finds the write in flight: ready is reported, then the pause it lands in.
+const HELD_WRITE = `
+  const [, path] = process.argv;
+  const { writeAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/write.ts"))});
+  const { spelledTwice } = await import(${JSON.stringify(resolve(import.meta.dir, "../../helpers/atif/spelled_twice.ts"))});
+  const held = () => {
+    ${READY_THEN_HOLD}
+  };
+  await writeAtifFile(path, spelledTwice(${JSON.stringify(BARE)}, held));
+`;
+
+// The destination's directory: the scratch directory itself, or one named with a byte outside UTF-8 and reached
+// through a link, where a path turned into a string on its way to the kernel names another directory.
+const FORMS = ["run.atif.jsonl", "run.atif.tar.zst"];
+const DIRECTORY_KINDS: readonly DirectoryKind[] = ["plain", "bytes through a link"];
+const DESTINATIONS = FORMS.flatMap((name) => DIRECTORY_KINDS.map((kind) => [name, kind] as const));
+// "parent-" with a byte no UTF-8 decoding keeps.
+const BYTES_DIRECTORY = Buffer.from([0x70, 0x61, 0x72, 0x65, 0x6e, 0x74, 0x2d, 0xff]);
+
+type DirectoryKind = "plain" | "bytes through a link";
 
 interface HeapGrowth {
   readonly made: number;
   readonly written: number;
   readonly whole: number;
   readonly length: number;
+}
+
+function destinationDirectory(scratch: string, kind: DirectoryKind): string {
+  if (kind === "plain") return scratch;
+
+  const bytes = Buffer.concat([Buffer.from(`${scratch}/`), BYTES_DIRECTORY]);
+  mkdirSync(bytes);
+  symlinkSync(bytes, join(scratch, "linked"));
+
+  return join(scratch, "linked");
 }
 
 function withSteps(entry: TrajectoryWithSteps, steps: readonly Step[]): AtifTrajectory {
@@ -402,6 +438,94 @@ test.each([
     });
     expect(readFileSync(plain, "utf8")).toBe("the previous document\n");
     expect(readdirSync(scratch.path)).toEqual(["run.atif.jsonl"]);
+  },
+);
+
+// The pass that writes spells every line again, so a value whose spelling breaks there, after the check passed
+// it, fails the write mid-stream: a direct write truncated the destination first and left what it had written.
+test.each(DESTINATIONS)(
+  "a spelling that breaks on the pass that writes %s in a %s directory leaves the destination as it was and no sibling beside it",
+  async (name, kind) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const directory = destinationDirectory(scratch.path, kind);
+    const path = join(directory, name);
+    writeFileSync(path, "the previous document\n");
+    const document = spelledTwice(BARE, () => {
+      throw new Error("the spelling broke");
+    });
+
+    await expect(writeAtifFile(path, document)).rejects.toThrow("the spelling broke");
+    expect(readFileSync(path, "utf8")).toBe("the previous document\n");
+    expect(readdirSync(directory)).toEqual([name]);
+  },
+);
+
+// `from --out` may name a FIFO a reader waits on, so both forms reach it as a direct write did, where a rename
+// would replace it with a file: the reader gets the bytes a regular destination gets.
+test.each(["run.atif.jsonl", "run.atif.tar.zst"])(
+  "a FIFO named %s receives the bytes a regular file gets, and stays a FIFO",
+  async (name) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const fifo = join(scratch.path, "fifo", name);
+    const regular = join(scratch.path, "regular", name);
+    mkdirSync(dirname(fifo));
+    mkdirSync(dirname(regular));
+    await using reader = fifoReader(fifo);
+
+    await writeAtifFile(fifo, BARE);
+    await writeAtifFile(regular, BARE);
+
+    const received = Buffer.from(await new Response(reader.stdout).arrayBuffer());
+    expect([await reader.exited, received.equals(readFileSync(regular))]).toEqual([0, true]);
+    expect([readdirSync(dirname(fifo)), lstatSync(fifo).isFIFO()]).toEqual([[name], true]);
+  },
+);
+
+// `from --out` may name a link whose target is not there yet; a direct write made the target through the link,
+// where a rename over the link would put a file in the link's place.
+test.each(["run.atif.jsonl", "run.atif.tar.zst"])(
+  "a dangling link named %s gets its target written, the bytes a regular file gets, and stays a link",
+  async (name) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const link = join(scratch.path, name);
+    const target = join(scratch.path, "real", name);
+    const regular = join(scratch.path, "regular", name);
+    mkdirSync(dirname(target));
+    mkdirSync(dirname(regular));
+    symlinkSync(target, link);
+
+    await writeAtifFile(link, BARE);
+    await writeAtifFile(regular, BARE);
+
+    expect([
+      lstatSync(link).isSymbolicLink(),
+      readFileSync(target).equals(readFileSync(regular)),
+    ]).toEqual([true, true]);
+    expect([readdirSync(scratch.path).sort(), readdirSync(dirname(target))]).toEqual([
+      ["real", "regular", name],
+      [name],
+    ]);
+  },
+);
+
+// The ATIF writer's sibling goes with the temp module's roots on a signal, as the session writers' does; the pause
+// in the last record's spelling holds the write in flight for it.
+test.each(DESTINATIONS)(
+  "a process ended by SIGTERM while writing %s in a %s directory leaves the destination as it was and no sibling beside it",
+  async (name, kind) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const path = join(destinationDirectory(scratch.path, kind), name);
+    writeFileSync(path, "the previous document\n");
+
+    const left = await interruptedWrite(HELD_WRITE, path);
+
+    expect(left.besideAtReady).toHaveLength(2);
+    expect(left).toMatchObject({
+      ready: "ready\n",
+      ended: ["SIGTERM", ""],
+      beside: [name],
+      content: "the previous document\n",
+    });
   },
 );
 

@@ -7,9 +7,8 @@
 //   @std/streams DelimiterStream -> its npm distribution names no license, which the notices gate requires, and types
 //                                   its streams as the DOM's, which neither typecheck takes for node's pipeThrough
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { access, chmod, open, realpath, rename, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { constants, type Stats } from "node:fs";
+import { access, chmod, lstat, open, rename, writeFile } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { isMissing } from "./fs.ts";
 import { stagedFile } from "./temp.ts";
@@ -26,40 +25,70 @@ export function* framed<T>(
   for (const value of values) yield `${spell(value)}\n`;
 }
 
-/** The file a write of `path` would reach: a link followed, a file the write may open, with its permission bits. */
-interface Destination {
-  readonly path: string;
-  readonly mode: number | undefined;
-}
+/** The entry at `path` itself, and how the write reaches it. */
+type Destination =
+  /** A regular file, or none yet: staged in `directory` and renamed into place, in its mode where it has one. */
+  | {
+      readonly kind: "staged";
+      readonly path: string;
+      readonly directory: string;
+      readonly mode: number | undefined;
+    }
+  /** A link, a FIFO, a device, a socket, or no name at all: written through, the kernel resolving it. */
+  | { readonly kind: "direct"; readonly path: string };
 
-// A rename needs the directory alone, so the destination is held to what a direct write needs: a link is followed
-// to the file it names, and an existing file refuses a write it would refuse itself.
-async function destinationOf(path: string): Promise<Destination> {
+// The entry at `path` itself, a link as the link, or undefined where nothing is there.
+async function entryAt(path: string): Promise<Stats | undefined> {
   try {
-    const target = await realpath(path);
-    await access(target, constants.W_OK);
-
-    return { path: target, mode: (await stat(target)).mode & 0o7777 };
+    return await lstat(path);
   } catch (error) {
-    if (isMissing(error)) return { path, mode: undefined };
+    if (isMissing(error)) return undefined;
     throw error;
   }
 }
 
+// lstat reads the entry itself: a rename replaces whatever sits at the path, so only a regular file, or none yet, is
+// staged and renamed, and a link (`from --out /dev/stdout`, a FIFO a reader waits on) is written through, the kernel
+// resolving it. Resolving it here would miss what the kernel knows: a relative target counts from the link's own
+// directory, not from a path through a linked one, and a target name is bytes, not text.
+async function destinationOf(path: string): Promise<Destination> {
+  // The directory as spelled, up to the last separator, so the kernel reaches one directory for the sibling and the
+  // destination; dirname and join would collapse a `..` after a linked directory lexically, into another directory.
+  const directory = path.slice(0, path.lastIndexOf("/") + 1);
+  if (directory === path) return { kind: "direct", path };
+
+  const entry = await entryAt(path);
+  if (entry === undefined) return { kind: "staged", path, directory, mode: undefined };
+  if (!entry.isFile()) return { kind: "direct", path };
+
+  await access(path, constants.W_OK);
+
+  return { kind: "staged", path, directory, mode: entry.mode & 0o7777 };
+}
+
 /**
- * Writes `lines` to `path` through a short-named sibling renamed into place, in the mode and at the file `path`
- * already has, so a failure or a signal mid-stream leaves `path` as it was and no sibling: node's writeFile takes
- * the iterable chunk by chunk but truncates its destination first. write-file-atomic takes the whole data in memory,
- * the limit the stream removes.
+ * Writes `chunks` to `path` as node's writeFile streams them. A regular file, or none yet, is staged beside it as a
+ * short-named sibling and renamed into place in its mode, so a failure or a signal mid-stream leaves `path` as it
+ * was and no sibling, where writeFile alone truncates its destination first. A link, a FIFO, a device, or a socket
+ * is written through as a direct write would, the kernel resolving it, and a failure there leaves what it left.
  *
  * @throws {Error} `path` is a file this process may not write, as a direct write would say, or its directory
  *   admits no new file or rename, which replacing a file there takes where a direct write took the file alone
  */
-export async function writeLines(path: string, lines: Iterable<string>): Promise<void> {
+export async function writeStaged(
+  path: string,
+  chunks: Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>,
+): Promise<void> {
   const destination = await destinationOf(path);
-  const staged = join(dirname(destination.path), `.${randomBytes(6).toString("hex")}.part`);
+  if (destination.kind === "direct") {
+    await writeFile(destination.path, chunks);
+    return;
+  }
+
+  const staged = `${destination.directory}.${randomBytes(6).toString("hex")}.part`;
   using _sibling = stagedFile(staged);
-  await writeFile(staged, lines, { mode: destination.mode });
+  // Not write-file-atomic: it takes the whole data in memory, the limit the stream removes.
+  await writeFile(staged, chunks, { mode: destination.mode });
   if (destination.mode !== undefined) await chmod(staged, destination.mode);
   await rename(staged, destination.path);
 }

@@ -18,7 +18,7 @@ import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/r
 import type { Profile } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { framed, writeLines } from "../../../shared/lines.ts";
+import { framed, writeStaged } from "../../../shared/lines.ts";
 import {
   refusalOf,
   type SessionDocument,
@@ -1127,7 +1127,7 @@ function writeText(path: string, text: string): void {
 /** Writes `rows` as the store's JSON Lines, one row per line, the directory made; no string holds the file. */
 export async function writeRows(path: string, rows: readonly StoreRow[]): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeLines(path, framed(rows));
+  await writeStaged(path, framed(rows));
 }
 
 // A recorded sidechain keeps its path under the session's folder, whatever that folder is now named; one from
