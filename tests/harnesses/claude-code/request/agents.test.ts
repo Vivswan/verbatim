@@ -89,8 +89,8 @@ test("the placement's agents come workspace first, then config directory, a name
 });
 
 // The types come from the merged entries, never from a reparse of the rendered listing: a description holding a
-// blank line would end the reparse at that line and lose every type after it (the withdrawal check would then
-// refuse a session whose agents are all present).
+// blank line would end the reparse at that line and lose every type after it (a continuing turn would then
+// withdraw a type that stands).
 test("an agent whose description holds a blank line keeps every type after it in the listing's types", async () => {
   await withScratch((home) => {
     agent(
@@ -107,7 +107,7 @@ test("an agent whose description holds a blank line keeps every type after it in
 });
 
 // A regular file where an agents folder would be is no folder: the reader lists nothing there, as for a missing
-// folder, instead of throwing ENOTDIR on a continuing turn's withdrawal check.
+// folder, instead of throwing ENOTDIR when a continuing turn reads the types for its withdrawals.
 test("a regular file at an agents folder's path lists no agents", async () => {
   await withScratch((home) => {
     const workspace = join(home, "work");

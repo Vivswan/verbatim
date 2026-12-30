@@ -695,6 +695,36 @@ export function systemTurnsProfile(
 }
 
 /**
+ * A profile whose turn body shows the reminders layout: the opening message carries the pieces as wrapped blocks,
+ * no system message follows, and the last user turn carries the task reminder and the budget; `model` is the
+ * profile's and `bodyModel` the turn body's, where a test names another.
+ */
+export function remindersProfile(model: string, bodyModel = model): Profile {
+  const opening = {
+    role: "user",
+    content: [...CONTEXT_PIECES, PIECES.budget, PIECES.date]
+      .map((text) => textBlock(wrapped(text)))
+      .concat([textBlock(`${wrapped(PIECES.attribution)}\n`), textBlock("Read it.")]),
+  };
+  const last = {
+    role: "user",
+    content: [
+      textBlock(wrapped(PIECES.task)),
+      textBlock(`${wrapped(PIECES.budget)}\n`),
+      textBlock("Thanks."),
+    ],
+  };
+  const fixture = profile();
+  const turn = {
+    ...fixture.request.turn,
+    model: bodyModel,
+    messages: [opening, { role: "assistant", content: [textBlock("Done.")] }, last],
+  };
+
+  return { ...fixture, model, request: { ...fixture.request, turn } };
+}
+
+/**
  * `profile` with its turn body under the fixture session's own model, its attribution reminder's commit line naming
  * that model as the string's own would, so a continuing turn of a session carrying every row, at an unchanged
  * placement, announces nothing.
@@ -738,10 +768,14 @@ export function withRowsBeforeCompaction(
   return withRowsBefore(document, rows, boundary);
 }
 
-/** The rows the harness writes when it lists the agents and the skills and sends the attribution reminder, hand-authored for a session under its own string, whose commit line is `commit`; the deferred and note rows are each test's own. */
-export function listingRows(commit: string): JsonObject[] {
+/**
+ * The rows the harness writes when it lists the agents and the skills and sends the attribution reminder,
+ * hand-authored for a session under its own string, whose commit line is `commit`; the agents row lists the fixture
+ * profile's one type and `moreTypes` after it; the deferred and note rows are each test's own.
+ */
+export function listingRows(commit: string, moreTypes: readonly string[] = []): JsonObject[] {
   return [
-    { type: "agent_listing_delta", addedTypes: ["Explore"], removedTypes: [] },
+    { type: "agent_listing_delta", addedTypes: ["Explore", ...moreTypes], removedTypes: [] },
     { type: "skill_listing", content: "- dataviz: Charts" },
     { type: "remote_session_change", url: null, commit, pr: PROFILE_ATTRIBUTION_LINES.pr },
   ];

@@ -38,7 +38,10 @@ const BARE_RULE = /^[A-Za-z][A-Za-z0-9_]*$/;
 const PATTERN_RULE = /^([^()]*)\((.*)\)$/;
 const GLOB = "*";
 const GLOB_NAME = /^[A-Za-z0-9_*?[\]]+$/;
-const MCP_PREFIX = "mcp__";
+
+/** The prefix of an MCP server's tool names, which the deny rules and the withdrawals judge apart from the built-in tools. */
+export const MCP_PREFIX = "mcp__";
+
 const RENDERED_TOOLS = ["Agent", "Skill", "Read", "ToolSearch"];
 
 // The variables the request follows, named as the env-vars page names them.

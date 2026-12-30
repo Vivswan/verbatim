@@ -1,8 +1,8 @@
 // What a later turn announces of the context the session's rows have not, a piece per row: the model piece under
 // another string, the deferred names no delta row listed, the agents and skills listings, the auto-mode note, and
 // the attribution reminder, measured in the fence at 2.1.353 (GAPS `model-switch`, `listings`), and the withdrawal
-// a listed name the placement lacks draws, which refuses (GAPS `listing-withdrawal`). A drift here is exactly the
-// diff `request --check` prints.
+// of a listed deferred tool or agent type the placement lacks (GAPS `listing-withdrawal`). A drift here is exactly
+// the diff `request --check` prints.
 
 import { expect, test } from "bun:test";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
@@ -22,16 +22,44 @@ import {
   PIECES,
   PROFILE_ATTRIBUTION_LINES,
   placementsUnder,
+  remindersProfile,
   SESSION_COMMIT_LINE,
+  SESSION_MODEL,
   systemTurnsProfile,
   texts,
   underSessionModel,
   withRows,
   withRowsBeforeCompaction,
   withScratch,
+  wrapped,
 } from "../harness/fixtures.ts";
 
 const TURN = { type: "user", text: "Next." } as const;
+
+// The withdrawal pieces at 2.1.353, byte for byte (fenced resumes under fable and sonnet-5-5): the deferred tools
+// under their heading one name per line, the agent types as entries, each piece closed by the ambient note.
+const AMBIENT_NOTE =
+  "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.";
+const WITHDRAWN_TOOLS_HEADING =
+  "The following deferred tools are no longer available in this session. Do not search for them \u2014 ToolSearch will return no match:";
+const WITHDRAWN_AGENTS_HEADING = "The following agent types are no longer available:";
+
+function withdrawnTools(names: readonly string[]): string {
+  return `${[WITHDRAWN_TOOLS_HEADING, ...names].join("\n")}\n\n${AMBIENT_NOTE}`;
+}
+
+function withdrawnAgents(types: readonly string[]): string {
+  return `${[WITHDRAWN_AGENTS_HEADING, ...types.map((type) => `- ${type}`)].join("\n")}\n\n${AMBIENT_NOTE}`;
+}
+
+// A delta row listing the fixture's deferred names and `more`, less `removed`.
+function deferredRow(more: readonly string[], removed: readonly string[] = []): JsonObject {
+  return {
+    type: "deferred_tools_delta",
+    addedNames: [...DEFERRED_NAMES, ...more],
+    removedNames: [...removed],
+  };
+}
 
 // Measured on 2.1.353 by fenced resumes of the harness's own sessions under another model string (fable under
 // sonnet-5-5 and sonnet-4-5, sonnet-5-5 under fable; GAPS `model-switch`): a turn announces the string's model
@@ -99,13 +127,6 @@ test("a switch announces the model piece, the never-listed deferred names, the n
     expect(texts(reopened.messages?.at(-1))).toEqual([
       [PIECES.model, deferred, PIECES.autoMode, PIECES.budget, PIECES.date].join("\n\n"),
     ]);
-
-    const dropped = withRows(document, [
-      { type: "deferred_tools_delta", addedNames: [first, "Grep"], removedNames: [] },
-    ]);
-    expect(() => deriveRequest(dropped, switched, TURN, fixturePlacement, {})).toThrow(
-      "deferred tools this placement lacks (Grep)",
-    );
   });
 });
 
@@ -192,35 +213,218 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
   },
 );
 
-// One fenced resume of a real session another home had listed drew `The following deferred tools are no longer
-// available` and `The following agent types are no longer available:` (GAPS `listing-withdrawal`), in a wording no
-// capture holds: a listed name the placement lacks refuses by name, switch or not; a name a row removed is not listed.
-test("a deferred-tools or agents row listing a name the placement lacks refuses by name under the session's own string; a removed name counts as never listed", async () => {
+// Measured on 2.1.353 by fenced resumes of hand-authored sessions whose delta rows name a deferred tool or an agent
+// type the placement lacks, under fable (the session's own string) and sonnet-5-5 (a switch; GAPS
+// `listing-withdrawal`): the tools' text follows the cut deferred listing in its block, the types' text stands in
+// the agents listing's place, the names in code-unit order whatever the row's (`Beta` before `alpha`); a row naming
+// every name present draws none (the control), and a name a row removed counts as never listed. One case spells the
+// tools' text inline, so the template above is held to the capture too.
+test.each<{ name: string; rows: readonly JsonObject[]; switched: boolean; system: string[] }>([
+  {
+    name: "a deferred-tools row naming one tool the placement lacks: its withdrawal",
+    rows: [deferredRow(["Grep"]), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW],
+    switched: false,
+    system: [withdrawnTools(["Grep"])],
+  },
+  {
+    name: "two tools, a lower-case name first in the row: withdrawn in code-unit order",
+    rows: [deferredRow(["alpha", "Beta"]), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW],
+    switched: false,
+    system: [withdrawnTools(["Beta", "alpha"])],
+  },
+  {
+    name: "an agents row naming one type the placement lacks: its withdrawal",
+    rows: [DELTA_ROW, ...listingRows(SESSION_COMMIT_LINE, ["reviewer"]), NOTE_ROW],
+    switched: false,
+    system: [withdrawnAgents(["reviewer"])],
+  },
+  {
+    name: "two types, a lower-case name first in the row: withdrawn in code-unit order",
+    rows: [DELTA_ROW, ...listingRows(SESSION_COMMIT_LINE, ["alpha", "Beta"]), NOTE_ROW],
+    switched: false,
+    system: [withdrawnAgents(["Beta", "alpha"])],
+  },
+  {
+    name: "a tool and a type the placement lacks: the tools' piece, then the agents'",
+    rows: [deferredRow(["Grep"]), ...listingRows(SESSION_COMMIT_LINE, ["reviewer"]), NOTE_ROW],
+    switched: false,
+    system: [withdrawnTools(["Grep"]), withdrawnAgents(["reviewer"])],
+  },
+  {
+    name: "a never-listed name beside a gone one: the listing cut to the one, then the withdrawal",
+    rows: [
+      {
+        type: "deferred_tools_delta",
+        addedNames: [...DEFERRED_NAMES.slice(0, 1), "Grep"],
+        removedNames: [],
+      },
+      ...listingRows(SESSION_COMMIT_LINE, ["reviewer"]),
+      NOTE_ROW,
+    ],
+    switched: false,
+    system: [
+      [DEFERRED_HEADING, ...DEFERRED_NAMES.slice(1)].join("\n"),
+      withdrawnTools(["Grep"]),
+      withdrawnAgents(["reviewer"]),
+    ],
+  },
+  {
+    name: "a name a row removed: never listed, nothing withdrawn",
+    rows: [deferredRow(["Grep"], ["Grep"]), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW],
+    switched: false,
+    system: [],
+  },
+  {
+    name: "a tool gone and no agents row: the tools' text, then the agents listing whole",
+    rows: [deferredRow(["Grep"]), ...listingRows(SESSION_COMMIT_LINE).slice(1), NOTE_ROW],
+    switched: false,
+    system: [
+      [
+        "The following deferred tools are no longer available in this session. Do not search for them \u2014 ToolSearch will return no match:",
+        "Grep",
+        "",
+        "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.",
+      ].join("\n"),
+      PIECES.agents,
+    ],
+  },
+  {
+    name: "a type gone and no skills row: the types' text, then the skills listing whole",
+    rows: [DELTA_ROW, ...listingRows(SESSION_COMMIT_LINE, ["reviewer"]).toSpliced(1, 1), NOTE_ROW],
+    switched: false,
+    system: [withdrawnAgents(["reviewer"]), PIECES.skills],
+  },
+  {
+    name: "under a switch: the model piece, then the two withdrawals",
+    rows: [deferredRow(["Grep"]), ...listingRows(SESSION_COMMIT_LINE, ["reviewer"]), NOTE_ROW],
+    switched: true,
+    system: [PIECES.model, withdrawnTools(["Grep"]), withdrawnAgents(["reviewer"])],
+  },
+])("a listed name the placement lacks: $name", async ({ rows, switched, system }) => {
   await withScratch(async (scratch) => {
     const { fixturePlacement } = placementsUnder(scratch);
-    const own = underSessionModel(systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]));
-    const document = await readSession(await beforeCompaction(scratch));
-    const derive = (rows: JsonObject[]) => () =>
-      deriveRequest(withRows(document, rows), own, TURN, fixturePlacement, {});
+    const profile = systemTurnsProfile([
+      ...CONTEXT_PIECES,
+      PIECES.autoMode,
+      PIECES.budget,
+      PIECES.date,
+    ]);
+    const document = withRows(await readSession(await beforeCompaction(scratch)), rows);
 
-    expect(
-      derive([
-        { type: "deferred_tools_delta", addedNames: [...DEFERRED_NAMES, "Grep"], removedNames: [] },
-      ]),
-    ).toThrow("deferred tools this placement lacks (Grep)");
-    expect(
-      derive([
-        { type: "agent_listing_delta", addedTypes: ["Explore", "reviewer"], removedTypes: [] },
-      ]),
-    ).toThrow("agent types this placement lacks (reviewer)");
-    expect(
-      derive([
-        {
-          type: "deferred_tools_delta",
-          addedNames: [...DEFERRED_NAMES, "Grep"],
-          removedNames: ["Grep"],
-        },
-      ]),
-    ).not.toThrow();
+    const request = deriveRequest(
+      document,
+      switched ? profile : underSessionModel(profile),
+      TURN,
+      fixturePlacement,
+      {},
+    );
+    expect(texts(request.messages?.at(-1))).toEqual([[...system, PIECES.budget].join("\n\n")]);
+  });
+});
+
+// Measured on 2.1.353 by one fenced resume under sonnet-4-5 (the reminders layout) with a never-listed name beside a
+// gone one and a gone type: the cut listing and the tools' withdrawal are one wrapped block, the types' withdrawal
+// its own, each before the budget and the text; under system turns the same pieces join as above. The session's
+// attribution row holds the profile's lines, so no attribution rides along.
+test("under the reminders layout the cut listing and the tools' withdrawal share one wrapped block, the types' withdrawal is its own", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const commit = PIECES.attribution.split("\n")[2] ?? "";
+    const rows = [
+      {
+        type: "deferred_tools_delta",
+        addedNames: [...DEFERRED_NAMES.slice(0, 1), "Grep"],
+        removedNames: [],
+      },
+      ...listingRows(commit, ["reviewer"]),
+      NOTE_ROW,
+    ];
+    const document = withRows(await readSession(await beforeCompaction(scratch)), rows);
+
+    const request = deriveRequest(
+      document,
+      remindersProfile(SESSION_MODEL),
+      TURN,
+      fixturePlacement,
+      {},
+    );
+    expect(texts(request.messages?.at(-1))).toEqual([
+      wrapped(
+        `${[DEFERRED_HEADING, ...DEFERRED_NAMES.slice(1)].join("\n")}\n\n${withdrawnTools(["Grep"])}`,
+      ),
+      wrapped(withdrawnAgents(["reviewer"])),
+      `${wrapped(PIECES.budget)}\n`,
+      "Next.",
+    ]);
+  });
+});
+
+// A withdrawal has a measured place only beside its listing (GAPS `listing-withdrawal`): a profile whose opening
+// carries no deferred listing (one no measured string gives) lists nothing, so every listed tool is gone and the
+// refusal names them all; one without the agents listing refuses the listed types the same way; the reopening
+// turn, the first after the harness's own compaction, refuses either, since no capture measured a withdrawal there.
+// An MCP tool among the gone names refuses too: one fenced capture drew another heading with the MCP names first,
+// and none with the server named in the config file.
+test("a withdrawal with no listing in the profile's opening, of an MCP tool, or on the turn after the harness's own compaction, refuses by name", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const values = {};
+    const pieces = [...CONTEXT_PIECES, PIECES.autoMode, PIECES.budget, PIECES.date];
+    const full = underSessionModel(systemTurnsProfile(pieces));
+    const without = (kind: keyof typeof PIECES) =>
+      underSessionModel(systemTurnsProfile(pieces.filter((piece) => piece !== PIECES[kind])));
+    const document = await readSession(await beforeCompaction(scratch));
+    const toolGone = [deferredRow(["Grep"]), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW];
+    const typeGone = [DELTA_ROW, ...listingRows(SESSION_COMMIT_LINE, ["reviewer"]), NOTE_ROW];
+
+    expect(() =>
+      deriveRequest(
+        withRows(document, toolGone),
+        without("deferred"),
+        TURN,
+        fixturePlacement,
+        values,
+      ),
+    ).toThrow(
+      "the session's rows list deferred tools this placement lacks (Grep, WebFetch, WebSearch), and the profile's opening carries no deferred listing to place their withdrawal in",
+    );
+    expect(() =>
+      deriveRequest(
+        withRows(document, typeGone),
+        without("agents"),
+        TURN,
+        fixturePlacement,
+        values,
+      ),
+    ).toThrow(
+      "the session's rows list agent types this placement lacks (Explore, reviewer), and the profile's opening carries no agents listing to place their withdrawal in",
+    );
+
+    const mcpGone = [
+      deferredRow(["mcp__example__alpha"]),
+      ...listingRows(SESSION_COMMIT_LINE),
+      NOTE_ROW,
+    ];
+    expect(() =>
+      deriveRequest(withRows(document, mcpGone), full, TURN, fixturePlacement, values),
+    ).toThrow(
+      "the session's rows list MCP tools the string's deferred listing lacks (mcp__example__alpha), whose withdrawal is worded and ordered apart from the built-in tools' and depends on the server standing",
+    );
+
+    const compacted = await readSession(FULL_SESSION);
+    const reopened = (rows: readonly JsonObject[]) => () =>
+      deriveRequest(
+        withRowsBeforeCompaction(compacted, rows),
+        full,
+        TURN,
+        fixturePlacement,
+        values,
+      );
+    expect(reopened(toolGone)).toThrow(
+      "this placement lacks (Grep) on the turn after the harness's own compaction, where their withdrawal is unmeasured",
+    );
+    expect(reopened(typeGone)).toThrow(
+      "this placement lacks (reviewer) on the turn after the harness's own compaction, where their withdrawal is unmeasured",
+    );
   });
 });

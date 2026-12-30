@@ -72,6 +72,7 @@ import {
   PIECES,
   placementsUnder,
   profile,
+  remindersProfile,
   rowsOf,
   SESSION_ID,
   SESSION_MODEL,
@@ -1537,33 +1538,6 @@ test("the compaction request leaves out the response after the last call's resul
     expect(texts(continued.messages?.at(-3))).toEqual(["Done."]);
   });
 });
-
-// A profile whose turn body shows the reminders layout: the opening message carries the pieces as wrapped
-// blocks, no system message follows, and the last user turn carries the task reminder and the budget.
-function remindersProfile(model: string, bodyModel = model): Profile {
-  const opening = {
-    role: "user",
-    content: [...CONTEXT_PIECES, PIECES.budget, PIECES.date]
-      .map((text) => textBlock(wrapped(text)))
-      .concat([textBlock(`${wrapped(PIECES.attribution)}\n`), textBlock("Read it.")]),
-  };
-  const last = {
-    role: "user",
-    content: [
-      textBlock(wrapped(PIECES.task)),
-      textBlock(`${wrapped(PIECES.budget)}\n`),
-      textBlock("Thanks."),
-    ],
-  };
-  const fixture = profile();
-  const turn = {
-    ...fixture.request.turn,
-    model: bodyModel,
-    messages: [opening, { role: "assistant", content: [textBlock("Done.")] }, last],
-  };
-
-  return { ...fixture, model, request: { ...fixture.request, turn } };
-}
 
 // A document of one prompt and `responses` responses, one block each but the last, which makes an answered call
 // (two blocks), so the assistant rows the task reminder counts are `responses + 1`.

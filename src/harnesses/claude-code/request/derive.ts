@@ -10,8 +10,9 @@
 // session the harness wrote carries its prompt, and from its second snapshot row its tools, in its latest
 // prompt_snapshot row since its last compaction, which a resume replays whatever the model string; a later turn
 // announces what the session's rows have not, a piece per row: the model piece under another string, the deferred
-// names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder;
-// where the placement changed since the rows were written, a continuing turn announces the environment update,
+// names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder,
+// and withdraws a listed deferred tool or agent type the placement lacks; where the placement changed since the
+// rows were written, a continuing turn announces the environment update,
 // the date line, and the instruction files re-read. Every message names the step it renders, the turn, or the
 // block the harness puts in; the
 // reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
@@ -85,6 +86,7 @@ import {
   exceedsCap,
   isMaxEffort,
   jsonFileOf,
+  MCP_PREFIX,
   type RequestSettings,
   refusedBy,
   requestSettings,
@@ -191,6 +193,16 @@ const ATTRIBUTION_OPENING = "<system-reminder>\nAttribution for git commits";
 const COMMIT_LINE_HEADING = "- End git commit messages with:";
 const PR_LINE_HEADING = "- End pull request descriptions with:";
 
+// The withdrawal of a listed deferred tool or agent type the placement lacks (GAPS `listing-withdrawal`), byte for
+// byte as fenced resumes of 2.1.353 drew it under fable, sonnet-5-5, and sonnet-4-5: a text each, the names in
+// code-unit order, the agent types as entries, each closed by the ambient note after a blank line.
+const WITHDRAWN_TOOLS_HEADING =
+  "The following deferred tools are no longer available in this session. Do not search for them \u2014 ToolSearch will return no match:";
+const WITHDRAWN_AGENTS_HEADING = "The following agent types are no longer available:";
+const WITHDRAWN_AGENT_PREFIX = "- ";
+const AMBIENT_NOTE =
+  "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.";
+
 // The tool whose schema loses its `effort` parameter under the effort variable, and that parameter.
 const AGENT_TOOL = "Agent";
 const EFFORT_PARAMETER = "effort";
@@ -281,11 +293,14 @@ interface AttributionLines {
 /**
  * What a continuing turn announces of the context its rows have not (GAPS `model-switch`, `listings`), a piece per
  * row: the model piece under another string, the deferred names no delta row listed, the agents and skills listings
- * and the auto-mode note where no row of theirs stands, and the attribution where no row holds the string's lines.
+ * and the auto-mode note where no row of theirs stands, and the attribution where no row holds the string's lines;
+ * and the listed deferred tools and agent types the placement lacks, which it withdraws (GAPS `listing-withdrawal`).
  */
 interface Announced {
   readonly model: boolean;
   readonly deferred: readonly string[];
+  readonly withdrawnTools: readonly string[];
+  readonly withdrawnAgents: readonly string[];
   readonly agents: boolean;
   readonly skills: boolean;
   readonly autoMode: boolean;
@@ -302,7 +317,7 @@ interface Resumed {
 /**
  * The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the
  * settings leave it, the agents listing recomputed for the placement (read once after a compaction turn returns:
- * the withdrawal check takes its types, an opening or an announcement its text), what the rows have not announced
+ * the withdrawal takes its types, an opening or an announcement its text), what the rows have not announced
  * (none at an opening, which sends everything), and what the changed placement does.
  */
 interface TurnPieces {
@@ -434,17 +449,6 @@ function listedNames(deltas: readonly JsonObject[], added: string, removed: stri
   return listed;
 }
 
-// A listed name the placement's listing lacks refuses: the harness announces its withdrawal on resume (one fenced
-// resume of a session another home had listed drew `The following deferred tools are no longer available` and
-// `The following agent types are no longer available:`), in a wording no capture holds (GAPS `listing-withdrawal`).
-function refuseWithdrawn(what: string, gone: readonly string[]): void {
-  if (gone.length === 0) return;
-
-  throw new Error(
-    `the session's rows list ${what} this placement lacks (${gone.join(", ")}); the harness announces their withdrawal on resume and that wording is unmeasured (GAPS listing-withdrawal); run with --live`,
-  );
-}
-
 // The attribution reminder among the opening's user-side blocks, as `otherReminders` carries it; none where the
 // opening has none.
 function attributionReminder(exemplar: WireMessage | undefined): Block | undefined {
@@ -468,6 +472,18 @@ function attributionLinesOf(opening: WireMessage | undefined): AttributionLines 
   return commit === undefined || pr === undefined ? undefined : { commit, pr };
 }
 
+// An MCP tool's withdrawal is worded and ordered apart from the built-in tools' (one fenced capture without the
+// server: the heading drops "in this session" and the MCP names lead the list), and a server named in the config
+// file draws none, so a gone MCP name refuses until that rule is built.
+function refuseMcpWithdrawal(withdrawnTools: readonly string[]): void {
+  const mcp = withdrawnTools.filter((name) => name.startsWith(MCP_PREFIX));
+  if (mcp.length === 0) return;
+
+  throw new Error(
+    `the session's rows list MCP tools the string's deferred listing lacks (${mcp.join(", ")}), whose withdrawal is worded and ordered apart from the built-in tools' and depends on the server standing (GAPS listing-withdrawal); run with --live`,
+  );
+}
+
 // What a continuing turn announces of the context its rows have not, a piece per row (a fenced resume of a session
 // without the rows under its own string drew the three listings, the note, and the attribution, and no model piece;
 // one carrying the rows drew none of them; GAPS `listings`): the model piece where the latest model row names
@@ -475,7 +491,8 @@ function attributionLinesOf(opening: WireMessage | undefined): AttributionLines 
 // listed, whole with none (a switch drew the four Task tools); the agents and skills listings and the auto-mode
 // note where no row of theirs stands; the attribution where the latest attribution row holds other lines than the
 // string's own, or none stands (its commit line names the model, so a switch draws it). A listed deferred tool or
-// agent type the placement lacks refuses first. The rows are read once, by kind.
+// agent type the placement lacks is withdrawn, the names in code-unit order whatever the rows' (two planted in
+// reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`). The rows are read once, by kind.
 function announcedOf(
   trajectory: TrajectoryWithSteps,
   model: string,
@@ -492,8 +509,8 @@ function announcedOf(
   const agentDeltas = ofKind(AGENT_DELTA_KIND);
   const listedTools = listedNames(ofKind(DEFERRED_DELTA_KIND), "addedNames", "removedNames");
   const listedTypes = listedNames(agentDeltas, "addedTypes", "removedTypes");
-  refuseWithdrawn("deferred tools", difference([...listedTools], listing));
-  refuseWithdrawn("agent types", difference([...listedTypes], agentTypes));
+  const withdrawnTools = difference([...listedTools], listing).sort();
+  refuseMcpWithdrawal(withdrawnTools);
 
   const identity = ofKind(MODEL_ROW_KIND).at(-1)?.identity;
   const stored = isJsonObject(identity) ? identity.modelId : undefined;
@@ -502,6 +519,8 @@ function announcedOf(
   return {
     model: typeof stored === "string" && stored !== model,
     deferred: difference(listing, [...listedTools]),
+    withdrawnTools,
+    withdrawnAgents: difference([...listedTypes], agentTypes).sort(),
     agents: agentDeltas.length === 0,
     skills: ofKind(SKILL_LISTING_KIND).length === 0,
     autoMode: ofKind(AUTO_MODE_KIND).length === 0,
@@ -879,28 +898,59 @@ function resumedRows(resumed: Resumed, piece: readonly SystemPiece[]): ResumedRo
   };
 }
 
-// The order the harness writes a turn's reminder rows in: the context pieces when the session opens, the task
-// reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
-// first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
-// unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
-// first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. On a
-// later turn `announced` adds the context pieces, the note, and the user-side reminders its rows have not announced,
-// each where the opening puts it (GAPS `model-switch`, `listings`), and `resumed` adds the changed placement's
-// pieces (GAPS `resume-announcements`): the environment update, or the environment piece again, first of all; the
-// re-read notice and the memory reminder sent again where the files would go; the date line where the date goes.
-function openingAttachments(
-  situation: Situation,
-  messages: readonly WireMessage[],
+/** One withdrawal: what it withdraws, as a refusal names it, the names, and the text the turn carries. */
+interface Withdrawal {
+  readonly what: string;
+  readonly names: readonly string[];
+  readonly text: string;
+}
+
+/** The withdrawals a continuing turn carries, each under the kind of the listing whose place it takes; none where every listed name stands. */
+type Withdrawals = Readonly<Partial<Record<PieceKind, Withdrawal>>>;
+
+// A withdrawal's text: its heading, one line per name, and the ambient note after a blank line.
+function withdrawalText(heading: string, lines: readonly string[]): string {
+  return `${[heading, ...lines].join("\n")}\n\n${AMBIENT_NOTE}`;
+}
+
+// What a continuing turn withdraws of the listed names the placement lacks (GAPS `listing-withdrawal`), by the
+// listing whose place each takes: the deferred tools' text joins the cut listing's block (one wrapped block under
+// the reminders layout, sonnet-4-5); the agent types' stands in the agents listing's place, where no listing goes
+// out beside it, since a listed type means its row stands.
+function withdrawalsOf({ withdrawnTools, withdrawnAgents }: Announced): Withdrawals {
+  const withdrawals: Partial<Record<PieceKind, Withdrawal>> = {};
+  if (withdrawnTools.length > 0) {
+    withdrawals.deferred = {
+      what: "deferred tools",
+      names: withdrawnTools,
+      text: withdrawalText(WITHDRAWN_TOOLS_HEADING, withdrawnTools),
+    };
+  }
+  if (withdrawnAgents.length > 0) {
+    const entries = withdrawnAgents.map((type) => `${WITHDRAWN_AGENT_PREFIX}${type}`);
+    withdrawals.agents = {
+      what: "agent types",
+      names: withdrawnAgents,
+      text: withdrawalText(WITHDRAWN_AGENTS_HEADING, entries),
+    };
+  }
+
+  return withdrawals;
+}
+
+// The context pieces a turn sends, in the profile's order: at an opening every one, with the whole deferred
+// listing; on a later turn those the rows have not announced, with the deferred names the rows lack, and the
+// withdrawals, each in its listing's place, after the listing where that goes out too (GAPS `listings`,
+// `listing-withdrawal`). The deferred and skills listings are recomputed for the pieces a turn sends alone, so no
+// placement skills directory is read for one that sends no listing (the agents listing came with the pieces, the
+// withdrawal needing its types); a listing left empty (every bundled skill a probe's, none in the placement) drops
+// its piece, as the harness sends none; a withdrawal whose listing the profile's opening lacks has no measured
+// place and refuses.
+function contextPieces(
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { task, listing, agents, announced, resumed }: TurnPieces,
-): TurnAttachment[] {
-  const [opening] = messages;
-  const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
-  // The deferred and skills listings are recomputed for the context pieces a turn sends alone, so no placement
-  // skills directory is read for one that sends no listing (the agents listing came with the pieces, the
-  // withdrawal check needing its types); a listing left empty (every bundled skill a probe's, none in the
-  // placement) drops its piece, as the harness sends none.
+  { listing, agents, announced }: TurnPieces,
+): SystemPiece[] {
   const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
     if (piece.kind === "deferred") return withListedTools(piece, names);
     if (piece.kind === "skills") return { ...piece, text: withSkillListing(piece.text, placement) };
@@ -908,8 +958,6 @@ function openingAttachments(
 
     return piece;
   };
-  // The context pieces: at an opening every one, with the whole deferred listing; on a later turn those the rows
-  // have not announced, with the deferred names the rows lack.
   const due =
     announced === undefined
       ? {
@@ -920,10 +968,48 @@ function openingAttachments(
           sent: (kind: PieceKind): boolean => announces(announced, kind),
           names: announced.deferred,
         };
-  const context = pieces
-    .filter((piece) => due.sent(piece.kind))
-    .map((piece) => listed(piece, due.names))
-    .filter((piece) => piece.text !== "");
+  const withdrawals = announced === undefined ? {} : withdrawalsOf(announced);
+  const unplaced = PIECE_KINDS.find(
+    (kind) => withdrawals[kind] !== undefined && !pieces.some((piece) => piece.kind === kind),
+  );
+  const gone = unplaced === undefined ? undefined : withdrawals[unplaced];
+  if (unplaced !== undefined && gone !== undefined) {
+    throw new Error(
+      `the session's rows list ${gone.what} this placement lacks (${gone.names.join(", ")}), and the profile's opening carries no ${unplaced} listing to place their withdrawal in (GAPS listing-withdrawal); run with --live`,
+    );
+  }
+
+  return pieces.flatMap((piece): SystemPiece[] => {
+    const sent = due.sent(piece.kind) ? listed(piece, due.names).text : "";
+    const text = [sent, withdrawals[piece.kind]?.text ?? ""]
+      .filter((part) => part !== "")
+      .join(PIECE_SEPARATOR);
+
+    return text === "" ? [] : [{ kind: piece.kind, text }];
+  });
+}
+
+// The order the harness writes a turn's reminder rows in: the context pieces when the session opens, the task
+// reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
+// first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
+// unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
+// first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. On a
+// later turn `announced` adds the context pieces, the withdrawals, the note, and the user-side reminders its rows
+// have not announced, each where the opening puts it (GAPS `model-switch`, `listings`, `listing-withdrawal`), and
+// `resumed` adds the changed placement's pieces (GAPS `resume-announcements`): the environment update, or the
+// environment piece again, first of all; the re-read notice and the memory reminder sent again where the files
+// would go; the date line where the date goes.
+function openingAttachments(
+  situation: Situation,
+  messages: readonly WireMessage[],
+  pieces: readonly SystemPiece[],
+  placement: Placement,
+  turnPieces: TurnPieces,
+): TurnAttachment[] {
+  const { task, announced, resumed } = turnPieces;
+  const [opening] = messages;
+  const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
+  const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
     task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
   // The budget rides with every turn of the person's, the note with an opening or a reopening, or on a later turn
@@ -1071,6 +1157,17 @@ function refuseUnmeasured(
   refuseSwitchesUnmeasured(settings, later, turn, deferred);
 }
 
+// A withdrawal on the turn after the harness's own compaction is unmeasured (the captures of that turn all had the
+// placement moved, a shape the derive refuses), so a listed name the placement lacks refuses there by name.
+function refuseReopeningWithdrawal({ withdrawnTools, withdrawnAgents }: Announced): void {
+  const gone = [...withdrawnTools, ...withdrawnAgents];
+  if (gone.length === 0) return;
+
+  throw new Error(
+    `the session's rows list deferred tools or agent types this placement lacks (${gone.join(", ")}) on the turn after the harness's own compaction, where their withdrawal is unmeasured (GAPS listing-withdrawal); run with --live`,
+  );
+}
+
 // The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
 // listings recomputed for the placement; a compaction on a session the harness opens attaches the turn's own pieces
 // alone, the date and the auto-mode note where the model draws one (the e2e's written members), nothing on one it
@@ -1121,6 +1218,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
           agents.types,
           attributionLinesOf(messages[0]),
         );
+  if (situation === "reopening" && announced !== undefined) refuseReopeningWithdrawal(announced);
 
   return {
     kind: "user",
@@ -1583,7 +1681,8 @@ function answeredOffChain(rows: readonly StoreRow[]): string | undefined {
  * come from the document's blobs.
  *
  * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document lacks,
- *   rows recording auto mode, a snapshot or deferred-tool row refused by name, or a settings file out of shape or unmeasured
+ *   rows recording auto mode, a snapshot row refused by name, a withdrawal with no listing to place it in or on the
+ *   turn after the harness's own compaction, or a settings file out of shape or unmeasured
  */
 export function deriveRequest(
   document: SessionDocument,
