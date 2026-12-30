@@ -90,6 +90,7 @@ const FIELD_KINDS = {
   exemplars: "identity",
   side_calls: "identity",
   unstable_leaves: "identity",
+  owned_leaves: "identity",
   sessions: "identity",
 } as const satisfies Record<keyof ProfileFields, "measured" | "identity">;
 const MEASURED_KEYS = Object.keys(FIELD_KINDS).filter(

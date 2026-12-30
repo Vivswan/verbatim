@@ -35,6 +35,7 @@ import {
   promptSpans,
   type RunBody,
   variedLeaves,
+  withinReordered,
 } from "../../../src/profile/build/build.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
@@ -215,6 +216,7 @@ test.concurrent(
     expect(profile.harness).toEqual({ name: "example", version: binary.version });
     expect(profile.prompt).toEqual({ text: EXAMPLE_PROMPT, slots: [], unstable: [] });
     expect(profile.unstable_leaves).toEqual([]);
+    expect(profile.owned_leaves).toEqual([]);
     expect(profile.sessions.turn).not.toBe("");
     expect(profile.sessions.compact).toBe(profile.sessions.turn);
     expect(profile.tools).toEqual(EXAMPLE_TOOLS);
@@ -312,6 +314,7 @@ test.concurrent(
 
     expect(profile.derived_exact).toBe(true);
     expect(profile.unstable_leaves).toEqual([MINTED_LEAF]);
+    expect(profile.owned_leaves).toEqual([MINTED_LEAF]);
     expect(profile.gaps.open).toEqual([]);
     expect(profile.gaps.settled).toEqual([SETTLED]);
     expect(profile.gaps.unstable.map(({ kind, where, span }) => ({ kind, where, span }))).toEqual(
@@ -534,6 +537,7 @@ test.concurrent(
 
     expect(varied).toEqual([MINTED_LEAF]);
     expect(profile.unstable_leaves).toEqual([]);
+    expect(profile.owned_leaves).toEqual([]);
   },
   BUILD_CAP,
 );
@@ -592,8 +596,20 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       run(`Working in ${two}. The current local time is 10:00:12.`, two),
     ),
   ).toEqual([
-    { path: "messages[1].content[0].content", text: first, named: [stamp], reordered: false },
-    { path: "messages[1].content[1].text", text: first, named: [stamp], reordered: false },
+    {
+      path: "messages[1].content[0].content",
+      text: first,
+      named: [stamp],
+      owned: true,
+      reordered: false,
+    },
+    {
+      path: "messages[1].content[1].text",
+      text: first,
+      named: [stamp],
+      owned: true,
+      reordered: false,
+    },
   ]);
   expect(
     variedLeaves(clockNaming, run(`Working in ${one}.`, one), run(`Working in ${two}.`, two)),
@@ -610,18 +626,32 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       path: "messages[1].content[0].content",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
+      owned: true,
       reordered: false,
     },
     {
       path: "messages[1].content[1].text",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
+      owned: true,
       reordered: false,
     },
   ]);
   expect(variedLeaves(clockNaming, run("id-abc", one), run("id-xyz", two))).toEqual([
-    { path: "messages[1].content[0].content", text: "id-abc", named: [], reordered: false },
-    { path: "messages[1].content[1].text", text: "id-abc", named: [], reordered: false },
+    {
+      path: "messages[1].content[0].content",
+      text: "id-abc",
+      named: [],
+      owned: false,
+      reordered: false,
+    },
+    {
+      path: "messages[1].content[1].text",
+      text: "id-abc",
+      named: [],
+      owned: false,
+      reordered: false,
+    },
   ]);
 
   const results = (texts: readonly string[], workspace: string): RunBody => ({
@@ -638,12 +668,24 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   });
 
   expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "x"], two))).toEqual([
-    { path: "messages[0].content[0].content", text: "x", named: [], reordered: true },
-    { path: "messages[0].content[1].content", text: "y", named: [], reordered: true },
+    { path: "messages[0].content[0].content", text: "x", named: [], owned: false, reordered: true },
+    { path: "messages[0].content[1].content", text: "y", named: [], owned: false, reordered: true },
   ]);
   expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "z"], two))).toEqual([
-    { path: "messages[0].content[0].content", text: "x", named: [], reordered: false },
-    { path: "messages[0].content[1].content", text: "y", named: [], reordered: false },
+    {
+      path: "messages[0].content[0].content",
+      text: "x",
+      named: [],
+      owned: false,
+      reordered: false,
+    },
+    {
+      path: "messages[0].content[1].content",
+      text: "y",
+      named: [],
+      owned: false,
+      reordered: false,
+    },
   ]);
   expect(
     variedLeaves(
@@ -682,12 +724,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       path: "messages[1].content[0].content",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
+      owned: true,
       reordered: false,
     },
     {
       path: "messages[1].content[1].text",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
+      owned: true,
       reordered: false,
     },
   ]);
@@ -706,21 +750,43 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       path: "messages[1].content[0].content",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
+      owned: true,
       reordered: false,
     },
     {
       path: "messages[1].content[1].text",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
+      owned: true,
       reordered: false,
     },
   ]);
 });
 
+// `same` is directional (each side masked by its own run's placements), so one element may match two of the
+// other side's while a sibling matches one: a greedy walk that pairs the first match strands the sibling, and the
+// assignment pairs them all.
+test("a message's blocks in another order are judged by an assignment, not a greedy walk: an element matching two of the other side's leaves the sibling the one it alone matches", () => {
+  const body = (texts: readonly string[]): JsonObject => ({
+    messages: [{ role: "user", content: [...texts] }],
+  });
+  const keys = ["messages", 0, "content", 0];
+  const same = (mine: unknown, theirs: unknown): boolean =>
+    mine === theirs || (mine === "both" && theirs === "second");
+  const mine = body(["both", "second"]);
+  const theirs = body(["second", "both"]);
+
+  expect(withinReordered(keys, mine, theirs, same)).toBe(true);
+  expect(withinReordered(keys, mine, body(["both", "both"]), same)).toBe(false);
+  expect(withinReordered(keys, body(["second", "second"]), mine, same)).toBe(false);
+});
+
 // The two reminders a compaction leaves for the files read before it came back in opposite orders in two builds of
 // claude-code 2.1.353, under its plug-in's own grammar: the profile keeps the leaf as the grammar measured it, for
-// `request --check`; the check's own list leaves a reorder out, since it reads the reorder itself.
-test("the build's two leaf lists: the profile persists the grammar-named leaves, a reorder among them, as request --check reads them; the check's varied list is every other disagreement, a reorder left out", () => {
+// `request --check`, and as the grammar's own throughout, for `profile check`; the check's own list leaves a
+// reorder out, since it reads the reorder itself. A pattern is owned only where every leaf under it was: the
+// check would otherwise hold a leaf under it to a grammar the build saw fail at a sibling.
+test("the build's three leaf lists: grammar-named leaves (reorders among them) for request --check, leaves owned throughout for profile check (none under a pattern a sibling varied past), and varied, every other disagreement less a reorder", () => {
   const blocks = (texts: readonly string[]): RunBody => ({
     body: { messages: [{ role: "user", content: texts.map((text) => ({ type: "text", text })) }] },
     values: {},
@@ -729,21 +795,43 @@ test("the build's two leaf lists: the profile persists the grammar-named leaves,
   const note = (file: string): string =>
     `Note: the file "${file}" was read or changed before this conversation was summarized`;
   const reminders = { slots: [] as const, unstableSpan: claudeCodeSpans };
+  const pattern = "messages[*].content[*].text";
   const swapped = variedLeaves(
     reminders,
     blocks([note("a.txt"), note("b.txt")]),
     blocks([note("b.txt"), note("a.txt")]),
   );
   const unnamed = variedLeaves(reminders, blocks(["id-abc"]), blocks(["id-xyz"]));
+  const mixed = variedLeaves(
+    reminders,
+    blocks([`${note("a.txt")} id-abc`]),
+    blocks([`${note("b.txt")} id-xyz`]),
+  );
+  const siblings = variedLeaves(
+    reminders,
+    blocks([note("a.txt"), "id-abc"]),
+    blocks([note("b.txt"), "id-xyz"]),
+  );
 
   expect(
-    swapped.map((leaf) => [leaf.path, leaf.reordered, leaf.named.map((span) => span.kind)]),
+    swapped.map((leaf) => [
+      leaf.path,
+      leaf.reordered,
+      leaf.owned,
+      leaf.named.map((span) => span.kind),
+    ]),
   ).toEqual([
-    ["messages[0].content[0].text", true, ["file-reference"]],
-    ["messages[0].content[1].text", true, ["file-reference"]],
+    ["messages[0].content[0].text", true, true, ["file-reference"]],
+    ["messages[0].content[1].text", true, true, ["file-reference"]],
   ]);
-  expect(leafLists(swapped)).toEqual({ unstable: ["messages[*].content[*].text"], varied: [] });
-  expect(leafLists(unnamed)).toEqual({ unstable: [], varied: ["messages[*].content[*].text"] });
+  expect(leafLists(swapped)).toEqual({ unstable: [pattern], owned: [pattern], varied: [] });
+  expect(leafLists(unnamed)).toEqual({ unstable: [], owned: [], varied: [pattern] });
+  expect(mixed.map((leaf) => [leaf.owned, leaf.named.map((span) => span.kind)])).toEqual([
+    [false, ["file-reference"]],
+  ]);
+  expect(leafLists(mixed)).toEqual({ unstable: [pattern], owned: [], varied: [pattern] });
+  expect(siblings.map((leaf) => leaf.owned)).toEqual([true, false]);
+  expect(leafLists(siblings)).toEqual({ unstable: [pattern], owned: [], varied: [pattern] });
 });
 
 test(

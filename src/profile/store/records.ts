@@ -188,8 +188,11 @@ export interface ProfileFields extends ProfileKey {
   readonly exemplars: Exemplars;
   readonly side_calls: readonly SideCall[];
 
-  /** The wire paths (an index as `*`) of the string leaves the two probe runs disagreed in under a token the plug-in's grammar names: `request --check` lets the grammar settle a difference there, `profile check` sets one aside whole. */
+  /** The wire paths (an index as `*`) of the string leaves the two probe runs disagreed in under a token the grammar names: `request --check` settles a difference there by the grammar; `profile check` sets one aside whole unless `owned_leaves` has it. */
   readonly unstable_leaves: readonly string[];
+
+  /** The unstable leaves the grammar owned throughout (every difference between the two runs a token it names, no leaf under the pattern varying past it): `profile check` holds one to the grammar, the fixed text judged and the token set aside. */
+  readonly owned_leaves: readonly string[];
 
   /** The session each live body continued: what the build masked where it measured the bodies, and `profile check` masks in each. */
   readonly sessions: BodySessions;

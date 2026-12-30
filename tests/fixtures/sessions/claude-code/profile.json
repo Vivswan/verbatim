@@ -540,6 +540,7 @@
     "settled": []
   },
   "unstable_leaves": [],
+  "owned_leaves": [],
   "sessions": {
     "turn": "session-claude-code-fixture",
     "compact": "session-claude-code-compaction"

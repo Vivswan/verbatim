@@ -149,18 +149,21 @@ function copying(text: string): Profile {
 }
 
 // A profile measured as claude-code's is when a compaction's file-reference reminders came back in one order in
-// one build's two runs and in two orders in the other's: the row and the leaf stand on one side only.
+// one build's two runs and in two orders in the other's: the row and the leaf, owned throughout, stand on one
+// side only.
 function reminded(file: string, row: boolean): Profile {
   const text = `Note: the file "${file}" was read or changed before this conversation was summarized`;
   const span = { start: 0, end: text.length };
   const where = "fresh-session user turn 1: messages[0].content";
   const rows: UnstableRow[] = [{ kind: "file-reference", where, span, excerpt: text.slice(0, 40) }];
   const body = { model: "{model}", messages: [{ role: "user", content: text }] };
+  const leaves = row ? ["messages[*].content"] : [];
 
   return exampleProfile(
     {
       request: { turn: body, compact: body },
-      unstable_leaves: row ? ["messages[*].content"] : [],
+      unstable_leaves: leaves,
+      owned_leaves: leaves,
       sessions: { turn: "session-example", compact: "session-example" },
     },
     [],
@@ -194,8 +197,8 @@ function twoSessions(turn: string, compact: string, carried = turn): Profile {
   });
 }
 
-// A measured leaf that carries the session beside a value the build's two runs disagreed in: the build measured
-// the leaf as the harness's own, so what stands there in a rebuild is not the check's to judge.
+// An unowned measured leaf that carries the session beside a value the build's two runs disagreed in: the build
+// measured the leaf as varying past its grammar, so what stands there in a rebuild is not the check's to judge.
 function stamped(session: string, stamp: string): Profile {
   return exampleProfile({
     request: {
@@ -204,6 +207,16 @@ function stamped(session: string, stamp: string): Profile {
     },
     unstable_leaves: [MINTED_LEAF],
     sessions: { turn: session, compact: null },
+  });
+}
+
+// A header leaf carrying an id the grammar owns inside fixed text, as a request id minted under a key; `owned`
+// is whether the build measured every variation there as the grammar's, or saw one it does not name beside it.
+function headed(id: string, owned: boolean, prefix = "req="): Profile {
+  return exampleProfile({
+    request: { turn: { model: "{model}", metadata: { user_id: `${prefix}${id}` } }, compact: null },
+    unstable_leaves: [MINTED_LEAF],
+    owned_leaves: owned ? [MINTED_LEAF] : [],
   });
 }
 
@@ -310,7 +323,7 @@ test("each body masks the session it continued, not the other body's: a turn bod
   ).toEqual(["request.turn.metadata.user_id"]);
 });
 
-test("a measured leaf is the harness's own whatever the grammar owns: a per-home value no rule names (a device id) is no drift at a leaf either profile names or the rebuild's runs varied in, and drift at one neither did", () => {
+test("an unowned measured leaf is the harness's own whatever the grammar owns: a per-home value no rule names (a device id) is no drift at a leaf either profile names or the rebuild's runs varied in, and drift at one neither did", () => {
   const byContext = {
     unstableSpan: spanNamer([{ pattern: /(?<=sid=[0-9a-f-]{36};stamp=)\d+/g, kind: "stamp" }]),
   };
@@ -326,6 +339,30 @@ test("a measured leaf is the harness's own whatever the grammar owns: a per-home
   expect(
     profileDrift(unlisted("a1b2"), unlisted("c3d4"), example).entries.map((entry) => entry.path),
   ).toEqual(["request.turn.metadata.user_id"]);
+});
+
+// The fixed text around an owned token is the check's to judge: a changed character beside the id passed while
+// every measured leaf was set aside whole. A leaf either build measured as varying past its grammar is still set
+// aside whole, and so is one the rebuild's runs varied in without owning it; `bare` is a build with neither
+// pattern persisted. A rebuild that measured the leaf, owned or not, varied in it too, so its `varied` list names
+// the leaf as the build's does: the owned leaves come out of that list, never the list out of them.
+test("an owned leaf is held to the grammar: another id is no drift, a fixed character changed beside it is that leaf's drift, and the same change at a leaf a build saw vary past the grammar is set aside whole", () => {
+  const path = `request.turn.${MINTED_LEAF}`;
+  const bare = (id: string, prefix?: string): Profile => ({
+    ...headed(id, false, prefix),
+    unstable_leaves: [],
+  });
+  const paths = (stored: Profile, rebuilt: Profile, varied: string[] = []): string[] =>
+    profileDrift(stored, rebuilt, MINTING_NAMER, varied).entries.map((entry) => entry.path);
+
+  expect(paths(headed(ONE, true), headed(TWO, true), [MINTED_LEAF])).toEqual([]);
+  expect(paths(headed(ONE, true), headed(TWO, true, "Req="), [MINTED_LEAF])).toEqual([path]);
+  expect(paths(headed(ONE, true), bare(TWO, "Req="))).toEqual([path]);
+  expect(paths(bare(ONE), headed(TWO, true, "Req="), [MINTED_LEAF])).toEqual([path]);
+  expect(paths(headed(ONE, false), headed(TWO, false, "Req="), [MINTED_LEAF])).toEqual([]);
+  expect(paths(headed(ONE, true), headed(TWO, false, "Req="), [MINTED_LEAF])).toEqual([]);
+  expect(paths(headed(ONE, false), headed(TWO, true, "Req="), [MINTED_LEAF])).toEqual([]);
+  expect(paths(headed(ONE, true), bare(TWO, "Req="), [MINTED_LEAF])).toEqual([]);
 });
 
 // An unstable row is identified by its kind and its place; its span and excerpt are what one build measured
@@ -368,7 +405,7 @@ test("a measured leaf with no pattern stored is drift; a row the rebuild gained 
   ).toEqual(["gaps.unstable[1]"]);
 });
 
-test("a row and a leaf one build alone measured are no drift in either direction where the grammar names the kind, the leaf set aside in both bodies; the same row of a kind no rule names is drift, the leaf still set aside", () => {
+test("a row and a leaf one build alone measured are no drift either way where the grammar names the kind, the leaf held to the grammar; under a grammar naming no kind the row is drift, and so is the leaf a build measured as the grammar's own", () => {
   const reminders = { unstableSpan: claudeCodeSpans };
 
   expect(
@@ -381,7 +418,11 @@ test("a row and a leaf one build alone measured are no drift in either direction
     profileDrift(reminded("a.txt", true), reminded("b.txt", false), example).entries.map(
       (entry) => entry.path,
     ),
-  ).toEqual(["gaps.unstable[0]"]);
+  ).toEqual([
+    "request.compact.messages[0].content",
+    "request.turn.messages[0].content",
+    "gaps.unstable[0]",
+  ]);
 });
 
 // A message's blocks in another order: the probe's two-call turn lands its two results as they finish, so two

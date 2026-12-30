@@ -581,6 +581,7 @@
     "settled": []
   },
   "unstable_leaves": [],
+  "owned_leaves": [],
   "sessions": {
     "turn": "session-codex-fixture",
     "compact": "session-codex-compaction"

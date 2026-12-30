@@ -384,6 +384,7 @@
     "settled": []
   },
   "unstable_leaves": [],
+  "owned_leaves": [],
   "sessions": {
     "turn": "session-opencode-fixture",
     "compact": "session-opencode-compaction"

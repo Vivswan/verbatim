@@ -36,10 +36,14 @@ afterEach(async () => {
   await rm(cache, { recursive: true, force: true });
 });
 
-test("every section carries its data: header, prompt with slots, tools, wrapping, request, exemplars, gaps", () => {
+test("every section carries its data: header, prompt with slots, the two leaf lists, tools, wrapping, request, exemplars, gaps", () => {
   const settled = { kind: "atif-fields", note: "writer fresh: steps[1].stop_reason" };
   const row = { kind: "uuid", where: "prompt", span: { start: 8, end: 44 }, excerpt: "an id" };
-  const text = renderProfile(exampleProfile({}, ["system"], [settled], [row]));
+  const leaves = {
+    unstable_leaves: ["metadata.user_id", "input[*].id"],
+    owned_leaves: ["metadata.user_id"],
+  };
+  const text = renderProfile(exampleProfile(leaves, ["system"], [settled], [row]));
   const section = (name: string): string => text.split(`\n${name}`)[1]?.split("\n\n")[0] ?? "";
 
   expect(text).toStartWith("example@1.0.0\n");
@@ -48,6 +52,8 @@ test("every section carries its data: header, prompt with slots, tools, wrapping
   expect(section("prompt")).toContain(
     "You are example, working in {cwd} on {date}.\nModel: {model}.",
   );
+  expect(section("unstable_leaves")).toBe(" (2)\n  metadata.user_id\n  input[*].id");
+  expect(section("owned_leaves")).toBe(" (1)\n  metadata.user_id");
   expect(section("tools")).toMatch(/read_file\s+Read a file\./);
   expect(section("wrapping")).toContain('"Summarize the conversation so far."');
   expect(section("request")).toMatch(/turn\s+3 wire keys/);

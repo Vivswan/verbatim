@@ -19,6 +19,7 @@
     "exemplars",
     "side_calls",
     "unstable_leaves",
+    "owned_leaves",
     "sessions",
     "derived_exact",
     "gaps"
@@ -156,6 +157,13 @@
       }
     },
     "unstable_leaves": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "owned_leaves": {
       "type": "array",
       "items": {
         "type": "string"

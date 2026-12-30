@@ -72,6 +72,8 @@ export function renderProfile(profile: Profile): string {
     `${prompt.text}\n`,
     `\nunstable_leaves (${profile.unstable_leaves.length})\n`,
     ...profile.unstable_leaves.map((leaf) => `  ${leaf}\n`),
+    `\nowned_leaves (${profile.owned_leaves.length})\n`,
+    ...profile.owned_leaves.map((leaf) => `  ${leaf}\n`),
     `\ntools (${profile.tools.length})\n`,
     ...profile.tools.map(toolLine),
     "\nwrapping\n",

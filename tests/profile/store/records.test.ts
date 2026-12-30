@@ -43,6 +43,7 @@ const FIELDS: ProfileFields = {
   exemplars: {},
   side_calls: [],
   unstable_leaves: [],
+  owned_leaves: [],
   sessions: { turn: "session-fixture", compact: null },
 };
 const CLOSED: Gaps<readonly []> = {

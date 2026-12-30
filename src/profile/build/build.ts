@@ -7,10 +7,13 @@
 // grammar owns. A suite member the writer refuses by path is written less those paths, which settle in the profile
 // once per member, so derived_exact is judged on what was written. Every wire leaf the two runs disagreed in, named
 // by the grammar or not, comes back beside the profile for `profile check` to set aside, a message's blocks in
-// another order (two tool results of one turn landing as they finish) left out as the check's own reading.
+// another order (two tool results of one turn landing as they finish) left out as the check's own reading; the
+// profile keeps the leaves the grammar owned throughout, which the check holds to it instead.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { difference, partition } from "es-toolkit";
+import { createMatrix, munkres } from "munkres";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
@@ -144,20 +147,39 @@ export interface RunBody {
 }
 
 /**
- * A string leaf of the wire the two runs disagreed on: its printed path, the first run's text, the tokens the
- * plug-in named in it, and whether a list holding it reads as the same elements in another order up to the runs'
- * placements, which the check's own measurement leaves out and the grammar's keeps.
+ * A string leaf of the wire the two runs disagreed on: its printed path, the first run's text, and whether a list
+ * holding it reads as the same elements in another order up to the runs' placements, which the check's own
+ * measurement leaves out and the grammar's keeps.
  */
-export interface VariedLeaf {
+interface VariedPlace {
   readonly path: string;
   readonly text: string;
-  readonly named: readonly NamedSpan[];
   readonly reordered: boolean;
 }
 
-/** The leaf patterns a build keeps: `unstable`, the grammar-named leaves the profile persists for `request --check`; `varied`, every disagreement but a reorder, for `profile check`. */
+/** A varied leaf the plug-in named a token in, `owned` where it named one at every place the runs disagreed. */
+interface NamedLeaf extends VariedPlace {
+  readonly named: readonly [NamedSpan, ...NamedSpan[]];
+  readonly owned: boolean;
+}
+
+/** A varied leaf no rule of the plug-in's names anything in. */
+interface UnnamedLeaf extends VariedPlace {
+  readonly named: readonly [];
+  readonly owned: false;
+}
+
+/** A varied leaf with the tokens the plug-in named in it; one it owns throughout has a token at every place. */
+export type VariedLeaf = NamedLeaf | UnnamedLeaf;
+
+/**
+ * The leaf patterns a build keeps: `unstable`, the grammar-named leaves the profile persists for `request --check`;
+ * `owned`, those among them the grammar owned throughout, which `profile check` holds to it; `varied`, every
+ * disagreement but a reorder, which the check sets aside less the owned leaves, judged at their fixed text.
+ */
 export interface LeafLists {
   readonly unstable: readonly string[];
+  readonly owned: readonly string[];
   readonly varied: readonly string[];
 }
 
@@ -292,8 +314,9 @@ function placementPieces(text: string, run: RunBody, render: SlotRenderer): Plac
   return pieces.sort((a, b) => a.start - b.start);
 }
 
-// Whether two lists hold the same elements under `same`, each as often, in any order. tstl's
-// `ranges.is_permutation` is this comparison under the same comparator, equivalent and not smaller, so it stays here.
+// Whether two lists hold the same elements under `same`, each as often, in any order: an assignment of the two
+// lists in which `same` holds at every pair. `same` is directional (each side masked by its own run's placements)
+// and one element may match several, so pairing the first match can strand a later element.
 function samePermutation(
   mine: unknown,
   theirs: unknown,
@@ -301,16 +324,10 @@ function samePermutation(
 ): boolean {
   if (!Array.isArray(mine) || !Array.isArray(theirs) || mine.length !== theirs.length) return false;
 
-  const left = [...theirs];
+  const costs = createMatrix(mine, theirs, (item, other) => (same(item, other) ? 0 : 1));
+  const pairs = munkres(costs);
 
-  return mine.every((item) => {
-    const at = left.findIndex((other) => same(item, other));
-    if (at === -1) return false;
-
-    left.splice(at, 1);
-
-    return true;
-  });
+  return pairs.length === mine.length && pairs.every(([row, column]) => costs[row]?.[column] === 0);
 }
 
 /**
@@ -410,9 +427,18 @@ export function variedLeaves(
     const pairs = pairsOf(mine, theirs);
     if (pairs.length === 0) return;
 
-    const { named } = namePlaces(plugin, mine, theirs, pairs);
-    const reordered = withinReordered(keys, first.body, second.body, same);
-    varied.push({ path: pathOf(keys), text: mine, named, reordered });
+    const { named, unnamed } = namePlaces(plugin, mine, theirs, pairs);
+    const place: VariedPlace = {
+      path: pathOf(keys),
+      text: mine,
+      reordered: withinReordered(keys, first.body, second.body, same),
+    };
+    const [token, ...tokens] = named;
+    varied.push(
+      token === undefined
+        ? { ...place, named: [], owned: false }
+        : { ...place, named: [token, ...tokens], owned: unnamed.length === 0 },
+    );
   });
 
   return varied;
@@ -429,13 +455,20 @@ function leafPatterns(leaves: readonly VariedLeaf[]): string[] {
 }
 
 /**
- * The two leaf lists of a build: the profile's `unstable_leaves` are the leaves with a grammar-named token, a
- * reorder among them, as the grammar measured them for `request --check`; `varied` is every disagreement but a
- * reorder, which `profile check` reads from the rebuild and sets aside.
+ * The three leaf lists of a build. The profile persists two: `unstable_leaves`, the leaves with a grammar-named
+ * token, a reorder among them, as the grammar measured them for `request --check`; and `owned_leaves`, those the
+ * grammar owned throughout, which `profile check` holds to the grammar, judging the fixed text around the token.
+ * A pattern one leaf varied past the grammar under is not owned, whatever its other leaves: the check would hold a
+ * leaf under it to a grammar the build saw fail there. `varied` is every disagreement but a reorder, which the
+ * check reads from the rebuild and sets aside whole less the rebuild's owned leaves; a leaf either build measured
+ * as varying past its grammar is set aside whatever the other build owned there.
  */
 export function leafLists(leaves: readonly VariedLeaf[]): LeafLists {
+  const [owned, unowned] = partition(leaves, (leaf) => leaf.owned);
+
   return {
     unstable: leafPatterns(leaves.filter((leaf) => leaf.named.length > 0)),
+    owned: difference(leafPatterns(owned), leafPatterns(unowned)),
     varied: leafPatterns(leaves.filter((leaf) => !leaf.reordered)),
   };
 }
@@ -911,6 +944,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
     unstable_leaves: lists.unstable,
+    owned_leaves: lists.owned,
     sessions: {
       turn: first.base.files.sessionId,
       compact: compaction === undefined ? null : compaction.capture.files.sessionId,

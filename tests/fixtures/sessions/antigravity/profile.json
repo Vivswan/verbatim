@@ -467,6 +467,7 @@
     "settled": []
   },
   "unstable_leaves": [],
+  "owned_leaves": [],
   "sessions": {
     "turn": "session-antigravity-fixture",
     "compact": "session-antigravity-compaction"
