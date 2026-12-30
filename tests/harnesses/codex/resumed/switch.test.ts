@@ -397,6 +397,76 @@ test("with no settings restored the kept header's provenance model stands for th
   );
 });
 
+// The prefix carries the prompt copy of the thread's base instructions (`get_prompt_base_instructions`,
+// session/mod.rs): a kept header under the model provenance goes without the checklist-tool guidance
+// (`without_update_plan_instructions`: the checklist sections, the progress-visibility note, the two list items),
+// a custom one whole, and a compaction's fallback base is the same copy. A header without a provenance is the
+// model's only where its text equals the bundled template (`session.rs`), which a profile carries stripped alone, so
+// a text that strips to the live base without equalling it refuses by name. Measured on 0.179.0 on a hand-authored
+// header carrying each shape: `request --check` exact under the model provenance, where the text sent whole read
+// red on input[0]; the custom control exact either way; the template whole under no provenance sent stripped.
+test("the prefix carries a model-provenance header's text without the checklist-tool guidance, a custom header's whole, a compaction's base the same copy, and a header without a provenance whole or refused by name", async () => {
+  const { unstored } = await switchFixture();
+  const header = [...keptRollout(unstored).path, "meta", "payload", "base_instructions"];
+  const ownText = ["trajectories", 0, "trajectory", "agent", "system_instructions"];
+  const guided = [
+    "You are an example coding agent.",
+    "",
+    "## Planning",
+    "You have access to an `update_plan` tool which tracks steps and progress and renders them to the user.",
+    "Use it for multi-step work.",
+    "",
+    "## Review",
+    "Read it twice.",
+    "",
+    "Progress visibility:",
+    "If update_plan is available, keep the plan current.",
+    "",
+    "- Use the plan tool to track steps.",
+    "  Keep it short.",
+    "- If you create a checklist or task list, update it as you go.",
+    "- Answer in one line.",
+    "",
+    "# Work",
+    "Implement.",
+    "",
+  ].join("\n");
+  const stripped =
+    "You are an example coding agent.\n\n## Review\nRead it twice.\n\n- Answer in one line.\n\n# Work\nImplement.\n";
+  const headed = (provenance: JsonObject): SessionDocument =>
+    planted(planted(unstored, header, { text: guided, provenance }), ownText, guided);
+  const model = headed({ type: "model", model: "example-model" });
+  const custom = headed({ type: "custom" });
+  expect(firstText(inputOf(switchDerive(model, RECORDED))[0])).toBe(stripped);
+  expect(firstText(inputOf(switchDerive(custom, RECORDED))[0])).toBe(guided);
+  // The limit below the fixture's count, so the turn compacts; the plain route's history holds no base fragment,
+  // so the compaction request carries the window's own base at the front.
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 128\n" }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    const compact = { type: "compact" } as const;
+    expect(firstText(inputOf(switchDerive(model, RECORDED, compact, PROFILE, placement))[0])).toBe(
+      stripped,
+    );
+    expect(firstText(inputOf(switchDerive(custom, RECORDED, compact, PROFILE, placement))[0])).toBe(
+      guided,
+    );
+  });
+  // No provenance: a text differing from the live base beyond the guidance goes whole; one that strips to the live
+  // base without equalling it refuses by name; the live base's own text goes whole.
+  const unmarked = planted(planted(unstored, header, { text: guided }), ownText, guided);
+  expect(firstText(inputOf(switchDerive(unmarked, RECORDED))[0])).toBe(guided);
+  const structured = setInUnsafe(
+    PROFILE,
+    ["request", "turn", "input", 0, "content", 0, "text"],
+    stripped,
+  ) as Profile;
+  expect(() => switchDerive(unmarked, RECORDED, USER_X, structured)).toThrow(
+    "by the checklist-tool guidance alone",
+  );
+  const bare = planted(planted(unstored, header, { text: stripped }), ownText, stripped);
+  expect(firstText(inputOf(switchDerive(bare, RECORDED, USER_X, structured))[0])).toBe(stripped);
+});
+
 // Before a turn Codex compacts under the previous model (`maybe_run_previous_model_inline_compact`, turn.rs) where
 // the previous settings name a compaction compatibility hash other than the asked model's, or on a compaction turn
 // under a switch (a smaller window owned by the previous model); neither request has a profile, so each is refused

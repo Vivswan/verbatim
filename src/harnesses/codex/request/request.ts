@@ -93,7 +93,11 @@ import {
 } from "../resumed/home.ts";
 import { replayOf } from "../resumed/laid.ts";
 import { isUserInstructionsText, type Reconstruction } from "../resumed/replay.ts";
-import { headerProvenance, switchedBlock } from "../resumed/switch.ts";
+import {
+  headerProvenance,
+  switchedBlock,
+  withoutUpdatePlanInstructions,
+} from "../resumed/switch.ts";
 import {
   type Block,
   type ContextUpdate,
@@ -969,12 +973,13 @@ function toolsDelta(stored: JsonObject | undefined, profile: Profile): Block | u
   return text === undefined ? undefined : { kind: "tools", text };
 }
 
-/** The turn the blocks are compared for: the lite route's incremental window or not, what the file holds behind the turn, the model asked for, and the live body's opening. */
+/** The turn the blocks are compared for: the lite route's incremental window or not, what the file holds behind the turn, the model asked for, the live body's opening, and the text an incremental window hashes. */
 interface ComparedTurn {
   readonly carried: boolean;
   readonly behind: Pick<Reconstruction, "reference" | "world">;
   readonly model: string;
   readonly opening: Opening;
+  readonly incremental: string;
 }
 
 /** The document the blocks are derived from, with the profile and the placement they are rendered under, the home's config.toml as read, and the history as sent. */
@@ -1010,11 +1015,7 @@ function checkedDelta(
     return { ...deltaBlocks(stored, from), ...uncompared };
   }
 
-  checkStoredBase(
-    stored,
-    turn.model,
-    incrementalInstructions(from.document, from.trajectory, turn.opening),
-  );
+  checkStoredBase(stored, turn.model, turn.incremental);
   const world = profileWorld(from.profile);
   const catalog = catalogUpdates(
     turn.opening.declaration,
@@ -1045,13 +1046,13 @@ function windowPrefix(
       (entry) => entry.baseFragment || entry.item.type === DECLARATION_TYPE,
     )
       ? []
-      : prefixItems(opening, kind, threadId, text.inherited, turn, minted);
+      : prefixItems(opening, kind, threadId, text.prompt, turn, minted);
 
     return { front, behind: [] };
   }
   if (!anew || opening.declaration === undefined) {
     return {
-      front: prefixItems(opening, kind, threadId, text.inherited, turn, minted),
+      front: prefixItems(opening, kind, threadId, text.prompt, turn, minted),
       behind: [],
     };
   }
@@ -1326,42 +1327,55 @@ function fragmentHash(text: string): string {
   return hash.digest("hex");
 }
 
-// The instructions the thread inherits (`get_prompt_base_instructions`, `session/mod.rs`): the text the writer
-// puts in the header, the trajectory's own, else the current model's, which the profile's live base item carries
-// (the writer then writes no header and Codex renders its own). An ordinary or legacy prefix carries this text.
-function inheritedInstructions(trajectory: TrajectoryWithSteps, opening: Opening): string {
-  return baseInstructionsOf(trajectory) ?? textParts(opening.base)[0] ?? "";
+// Whether Codex reads the thread's base instructions as the model's own (`base_instructions_provenance`,
+// `session.rs` L926-945): a kept header's provenance says; a header without one is the model's where its text
+// equals the bundled template, else nobody's; no header text at all is the model's. A profile carries the template
+// only as the prompt copy (its live base item, the template without the checklist-tool guidance), so a text that
+// strips to the copy without equalling it may or may not be the template, and refuses by name.
+function modelsOwnText(
+  document: SessionDocument,
+  trajectory: TrajectoryWithSteps,
+  own: string | undefined,
+  rendered: string,
+): boolean {
+  const kept = headerProvenance(document, trajectory.trajectory_id);
+  if (kept !== undefined) return kept.type === "model";
+  if (own === undefined) return true;
+  if (own === rendered || withoutUpdatePlanInstructions(own) !== rendered) return false;
+
+  throw new Error(
+    "the header carries no provenance and its text differs from the model's rendered instructions by the checklist-tool guidance alone; whether it is the bundled template, which Codex then reads as the model's own, no profile tells, so use --live",
+  );
 }
 
-/** The thread's instructions as an ordinary or legacy prefix carries them, and as an incremental window renders and hashes them. */
+/** The thread's instructions as the request carries them: the prompt copy an ordinary or legacy prefix and a compaction's base carry, and the text an incremental window renders and hashes. */
 interface Instructions {
-  readonly inherited: string;
+  readonly prompt: string;
   readonly incremental: string;
 }
 
+// The thread inherits the header's text, the trajectory's own, else the current model's, which the profile's live
+// base item carries (the writer then writes no header and Codex renders its own; `get_base_instructions`,
+// `session/mod.rs`). The prompt copy (`get_prompt_base_instructions`) is that text without the checklist-tool
+// guidance where the model's own, whole otherwise; Codex's two other conditions hold on every derived request, since
+// `tools` and `model_catalog_json` in config.toml refuse by name as unmeasured (settings.ts). An incremental window
+// renders and hashes the current model's own text instead where the model's (`world_state.rs`), the inherited text
+// otherwise (measured: a header carrying the guidance went without it in the prefix under the model provenance,
+// whole under the custom one).
 function instructionsOf(
   document: SessionDocument,
   trajectory: TrajectoryWithSteps,
   opening: Opening,
 ): Instructions {
-  return {
-    inherited: inheritedInstructions(trajectory, opening),
-    incremental: incrementalInstructions(document, trajectory, opening),
-  };
-}
+  const own = baseInstructionsOf(trajectory);
+  const rendered = textParts(opening.base)[0] ?? "";
+  const inherited = own ?? rendered;
+  const model = modelsOwnText(document, trajectory, own, rendered);
 
-// The instructions an incremental window renders and hashes (`world_state.rs`): the current model's own under the
-// kept header's model provenance, else the inherited text (a header without a provenance counts as the model's
-// only when its text equals the rendered instructions, `session.rs`, where the two readings agree). The pair of a
-// window opened anew carries this text.
-function incrementalInstructions(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
-  opening: Opening,
-): string {
-  return headerProvenance(document, trajectory.trajectory_id)?.type === "model"
-    ? (textParts(opening.base)[0] ?? "")
-    : inheritedInstructions(trajectory, opening);
+  return {
+    prompt: model ? withoutUpdatePlanInstructions(inherited) : inherited,
+    incremental: model ? rendered : inherited,
+  };
 }
 
 // An incremental window compares its stored model and base hash (`model`) with the current ones (`model.rs`), and
@@ -1493,13 +1507,13 @@ function refuseUnmeasuredResume(
   );
 }
 
-/** What the switch is judged against at a turn: the replay, the window's kind, the live body's opening, the history as sent, and the thread's inherited instructions. */
+/** What the switch is judged against at a turn: the replay, the window's kind, the live body's opening, the history as sent, and the prompt copy of the thread's instructions. */
 interface SwitchTurn {
   readonly replay: Reconstruction;
   readonly window: Window;
   readonly opening: Opening;
   readonly history: readonly OriginatedItem[];
-  readonly inherited: string;
+  readonly prompt: string;
 }
 
 // The switch block of the turn (switchedBlock) under the mode the model section renders in
@@ -1529,7 +1543,7 @@ function switchFor(
       reference: replay.reference,
       history: turn.history,
       settings: replay.previousTurnSettings,
-      inherited: turn.inherited,
+      prompt: turn.prompt,
       base: textParts(opening.base)[0] ?? "",
     },
     model,
@@ -1598,7 +1612,7 @@ export function deriveRequest(
     document,
     trajectory,
     profile,
-    { replay, window, opening, history, inherited: text.inherited },
+    { replay, window, opening, history, prompt: text.prompt },
     model,
     asked,
   );
@@ -1606,7 +1620,7 @@ export function deriveRequest(
     checkedDelta(
       stored,
       { document, trajectory, history, profile, placement, configured },
-      { carried, behind: replay, model, opening },
+      { carried, behind: replay, model, opening, incremental: text.incremental },
     ),
   );
   const prefix = windowPrefix(

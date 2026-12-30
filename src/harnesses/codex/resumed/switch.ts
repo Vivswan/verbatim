@@ -11,7 +11,7 @@ import type { JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument, Turn } from "../../contract/records.ts";
 import { type BaseInstructionsProvenance, MODEL_SWITCH_KIND } from "../harness/records.ts";
 import type { OriginatedItem } from "../request/passthrough.ts";
-import { keptExtension } from "../store/util.ts";
+import { keptExtension, trimTrailingWhiteSpace, trimWhiteSpace } from "../store/util.ts";
 import { exemplarCompHash } from "./laid.ts";
 import { isModelSwitchText, MODEL_SWITCH_MARKERS, type PreviousTurnSettings } from "./replay.ts";
 import { type Block, retainsFragment } from "./updates.ts";
@@ -91,7 +91,7 @@ export function headerProvenance(
 // Where a checklist-tool section opened at `index` ends (the next `#` or `##` heading, else the text's end), or
 // none where the line opens no such section; `## Planning` opens one only where its body names the tool.
 function checklistSectionEnd(lines: readonly string[], index: number): number | undefined {
-  const line = (lines[index] as string).trimEnd();
+  const line = trimTrailingWhiteSpace(lines[index] as string);
   if (!CHECKLIST_HEADINGS.has(line)) return undefined;
   let end = index + 1;
   while (end < lines.length && !/^##? /.test(lines[end] as string)) end += 1;
@@ -105,15 +105,17 @@ function checklistSectionEnd(lines: readonly string[], index: number): number | 
 
 // Where the two-line progress-visibility note opened at `index` ends, the blank line after it included, or none.
 function progressNoteEnd(lines: readonly string[], index: number): number | undefined {
-  if ((lines[index] as string).trimEnd() !== PROGRESS_VISIBILITY) return undefined;
+  if (trimTrailingWhiteSpace(lines[index] as string) !== PROGRESS_VISIBILITY) return undefined;
   if (lines[index + 1]?.startsWith(PROGRESS_VISIBILITY_TOOL) !== true) return undefined;
 
-  return lines[index + 2]?.trim() === "" ? index + 3 : index + 2;
+  const blank = lines[index + 2];
+
+  return blank !== undefined && trimWhiteSpace(blank) === "" ? index + 3 : index + 2;
 }
 
 // Where a checklist list item opened at `index` ends, its indented continuations included, or none.
 function checklistItemEnd(lines: readonly string[], index: number): number | undefined {
-  const line = (lines[index] as string).trimEnd();
+  const line = trimTrailingWhiteSpace(lines[index] as string);
   if (!CHECKLIST_ITEMS.some((prefix) => line.startsWith(prefix))) return undefined;
   let end = index + 1;
   while (end < lines.length && /^[ \t]/.test(lines[end] as string)) end += 1;
@@ -121,12 +123,15 @@ function checklistItemEnd(lines: readonly string[], index: number): number | und
   return end;
 }
 
-// Codex's own prompt text without its checklist-tool guidance, as `without_update_plan_instructions` renders it
-// under the default configuration (the `update_plan` tool off, no model catalog): the checklist sections, the
-// two-line progress-visibility note with the blank line after it, and the two list items with their indented
-// continuations. The prompt base and the rendered model instructions are compared in this form
-// (`get_prompt_base_instructions`, session/mod.rs; `render_current_instructions`, world_state.rs).
-function withoutUpdatePlanInstructions(instructions: string): string {
+/**
+ * Codex's own prompt text without its checklist-tool guidance, as `without_update_plan_instructions` renders it
+ * under the default configuration (the `update_plan` tool off, no model catalog): the checklist sections, the
+ * two-line progress-visibility note with the blank line after it, and the two list items with their indented
+ * continuations. The request copies a model-provenance header in this form (`get_prompt_base_instructions`,
+ * session/mod.rs; request.ts), and Codex renders the current model's instructions in it
+ * (`render_current_instructions`, world_state.rs), so the live base item carries it already.
+ */
+export function withoutUpdatePlanInstructions(instructions: string): string {
   const lines = instructions.split(/(?<=\n)/);
   const rendered: string[] = [];
   let index = 0;
@@ -143,21 +148,19 @@ function withoutUpdatePlanInstructions(instructions: string): string {
 }
 
 // With no settings restored, Codex takes the header's provenance model for the previous one where the thread's
-// instructions differ from the asked model's (`world_state.rs`), both rendered without the checklist-tool guidance
-// under the default configuration: a header Codex wrote under a model's own text, resumed on a thread whose text
-// moved. A written header carries no provenance, so only a kept one reaches here.
+// prompt copy differs from the asked model's rendered instructions (`world_state.rs`), each already without the
+// checklist-tool guidance: a header Codex wrote under a model's own text, resumed on a thread whose text moved. A
+// written header carries no provenance, so only a kept one reaches here.
 function provenanceModel(
   document: SessionDocument,
   trajectory: TrajectoryWithSteps,
-  inherited: string,
+  prompt: string,
   asked: string,
 ): string | undefined {
   const provenance = headerProvenance(document, trajectory.trajectory_id);
   if (provenance?.type !== "model") return undefined;
 
-  return withoutUpdatePlanInstructions(inherited) === withoutUpdatePlanInstructions(asked)
-    ? undefined
-    : provenance.model;
+  return prompt === asked ? undefined : provenance.model;
 }
 
 // The model an ordinary window's section announces against (`render_history_diff`, world_state/mod.rs;
@@ -204,14 +207,14 @@ function refuseCompactionUnderPrevious(
   }
 }
 
-/** What the switch is judged on: the model section's mode (incremental or ordinary), the stored world and whether a context reference stands, the surviving history, the replay's settings, the inherited instructions, and the asked base text. */
+/** What the switch is judged on: the model section's mode (incremental or ordinary), the stored world and whether a context reference stands, the surviving history, the replay's settings, the thread's prompt copy, and the asked base text. */
 interface SwitchSources {
   readonly incremental: boolean;
   readonly stored: JsonObject | undefined;
   readonly reference: boolean;
   readonly history: readonly OriginatedItem[];
   readonly settings: PreviousTurnSettings | undefined;
-  readonly inherited: string;
+  readonly prompt: string;
   readonly base: string;
 }
 
@@ -242,7 +245,7 @@ export function switchedBlock(
     sources.stored,
     sources.reference,
     sources.history,
-    settings?.model ?? provenanceModel(document, trajectory, sources.inherited, base),
+    settings?.model ?? provenanceModel(document, trajectory, sources.prompt, base),
   );
 
   return modelSwitchBlock(
