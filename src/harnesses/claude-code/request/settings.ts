@@ -1,19 +1,21 @@
 // The settings files the harness reads for a request, as the placement holds them: the user file under the config
 // directory, then the project and local files under the workspace's .claude directory. Their `env` blocks merge a
 // variable at a time, a later file's value over an earlier one's (measured on 2.1.353; GAPS `settings-files`). The
-// shape read is the measured set alone: the effort variable and its cap, the betas and task switches at their
-// measured words, the shell override, the deny rules, the additional working directories, and the keys a capture showed moving nothing. Every other key the settings
-// reference's index names, every variable the env-vars page documents but those read, and every value outside
-// the measured set refuses by name until a capture measures it: a derived request is exact or off, and nothing is
-// classified from the pages alone (the census of both pages, read on 2026-12-29, is settings.test.ts under tests).
-// A variable the page does not document, outside the harness's prefixes, is the user's own and rides along. A file
-// that is not a JSON object, or whose read fails for any reason but absence, is refused by its path.
+// shape read is the measured set alone, of three kinds: the keys the derive follows (the effort variable and its cap,
+// the betas and task switches at their measured words, the shell override, the deny rules), the keys a capture showed
+// moving nothing, each at the values measured, and the keys a capture showed moving the body in a way no profile
+// renders, which the derive refuses by file naming the effect. Every other key the settings reference's index names,
+// every variable the env-vars page documents but those read, and every value outside the measured set refuses by
+// name until a capture measures it: a derived request is exact or off, and nothing is classified from the pages
+// alone (the census of both pages, read on 2026-12-29, is settings.test.ts under tests). A variable the page does
+// not document, outside the harness's prefixes, is the user's own and rides along. A file that is not a JSON object,
+// or whose read fails for any reason but absence, is refused by its path.
 
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { SchemaObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
-import { compact, keyBy, mapValues, uniq } from "es-toolkit";
+import { compact, keyBy, mapValues, partition, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isMissing, walkedPath, within } from "../../../shared/fs.ts";
@@ -40,16 +42,22 @@ const LOCAL_FILE_REASON =
   "whose entries apply unless git tracks the file or .claude is a link, which the derive does not read";
 
 // A deny rule is a bare tool name or `Tool(content)`, the permissions page's two forms. Measured: a bare built-in
-// tool leaves the request, and a command pattern on Bash removes nothing; the derive takes a pattern on a tool it
-// renders nothing for the same way. Unmeasured and refused: the whole-tool form `Tool(*)`, a glob in the tool's name
-// (`*`, which the page shows, and `?` or `[`, which it does not), a pattern on a tool whose listing or reminder the
-// derive renders (the permissions and skills pages: `Agent(name)` disables the subagent, `Skill(name)` blocks the
-// skill), an MCP rule (unmeasured), a pattern with empty content, and a rule in neither form (a space
-// or a parenthesis in the name), which the harness skips with a warning (the settings page).
+// tool leaves the request, a command pattern on Bash removes nothing, and an MCP tool's rule (`mcp__server__tool`,
+// bare or with a pattern) removes nothing with no server configured (`DeniedTools.mcp` carries them, since a request
+// holding an MCP tool is unmeasured); the derive takes a pattern on a tool it renders nothing for the same way.
+// Unmeasured and refused: an MCP rule on a whole server (`mcp__server`, or a parameter rule on it, which the harness
+// skips at load, the permissions page), an MCP name spelled with a hyphen (the MCP page shows one) or with an empty
+// segment, the whole-tool form `Tool(*)`, a glob in the
+// tool's name (`*`, which the page shows for MCP servers too, and `?` or `[`, which it does not), a pattern on a
+// tool whose listing or reminder the derive renders (the permissions and skills pages: `Agent(name)` disables the
+// subagent, `Skill(name)` blocks the skill), a pattern with empty content, and a rule in neither form (a space or a
+// parenthesis in the name), which the harness skips with a warning (the settings page). The one published rule
+// parser (`@dsh-cc/permission-rules`) reads `Bash()` and `Bash(*)` as the bare tool and `Web*` or `foo bar?` as a
+// tool's name, so it cannot tell these forms apart; the forms are sorted here.
 const BARE_RULE = /^[A-Za-z][A-Za-z0-9_]*$/;
 const PATTERN_RULE = /^([^()]*)\((.*)\)$/;
 const GLOB = "*";
-const GLOB_NAME = /^[A-Za-z0-9_*?[\]]+$/;
+const GLOB_NAME = /^[A-Za-z0-9_-]*[*?[\]][A-Za-z0-9_*?[\]-]*$/;
 const RENDERED_TOOLS = ["Agent", "Skill", "Read", "ToolSearch"];
 
 // The prefix of an MCP tool's name, `mcp__<server>__<tool>` (the MCP page), the server's name in the form `MCP_NAME_FORM` leaves it.
@@ -70,6 +78,12 @@ const MCP_NAME_PARTS = /^.+__.+$/;
 // segment before the first separator of a name no configured server prefixes; unmeasured.
 const MCP_PLUGIN_SERVER_PREFIX = "plugin_";
 
+// The deny rule shapes measured: a hyphenated name refuses as an unmeasured spelling; a tool's rule has a server part
+// and a tool part of word characters with single underscores inside.
+const HYPHENATED_MCP_NAME = /^mcp__[A-Za-z0-9_-]*-[A-Za-z0-9_-]*$/;
+const MCP_SEGMENT = "[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*";
+const MCP_TOOL = new RegExp(`^mcp__${MCP_SEGMENT}__${MCP_SEGMENT}$`);
+
 // Where the harness reads its MCP servers (GAPS `mcp-row-tool`): the config file's user scope, measured in the
 // fence with a stdio server there; the local scope, the config file's `projects` entry for the workspace with its
 // servers and its per-project toggles, and the project scope, the workspace's `.mcp.json`, which `claude -p` loads
@@ -89,7 +103,7 @@ const TODO_TOOLS_VARIABLE = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 const TASKS_VARIABLE = "CLAUDE_CODE_ENABLE_TASKS";
 /** The variable that picks the Bash tool's shell, read by the shell slot's rule (launch/shell.ts). */
 export const SHELL_VARIABLE = "CLAUDE_CODE_SHELL";
-const READ_VARIABLES = [
+const FOLLOWED_VARIABLES = [
   EFFORT_VARIABLE,
   BETAS_VARIABLE,
   TODO_TOOLS_VARIABLE,
@@ -106,6 +120,76 @@ const SWITCH_WORDS: Readonly<Record<string, readonly string[]>> = {
   [TASKS_VARIABLE]: ["0"],
 };
 const OFF_WORD = "0";
+
+// The agent-teams switch, measured at `1` alone: three properties join the Agent tool's schema (`unrenderable`).
+const TEAMS_VARIABLE = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS";
+
+// The two alias-target variables read, each with the alias it resolves, and the model aliases the model-config
+// page lists (the page spells them in lower case and puts `[1m]` after two in its table; the test ignores case and
+// takes the suffix after any, an over-refusal at worst): under a request
+// naming a full model id a target moved nothing, while under a request naming its alias the body followed the
+// target (measured under `sonnet`: the target's layout and `max_tokens`), which no profile of the alias serves;
+// another alias beside a target is unmeasured. Either pair refuses by name.
+const ALIAS_TARGETS: Readonly<Record<string, string>> = {
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: "haiku",
+  ANTHROPIC_DEFAULT_SONNET_MODEL: "sonnet",
+};
+const MODEL_ALIASES = new Set(["default", "best", "fable", "sonnet", "opus", "haiku", "opusplan"]);
+const LONG_CONTEXT_SUFFIX = "[1m]";
+
+// One header field line as the env-vars page spells the variable (`Name: Value`): a token name and a non-empty value
+// of visible ASCII, the one shape measured; the page's several lines, and a NUL, a line break, or a character past
+// U+00FF in a value, which the harness refuses before any request (the errors page), refuse here by field. Its
+// effect is on the request's headers, not the body.
+const HEADER_LINE: SchemaObject = {
+  type: "string",
+  pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]+: ?[\\x21-\\x7E][\\x20-\\x7E]*$",
+};
+
+const STRING: SchemaObject = { type: "string" };
+const STRINGS: SchemaObject = { type: "array", items: STRING };
+const BOOLEAN: SchemaObject = { type: "boolean" };
+
+function words(...values: readonly string[]): SchemaObject {
+  return { type: "string", enum: values };
+}
+
+function numbers(...values: readonly number[]): SchemaObject {
+  return { type: "number", enum: values };
+}
+
+function closed(
+  properties: Readonly<Record<string, SchemaObject>>,
+  required: readonly string[] = [],
+): SchemaObject {
+  return { type: "object", properties, required, additionalProperties: false };
+}
+
+function listOf(items: SchemaObject): SchemaObject {
+  return { type: "array", items };
+}
+
+// The variables a capture showed moving nothing in a user file, each at the words measured: the switches at `1`
+// and `0`, or at `1` alone, the two limits at two numbers, the headers at one line, the two alias targets at two
+// strings under a request naming a full model id. One name the env-vars page does not document is among them (the
+// advisor switch).
+const PASSED_VARIABLES: Readonly<Record<string, SchemaObject>> = {
+  ANTHROPIC_CUSTOM_HEADERS: HEADER_LINE,
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: STRING,
+  ANTHROPIC_DEFAULT_SONNET_MODEL: STRING,
+  CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: words("1", "0"),
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: words("1"),
+  CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL: words("1"),
+  CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: words("1"),
+  CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: words("1", "0"),
+  CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: words("8", "16"),
+  CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: words("1", "2"),
+  CLAUDE_CODE_NO_FLICKER: words("1", "0"),
+  DISABLE_ERROR_REPORTING: words("1", "0"),
+  DISABLE_FEEDBACK_COMMAND: words("1", "0"),
+  DISABLE_TELEMETRY: words("1", "0"),
+};
+const READ_VARIABLES = [...FOLLOWED_VARIABLES, TEAMS_VARIABLE, ...Object.keys(PASSED_VARIABLES)];
 
 // The prefixes under which the env-vars page documents the harness's variables, and the twelve documented names
 // outside them: every one but those read refuses by name, unmeasured; a variable outside the prefixes and the
@@ -127,8 +211,47 @@ const HARNESS_NAMES = [
   "USE_BUILTIN_RIPGREP",
 ];
 
-// The default mode a capture showed moving nothing under the launcher's flag; the other words are unmeasured.
-const MEASURED_DEFAULT_MODE = "acceptEdits";
+// The default modes a capture showed moving nothing under the launcher's flag; the other words are unmeasured.
+const MEASURED_DEFAULT_MODES = ["acceptEdits", "bypassPermissions"];
+
+// The keys a capture showed moving nothing in a user file, each at the values measured: a boolean at both, a word
+// list at the words probed, a number at two values, a free string (a model, a helper's command line, a status
+// line's command) at any non-empty string; `statusLine` requires its `type` and `command` (the published schema
+// asks a character of the helper's command alone). One key the index does not name (`skipWorkflowUsageWarning`) left the file read.
+const PASSED_KEYS: Readonly<Record<string, SchemaObject>> = {
+  model: { type: "string", minLength: 1 },
+  apiKeyHelper: { type: "string", minLength: 1 },
+  autoCompactWindow: numbers(500_000, 200_000),
+  autoUpdatesChannel: words("latest", "stable"),
+  cleanupPeriodDays: numbers(20, 3650),
+  editorMode: words("normal", "vim"),
+  preferredNotifChannel: words("auto", "terminal_bell", "notifications_disabled"),
+  skipDangerousModePermissionPrompt: BOOLEAN,
+  skipWebFetchPreflight: BOOLEAN,
+  skipWorkflowUsageWarning: BOOLEAN,
+  statusLine: closed(
+    { type: words("command"), command: { type: "string", minLength: 1 }, padding: numbers(2) },
+    ["type", "command"],
+  ),
+  teammateMode: words("in-process", "auto"),
+  theme: words("dark", "light"),
+  useAutoModeDuringPlan: BOOLEAN,
+};
+
+// What the derive's refusal names for each setting whose measured effect no profile renders.
+const BETAS_EFFECT = "which loads the deferred tools' schemas the profile does not keep";
+const TEAMS_EFFECT =
+  "which adds the mode, name, and team_name properties to the Agent tool's schema, text no profile keeps";
+const HOOK_EFFECT =
+  "whose hook's output leads the environment message, a command the derive does not run";
+const WORKFLOWS_EFFECT =
+  "which takes the Workflow tool and the workflow-authoring skill out of the request, a rule the derive does not render";
+const ATTRIBUTION_EFFECT =
+  "whose strings the attribution reminder follows, the block gone with both empty, a rule the derive does not render";
+const HOOK_TYPE = "command";
+const ATTRIBUTION_KEY = "attribution";
+const WORKFLOWS_KEY = "enableWorkflows";
+const HOOKS_KEY = "hooks.SessionStart";
 
 // The words that turn a switch on, in any casing, the env-vars page's list; a settings file's switch reaches here
 // at its measured words alone, while a skill frontmatter's string forms use the whole list.
@@ -146,21 +269,13 @@ const SAVED_EFFORT = ["low", "medium", "high", "xhigh"];
 // The keywords by which a fault names a key or variable the shape does not read.
 const REFUSING_KEYWORDS = new Set(["additionalProperties", "propertyNames"]);
 
-const STRING: SchemaObject = { type: "string" };
-const STRINGS: SchemaObject = { type: "array", items: STRING };
-
-function words(...values: readonly string[]): SchemaObject {
-  return { type: "string", enum: values };
-}
-
-function closed(properties: Readonly<Record<string, SchemaObject>>): SchemaObject {
-  return { type: "object", properties, additionalProperties: false };
-}
-
-// The shape read: the measured set, closed. `$schema`, the allow and ask rules, and `acceptEdits` as the default
-// mode moved nothing beside a deny rule; `effortLevel` and a model's `effortLevel` moved nothing in a headless run,
-// where the launcher's flag names the effort. The allow and ask rules are not read, so their syntax goes unchecked:
-// the settings page skips a malformed rule with a warning and keeps the file.
+// The shape read: the measured set, closed. `$schema`, the allow and ask rules, and the two default modes moved
+// nothing beside a deny rule; `effortLevel` and a model's `effortLevel` moved nothing in a headless run, where the
+// launcher's flag names the effort. The allow and ask rules are not read, so their syntax goes unchecked: the
+// settings page skips a malformed rule with a warning and keeps the file. The additional directories are read by
+// `directoriesOf`. The last three keys are read for their effects: `attribution` at
+// its two strings, both required (a partial object is unmeasured), `hooks` as SessionStart groups of command hooks (one group of one hook measured, as were an empty group
+// and an empty list, which moved nothing), `enableWorkflows` at both values, of which `true` moved nothing.
 const SETTINGS_SCHEMA: SchemaObject = {
   type: "object",
   properties: {
@@ -182,6 +297,8 @@ const SETTINGS_SCHEMA: SchemaObject = {
       properties: {
         [EFFORT_VARIABLE]: words(...EFFORT_ORDER),
         ...mapValues(SWITCH_WORDS, (values) => words(...values)),
+        [TEAMS_VARIABLE]: words("1"),
+        ...PASSED_VARIABLES,
       },
       additionalProperties: STRING,
     },
@@ -189,7 +306,7 @@ const SETTINGS_SCHEMA: SchemaObject = {
       deny: STRINGS,
       allow: STRINGS,
       ask: STRINGS,
-      defaultMode: words(MEASURED_DEFAULT_MODE),
+      defaultMode: words(...MEASURED_DEFAULT_MODES),
       [DIRECTORIES_KEY]: STRINGS,
     }),
     [CAP_KEY]: words(...EFFORT_ORDER),
@@ -198,6 +315,19 @@ const SETTINGS_SCHEMA: SchemaObject = {
       additionalProperties: closed({ effortLevel: words(...SAVED_EFFORT) }),
     },
     effortLevel: words(...SAVED_EFFORT),
+    ...PASSED_KEYS,
+    [ATTRIBUTION_KEY]: closed({ commit: STRING, pr: STRING }, ["commit", "pr"]),
+    hooks: closed({
+      SessionStart: listOf(
+        closed(
+          {
+            hooks: listOf(closed({ type: words(HOOK_TYPE), command: STRING }, ["type", "command"])),
+          },
+          ["hooks"],
+        ),
+      ),
+    }),
+    [WORKFLOWS_KEY]: BOOLEAN,
   },
   additionalProperties: false,
 };
@@ -205,17 +335,17 @@ const SETTINGS_SCHEMA: SchemaObject = {
 // The validator is compiled on the first settings file read, so the CLI starts without it.
 let validate: ValidateFunction<Settings> | undefined;
 
-/** A settings file as the shape read has it. */
+/** A settings file as the shape read has it, the keys the derive reads nothing from left out. */
 interface Settings {
-  readonly $schema?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly permissions?: {
     readonly deny?: readonly string[];
     readonly additionalDirectories?: readonly string[];
   };
   readonly maxEffortLevel?: string;
-  readonly modelSettings?: Readonly<Record<string, { readonly effortLevel?: string }>>;
-  readonly effortLevel?: string;
+  readonly attribution?: { readonly commit?: string; readonly pr?: string };
+  readonly hooks?: { readonly SessionStart?: readonly { readonly hooks: readonly unknown[] }[] };
+  readonly enableWorkflows?: boolean;
 }
 
 /** One value a settings file set: the key or variable, its value, and the file. */
@@ -225,10 +355,16 @@ export interface Setting {
   readonly file: string;
 }
 
-/** The deny rules naming a bare tool: one setting per rule, its value the tool's name, and the names as a set. */
+/** A setting the derive refuses by file: one whose measured effect no profile renders, or a pair no capture measured; `effect` is the reason the refusal names. */
+export interface Unrenderable extends Setting {
+  readonly effect: string;
+}
+
+/** The deny rules naming tools: the bare built-in rules with their names as a set, and the MCP rules, which remove nothing where no MCP tool stands. */
 export interface DeniedTools {
   readonly rules: readonly Setting[];
   readonly names: ReadonlySet<string>;
+  readonly mcp: readonly Setting[];
 }
 
 /** The MCP servers the config file names at the measured scope, each by the form its tools' names carry (`MCP_NAME_FORM`) to the key the file spells, and the file, which a refusal names. */
@@ -267,9 +403,6 @@ export interface RequestSettings {
   /** The cap on every effort, present where a file sets one below `max`. */
   readonly cap: Setting | undefined;
 
-  /** The switch that turns the pre-release capabilities off, present only where it is on. */
-  readonly betasOff: Setting | undefined;
-
   /** The switch that turns the task tools on under every model, present only where it is on. */
   readonly todoTools: Setting | undefined;
 
@@ -278,6 +411,9 @@ export interface RequestSettings {
 
   /** The tools the files' deny rules remove. */
   readonly denied: DeniedTools;
+
+  /** The settings the derive refuses by file (a measured effect no profile renders, or an unmeasured pair): each file's hook, the single-value keys, the merged switches, an alias target; the derive refuses the first, naming its reason. */
+  readonly unrenderable: readonly Unrenderable[];
 
   /** The MCP servers the config file's user scope names. */
   readonly mcpServers: McpServers;
@@ -289,11 +425,16 @@ export interface RequestSettings {
   readonly directories: readonly string[];
 }
 
-// What one settings file holds of the shape read.
+// What one settings file holds of the shape read: the single-value keys read for their effects as settings, judged
+// across the files.
 interface FileSettings {
   readonly env: readonly Setting[];
   readonly denied: readonly Setting[];
+  readonly mcp: readonly Setting[];
   readonly cap: Setting | undefined;
+  readonly hook: Setting | undefined;
+  readonly attribution: Setting | undefined;
+  readonly workflows: Setting | undefined;
 
   /** The additional directories key as the file sets it, with the file; absent where the file has no key. */
   readonly directories: DirectoriesSetting | undefined;
@@ -303,6 +444,53 @@ interface FileSettings {
 interface DirectoriesSetting {
   readonly file: string;
   readonly entries: readonly string[];
+}
+
+/** The three settings files the request reads, by kind, in the order their values merge: the user file, the project file, the local file. */
+interface SettingsFiles<T> {
+  readonly user: T;
+  readonly project: T;
+  readonly local: T;
+}
+
+/** Whether `text` is one of the harness's on-words (`1`, `true`, `yes`, `on`, in any casing), the env-vars page's list, which a skill frontmatter's string forms share. */
+export function isSetWord(text: string): boolean {
+  return ON_WORDS.has(text.toLowerCase());
+}
+
+function isOn(setting: Setting | undefined): setting is Setting {
+  return setting !== undefined && isSetWord(setting.value);
+}
+
+function isOff(setting: Setting | undefined): setting is Setting {
+  return setting !== undefined && setting.value === OFF_WORD;
+}
+
+/** Whether `level` sits above the cap on the effort ladder; a level off the ladder never does. */
+export function exceedsCap(level: string, cap: Setting): boolean {
+  return EFFORT_ORDER.indexOf(level) > EFFORT_ORDER.indexOf(cap.value);
+}
+
+/** `level` brought down to the cap where it sits above it, else as it is. */
+export function cappedEffort(level: string, cap: Setting): string {
+  return exceedsCap(level, cap) ? cap.value : level;
+}
+
+/** Whether `level` is the harness's highest, which no capture sent as given. */
+export function isMaxEffort(level: string): boolean {
+  return level === MAX_EFFORT;
+}
+
+// `model` in lower case without the long-context suffix, the form the alias list is kept in.
+function aliasOf(model: string): string {
+  const name = model.toLowerCase();
+
+  return name.endsWith(LONG_CONTEXT_SUFFIX) ? name.slice(0, -LONG_CONTEXT_SUFFIX.length) : name;
+}
+
+// Whether `model` names one of the harness's model aliases, in any case, with or without the long-context suffix.
+function isModelAlias(model: string): boolean {
+  return MODEL_ALIASES.has(aliasOf(model));
 }
 
 /** Whether `name` opens with the MCP prefix, so it names a server's tool or means to. */
@@ -336,34 +524,6 @@ export function mcpToolServerOf(name: string, servers: McpServers): McpToolServe
   const [segment = ""] = rest.split(MCP_SEPARATOR);
 
   return segment.startsWith(MCP_PLUGIN_SERVER_PREFIX) ? { kind: "plugin" } : { kind: "unserved" };
-}
-
-/** Whether `text` is one of the harness's on-words (`1`, `true`, `yes`, `on`, in any casing), the env-vars page's list, which a skill frontmatter's string forms share. */
-export function isSetWord(text: string): boolean {
-  return ON_WORDS.has(text.toLowerCase());
-}
-
-function isOn(setting: Setting | undefined): setting is Setting {
-  return setting !== undefined && isSetWord(setting.value);
-}
-
-function isOff(setting: Setting | undefined): setting is Setting {
-  return setting !== undefined && setting.value === OFF_WORD;
-}
-
-/** Whether `level` sits above the cap on the effort ladder; a level off the ladder never does. */
-export function exceedsCap(level: string, cap: Setting): boolean {
-  return EFFORT_ORDER.indexOf(level) > EFFORT_ORDER.indexOf(cap.value);
-}
-
-/** `level` brought down to the cap where it sits above it, else as it is. */
-export function cappedEffort(level: string, cap: Setting): string {
-  return exceedsCap(level, cap) ? cap.value : level;
-}
-
-/** Whether `level` is the harness's highest, which no capture sent as given. */
-export function isMaxEffort(level: string): boolean {
-  return level === MAX_EFFORT;
 }
 
 /** The start of a refusal that names the file and the key or variable behind `setting`. */
@@ -417,23 +577,33 @@ function checkShape(file: string, settings: unknown): Settings {
   );
 }
 
-// The tool a deny rule removes from a request: a bare built-in name. A pattern on a tool the derive renders nothing
-// for removes nothing; every other form is unmeasured and refused, the tool's name judged before the content.
-function deniedToolOf(rule: string, file: string): Setting | undefined {
+// The refusal for a tool name in no measured form: a hyphenated MCP name, a glob, or neither documented form.
+function nameRefusal(tool: string): string {
+  if (HYPHENATED_MCP_NAME.test(tool))
+    return "an MCP name spelled with a hyphen, which no capture measured";
+
+  return GLOB_NAME.test(tool)
+    ? "a glob in the tool's name, which no capture covered"
+    : "a rule in neither documented form, which the harness skips";
+}
+
+// The deny rule as a setting where the derive reads it: a bare built-in name (the tool leaves), an MCP tool's name
+// bare or with a pattern (kept apart, refused only beside an MCP tool); nothing for a pattern on another tool the
+// derive renders nothing for; every other form is unmeasured and refused, the tool's name judged before the content.
+function denyRuleOf(rule: string, file: string): Setting | undefined {
   const setting = { name: DENY_PATH, value: rule, file };
   const refusal = (form: string): Error =>
     new Error(
       `${refusedBy(setting)} with ${JSON.stringify(rule)}, ${form} (GAPS settings-files); run with --live`,
     );
-  if (rule.startsWith(MCP_PREFIX)) throw refusal("an MCP rule no capture measured");
-
   const pattern = PATTERN_RULE.exec(rule);
   const tool = pattern === null ? rule : (pattern[1] ?? "");
-  if (!BARE_RULE.test(tool)) {
+  if (!BARE_RULE.test(tool)) throw refusal(nameRefusal(tool));
+
+  const mcp = isMcpName(tool);
+  if (mcp && !MCP_TOOL.test(tool)) {
     throw refusal(
-      GLOB_NAME.test(tool)
-        ? "a glob in the tool's name, which no capture covered"
-        : "a rule in neither documented form, which the harness skips",
+      "an MCP rule outside the measured mcp__server__tool shape (a whole server, an empty or a third segment), which no capture measured",
     );
   }
   if (pattern === null) return setting;
@@ -447,25 +617,34 @@ function deniedToolOf(rule: string, file: string): Setting | undefined {
     );
   }
 
-  return undefined;
+  return mcp ? setting : undefined;
 }
 
-// What the settings file at `file` holds of the shape read; nothing for a missing file.
+// What the settings file at `file` holds of the shape read; nothing for a missing file. A SessionStart list holding
+// a command hook is the file's hook setting (a silent hook moved nothing, which the derive cannot know without
+// running it; an empty group or list moved nothing and counts for nothing).
 function settingsOf(file: string): FileSettings | undefined {
   const parsed = jsonFileOf(file);
   if (parsed === undefined) return undefined;
 
   const settings = checkShape(file, parsed);
   const cap = settings.maxEffortLevel;
+  const [mcp, denied] = partition(
+    (settings.permissions?.deny ?? []).flatMap((rule) => denyRuleOf(rule, file) ?? []),
+    (rule) => isMcpName(rule.value),
+  );
+  const hooked = (settings.hooks?.SessionStart ?? []).some((group) => group.hooks.length > 0);
+  const setting = (name: string, value: unknown): Setting | undefined =>
+    value === undefined ? undefined : { name, value: JSON.stringify(value), file };
 
   return {
     env: Object.entries(settings.env ?? {}).map(([name, value]) => ({ name, value, file })),
-    denied: (settings.permissions?.deny ?? []).flatMap((rule) => {
-      const denied = deniedToolOf(rule, file);
-
-      return denied === undefined ? [] : [denied];
-    }),
+    denied,
+    mcp,
     cap: cap === undefined || cap === NO_CAP ? undefined : { name: CAP_KEY, value: cap, file },
+    hook: hooked ? { name: HOOKS_KEY, value: HOOK_TYPE, file } : undefined,
+    attribution: setting(ATTRIBUTION_KEY, settings.attribution),
+    workflows: setting(WORKFLOWS_KEY, settings.enableWorkflows),
     directories:
       settings.permissions?.additionalDirectories === undefined
         ? undefined
@@ -522,13 +701,6 @@ function configOf(placement: Placement): ConfigFile {
     deviceId: typeof userId === "string" ? userId : "",
     mcpServers: { file, names },
   };
-}
-
-/** The three settings files the request reads, by kind, in the order their values merge: the user file, the project file, the local file. */
-interface SettingsFiles<T> {
-  readonly user: T;
-  readonly project: T;
-  readonly local: T;
 }
 
 // The settings files the request reads, as the placement holds them.
@@ -633,22 +805,95 @@ function mergedEnvironment(files: readonly FileSettings[]): Readonly<Record<stri
   );
 }
 
+// A single-value key across the files: set in one file, the effect its value has (`effectOf` names it, or nothing);
+// set in several, the last file's setting (the settings page's precedence puts the later file over the earlier)
+// beside the others, a combination no capture measured.
+function singleEffect(
+  settings: readonly Setting[],
+  effectOf: (setting: Setting) => string | undefined,
+): Unrenderable | undefined {
+  const last = settings.at(-1);
+  if (last === undefined) return undefined;
+
+  if (settings.length > 1) {
+    const others = settings.slice(0, -1).map((setting) => setting.file);
+    return {
+      ...last,
+      effect: `beside ${others.join(" and ")}, a combination the settings page's precedence orders and no capture measured`,
+    };
+  }
+
+  const effect = effectOf(last);
+
+  return effect === undefined ? undefined : { ...last, effect };
+}
+
+// The settings whose measured effect no profile renders: each file's hook, the attribution and workflows keys
+// across the files, then the merged switches (the betas switch at an on-word, the teams switch), then an alias
+// target under a request naming an alias.
+function unrenderableOf(
+  files: readonly FileSettings[],
+  merged: Readonly<Record<string, Setting>>,
+  model: string | undefined,
+): Unrenderable[] {
+  const present = (pick: (file: FileSettings) => Setting | undefined): Setting[] =>
+    files.flatMap((file) => pick(file) ?? []);
+  const effects: Unrenderable[] = present((file) => file.hook).map((hook) => ({
+    ...hook,
+    effect: HOOK_EFFECT,
+  }));
+  const attribution = singleEffect(
+    present((file) => file.attribution),
+    () => ATTRIBUTION_EFFECT,
+  );
+  const workflows = singleEffect(
+    present((file) => file.workflows),
+    (setting) => (setting.value === "false" ? WORKFLOWS_EFFECT : undefined),
+  );
+  for (const effect of [attribution, workflows]) {
+    if (effect !== undefined) effects.push(effect);
+  }
+
+  const betas = merged[BETAS_VARIABLE];
+  if (isOn(betas)) effects.push({ ...betas, effect: BETAS_EFFECT });
+
+  const teams = merged[TEAMS_VARIABLE];
+  if (teams !== undefined) effects.push({ ...teams, effect: TEAMS_EFFECT });
+
+  if (model !== undefined && isModelAlias(model)) {
+    for (const [name, alias] of Object.entries(ALIAS_TARGETS)) {
+      const target = merged[name];
+      if (target === undefined) continue;
+
+      effects.push({
+        ...target,
+        effect:
+          aliasOf(model) === alias
+            ? `which names the model the alias ${model} resolves to, whose body the request takes and no profile of the alias serves`
+            : `beside a request naming the alias ${model}, a pair no capture measured`,
+      });
+    }
+  }
+
+  return effects;
+}
+
 /**
- * What the placement's settings files set that the request follows.
+ * What the placement's settings files set that the request follows; `model` is the model string the request names,
+ * where the caller has one, so a file's alias target under an alias request is refused.
  *
  * @throws {Error} a settings file cannot be read, is not a JSON object, or is outside the measured settings (a key,
  *   a variable, or a value no capture measured, a switch's spelling or a saved effort level among them); a deny rule
- *   takes a form other than a bare built-in name or a command pattern (a whole-tool, glob, MCP, empty, or malformed
- *   form, or a scoped rule on Agent, Skill, Read, or ToolSearch); a cap stands where the derive cannot follow it;
- *   or an MCP server is named at an unmeasured scope (the config file's entry for the workspace, the workspace's
- *   `.mcp.json`), or the config file's `mcpServers` is no object; or an additional directory is relative, under
- *   the automount root, a link reaching no directory, a file, or listed by a project or local file
+ *   takes a form other than a bare name or a command pattern (a hyphenated MCP name, a whole-tool, glob, empty, or
+ *   malformed form, or a scoped rule on Agent, Skill, Read, or ToolSearch); or a cap stands where the derive cannot
+ *   follow it; or an MCP server is named at an unmeasured scope (the config file's entry for the workspace, the
+ *   workspace's `.mcp.json`), or the config file's `mcpServers` is no object; or an additional directory is
+ *   relative, under the automount root, a link reaching no directory, a file, or listed by a project or local file
  */
-export function requestSettings(placement: Placement): RequestSettings {
+export function requestSettings(placement: Placement, model?: string): RequestSettings {
   const read = mapValues(settingsFiles(placement), (file) => settingsOf(file));
   const files = compact([read.user, read.project, read.local]);
   const merged = mergedEnvironment(files);
-  const betasOff = merged[BETAS_VARIABLE];
   const todoTools = merged[TODO_TOOLS_VARIABLE];
   const tasksOff = merged[TASKS_VARIABLE];
   const rules = files.flatMap((file) => file.denied);
@@ -658,10 +903,14 @@ export function requestSettings(placement: Placement): RequestSettings {
     environment: mapValues(merged, (setting) => setting.value),
     effort: merged[EFFORT_VARIABLE],
     cap: capOf(files),
-    betasOff: isOn(betasOff) ? betasOff : undefined,
     todoTools: isOn(todoTools) ? todoTools : undefined,
     tasksOff: isOff(tasksOff) ? tasksOff : undefined,
-    denied: { rules, names: new Set(rules.map((rule) => rule.value)) },
+    denied: {
+      rules,
+      names: new Set(rules.map((rule) => rule.value)),
+      mcp: files.flatMap((file) => file.mcp),
+    },
+    unrenderable: unrenderableOf(files, merged, model),
     mcpServers: config.mcpServers,
     deviceId: config.deviceId,
     directories: directoriesOf(placement, read),

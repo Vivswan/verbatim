@@ -1,31 +1,82 @@
-// The settings read is the measured set alone (GAPS `settings-files`): what a capture measured is followed, and
-// every other key the settings reference's index names, and every variable the env-vars page documents but those
-// read, refuses by name until a capture measures it, so a derived request stays exact or off; nothing is classified
-// from the pages alone. The tables below are the census of the settings index (265 rows: 198 top-level keys and 67
-// sub-keys; `$schema` is read and is no row of it) and the env-vars page's variables section (455 variables; the names its subprocess-scrub table shows as
-// examples are not variables of the harness), taken from the two pages on 2026-12-29, every name under its
-// disposition. Nothing in the repository or its CI reads the live pages, so a name the pages add or move after that
-// date is a row to add here; the source holds the rule and its own lists, and the two must agree.
+// The settings read is the measured set alone (GAPS `settings-files`), of three kinds: what a capture measured is
+// followed; a key a capture showed moving nothing is read and nothing taken from it, at the values measured; a key a
+// capture showed moving the body in a way no profile renders comes back as an `unrenderable` entry naming the effect,
+// which the derive refuses by file. Every other key the settings reference's index names, and every variable the
+// env-vars page documents but those read, refuses by name until a capture measures it, so a derived request stays
+// exact or off; nothing is classified from the pages alone. The tables below are the census of the settings index
+// (265 rows: 198 top-level keys and 67 sub-keys; `$schema` is read and is no row of it) and the env-vars page's
+// variables section (455 variables; the names its subprocess-scrub table shows as examples are not variables of the
+// harness), taken from the two pages on 2026-12-29, every name under its disposition, and the two names the pages do
+// not document that a capture measured. Nothing in the repository or its CI reads the live pages, so a name the
+// pages add or move after that date is a row to add here; the source holds the rule and its own lists, and the two
+// must agree.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import { settingsPlacement, withScratch } from "../harness/fixtures.ts";
 
-// The settings keys the request follows, each with a value a capture measured: `$schema`, `permissions.allow`,
-// `permissions.ask`, and `permissions.defaultMode` as `acceptEdits` beside a deny rule drew the deny rule's body.
-const READ_KEYS: readonly (readonly [string, JsonValue])[] = [
-  ["$schema", "https://json.schemastore.org/claude-code-settings.json"],
-  ["env", {}],
+// The settings keys read, each at the values the reader keeps (every one measured; a capture measured a few more,
+// kept out as another file's words), the booleans at both: the followed keys at a value the derive renders; `$schema`, `permissions.allow`, `permissions.ask`, and `permissions.defaultMode` as
+// `acceptEdits` beside a deny rule drew the deny rule's body; every other key drew a user file's body as the deny
+// rule alone drew it. `skipWorkflowUsageWarning` is no row of the index.
+const READ_KEYS: readonly (readonly [string, readonly JsonValue[]])[] = [
+  ["$schema", ["https://json.schemastore.org/claude-code-settings.json"]],
+  ["env", [{ CLAUDE_CODE_EFFORT_LEVEL: "low" }]],
   [
     "permissions",
-    { deny: [], allow: ["Bash(ls:*)"], ask: ["Bash(git push:*)"], defaultMode: "acceptEdits" },
+    [
+      { deny: [], allow: ["Bash(ls:*)"], ask: ["Bash(git push:*)"], defaultMode: "acceptEdits" },
+      { deny: ["WebFetch"], defaultMode: "bypassPermissions", additionalDirectories: [] },
+    ],
   ],
-  ["maxEffortLevel", "max"],
-  ["modelSettings", { "claude-fable-5-1": { effortLevel: "low" } }],
-  ["effortLevel", "low"],
+  ["maxEffortLevel", ["max", "low"]],
+  ["modelSettings", [{ "claude-fable-5-1": { effortLevel: "low" } }]],
+  ["effortLevel", ["low"]],
+  ["model", ["claude-opus-5-5", "claude-opus-5-5[1m]"]],
+  ["apiKeyHelper", ["echo sk-ant-probe"]],
+  ["autoCompactWindow", [500000, 200000]],
+  ["autoUpdatesChannel", ["latest", "stable"]],
+  ["cleanupPeriodDays", [20, 3650]],
+  ["editorMode", ["normal", "vim"]],
+  ["enableWorkflows", [true]],
+  ["preferredNotifChannel", ["auto", "terminal_bell", "notifications_disabled"]],
+  ["skipDangerousModePermissionPrompt", [true, false]],
+  ["skipWebFetchPreflight", [true, false]],
+  ["skipWorkflowUsageWarning", [true, false]],
+  [
+    "statusLine",
+    [
+      { type: "command", command: "echo probe" },
+      { type: "command", command: "echo probe two", padding: 2 },
+    ],
+  ],
+  ["teammateMode", ["in-process", "auto"]],
+  ["theme", ["dark", "light"]],
+  ["useAutoModeDuringPlan", [false, true]],
+];
+
+// The keys a capture showed moving the body in a way no profile renders, each at a value measured, with the name
+// the entry carries and a phrase of the effect it names: the attribution reminder follows the strings (gone with
+// both empty, a bullet pair gone with one), a SessionStart hook's output leads the environment message (a silent one
+// moved nothing, which the derive cannot know without running it), workflows off take the Workflow tool and its
+// skill line out.
+const UNRENDERABLE_KEYS: readonly (readonly [string, JsonValue, string, RegExp])[] = [
+  ["attribution", { commit: "", pr: "" }, "attribution", /attribution reminder/],
+  [
+    "attribution",
+    { commit: "Probe trailer", pr: "Probe footer" },
+    "attribution",
+    /attribution reminder/,
+  ],
+  [
+    "hooks",
+    { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] },
+    "hooks.SessionStart",
+    /hook's output leads the environment message/,
+  ],
+  ["enableWorkflows", false, "enableWorkflows", /Workflow tool/],
 ];
 
 // The index's other top-level keys, every one refused by name until measured (`remote`, which the index names only
@@ -47,14 +98,11 @@ const REFUSED_KEYS = [
   "allowMobileSimulatorToolsOutsideSandbox",
   "allowNestedModelAccessUnderForceLogin",
   "alwaysThinkingEnabled",
-  "apiKeyHelper",
   "askUserQuestionTimeout",
   "appendPlugins",
-  "attribution",
   "attributionProject",
   "attributionProjectPolicy",
   "autoCompactEnabled",
-  "autoCompactWindow",
   "autoConnectIde",
   "autoContinueAtUsageLimit",
   "autoInstallIdeExtension",
@@ -62,7 +110,6 @@ const REFUSED_KEYS = [
   "autoMemoryEnabled",
   "autoMode",
   "autoScrollEnabled",
-  "autoUpdatesChannel",
   "availableModels",
   "availableModelsMatch",
   "awaySummaryEnabled",
@@ -77,7 +124,6 @@ const REFUSED_KEYS = [
   "claudeInChromeDefaultEnabled",
   "claudeMd",
   "claudeMdExcludes",
-  "cleanupPeriodDays",
   "companyAnnouncements",
   "copyFullResponse",
   "copyOnSelect",
@@ -110,13 +156,11 @@ const REFUSED_KEYS = [
   "disableSkillShellExecution",
   "disableWindowsBashCommandSplit",
   "disableWorkflows",
-  "editorMode",
   "emojiCompletionEnabled",
   "enableAllProjectMcpServers",
   "enableArtifact",
   "enabledMcpjsonServers",
   "enabledPlugins",
-  "enableWorkflows",
   "enforceAnthropicSignIn",
   "enforceAvailableModels",
   "externalEditorContext",
@@ -135,7 +179,6 @@ const REFUSED_KEYS = [
   "forceRemoteSettingsRefresh",
   "gatewayInternalNetworks",
   "gcpAuthRefresh",
-  "hooks",
   "httpHookAllowedEnvVars",
   "idleCompaction",
   "includeCoAuthoredBy",
@@ -150,7 +193,6 @@ const REFUSED_KEYS = [
   "managedSourcesBehavior",
   "maxProseWidth",
   "minimumVersion",
-  "model",
   "modelOverrides",
   "modelPicker",
   "modelPricing",
@@ -164,7 +206,6 @@ const REFUSED_KEYS = [
   "pluginTrustMessage",
   "policyHelper",
   "precomputeCompactionEnabled",
-  "preferredNotifChannel",
   "prefersReducedMotion",
   "prependPlugins",
   "processWrapper",
@@ -186,8 +227,6 @@ const REFUSED_KEYS = [
   "skillListingMaxDescChars",
   "skillOverrides",
   "skipAutoPermissionPrompt",
-  "skipDangerousModePermissionPrompt",
-  "skipWebFetchPreflight",
   "spellcheck",
   "spinnerTipsEnabled",
   "spinnerTipsOverride",
@@ -195,7 +234,6 @@ const REFUSED_KEYS = [
   "sshConfigs",
   "sshHostAllowlist",
   "sshHostCommands",
-  "statusLine",
   "strictKnownMarketplaces",
   "strictPluginOnlyCustomization",
   "subagentPromptCacheTtl",
@@ -205,15 +243,12 @@ const REFUSED_KEYS = [
   "syntaxHighlightingDisabled",
   "taskOutputMaxChars",
   "teammateDefaultModel",
-  "teammateMode",
   "terminalProgressBarEnabled",
   "terminalTitleFromRename",
-  "theme",
   "timeFormat",
   "timeZone",
   "tui",
   "ultracode",
-  "useAutoModeDuringPlan",
   "verbose",
   "viewMode",
   "vimInsertModeRemaps",
@@ -226,11 +261,9 @@ const REFUSED_KEYS = [
   "wslInheritsWindowsSettings",
 ];
 
-// The index's sub-keys outside `permissions`, each refused with its parent.
+// The index's sub-keys outside `permissions` that refuse with their parent (`attribution.commit` and `.pr` are read;
+// `attribution.sessionUrl` is asserted below beside the two required keys).
 const REFUSED_NESTED_KEYS = [
-  "attribution.commit",
-  "attribution.pr",
-  "attribution.sessionUrl",
   "autoMode.classifyAllShell",
   "policyHelper.path",
   "policyHelper.refreshIntervalMs",
@@ -306,6 +339,29 @@ const READ_VARIABLES = [
   "CLAUDE_CODE_SHELL",
 ];
 
+// The variables a capture showed moving nothing in a user file, each at the words the reader keeps, every one
+// measured (the advisor switch is no row of the env-vars page); a word outside the list refuses by field. The headers variable takes one header
+// field line (a token name, a non-empty visible-ASCII value); its effect is on the request's headers, not the body.
+const PASSED_VARIABLES: readonly (readonly [string, readonly string[]])[] = [
+  ["ANTHROPIC_CUSTOM_HEADERS", ["X-Probe: 1", "X-Other: two words"]],
+  ["ANTHROPIC_DEFAULT_HAIKU_MODEL", ["claude-haiku-5-5", "claude-fable-5-1"]],
+  ["ANTHROPIC_DEFAULT_SONNET_MODEL", ["claude-sonnet-5-5", "claude-fable-5-1"]],
+  ["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", ["1", "0"]],
+  ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", ["1"]],
+  ["CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL", ["1"]],
+  ["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", ["1"]],
+  ["CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", ["1", "0"]],
+  ["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", ["8", "16"]],
+  ["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", ["1", "2"]],
+  ["CLAUDE_CODE_NO_FLICKER", ["1", "0"]],
+  ["DISABLE_ERROR_REPORTING", ["1", "0"]],
+  ["DISABLE_FEEDBACK_COMMAND", ["1", "0"]],
+  ["DISABLE_TELEMETRY", ["1", "0"]],
+];
+
+// The agent-teams switch at `1` added three properties to the Agent tool's schema, which no profile keeps.
+const TEAMS_VARIABLE = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS";
+
 // The env-vars page's other variables, every one refused by name until measured.
 const REFUSED_VARIABLES = [
   "ANTHROPIC_API_KEY",
@@ -320,7 +376,6 @@ const REFUSED_VARIABLES = [
   "ANTHROPIC_BEDROCK_SERVICE_TIER",
   "ANTHROPIC_BETAS",
   "ANTHROPIC_CONFIG_DIR",
-  "ANTHROPIC_CUSTOM_HEADERS",
   "ANTHROPIC_CUSTOM_MODEL_OPTION",
   "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION",
   "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME",
@@ -329,7 +384,6 @@ const REFUSED_VARIABLES = [
   "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
   "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
   "ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES",
-  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES",
@@ -338,7 +392,6 @@ const REFUSED_VARIABLES = [
   "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
   "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
   "ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES",
-  "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
   "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
   "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES",
@@ -440,7 +493,6 @@ const REFUSED_VARIABLES = [
   "CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS",
   "CLAUDE_CODE_DISABLE_FAST_MODE",
   "CLAUDE_CODE_DISABLE_FEATURE_FLAGS",
-  "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
   "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING",
   "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
   "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
@@ -455,7 +507,6 @@ const REFUSED_VARIABLES = [
   "CLAUDE_CODE_DISABLE_MOUSE_CLICKS",
   "CLAUDE_CODE_DISABLE_MTLS_RELOAD_ON_STALE_CONNECTION",
   "CLAUDE_CODE_DISABLE_NESTED_SESSION_ID",
-  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
   "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK",
   "CLAUDE_CODE_DISABLE_NOTIFICATION_PRESENCE_CHECK",
   "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
@@ -498,8 +549,6 @@ const REFUSED_VARIABLES = [
   "CLAUDE_CODE_ENABLE_TELEMETRY",
   "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
   "CLAUDE_CODE_EXIT_AFTER_STOP_DELAY",
-  "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
-  "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
   "CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS",
   "CLAUDE_CODE_EXTRA_BODY",
   "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS",
@@ -521,18 +570,15 @@ const REFUSED_VARIABLES = [
   "CLAUDE_CODE_GZIP_REQUEST_BODIES",
   "CLAUDE_CODE_HIDE_CWD",
   "CLAUDE_CODE_IDE_HOST_OVERRIDE",
-  "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL",
   "CLAUDE_CODE_IDE_SKIP_VALID_CHECK",
   "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS",
   "CLAUDE_CODE_IMAGE_THUMBNAILS",
   "CLAUDE_CODE_LOOP_KEEPALIVE",
-  "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
   "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
   "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH",
   "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
   "CLAUDE_CODE_MAX_RETRIES",
   "CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION",
-  "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH",
   "CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY",
   "CLAUDE_CODE_MAX_TURNS",
   "CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION",
@@ -550,7 +596,6 @@ const REFUSED_VARIABLES = [
   "CLAUDE_CODE_NEW_VIRTUAL_LIST",
   "CLAUDE_CODE_NONBLOCKING_STDOUT",
   "CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES",
-  "CLAUDE_CODE_NO_FLICKER",
   "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
   "CLAUDE_CODE_OAUTH_SCOPES",
   "CLAUDE_CODE_OAUTH_TOKEN",
@@ -671,9 +716,7 @@ const REFUSED_VARIABLES = [
   "DISABLE_COMPACT",
   "DISABLE_COST_WARNINGS",
   "DISABLE_DOCTOR_COMMAND",
-  "DISABLE_ERROR_REPORTING",
   "DISABLE_EXTRA_USAGE_COMMAND",
-  "DISABLE_FEEDBACK_COMMAND",
   "DISABLE_GROWTHBOOK",
   "DISABLE_INSTALLATION_CHECKS",
   "DISABLE_INSTALL_GITHUB_APP_COMMAND",
@@ -685,7 +728,6 @@ const REFUSED_VARIABLES = [
   "DISABLE_PROMPT_CACHING_HAIKU",
   "DISABLE_PROMPT_CACHING_OPUS",
   "DISABLE_PROMPT_CACHING_SONNET",
-  "DISABLE_TELEMETRY",
   "DISABLE_UPDATES",
   "DISABLE_UPGRADE_COMMAND",
   "DO_NOT_TRACK",
@@ -760,15 +802,30 @@ const REFUSED_VARIABLES = [
   "VERTEX_REGION_CLAUDE_HAIKU_5_5",
 ];
 
-test("every top-level key the settings index names is read or refused by name as the census says; a key the index does not name refuses by name", async () => {
+test("every top-level key the index names is read or refused by name as the census says: a read key leaves no effect at every value measured, an unrenderable one comes back with its entry, an unknown key refuses by name", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
-    for (const [key, value] of READ_KEYS) {
+    for (const [key, values] of READ_KEYS) {
+      for (const value of values) {
+        set(files.user, { [key]: value });
+        expect(requestSettings(placement).unrenderable, `${key} ${JSON.stringify(value)}`).toEqual(
+          [],
+        );
+      }
+    }
+    for (const [key, value, name, effect] of UNRENDERABLE_KEYS) {
       set(files.user, { [key]: value });
-      expect(() => requestSettings(placement), key).not.toThrow();
+      expect(requestSettings(placement).unrenderable, key).toEqual([
+        {
+          name,
+          value: key === "hooks" ? "command" : JSON.stringify(value),
+          file: files.user,
+          effect: expect.stringMatching(effect),
+        },
+      ]);
     }
     for (const key of REFUSED_KEYS) {
-      set(files.user, { [key]: key === "hooks" || key === "sandbox" ? {} : "x" });
+      set(files.user, { [key]: key === "sandbox" ? {} : "x" });
       expect(() => requestSettings(placement), key).toThrow(`${files.user} sets ${key}`);
     }
     set(files.user, { aKeyThePagesDoNotName: 1 });
@@ -799,7 +856,7 @@ test("every sub-key the settings index names refuses with its parent or is read 
     }
     set(files.user, { permissions: { defaultMode: "plan" } });
     expect(() => requestSettings(placement)).toThrow(
-      'permissions.defaultMode: must be one of ["acceptEdits"], a value outside the measured settings',
+      'permissions.defaultMode: must be one of ["acceptEdits","bypassPermissions"], a value outside the measured settings',
     );
     set(files.user, { modelSettings: { "claude-fable-5-1": { maxEffortLevel: "low" } } });
     expect(() => requestSettings(placement)).toThrow(/modelSettings.*maxEffortLevel/);
@@ -809,10 +866,18 @@ test("every sub-key the settings index names refuses with its parent or is read 
     );
     set(files.user, { effortLevel: "max" });
     expect(() => requestSettings(placement)).toThrow("effortLevel: must be one of");
+    set(files.user, { hooks: { SessionStart: [{ matcher: "resume", hooks: [] }] } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.user} sets hooks.SessionStart[0].matcher`,
+    );
+    set(files.user, { hooks: { PreToolUse: [] } });
+    expect(() => requestSettings(placement)).toThrow(`${files.user} sets hooks.PreToolUse`);
+    set(files.user, { attribution: { commit: "", pr: "", sessionUrl: false } });
+    expect(() => requestSettings(placement)).toThrow(`${files.user} sets attribution.sessionUrl`);
   });
 });
 
-test("every documented variable is read or refused by name as the census says; an undocumented one under a prefix refuses, one outside rides along", async () => {
+test("every documented variable is read or refused by name as the census says; a passed one is quiet at its words and refuses at another; the teams switch comes back as an entry; an unknown one under a prefix refuses, outside it rides along", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     // Each at a measured word: the effort variable a level, the tasks switch off, the other two on.
@@ -824,6 +889,21 @@ test("every documented variable is read or refused by name as the census says; a
       set(files.user, { env: { [name]: measured[name] ?? "1" } });
       expect(() => requestSettings(placement), name).not.toThrow();
     }
+    for (const [name, words] of PASSED_VARIABLES) {
+      for (const word of words) {
+        set(files.user, { env: { [name]: word } });
+        expect(requestSettings(placement).unrenderable, `${name}=${word}`).toEqual([]);
+      }
+    }
+    set(files.user, { env: { [TEAMS_VARIABLE]: "1" } });
+    expect(requestSettings(placement).unrenderable).toEqual([
+      {
+        name: TEAMS_VARIABLE,
+        value: "1",
+        file: files.user,
+        effect: expect.stringMatching(/Agent tool's schema/),
+      },
+    ]);
     for (const name of [...REFUSED_VARIABLES, "CLAUDE_CODE_A_VARIABLE_THE_PAGE_DOES_NOT_NAME"]) {
       set(files.user, { env: { [name]: "1" } });
       expect(() => requestSettings(placement), name).toThrow(`${files.user} sets env.${name}`);
@@ -832,19 +912,30 @@ test("every documented variable is read or refused by name as the census says; a
       ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "yes"],
       ["CLAUDE_CODE_ENABLE_TODO_TOOLS", "true"],
       ["CLAUDE_CODE_ENABLE_TASKS", "false"],
+      [TEAMS_VARIABLE, "true"],
+      ["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0"],
+      ["DISABLE_TELEMETRY", "true"],
+      ["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "2"],
+      ["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "0"],
     ] as const) {
       set(files.user, { env: { [name]: word } });
       expect(() => requestSettings(placement), name).toThrow(`env.${name}: must be one of`);
+    }
+    for (const value of ["X-Probe: a\u200bb", "X-Probe:", "X-Probe: ", "X-Probe: 1\nX-Other: 2"]) {
+      set(files.user, { env: { ANTHROPIC_CUSTOM_HEADERS: value } });
+      expect(() => requestSettings(placement), value).toThrow(
+        "env.ANTHROPIC_CUSTOM_HEADERS: must match pattern",
+      );
     }
     set(files.user, { env: { FOO: "1", MY_APP_URL: "https://example.com" } });
     expect(requestSettings(placement)).toEqual({
       environment: { FOO: "1", MY_APP_URL: "https://example.com" },
       effort: undefined,
       cap: undefined,
-      betasOff: undefined,
       todoTools: undefined,
       tasksOff: undefined,
-      denied: { rules: [], names: new Set() },
+      denied: { rules: [], names: new Set(), mcp: [] },
+      unrenderable: [],
       mcpServers: { file: files.config, names: new Map() },
       deviceId: "",
       directories: [],
@@ -911,142 +1002,11 @@ test("the config file names its MCP servers in their tool-name form and the devi
   });
 });
 
-// Measured in the fence (2.1.353 under claude-fable-5-1, one shape per capture) through the user file: a trailing
-// separator is not printed, a repeated path prints once, a missing directory prints nothing, and a relative entry
-// printed nothing where the fence's cwd held no such directory. The permissions page holds a project file's
-// entries for the workspace's trust and a local file's to whether git tracks it, neither measured, so the key
-// refuses in either file, an empty list included; the errors page has the harness refuse an automount path
-// without looking it up, unmeasured too, as is a dangling link or a file at the path. The settings key is a list,
-// so a path with a space in it is one entry. A path missing anywhere (a parent, a leaf under a resolved link) is
-// a missing path; a link to a directory is listed under its configured spelling, which no capture verified.
-test("the user file's additional directories are resolved, listed once, and kept where a directory stands; a relative, automount, dangling, or file entry refuses, and so does the key in the project or local file", async () => {
-  await withScratch((scratch) => {
-    const { placement, files, set } = settingsPlacement(scratch);
-    const alpha = join(scratch, "alpha");
-    const beta = join(scratch, "beta");
-    const spaced = join(scratch, "shared docs");
-    mkdirSync(alpha);
-    mkdirSync(beta);
-    mkdirSync(spaced);
-    symlinkSync(beta, join(scratch, "to-beta"));
-    set(files.user, {
-      permissions: {
-        additionalDirectories: [
-          `${beta}/`,
-          alpha,
-          spaced,
-          beta,
-          join(scratch, "missing"),
-          join(scratch, "missing", "docs"),
-          join(scratch, "to-beta", "docs"),
-          join(scratch, "to-beta"),
-        ],
-      },
-    });
-    expect(requestSettings(placement).directories).toEqual([
-      beta,
-      alpha,
-      spaced,
-      join(scratch, "to-beta"),
-    ]);
-
-    set(files.user, { permissions: { additionalDirectories: ["docs/"] } });
-    expect(() => requestSettings(placement)).toThrow(
-      `${files.user} sets permissions.additionalDirectories with "docs/", a relative path, unmeasured`,
-    );
-    symlinkSync("/net/example.com/docs", join(scratch, "to-net"));
-    symlinkSync(join(scratch, "nowhere"), join(scratch, "dangling"));
-    writeFileSync(join(scratch, "a-file"), "");
-    symlinkSync(join(scratch, "a-file", "child"), join(scratch, "through-file"));
-    for (const [entry, reason] of [
-      ["/net/example.com/docs", `"/net/example.com/docs", under /net, a network path`],
-      [join(scratch, "to-net"), `"${join(scratch, "to-net")}", under /net, a network path`],
-      [
-        join(scratch, "dangling"),
-        `"${join(scratch, "dangling")}", a dangling link, its target missing or under a file`,
-      ],
-      [join(scratch, "a-file"), `"${join(scratch, "a-file")}", a file where a directory was named`],
-      [
-        join(scratch, "through-file"),
-        `"${join(scratch, "through-file")}", a dangling link, its target missing or under a file`,
-      ],
-    ] as const) {
-      set(files.user, { permissions: { additionalDirectories: [alpha, entry] } });
-      expect(() => requestSettings(placement), entry).toThrow(
-        `${files.user} sets permissions.additionalDirectories with ${reason}`,
-      );
-    }
-
-    set(files.user, undefined);
-    set(files.project, { permissions: { additionalDirectories: [] } });
-    expect(() => requestSettings(placement)).toThrow(
-      `${files.project} sets permissions.additionalDirectories, whose entries wait for the workspace's trust`,
-    );
-    set(files.project, undefined);
-    set(files.local, { permissions: { additionalDirectories: [alpha] } });
-    expect(() => requestSettings(placement)).toThrow(
-      `${files.local} sets permissions.additionalDirectories, whose entries apply unless git tracks the file or .claude is a link`,
-    );
-  });
-});
-
-// The contract: the workspace's files stand under the placement's tree and are named under the workspace, so an
-// entry under the claimed workspace is judged by the tree, whether or not the claim stands on this host, and a
-// workspace recorded with a trailing separator maps the same; an entry under the automount root is refused
-// however the workspace maps it into the tree.
-test("an additional directory under the claimed workspace is kept by what the placement's tree holds and named under the workspace", async () => {
-  await withScratch((scratch) => {
-    const { placement, files, set } = settingsPlacement(scratch);
-    const claim = join(scratch, "claim");
-    mkdirSync(join(claim, "docs"), { recursive: true });
-    mkdirSync(join(placement.tree, "notes"), { recursive: true });
-    const claimed = { ...placement, workspace: claim };
-    set(files.user, {
-      permissions: {
-        additionalDirectories: [join(claim, "notes"), join(claim, "docs"), join(scratch, "alpha")],
-      },
-    });
-    mkdirSync(join(scratch, "alpha"));
-
-    expect(requestSettings(claimed).directories).toEqual([
-      join(claim, "notes"),
-      join(scratch, "alpha"),
-    ]);
-    expect(requestSettings({ ...claimed, workspace: `${claim}/` }).directories).toEqual([
-      join(claim, "notes"),
-      join(scratch, "alpha"),
-    ]);
-    const elsewhere = { ...placement, workspace: "/home/example/project" };
-    set(files.user, {
-      permissions: {
-        additionalDirectories: ["/home/example/project/notes", "/home/example/project/docs"],
-      },
-    });
-    expect(requestSettings(elsewhere).directories).toEqual(["/home/example/project/notes"]);
-
-    mkdirSync(join(placement.tree, "net", "example.com", "docs"), { recursive: true });
-    set(files.user, { permissions: { additionalDirectories: ["/net/example.com/docs"] } });
-    expect(() => requestSettings({ ...placement, workspace: "/" })).toThrow(
-      `${files.user} sets permissions.additionalDirectories with "/net/example.com/docs", under /net, a network path`,
-    );
-
-    // A workspace recorded with a `..` after a link is read as spelled: a configured path is the tree's only when
-    // it is spelled under that spelling, never by what the `..` collapses to.
-    const repo = join(scratch, "repo");
-    mkdirSync(join(repo, "actual", "sub"), { recursive: true });
-    mkdirSync(join(repo, "actual", "notes"));
-    mkdirSync(join(repo, "docs"));
-    symlinkSync(join("actual", "sub"), join(repo, "link"));
-    // Spelled by hand: `join` would collapse the `..` that the recorded workspace keeps.
-    const spelled = { ...placement, workspace: `${repo}/link/..`, tree: join(repo, "actual") };
-    set(files.user, {
-      permissions: { additionalDirectories: [join(repo, "docs"), join(repo, "notes")] },
-    });
-    expect(requestSettings(spelled).directories).toEqual([join(repo, "docs")]);
-  });
-});
-
-test("a fault names its field in the record grammar, an object key of digits as a key and an array position as an index; a file that is not JSON is refused by its path", async () => {
+// A value the harness's own schema rejects skips the whole file, deny rules included (measured: `cleanupPeriodDays`
+// at `0` and at a string brought the denied tool back), so a value outside the measured set refuses by field rather
+// than reading the rest of the file; a word the harness does not check (an unknown theme) left the file read, so
+// refusing it is off, never wrong.
+test("a fault names its field in the record grammar, an object key of digits as a key and an array position as an index, a value outside the measured set by its allowed values; a file that is not JSON is refused by its path", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     set(files.project, { env: { "001": 3 } });
@@ -1063,6 +1023,34 @@ test("a fault names its field in the record grammar, an object key of digits as 
     expect(() => requestSettings(placement)).toThrow(
       "env.CLAUDE_CODE_EFFORT_LEVEL: must be one of",
     );
+    set(files.project, { theme: "no-such-theme" });
+    expect(() => requestSettings(placement)).toThrow('theme: must be one of ["dark","light"]');
+    set(files.project, { cleanupPeriodDays: 0 });
+    expect(() => requestSettings(placement)).toThrow("cleanupPeriodDays: must be one of [20,3650]");
+    set(files.project, { cleanupPeriodDays: "20" });
+    expect(() => requestSettings(placement)).toThrow("cleanupPeriodDays: must be number");
+    set(files.project, { statusLine: { type: "command", command: "echo", padding: 3 } });
+    expect(() => requestSettings(placement)).toThrow("statusLine.padding: must be one of [2]");
+    set(files.project, { statusLine: {} });
+    expect(() => requestSettings(placement)).toThrow("statusLine.type: a required property");
+    set(files.project, { apiKeyHelper: "" });
+    expect(() => requestSettings(placement)).toThrow(
+      "apiKeyHelper: must NOT have fewer than 1 characters",
+    );
+    set(files.project, { statusLine: { type: "command", command: "" } });
+    expect(() => requestSettings(placement)).toThrow(
+      "statusLine.command: must NOT have fewer than 1 characters",
+    );
+    set(files.project, { attribution: { commit: "" } });
+    expect(() => requestSettings(placement)).toThrow("attribution.pr: a required property");
+    set(files.project, { hooks: { SessionStart: [{}] } });
+    expect(() => requestSettings(placement)).toThrow(
+      "hooks.SessionStart[0].hooks: a required property",
+    );
+    set(files.project, { hooks: { SessionStart: [{ hooks: [{ type: "command" }] }] } });
+    expect(() => requestSettings(placement)).toThrow(
+      "hooks.SessionStart[0].hooks[0].command: a required property",
+    );
     set(files.project, "{");
     expect(() => requestSettings(placement)).toThrow(`${files.project} is not JSON`);
     set(files.project, "[]");
@@ -1072,8 +1060,11 @@ test("a fault names its field in the record grammar, an object key of digits as 
 
 // The permissions page: a rule is a bare tool name or `Tool(content)`; `Tool(*)` and a name with a glob cover a
 // whole tool; `mcp__server` covers a server's every tool and `mcp__server__tool` one. The settings page: a rule in
-// neither form is skipped with a warning. Of these only a bare built-in name and a command pattern were measured.
-test("the three files merge in order for a variable, the user file first, and their deny rules add up, a command pattern counting for nothing; whole-tool, glob, MCP, empty, scoped, and malformed rules refuse", async () => {
+// neither form is skipped with a warning. Measured: a bare built-in name, a command pattern, and an MCP rule as a
+// tool's name bare or with a pattern, with no server configured (the derive refuses them beside an MCP tool); a rule
+// on a whole server (bare, or a parameter rule, which the permissions page says the harness skips), the glob form,
+// a hyphenated name, and an empty segment are unmeasured.
+test("the three files merge in order for a variable, the user file first, and their deny rules add up, a pattern counting for nothing and an MCP tool's rule kept apart; other MCP, whole-tool, glob, empty, scoped, or malformed rules refuse", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     set(files.user, {
@@ -1102,16 +1093,36 @@ test("the three files merge in order for a variable, the user file first, and th
     ]);
     expect(settings.denied.names).toEqual(new Set(["WebFetch", "Read"]));
 
+    set(files.local, {
+      permissions: { deny: ["mcp__docs__lookup", "mcp__server__tool(x)"] },
+    });
+    expect(requestSettings(placement).denied).toEqual({
+      rules: [{ name: "permissions.deny", value: "WebFetch", file: files.user }],
+      names: new Set(["WebFetch"]),
+      mcp: ["mcp__docs__lookup", "mcp__server__tool(x)"].map((value) => ({
+        name: "permissions.deny",
+        value,
+        file: files.local,
+      })),
+    });
+
     for (const [rule, form] of [
       ["Bash(*)", "a whole-tool form"],
       ["Web*", "a glob in the tool's name"],
       ["Bash?", "a glob in the tool's name"],
       ["Web[F]etch", "a glob in the tool's name"],
       ["Web?etch(x)", "a glob in the tool's name"],
-      ["mcp__server__*", "an MCP rule"],
-      ["mcp__docs", "an MCP rule"],
-      ["mcp__docs__lookup", "an MCP rule"],
+      ["mcp__server__*", "a glob in the tool's name"],
+      ["mcp__plugin_my-plugin_database-tools__query", "an MCP name spelled with a hyphen"],
       ["Bash()", "a pattern with empty content"],
+      ["mcp__docs__lookup()", "a pattern with empty content"],
+      ["mcp__docs__lookup(", "a rule in neither documented form"],
+      ["mcp__docs", "an MCP rule outside the measured mcp__server__tool shape"],
+      ["mcp__github(repo:x)", "an MCP rule outside the measured mcp__server__tool shape"],
+      ["mcp__", "an MCP rule outside the measured mcp__server__tool shape"],
+      ["mcp__server__", "an MCP rule outside the measured mcp__server__tool shape"],
+      ["mcp___tool", "an MCP rule outside the measured mcp__server__tool shape"],
+      ["mcp__a__b__c", "an MCP rule outside the measured mcp__server__tool shape"],
       ["Agent(reviewer)", "a scoped rule on Agent, whose listing or reminder the derive renders"],
       ["Skill(deploy)", "a scoped rule on Skill, whose listing or reminder the derive renders"],
       ["Read(./.env)", "a scoped rule on Read, whose listing or reminder the derive renders"],
@@ -1119,6 +1130,7 @@ test("the three files merge in order for a variable, the user file first, and th
         "ToolSearch(x)",
         "a scoped rule on ToolSearch, whose listing or reminder the derive renders",
       ],
+      ["Web-Fetch", "a rule in neither documented form"],
       ["Bash(ls) x", "a rule in neither documented form"],
       ["Bash(ls) *", "a rule in neither documented form"],
       ["foo bar?", "a rule in neither documented form"],
@@ -1130,5 +1142,124 @@ test("the three files merge in order for a variable, the user file first, and th
       set(files.local, { permissions: { deny: [rule] } });
       expect(() => requestSettings(placement), rule).toThrow(`${JSON.stringify(rule)}, ${form}`);
     }
+  });
+});
+
+// The captures measured each effect alone and one user file carrying every key at once (workflows on, a silent
+// hook, no betas switch), which drew the sum of the single effects and nothing more; the three-file combination
+// below is the reader's own order, not a captured body. A later file's switch word stands over an earlier one's, as
+// the harness merges variables; an empty hook group and an empty SessionStart list left the file read and moved
+// nothing.
+test("the measured effects come back as each file's hook, the single-value keys, then the merged betas and teams switches; a later file's off-word leaves no betas entry, an empty hook group or list none", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    set(files.user, {
+      attribution: { commit: "", pr: "" },
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] },
+      enableWorkflows: false,
+      env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1", [TEAMS_VARIABLE]: "1" },
+    });
+    set(files.project, {
+      hooks: { SessionStart: [] },
+      env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "0" },
+    });
+    set(files.local, {
+      hooks: {
+        SessionStart: [{ hooks: [] }, { hooks: [{ type: "command", command: "echo probe" }] }],
+      },
+    });
+    const names = (): (readonly [string, string])[] =>
+      requestSettings(placement).unrenderable.map(({ name, file }) => [name, file]);
+    expect(names()).toEqual([
+      ["hooks.SessionStart", files.user],
+      ["hooks.SessionStart", files.local],
+      ["attribution", files.user],
+      ["enableWorkflows", files.user],
+      [TEAMS_VARIABLE, files.user],
+    ]);
+
+    set(files.project, { env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" } });
+    expect(names()).toEqual([
+      ["hooks.SessionStart", files.user],
+      ["hooks.SessionStart", files.local],
+      ["attribution", files.user],
+      ["enableWorkflows", files.user],
+      ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", files.project],
+      [TEAMS_VARIABLE, files.user],
+    ]);
+
+    set(files.user, { hooks: { SessionStart: [{ hooks: [] }] } });
+    set(files.project, undefined);
+    set(files.local, undefined);
+    expect(requestSettings(placement).unrenderable).toEqual([]);
+  });
+});
+
+// The settings page: a single-value key set in several files takes the last file's value; no capture measured the
+// combination, so it refuses naming that precedence, whichever values the files hold.
+test("attribution or enableWorkflows in several files comes back as the last file's entry naming the documented precedence, whatever the values; one file's true leaves none", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    set(files.user, { enableWorkflows: false, attribution: { commit: "", pr: "" } });
+    set(files.local, { enableWorkflows: true, attribution: { commit: "x", pr: "y" } });
+    expect(requestSettings(placement).unrenderable).toEqual([
+      {
+        name: "attribution",
+        value: JSON.stringify({ commit: "x", pr: "y" }),
+        file: files.local,
+        effect: expect.stringMatching(/settings page's precedence/),
+      },
+      {
+        name: "enableWorkflows",
+        value: "true",
+        file: files.local,
+        effect: expect.stringMatching(/settings page's precedence/),
+      },
+    ]);
+    set(files.user, undefined);
+    set(files.local, { enableWorkflows: true });
+    expect(requestSettings(placement).unrenderable).toEqual([]);
+
+    set(files.user, { enableWorkflows: false });
+    set(files.project, { enableWorkflows: true });
+    set(files.local, { enableWorkflows: false });
+    expect(requestSettings(placement).unrenderable).toEqual([
+      {
+        name: "enableWorkflows",
+        value: "false",
+        file: files.local,
+        effect: expect.stringContaining(`beside ${files.user} and ${files.project}`),
+      },
+    ]);
+  });
+});
+
+// Measured: a sonnet target beside a request naming a full model id moved nothing, and beside a request naming
+// `sonnet` it drew the target model's whole body (its layout and max_tokens); another alias beside a target is
+// unmeasured. The model-config page lists the aliases in lower case.
+test("an alias target variable is quiet under a request naming a full model id and refuses under a request naming an alias, in any case, with or without the long-context suffix, its own alias named as resolving through it", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    set(files.user, { env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-5" } });
+    expect(requestSettings(placement, "claude-fable-5-1").unrenderable).toEqual([]);
+    expect(requestSettings(placement).unrenderable).toEqual([]);
+    const entry = (effect: string) => ({
+      name: "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      value: "claude-sonnet-5-5",
+      file: files.user,
+      effect: expect.stringContaining(effect),
+    });
+    for (const alias of ["sonnet", "sonnet[1m]", "Sonnet"]) {
+      expect(requestSettings(placement, alias).unrenderable, alias).toEqual([
+        entry(`alias ${alias} resolves to`),
+      ]);
+    }
+    for (const alias of ["opusplan", "default", "haiku"]) {
+      expect(requestSettings(placement, alias).unrenderable, alias).toEqual([
+        entry(`alias ${alias}, a pair no capture measured`),
+      ]);
+    }
+    set(files.user, { env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "2" } });
+    expect(requestSettings(placement, "sonnet").unrenderable).toEqual([]);
   });
 });

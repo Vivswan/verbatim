@@ -99,6 +99,7 @@ import {
   type RequestSettings,
   refusedBy,
   requestSettings,
+  type Setting,
 } from "./settings.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
@@ -1221,6 +1222,25 @@ function deferredNames(pieces: readonly SystemPiece[]): readonly string[] {
   return piece === undefined ? [] : piece.text.split("\n").slice(1);
 }
 
+// An MCP deny rule removed nothing where no MCP tool stood; beside one, inline or deferred (a profile's or a stored
+// shape's), it is unmeasured and refuses by file.
+function mcpRuleRefusal(rule: Setting): Error {
+  return new Error(
+    `${refusedBy(rule)} with ${JSON.stringify(rule.value)}, an MCP rule beside a request carrying an MCP tool, unmeasured (GAPS settings-files); run with --live`,
+  );
+}
+
+// The first setting whose measured effect no profile renders, or whose pair no capture measured, refuses by file,
+// naming its reason.
+function refuseUnrenderable(settings: RequestSettings): void {
+  const [unrenderable] = settings.unrenderable;
+  if (unrenderable === undefined) return;
+
+  throw new Error(
+    `${refusedBy(unrenderable)}, ${unrenderable.effect} (GAPS settings-files); run with --live`,
+  );
+}
+
 // The deny rules whose effect at this turn no capture measured refuse by file. Measured: a bare rule's tool leaves
 // the tools and the listing at an opening's user turn. Unmeasured: a later turn, where the stored listing stands
 // (the harness adds a withdrawal note to it, seen under auto alone), and a compaction's request; a denied Read,
@@ -1231,6 +1251,9 @@ function refuseDenyUnmeasured(
   later: boolean,
   deferred: DeferredListing,
 ): void {
+  const [mcpRule] = settings.denied.mcp;
+  if (mcpRule !== undefined && deferred.names.some(isMcpName)) throw mcpRuleRefusal(mcpRule);
+
   const [denied] = settings.denied.rules;
   if (denied === undefined) return;
 
@@ -1651,6 +1674,12 @@ function composedOrigins(
 function toolsOf(tools: JsonValue | undefined, settings: RequestSettings): JsonValue | undefined {
   if (!Array.isArray(tools)) return tools;
 
+  const [mcpRule] = settings.denied.mcp;
+  const mcpTool = tools.find(
+    (tool) => isJsonObject(tool) && typeof tool.name === "string" && isMcpName(tool.name),
+  );
+  if (mcpRule !== undefined && mcpTool !== undefined) throw mcpRuleRefusal(mcpRule);
+
   return tools.flatMap((tool) => {
     if (!isJsonObject(tool)) return [tool];
     if (typeof tool.name === "string" && settings.denied.names.has(tool.name)) return [];
@@ -1796,13 +1825,8 @@ export function deriveRequest(
 
   const written = mainFileRows(document, profile, placement);
   const answers = firstAnswers(written.rows);
-
-  const settings = requestSettings(placement);
-  if (settings.betasOff !== undefined) {
-    throw new Error(
-      `${refusedBy(settings.betasOff)}, which loads the deferred tools' schemas the profile does not keep (GAPS settings-files); run with --live`,
-    );
-  }
+  const settings = requestSettings(placement, profile.model);
+  refuseUnrenderable(settings);
 
   const snapshot = snapshotOf(main, settings.mcpServers);
   refuseUnseenServers(settings.mcpServers, snapshot, main);

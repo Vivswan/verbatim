@@ -3805,3 +3805,76 @@ test("a reminder ending in its own newline folds whole beside a prompt block: th
     "And now?",
   ]);
 });
+
+// Measured: an MCP deny rule removed nothing from a request carrying no MCP tool. Beside one, inline or in the
+// deferred listing (a profile's or a stored shape's), the pair is unmeasured, so the derive refuses by file rather
+// than keeping or removing the tool.
+test("an MCP deny rule passes a request carrying no MCP tool and refuses by file one that carries an MCP tool, inline or deferred", async () => {
+  const foreign = foreignDocument();
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    const { files, set, at, placement } = lab;
+    const control = anthropic.render(at(foreign));
+    set(files.user, { permissions: { deny: ["mcp__server__tool"] } });
+    expect(anthropic.render(at(foreign))).toEqual(control);
+
+    const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
+    const mcpTool: JsonObject = {
+      name: "mcp__server__tool",
+      description: "A server's tool.",
+      input_schema: { type: "object", properties: {} },
+    };
+    const withMcp: Profile = {
+      ...base,
+      request: {
+        ...base.request,
+        turn: {
+          ...base.request.turn,
+          body: {
+            ...base.request.turn.body,
+            tools: [...(base.request.turn.body.tools as JsonObject[]), mcpTool],
+          },
+        },
+      },
+    };
+    const turn = { type: "user", text: "Next." } as const;
+    expect(() => deriveRequest(foreign, withMcp, turn, placement, {})).toThrow(
+      "an MCP rule beside a request carrying an MCP tool",
+    );
+    const deferredMcp = systemTurnsProfile(
+      [
+        ...CONTEXT_PIECES.map((piece) =>
+          piece === PIECES.deferred ? `${piece}\nmcp__server__tool` : piece,
+        ),
+        PIECES.date,
+      ],
+      CONTROL,
+      COMPACT_CONTROL,
+    );
+    expect(() => deriveRequest(foreign, deferredMcp, turn, placement, {})).toThrow(
+      "an MCP rule beside a request carrying an MCP tool",
+    );
+    set(files.user, undefined);
+    expect(() => deriveRequest(foreign, withMcp, turn, placement, {})).not.toThrow();
+    expect(() => deriveRequest(foreign, deferredMcp, turn, placement, {})).not.toThrow();
+  });
+});
+
+// Measured under `sonnet`: a file's sonnet target drew the target model's whole body, which no profile of the alias
+// serves, so the derive refuses the pair by file under the profile's model string.
+test("the derive refuses a file's alias target under a profile whose model string is that alias, and passes it under a full model id", async () => {
+  const foreign = foreignDocument();
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    const { files, set, at, placement } = lab;
+    set(files.user, { env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-5" } });
+    expect(() => at(foreign)).not.toThrow();
+
+    const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
+    const aliased: Profile = { ...base, model: "sonnet" };
+    const turn = { type: "user", text: "Next." } as const;
+    expect(() => deriveRequest(foreign, aliased, turn, placement, {})).toThrow(
+      "the alias sonnet resolves to",
+    );
+  });
+});
