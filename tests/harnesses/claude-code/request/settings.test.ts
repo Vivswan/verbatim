@@ -1,5 +1,5 @@
 // The settings read is the measured set alone (GAPS `settings-files`): what a capture measured is followed, and
-// every other key the settings reference's index names, and every variable the env-vars page documents but the four
+// every other key the settings reference's index names, and every variable the env-vars page documents but those
 // read, refuses by name until a capture measures it, so a derived request stays exact or off; nothing is classified
 // from the pages alone. The tables below are the census of the settings index (265 rows: 198 top-level keys and 67
 // sub-keys; `$schema` is read and is no row of it) and the env-vars page's variables section (455 variables; the names its subprocess-scrub table shows as
@@ -297,12 +297,13 @@ const REFUSED_PERMISSION_KEYS = [
   "disableBypassPermissionsMode",
 ];
 
-// The variables the request follows.
+// The variables the request follows, the shell override through the shell slot's rule (launch/shell.test.ts).
 const READ_VARIABLES = [
   "CLAUDE_CODE_EFFORT_LEVEL",
   "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
   "CLAUDE_CODE_ENABLE_TODO_TOOLS",
   "CLAUDE_CODE_ENABLE_TASKS",
+  "CLAUDE_CODE_SHELL",
 ];
 
 // The env-vars page's other variables, every one refused by name until measured.
@@ -596,7 +597,6 @@ const REFUSED_VARIABLES = [
   "CLAUDE_CODE_SEND_FEEDBACK",
   "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS",
   "CLAUDE_CODE_SESSION_ID",
-  "CLAUDE_CODE_SHELL",
   "CLAUDE_CODE_SHELL_PREFIX",
   "CLAUDE_CODE_SHOW_HIDDEN_CHARACTERS",
   "CLAUDE_CODE_SIMPLE",
@@ -838,6 +838,7 @@ test("every documented variable is read or refused by name as the census says; a
     }
     set(files.user, { env: { FOO: "1", MY_APP_URL: "https://example.com" } });
     expect(requestSettings(placement)).toEqual({
+      environment: { FOO: "1", MY_APP_URL: "https://example.com" },
       effort: undefined,
       cap: undefined,
       betasOff: undefined,

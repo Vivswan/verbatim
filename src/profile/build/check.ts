@@ -70,8 +70,6 @@ export interface CheckInput {
   readonly stored: Profile;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
-  readonly env: Readonly<Record<string, string | undefined>>;
-
   /** How many sandboxes the rebuild runs at once, as `BuildInput.concurrency`. */
   readonly concurrency?: Concurrency;
 }
@@ -334,7 +332,6 @@ export async function checkProfile(input: CheckInput): Promise<Drift> {
     ...(input.stored.provider === undefined ? {} : { provider: input.stored.provider }),
     fence: input.fence,
     notice: input.notice,
-    env: input.env,
     concurrency: input.concurrency,
   });
 

@@ -253,6 +253,7 @@ function sandboxLeaving(root: string, requestsLog: string, calls: readonly Answe
       recorderUrl: "http://127.0.0.1:1",
       check: undefined,
       calls,
+      slots: { values: {} },
       exitCode: 0,
       stdout: "",
       stderr: "",

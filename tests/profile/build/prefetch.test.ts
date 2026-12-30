@@ -54,7 +54,6 @@ function options(root: CacheRoot, overrides: Partial<PrefetchOptions> = {}): Pre
     rebuild: false,
     fence: "auto",
     notice: () => {},
-    env: process.env,
     ...overrides,
   };
 }

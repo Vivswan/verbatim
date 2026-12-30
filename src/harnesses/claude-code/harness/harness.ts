@@ -12,6 +12,7 @@ import {
   tokensBeforeCompact,
 } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
+import { shellRule } from "../launch/shell.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
@@ -50,6 +51,7 @@ export const harness: Harness = {
   },
   probe,
   slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "git", "token-budget"],
+  slotRules: { shell: shellRule },
   placementPaths,
   slotSite,
   unstableSpan,

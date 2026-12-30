@@ -1,7 +1,7 @@
 // The image pull is the one network step a container-fenced run needs and the fence itself never takes: a pull
 // through the wrong runtime, a pull that did not run the pull command, a failed pull passed over, or a missing
 // runtime reported vaguely would each leave the fenced run to fail later with the image absent.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "bun:test";
 import { chmodSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,10 +28,23 @@ const USER =
     : ["--user", `${process.getuid()}:${process.getgid()}`];
 
 // The image is the container's root, so a plan needs no fresh entry and no rebinds there: the tree bound at the
-// claim and the program started in it are all that changes.
-test("docker runs the program in the image with every mount at its own path; with a plan, the tree is bound at the cwd too", () => {
+// claim and the program started in it are all that changes. The caller's SHELL reaches the harness as under every
+// fence, that variable alone: the image keeps its own PATH and temp directory.
+test("docker runs the program in the image with every mount at its own path, the caller's SHELL passed; with a plan, the tree is bound at the cwd too", () => {
   if (DOCKER === undefined) throw new Error("no docker backend");
-  const run = ["docker", "run", "--rm", "--pull=never", "--network", "none", ...USER];
+  vi.stubEnv("SHELL", "/bin/example-shell");
+  onTestFinished(() => vi.unstubAllEnvs());
+  const run = [
+    "docker",
+    "run",
+    "--rm",
+    "--pull=never",
+    "--network",
+    "none",
+    ...USER,
+    "--env",
+    "SHELL=/bin/example-shell",
+  ];
   const mounts = [
     "--mount",
     "type=bind,source=/tmp/s,target=/tmp/s",
@@ -71,6 +84,11 @@ test("docker runs the program in the image with every mount at its own path; wit
     SCRIPT,
     ...ARGS,
   ]);
+
+  delete process.env.SHELL;
+  expect(
+    DOCKER.wrap({ script: SCRIPT, args: ARGS, cwd: "/tmp/s/workspace", mounts: MOUNTS }),
+  ).not.toContain("--env");
 });
 
 // A --mount value is one CSV record to the runtimes, so a claim spelled with a comma or a quote is one field only

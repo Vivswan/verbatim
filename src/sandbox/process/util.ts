@@ -1,8 +1,10 @@
 // What every sandbox module spawns with and resolves scripts by: a spawn that collects both streams and the exit
-// code, the package root, the sandbox's own scripts and the shipped copy of any script, which is dist/ in the
-// published package and src/ on a checkout, and the first line of a stream for a diagnostic.
+// code, the environment a git reading of a tree runs under, the package root, the sandbox's own scripts and the
+// shipped copy of any script, which is dist/ in the published package and src/ on a checkout, and the first line
+// of a stream for a diagnostic.
 
 import { existsSync, realpathSync } from "node:fs";
+import { devNull } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa, execaSync, type Result, type SyncResult } from "execa";
@@ -104,6 +106,22 @@ export function shippedScript(name: string): string {
   if (!existsSync(path)) throw new Error(`no shipped copy of ${name} at ${path}`);
 
   return path;
+}
+
+/**
+ * The environment of a git reading of a tree, one for every reading verbatim takes (the git slot's rule, a plug-in's
+ * own): `path` to find git, `home` for a `~` in the repository's own configuration, and the user's and the system's
+ * configuration files at the null device, so the repository's own alone speaks; an invalid global file would fail
+ * every command under it, and a live placement lays none under its homes.
+ */
+export function gitEnvironment(path: string | undefined, home: string): Record<string, string> {
+  return {
+    PATH: path ?? "",
+    HOME: home,
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_SYSTEM: devNull,
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
 }
 
 /** The first non-blank line of a stream, or an empty string. */

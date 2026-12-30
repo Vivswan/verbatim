@@ -333,8 +333,14 @@ test.each(LEFTOVER_CASES)("after %s, nothing is left under the temp root", async
 const RECORDER = { url: "http://127.0.0.1:1", log: "/recorder/requests.jsonl" };
 const PASSED = { loopback: true, outbound: { reading: "unreachable", code: "ENETUNREACH" } };
 const FAILED = { loopback: true, outbound: { reading: "reachable", code: "ECONNREFUSED" } };
-const RAN_FENCED = { outcome: "ran", os: "linux 6.0", recorder: { ...RECORDER, check: PASSED } };
-const RAN_BARE = { outcome: "ran", os: "linux 6.0", recorder: RECORDER };
+const SLOTS = { values: { cwd: "/sandbox/workspace", shell: "zsh" } };
+const RAN_FENCED = {
+  outcome: "ran",
+  os: "linux 6.0",
+  recorder: { ...RECORDER, check: PASSED },
+  slots: SLOTS,
+};
+const RAN_BARE = { outcome: "ran", os: "linux 6.0", recorder: RECORDER, slots: SLOTS };
 
 const MISFITS: readonly [name: string, record: unknown, fence: Fence, message: string][] = [
   ["a fenced result with no control", RAN_BARE, "unshare", "without the control it needs"],
@@ -345,15 +351,38 @@ const MISFITS: readonly [name: string, record: unknown, fence: Fence, message: s
     "without the control it needs",
   ],
   ["an unfenced result carrying a control", RAN_FENCED, "none", "carrying a control"],
+  [
+    "a result without the slot reading taken where the harness ran",
+    { outcome: "ran", os: "linux 6.0", recorder: { ...RECORDER, check: PASSED } },
+    "unshare",
+    "not a result the fenced run writes",
+  ],
+  [
+    "a result whose slot values hold one that is no string",
+    { ...RAN_FENCED, slots: { values: { shell: 1 } } },
+    "unshare",
+    "not a result the fenced run writes",
+  ],
+  [
+    "a result whose reading is neither values nor a refusal",
+    { ...RAN_FENCED, slots: { values: {}, refusal: "both" } },
+    "unshare",
+    "not a result the fenced run writes",
+  ],
 ];
 
 test.each(MISFITS)("%s is refused by the outer process", (_name, record, fence, message) => {
   expect(() => insideResultOf(record, fence)).toThrow(message);
 });
 
-test("a result that fits its fence is accepted: a passing control under a fence, none under none", () => {
+test("a result that fits its fence is accepted: a passing control under a fence, none under none, the reading as values or as a refusal", () => {
   expect(insideResultOf(RAN_FENCED, "unshare").outcome).toBe("ran");
   expect(insideResultOf(RAN_BARE, "none").outcome).toBe("ran");
+  expect(
+    insideResultOf({ ...RAN_BARE, slots: { refusal: "the rule refused" } }, "none"),
+  ).toMatchObject({
+    slots: { refusal: "the rule refused" },
+  });
 });
 
 function binaryAt(path: string, root?: string): Binary {

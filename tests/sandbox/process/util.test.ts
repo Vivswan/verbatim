@@ -1,5 +1,6 @@
 // The sandbox's own scripts are read from the tree this module runs in, and a spawn ends as its exit or its timeout says.
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -13,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
 import {
+  gitEnvironment,
   runCollected,
   runCollectedSync,
   SANDBOX_SCRIPTS,
@@ -93,3 +95,27 @@ test.each(COLLECTORS)(
     await expect(collect(["verbatim-no-such-command"], options)).rejects.toThrow("ENOENT");
   },
 );
+
+// An external fact nothing else enforces: git reads GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM as its two configuration
+// files and GIT_CONFIG_NOSYSTEM as the switch, so under gitEnvironment an invalid global file in the home cannot fail
+// a reading, where under a bare home it fails every command (a review found the slot's and a reminder's readings apart).
+test("a git reading under gitEnvironment ignores an invalid global configuration in the home; the control under the bare home fails on it", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-util-git-"));
+  const home = join(scratch.path, "home");
+  const repository = join(scratch.path, "repository");
+  mkdirSync(home);
+  writeFileSync(join(home, ".gitconfig"), "[core\n");
+  execFileSync("git", ["init", "-q", repository], { env: gitEnvironment(process.env.PATH, home) });
+  // The control's git prints its refusal on stderr, which is the reading, not noise for the run's log.
+  const read = (env: Record<string, string>): string =>
+    execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+      cwd: repository,
+      env,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+
+  expect(read(gitEnvironment(process.env.PATH, home))).toBe("true");
+  expect(() => read({ PATH: process.env.PATH ?? "", HOME: home })).toThrow();
+});

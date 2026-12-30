@@ -117,7 +117,6 @@ export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcom
     rebuild: options.rebuild === true,
     fence: options.isolate ?? "auto",
     notice: options.notice ?? SILENT,
-    env: process.env,
     concurrency: options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency),
   });
 }
@@ -150,7 +149,6 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     stored,
     fence: options.isolate ?? "auto",
     notice,
-    env: process.env,
     concurrency,
   });
 

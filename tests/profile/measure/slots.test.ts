@@ -6,13 +6,13 @@
 // none the wiser.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempDisposableSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness, SlotInputs } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import {
@@ -27,9 +27,10 @@ import {
   markMeasured,
   profileSlots,
   rendererOf,
-  type SlotInputs,
+  rulesOf,
   type SlotRenderer,
   type SlotValues,
+  slotIdentity,
   slotsMarkedIn,
   slotValues,
   undeclaredSiteGap,
@@ -48,6 +49,7 @@ const INPUTS: SlotInputs = {
   workspace: "/tmp/probe/work",
   tree: "/tmp/probe/work",
   home: "/tmp/probe/home",
+  osHome: "/tmp/probe",
   model: "probe-model-7",
   date: "2026-01-02",
   tokenBudget: 190000,
@@ -219,11 +221,14 @@ test("the git slot answers as the harnesses' own git call does: true in a reposi
   }
 });
 
-test("filling a slot the request has no value for refuses, naming the rule", () => {
+test("filling a slot the request has no value for refuses, naming the rule, the plug-in's own where it has one", () => {
   const prompt = { text: "Shell: {shell}", slots: ["shell"] as const };
 
   expect(() => fillSlots(prompt, {})).toThrow(
     "no value for the shell slot: the login shell's name",
+  );
+  expect(() => fillSlots(prompt, {}, undefined, rulesOf(claudeCode))).toThrow(
+    "no value for the shell slot: the shell the harness picks",
   );
 });
 
@@ -1037,3 +1042,63 @@ test.each(LITERALS)(
     expect(undeclaredSites(underControl, both({ model: CONTROL_MODEL }), render)).toEqual([]);
   },
 );
+
+test("a plug-in's own slot rule replaces the shared value and note under the shared kind, is covered by the identity, and is refused for a slot outside its declaration", () => {
+  const own = {
+    ...example,
+    slotRules: { model: { note: "the model the plug-in reads", value: () => "own-model" } },
+  };
+
+  expect(slotValues(INPUTS, rulesOf(own)).model).toBe("own-model");
+  expect(slotValues(INPUTS, rulesOf({ ...example, slotRules: undefined })).model).toBe(
+    "probe-model-7",
+  );
+  expect(slotIdentity(own).rules.find((rule) => rule.name === "model")).toEqual({
+    name: "model",
+    kind: "name",
+    note: "the model the plug-in reads",
+  });
+  // The identity sees a reader through its note alone (the contract's rule), so a profile built under the shared
+  // reading is told apart from one under the plug-in's by the note, and a reader that keeps its note is not.
+  expect(slotIdentity(own)).not.toEqual(slotIdentity(example));
+  expect(
+    slotIdentity({
+      ...example,
+      slotRules: { model: { note: "the model the plug-in reads", value: () => "other" } },
+    }),
+  ).toEqual(slotIdentity(own));
+  expect(() =>
+    rulesOf({ ...example, slotRules: { timezone: { note: "a zone", value: () => "UTC" } } }),
+  ).toThrow("the timezone slot has a rule of the plug-in's own and is not among its slots");
+});
+
+// The control that the shared shell rule still serves the other harnesses: opencode's row measured `sh` under
+// SHELL=/bin/sh, where Claude Code's own reading names zsh with the login shell after it.
+test("the shell slot reads SHELL's basename for a plug-in with the shared rule, and the harness's own choice for one with its rule", () => {
+  // Claude Code's reading opens the placement's settings files, so the placement is a scratch tree, not a fixed path.
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
+  const placed = { ...INPUTS, home: join(scratch.path, "home"), tree: join(scratch.path, "work") };
+  const inputs = { ...placed, env: { SHELL: "/bin/sh" } };
+
+  expect(slotValues(inputs, rulesOf(opencode)).shell).toBe("sh");
+  expect(slotValues(inputs, rulesOf(claudeCode)).shell).toBe("zsh (login shell: sh)");
+  expect(slotValues({ ...placed, env: {} }, rulesOf(opencode)).shell).toBeUndefined();
+  expect(slotValues({ ...placed, env: {} }, rulesOf(claudeCode)).shell).toBe("zsh");
+});
+
+// A review found the git reminder's reading and the slot's apart under an invalid global configuration: both run
+// git with the machine's configuration files at the null device (gitEnvironment), so the home's file cannot fail it.
+test("the git slot answers true under an OS home, or a harness home, whose global configuration is invalid, as the harness's line does", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
+  const osHome = join(scratch.path, "home");
+  const home = join(osHome, ".harness");
+  const repository = join(scratch.path, "repository");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(osHome, ".gitconfig"), "[core\n");
+  writeFileSync(join(home, ".gitconfig"), "[core\n");
+  execFileSync("git", ["init", "-q", repository], { env: { PATH: process.env.PATH } });
+
+  expect(
+    slotValues({ ...INPUTS, tree: repository, home, osHome, env: { PATH: process.env.PATH } }).git,
+  ).toBe("true");
+});

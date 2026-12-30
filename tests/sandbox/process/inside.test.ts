@@ -55,6 +55,7 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
 
   const before = { ...process.env };
   process.env.VERBATIM_CALLER_MARKER = "leaked";
+  process.env.SHELL = "/bin/example-shell";
   try {
     const result = await runInside({
       harness: example.name,
@@ -79,10 +80,17 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
       },
     });
 
-    expect(result).toMatchObject({ outcome: "ran" });
+    // The reading is taken inside, from the environment the harness got: the shell slot names the SHELL laid there.
+    expect(result).toMatchObject({
+      outcome: "ran",
+      slots: {
+        values: expect.objectContaining({ cwd: workspace, model: MODEL, shell: "example-shell" }),
+      },
+    });
     expect(process.env.VERBATIM_CALLER_MARKER).toBeUndefined();
     expect(process.env).toMatchObject({
       PATH: before.PATH,
+      SHELL: "/bin/example-shell",
       HOME: home,
       XDG_CONFIG_HOME: join(home, ".config"),
       TMPDIR: before.TMPDIR,

@@ -17,7 +17,7 @@ import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records
 import type { Metrics, Request } from "../../../request/records.ts";
 import type { PickedFence } from "../../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../sandbox/process/home.ts";
-import type { SandboxRun } from "../../../sandbox/process/records.ts";
+import type { SandboxRun, SlotReading } from "../../../sandbox/process/records.ts";
 import { openPickedSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, mapStrings } from "../../../shared/json.ts";
@@ -81,6 +81,9 @@ export interface CapturedTurn {
 
   /** Every scripted call of the turn's run, the turn's own first. */
   readonly scriptedCalls: readonly ScriptedCall[];
+
+  /** The turn's slot values as read where the harness ran, or the rule's refusal. */
+  readonly slots: SlotReading;
 }
 
 /** What one suite left: its turns, the calls nothing was scripted for, the session files, and where it ran. */
@@ -161,13 +164,21 @@ function isScripted(record: Recorded): record is ScriptedCall {
   return record.answer === "scripted";
 }
 
-/** One captured turn from the scripted calls of its run: the first is the turn's own, absent for a turn that drew none. */
+/** One captured turn from its run's outcome: the first scripted call is the turn's own, absent for a turn that drew none. */
 export function capturedTurn(
   turn: Turn,
   before: SessionDocument,
-  scriptedCalls: readonly ScriptedCall[],
+  outcome: TurnOutcome,
 ): CapturedTurn {
-  return { turn, before, first: scriptedCalls[0], scriptedCalls };
+  const { scriptedCalls } = outcome;
+
+  return {
+    turn,
+    before,
+    first: scriptedCalls[0],
+    scriptedCalls,
+    slots: outcome.run.slots,
+  };
 }
 
 // A scripted tool call's result is the tool_result under its id in the call that followed; nothing else counts.
@@ -382,7 +393,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       );
     }
 
-    turns.push(capturedTurn(turn, before, outcome.scriptedCalls));
+    turns.push(capturedTurn(turn, before, outcome));
     sideCalls.push(...outcome.sideCalls);
     last = outcome;
   }

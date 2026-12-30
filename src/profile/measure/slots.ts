@@ -1,14 +1,18 @@
 // The slot rules: the values a request varies by, each with one rule that names its value from where a request is
-// made. The probe finds a value in the live request where the plug-in says the harness prints it, by bounded exact
+// made, the shared rule's or the plug-in's own where the harness reads the value another way. The probe finds a value in the live request where the plug-in says the harness prints it, by bounded exact
 // match of its spelling right after the text that precedes it, or in the wire leaf named, and marks it; the same
 // rule fills the mark at request time, so the derived-vs-live diff is taken after the rule has spoken. A spelling
 // of a name slot's value outside every declared site is left as text and listed, never marked: a model string equal
 // to a tag name marked away would lose the derive its boundary.
 import { platform, release, type, version } from "node:os";
 import { basename } from "node:path";
-import { sortBy, uniqBy } from "es-toolkit";
-import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
-import { runCollectedSync } from "../../sandbox/process/util.ts";
+import { mapValues, sortBy, uniqBy } from "es-toolkit";
+import type {
+  Harness as Plugin,
+  SlotInputs,
+  SlotValueRule,
+} from "../../harnesses/contract/records.ts";
+import { gitEnvironment, runCollectedSync } from "../../sandbox/process/util.ts";
 import {
   type JsonKeys,
   type JsonObject,
@@ -34,8 +38,8 @@ import { leafMatcher, leafPattern, occurrences, sessionPlacements } from "./unst
 /** The kind of the unverified row a build adds where a name slot's value stands outside every declared site. */
 export const UNDECLARED_SITE_KIND = "undeclared-site";
 
-/** The rule of every slot; the record's key type holds it complete, and its key order is the slots' order. */
-export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
+/** The shared rule of every slot; the record's key type holds it complete, and its key order is the slots' order. */
+export const SLOT_RULES: SlotRules = {
   cwd: {
     kind: "path",
     note: "the workspace path the session claims",
@@ -60,7 +64,7 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
   },
   shell: {
     kind: "word",
-    note: "the login shell's name, from SHELL",
+    note: "the login shell's name, from SHELL in the environment the harness starts from",
     value: (inputs) => {
       const shell = inputs.env.SHELL;
       return shell === undefined || shell === "" ? undefined : basename(shell);
@@ -68,15 +72,18 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
   },
   git: {
     kind: "word",
-    note: "whether git sees a work tree at the workspace's files, as true or false",
+    note: "whether git sees a work tree at the workspace's files, as true or false, read under the OS home with the machine's git configuration out",
     // What git answers is what the harness prints: git.ts repo.discover runs `git rev-parse` beside the nearest
     // `.git`. The caller's git variables stay out, as under the fence; a GIT_DIR would answer for another
-    // repository. A home is kept, which a `~` in the repository's configuration needs.
+    // repository. HOME is the OS home, where a `~` in the repository's configuration expands, never the harness
+    // home; the machine's configuration files stay out (gitEnvironment), as every git reading of a tree keeps them.
+    // Measured on the harness whose line this fills: a broken .gitconfig under the OS home, under the harness home,
+    // or under $XDG_CONFIG_HOME/git leaves its line `true` (its GAPS git row).
     value: (inputs) => {
       try {
         const result = runCollectedSync(["git", "rev-parse", "--is-inside-work-tree"], {
           cwd: inputs.tree,
-          env: { PATH: inputs.env.PATH ?? "", HOME: inputs.home },
+          env: gitEnvironment(inputs.env.PATH, inputs.osHome),
         });
 
         return String(result.code === 0 && result.stdout.trim() === "true");
@@ -148,22 +155,6 @@ const DIGEST_VALUES: Readonly<Record<SlotName, string>> = {
   timezone: "UTC",
 };
 
-/** What the rules read: the workspace the session claims and the tree holding its files, the harness home, the model, the day, the budget the harness reports, and the environment. */
-export interface SlotInputs {
-  readonly workspace: string;
-  readonly tree: string;
-  readonly home: string;
-  readonly model: string;
-
-  /** The day as `YYYY-MM-DD`. */
-  readonly date: string;
-
-  /** The context budget the harness tells the model, in tokens; absent where the harness states none. */
-  readonly tokenBudget?: number;
-
-  readonly env: Readonly<Record<string, string | undefined>>;
-}
-
 /**
  * What a slot's value is like, which decides where a plug-in may declare it and what a spelling outside its sites
  * means.
@@ -175,11 +166,12 @@ export interface SlotInputs {
 export type SlotKind = "path" | "name" | "word";
 
 /** One rule: what the slot's value is like, what the slot stands for, and its value for a given request. */
-export interface SlotRule {
+export interface SlotRule extends SlotValueRule {
   readonly kind: SlotKind;
-  readonly note: string;
-  value(inputs: SlotInputs): string | undefined;
 }
+
+/** The rule of every slot, the shared one or a plug-in's own: what `slotValues` reads. */
+export type SlotRules = Readonly<Record<SlotName, SlotRule>>;
 
 /** The value of each slot a request has one for. */
 export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
@@ -191,8 +183,8 @@ export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
  */
 export type SlotRenderer = (name: SlotName, value: string) => readonly SlotSite[];
 
-/** What a plug-in says of the slots: the ones its requests carry, and how it spells each; the renderer and the digest read it. */
-export type SlotDeclaration = Pick<Plugin, "slots" | "slotSite">;
+/** What a plug-in says of the slots: the ones its requests carry, how it spells each, and its own reading of one; the renderer, the rules, and the digest read it. */
+export type SlotDeclaration = Pick<Plugin, "slots" | "slotSite" | "slotRules">;
 
 /** The slot rules as a profile's probe digest covers them: every rule's name, kind, and note in order, and each declared slot's sites for a fixed value. */
 export interface SlotIdentity {
@@ -327,19 +319,47 @@ export function rendererOf(plugin: SlotDeclaration): SlotRenderer {
 }
 
 /**
- * The slot rules' identity for `plugin`, which its profiles' probe digest covers, so a changed rule, declaration, or
- * spelling rebuilds a stored profile on first use; a declaration's order is no part of it.
+ * The rule of every slot as `plugin` reads it: its own rule where it declares one, under the shared rule's kind,
+ * the shared rule elsewhere.
  *
- * @throws {Error} a name or word slot is declared with a bare site for the digest's sample value, named by slot
+ * @throws {Error} the plug-in declares a rule for a slot outside its `slots`, named by slot
+ */
+export function rulesOf(plugin: SlotDeclaration): SlotRules {
+  const own = plugin.slotRules ?? {};
+  const declared = new Set<SlotName>(plugin.slots);
+  for (const name of Object.keys(own) as SlotName[]) {
+    if (!declared.has(name)) {
+      throw new Error(
+        `the ${name} slot has a rule of the plug-in's own and is not among its slots`,
+      );
+    }
+  }
+
+  return mapValues(SLOT_RULES, (rule, name) => {
+    const reading = own[name];
+    if (reading === undefined) return rule;
+
+    return { kind: rule.kind, note: reading.note, value: reading.value };
+  });
+}
+
+/**
+ * The slot rules' identity for `plugin`, which its profiles' probe digest covers, so a changed rule, declaration, or
+ * spelling rebuilds a stored profile on first use; a declaration's order is no part of it. A rule is covered by its
+ * kind and note, never its function, so a reader that changes carries a new note (the contract's `slotRules`).
+ *
+ * @throws {Error} a name or word slot is declared with a bare site for the digest's sample value, named by slot, or
+ *   a rule of the plug-in's own names a slot outside its declaration
  */
 export function slotIdentity(plugin: SlotDeclaration): SlotIdentity {
   const { declared, spell } = declarationOf(plugin);
+  const rules = rulesOf(plugin);
 
   return {
     rules: SLOT_NAMES.map((name) => ({
       name,
-      kind: SLOT_RULES[name].kind,
-      note: SLOT_RULES[name].note,
+      kind: rules[name].kind,
+      note: rules[name].note,
     })),
     declared: SLOT_NAMES.filter((name) => declared.has(name)).map((name) => ({
       name,
@@ -430,10 +450,15 @@ export function localDate(instant: Date = new Date(), zone: string = processZone
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
-/** Every slot's value for a request, from the rules; a slot whose rule has no value is absent. */
-export function slotValues(inputs: SlotInputs): SlotValues {
+/**
+ * Every slot's value for a request, from `rules` (the shared ones, or a plug-in's through `rulesOf`); a slot whose
+ * rule has no value is absent.
+ *
+ * @throws {Error} a rule refuses, as a harness that cannot name a value it needs would
+ */
+export function slotValues(inputs: SlotInputs, rules: SlotRules = SLOT_RULES): SlotValues {
   const entries = SLOT_NAMES.flatMap((name): [SlotName, string][] => {
-    const value = SLOT_RULES[name].value(inputs);
+    const value = rules[name].value(inputs);
     return value === undefined || value === "" ? [] : [[name, value]];
   });
 
@@ -530,6 +555,7 @@ export function findSlots(
  * Fill a marked prompt's slots from the values a request has, in one pass, so a value that contains a marker is
  * left as it is.
  *
+ * @param rules - the rules a missing value is named by, the plug-in's own through `rulesOf`
  * @throws {Error} a slot the prompt lists has no value here, or an empty one, or is one the harness never prints,
  *   or the prompt marks a spelling of it the harness has no site for
  */
@@ -537,6 +563,7 @@ export function fillSlots(
   prompt: MarkedPrompt,
   values: SlotValues,
   render: SlotRenderer = sameText,
+  rules: SlotRules = SLOT_RULES,
 ): string {
   if (prompt.slots.length === 0) return prompt.text;
 
@@ -544,7 +571,7 @@ export function fillSlots(
   for (const name of prompt.slots) {
     const value = values[name];
     if (value === undefined) {
-      throw new Error(`no value for the ${name} slot: ${SLOT_RULES[name].note}`);
+      throw new Error(`no value for the ${name} slot: ${rules[name].note}`);
     }
 
     const sites = render(name, value);
@@ -621,11 +648,13 @@ export function fillPrompt(
   prompt: Prompt,
   values: SlotValues,
   render: SlotRenderer = sameText,
+  rules: SlotRules = SLOT_RULES,
 ): FilledPrompt {
   const cut = prompt.slots.length === 0 ? undefined : straddled(prompt);
   if (cut !== undefined) throw new Error(`an unstable span cuts the ${cut} marker`);
 
-  const fill = (text: string): string => fillSlots({ text, slots: prompt.slots }, values, render);
+  const fill = (text: string): string =>
+    fillSlots({ text, slots: prompt.slots }, values, render, rules);
   const unstable: Span[] = [];
   let text = "";
   let from = 0;
@@ -853,11 +882,12 @@ export function fillProfile<T extends MeasuredFields>(
   profile: T,
   values: SlotValues,
   render: SlotRenderer = sameText,
+  rules: SlotRules = SLOT_RULES,
 ): T {
   const slots = profileSlots(profile);
-  const fill = (text: string): string => fillSlots({ text, slots }, values, render);
+  const fill = (text: string): string => fillSlots({ text, slots }, values, render, rules);
   const filled = mapStrings(measuredText(profile), fill) as unknown as MeasuredText;
-  const prompt = fillPrompt({ ...profile.prompt, slots }, values, render);
+  const prompt = fillPrompt({ ...profile.prompt, slots }, values, render, rules);
 
   return { ...profile, ...filled, prompt: { ...prompt, slots: [] } };
 }

@@ -118,6 +118,9 @@ export interface Recorder extends AsyncDisposable {
   /** The path of requests.jsonl. */
   readonly log: string;
 
+  /** When the first call a scripted turn answered arrived; none until one has. */
+  readonly firstScripted: Date | undefined;
+
   /** Closes the server; rejects with the first write to requests.jsonl that failed, if any did. */
   stop(): Promise<void>;
 }
@@ -310,11 +313,13 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
   let serial = options.callsBefore;
   let settling: Promise<unknown> = Promise.resolve();
   let failure: Error | undefined;
+  let firstScripted: Date | undefined;
 
   const settle = async (arrival: Arrival, time: Date): Promise<Reply> => {
     serial += 1;
     const call = { ...arrival, serial, time, head: headOf(arrival) };
     const { recorded, reply } = outcome(call, script, options.harness);
+    if (recorded.answer === "scripted") firstScripted ??= time;
 
     try {
       await appendRecord(log, recorded);
@@ -363,6 +368,9 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
   return {
     url: `http://${HOST}:${address.port}`,
     log,
+    get firstScripted() {
+      return firstScripted;
+    },
     stop,
     [Symbol.asyncDispose]: stop,
   };

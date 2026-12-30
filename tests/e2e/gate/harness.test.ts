@@ -249,7 +249,6 @@ async function rebuilt(subject: Ready, profile: Profile, timings: Timing[]): Pro
         stored: profile,
         fence: profile.fence,
         notice: () => {},
-        env: process.env,
       }),
     );
 

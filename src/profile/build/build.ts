@@ -48,21 +48,18 @@ import {
   fillProfile,
   fillPrompt,
   findSlots,
-  localDate,
   type MarkingValues,
   markLive,
   markMeasured,
   markStrings,
   profileSlots,
   rendererOf,
-  SLOT_RULES,
-  type SlotInputs,
+  rulesOf,
   type SlotRenderer,
   type SlotValues,
   slotIdentity,
   slotMatches,
   slotsMarkedIn,
-  slotValues,
   undeclaredSiteGap,
   undeclaredSites,
   type Varying,
@@ -177,7 +174,6 @@ export interface BuildInput {
   readonly provider?: string;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
-  readonly env: Readonly<Record<string, string | undefined>>;
 
   /** Where the probe's requests and session files are copied; absent keeps nothing. */
   readonly evidence?: string;
@@ -607,22 +603,14 @@ export function leafLists(leaves: readonly VariedLeaf[]): LeafLists {
   };
 }
 
-// The slot inputs of a live run: the day is the run's own, read from its call's instant, never this process's clock,
-// so a build that straddles local midnight fills the derive with the day the harness printed, as the finder found it.
-function inputsOf(
-  placement: Placement,
-  model: string,
-  env: BuildInput["env"],
-  call: Answered,
-): SlotInputs {
-  return {
-    workspace: placement.workspace,
-    tree: placement.tree,
-    home: placement.home,
-    model,
-    date: localDate(new Date(call.time)),
-    env,
-  };
+// The slot values of a live turn, read inside the fence where the harness ran (its environment, its view of the
+// files, its call's day), never computed here; a rule that refused there fails the build by its words.
+function valuesOf(turn: AnsweredTurn, where: string): SlotValues {
+  if ("refusal" in turn.slots) {
+    throw new Error(`${where}: a slot rule refused inside the fence: ${turn.slots.refusal}`);
+  }
+
+  return turn.slots.values;
 }
 
 // A plug-in that declares one dialect while the harness speaks another is refused at the first capture that shows it.
@@ -771,11 +759,17 @@ async function captureRun(
 }
 
 // The first turn's call, which every capture the build reads has drawn.
-function firstCall(capture: ProbeCapture): Answered {
-  const call = capture.turns[0]?.first;
-  if (call === undefined) throw new Error(`${capture.suite}: the first turn drew no model call`);
+function firstAnswered(capture: ProbeCapture): AnsweredTurn {
+  const turn = capture.turns[0];
+  if (turn === undefined || !answered(turn)) {
+    throw new Error(`${capture.suite}: the first turn drew no model call`);
+  }
 
-  return call;
+  return turn;
+}
+
+function firstCall(capture: ProbeCapture): Answered {
+  return firstAnswered(capture).first;
 }
 
 function firstRequest(capture: ProbeCapture): Request {
@@ -880,7 +874,7 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
 }
 
 /** What the digest reads of a plug-in: its suites, its slot declaration, and its declared providers. */
-export type Digested = Pick<Plugin, "probe" | "slots" | "slotSite" | "providers">;
+export type Digested = Pick<Plugin, "probe" | "slots" | "slotSite" | "slotRules" | "providers">;
 
 /**
  * The digest a profile is built under: the plug-in's probe suites with their files laid at a fixed placement, the
@@ -958,11 +952,11 @@ function turnGaps(
   turn: CapturedTurn,
   label: string,
 ): Gap[] {
-  if (turn.first === undefined) return [];
+  if (!answered(turn)) return [];
   // The requested string, as `request` fills: the wire's model may be the harness's rewriting of it.
-  const values = slotValues(inputsOf(placement, input.model, input.env, turn.first));
+  const values = valuesOf(turn, label);
   const render = rendererOf(input.plugin);
-  const filled = fillProfile(draft, values, render);
+  const filled = fillProfile(draft, values, render, rulesOf(input.plugin));
   let derived: Request;
   try {
     derived = input.plugin.deriveRequest(turn.before, filled, turn.turn, placement, values);
@@ -985,37 +979,32 @@ function turnGaps(
 // One turn's live request as the harness sent it, with the placement's slot values and the session the run
 // continued; the values under the requested string, as `request` fills (the wire's model may be the harness's
 // rewriting of it).
-function runRequest(first: Answered, capture: ProbeCapture, input: BuildInput): RunRequest {
+function runRequest(turn: AnsweredTurn, capture: ProbeCapture): RunRequest {
   return {
-    live: liveOf(first),
-    values: slotValues(inputsOf(capture, input.model, input.env, first)),
+    live: liveOf(turn.first),
+    values: valuesOf(turn, capture.suite),
     sessionId: capture.files.sessionId,
   };
 }
 
 // The same turn of the same suite in the other run, when it drew a call.
-function otherRequest(
-  other: Run,
-  suite: string,
-  index: number,
-  input: BuildInput,
-): RunRequest | undefined {
+function otherRequest(other: Run, suite: string, index: number): RunRequest | undefined {
   const capture = other.captures.find((candidate) => candidate.suite === suite);
   const turn = capture?.turns[index];
-  if (capture === undefined || turn?.first === undefined) return undefined;
+  if (capture === undefined || turn === undefined || !answered(turn)) return undefined;
 
-  return runRequest(turn.first, capture, input);
+  return runRequest(turn, capture);
 }
 
 // Every captured turn of the first run paired with the second run's same turn.
 function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   return first.captures.flatMap((capture) =>
     capture.turns.map((turn, index) => {
-      const other = otherRequest(second, capture.suite, index, input);
+      const other = otherRequest(second, capture.suite, index);
       const leaves =
-        turn.first === undefined || other === undefined
+        !answered(turn) || other === undefined
           ? []
-          : variedLeaves(input.plugin, runRequest(turn.first, capture, input), other);
+          : variedLeaves(input.plugin, runRequest(turn, capture), other);
 
       return {
         capture,
@@ -1157,15 +1146,7 @@ async function writerGaps(
       break;
     }
 
-    open.push(
-      ...turnGaps(
-        input,
-        draft,
-        placement,
-        capturedTurn(turn, before, outcome.scriptedCalls),
-        label,
-      ),
-    );
+    open.push(...turnGaps(input, draft, placement, capturedTurn(turn, before, outcome), label));
   }
 
   return { open, settled };
@@ -1279,21 +1260,16 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
   };
   const lastUser = lastUserTurn(first.base);
   const values: MarkingValues = {
-    prompt: slotValues(inputsOf(first.base, input.model, input.env, firstCall(first.base))),
-    turn: slotValues(inputsOf(first.base, input.model, input.env, lastUser.first)),
-    compact:
-      compaction === undefined
-        ? {}
-        : slotValues(inputsOf(compaction.capture, input.model, input.env, compaction.turn.first)),
+    prompt: valuesOf(firstAnswered(first.base), first.base.suite),
+    turn: valuesOf(lastUser, first.base.suite),
+    compact: compaction === undefined ? {} : valuesOf(compaction.turn, compaction.capture.suite),
   };
   const marked = markMeasured(unmarked, values.prompt, render);
   const turn = markLive(liveOf(lastUser.first), values.turn, render, "turn");
   // The second run's prompt and first-turn framing, marked with that run's values, against the first run's marked
   // ones: the prompt's variation must be named, since the prompt is cloned; the framing's is recorded named or not,
   // the first run's framing the profile's marked one where its reading found one, else that reading.
-  const secondValues = slotValues(
-    inputsOf(second.base, input.model, input.env, firstCall(second.base)),
-  );
+  const secondValues = valuesOf(firstAnswered(second.base), second.base.suite);
   const secondText = secondPromptText(second, secondValues, render);
   const promptNamed = promptSpans(input.plugin, marked.prompt.text, secondText);
   const firstTurn: FirstTurnReading =
@@ -1359,8 +1335,9 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   });
   const prompt = fields.prompt;
   const undeclared = undeclaredGaps(fields, values, render, lists, input.notice);
+  const rules = rulesOf(input.plugin);
   const known: Gaps = {
-    slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),
+    slots: profileSlots(fields).map((name) => ({ kind: name, note: rules[name].note })),
     unstable: [
       ...spanRows(prompt.text, promptNamed, "prompt"),
       ...framing.rows,

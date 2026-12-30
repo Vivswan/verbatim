@@ -49,7 +49,7 @@ const log = join(input.logDirectory, "requests.jsonl");
 mkdirSync(input.logDirectory, { recursive: true });
 writeFileSync(log, ${line});
 const recorder = { url: "http://127.0.0.1:1", log };
-writeFileSync(resultPath, JSON.stringify({ outcome: "ran", os: "linux 0", recorder }) + "\\n");
+writeFileSync(resultPath, JSON.stringify({ outcome: "ran", os: "linux 0", recorder, slots: { values: {} } }) + "\\n");
 process.exit(${code});
 `;
 }

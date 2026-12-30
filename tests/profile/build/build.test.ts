@@ -26,6 +26,7 @@ import {
   EXAMPLE_COMPACTION_PROMPT,
   EXAMPLE_PROMPT,
   EXAMPLE_TOOLS,
+  MODEL_VAR,
 } from "../../../src/harnesses/example/harness/records.ts";
 import {
   type BuildInput,
@@ -61,6 +62,7 @@ import {
 } from "../../../src/profile/store/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { withVariable } from "../../helpers/host/env.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
 import { freshPool } from "../../helpers/profile/pool.ts";
@@ -1160,8 +1162,12 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
   expect(leafLists(siblings)).toEqual({ unstable: [pattern], owned: [], varied: [pattern] });
 });
 
+// The build also carries the incident behind the slot readings: the shared shell rule once read this process's
+// environment while the fenced harness started from another, so a slot froze unmarked. This process sets the
+// example's model variable to another name for the build; the fence lays its own, the values are read there, and
+// the live model is marked all the same.
 test(
-  "a build under another model string asks the harness for it everywhere: the profile names it, the probe's request carries it, and every trajectory the writer suite hands the store, root and child, names it",
+  "a build under another model string asks the harness for it everywhere (the profile, the probe's request, every trajectory the writer suite hands the store), and this process's own model variable, set to another name, does not reach the reading",
   async () => {
     const written: (string | undefined)[][] = [];
     const plugin: Harness = {
@@ -1177,10 +1183,12 @@ test(
         },
       },
     };
-
-    const profile = await buildProfile(input(plugin, "other-model"));
+    const profile = await withVariable(MODEL_VAR, "host-model", () =>
+      buildProfile(input(plugin, "other-model")),
+    );
 
     expect(profile.model).toBe("other-model");
+    expect(profile.gaps.slots.map((slot) => slot.kind)).toContain("model");
     expect(profile.derived_exact).toBe(true);
     expect(profile.request.turn.body).toMatchObject({ model: "{model}" });
     // One write per member at least: a member the writer refuses by path is written again less those paths.
@@ -1260,9 +1268,9 @@ test(
 );
 
 // The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
-// declaration, and how it spells a slot, and of the rules their kinds, which decide what a build lists; a
-// declaration's order is no fact, so a reordered one keeps every stored profile current.
-test("probeDigest moves with a probe suite, a declared slot, and a slot's spelling, not with the declaration's order", () => {
+// declaration, how it spells a slot, and its own reading of one, and of the rules their kinds, which decide what a
+// build lists; a declaration's order is no fact, so a reordered one keeps every stored profile current.
+test("probeDigest moves with a probe suite, a declared slot, a slot's spelling, and a rule of the plug-in's own, not with the declaration's order", () => {
   const digest = probeDigest(example);
 
   expect(probeDigest({ ...example, slots: [...example.slots].reverse() })).toBe(digest);
@@ -1270,5 +1278,11 @@ test("probeDigest moves with a probe suite, a declared slot, and a slot's spelli
   expect(probeDigest({ ...example, probe: example.probe.slice(1) })).not.toBe(digest);
   expect(
     probeDigest({ ...example, slotSite: (_name, value) => [{ before: "at ", text: value }] }),
+  ).not.toBe(digest);
+  expect(
+    probeDigest({
+      ...example,
+      slotRules: { model: { note: "the model the plug-in reads", value: () => "own" } },
+    }),
   ).not.toBe(digest);
 });

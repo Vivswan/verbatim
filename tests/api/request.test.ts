@@ -46,6 +46,7 @@ import { droppedBefore } from "../../src/harnesses/contract/records.ts";
 import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
 
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
+import { MODEL_VAR } from "../../src/harnesses/example/harness/records.ts";
 import { buildProfile } from "../../src/profile/build/build.ts";
 import { localDate } from "../../src/profile/measure/slots.ts";
 import {
@@ -145,13 +146,16 @@ afterAll(async () => {
 });
 
 test(
-  "derived: the model is the trajectory's unless given, and the body is the request through the example's anthropic dialect; a model the cache holds no profile for is built under it on first use",
+  "derived: the model is the trajectory's unless given, over a model variable set in this process, and the body is the request through the example's anthropic dialect; a model the cache holds no profile for is built under it on first use",
   async () => {
     using cache = cacheScope();
     await writeProfile(cache.root, exact);
 
     const key = { ...EXAMPLE_KEY, model: "other-model" };
     expect(await storedProfile(cache.root, key)).toBeUndefined();
+    // The launch hands the binary the model asked for as its variable, so one set here names nothing the request asks.
+    vi.stubEnv(MODEL_VAR, "host-model");
+    onTestFinished(() => vi.unstubAllEnvs());
 
     const derived = await request({ harness: example, atif: fx.atif("fresh"), turn: TURN });
     const fixed = await request({
@@ -219,6 +223,22 @@ test(
     const checked = await requestCheck(inputs);
 
     expect(checked).toMatchObject({ entries: [], report: "" });
+  },
+  BUILD_CAP,
+);
+
+// Measured on a real harness: a check whose derived half read the shell from the caller's SHELL while the fenced
+// live run printed its own drew the whole environment piece as a difference. The derived half fills from the slot
+// values read where the live turn ran, and a model variable set here, which the fence lays as its own, moves nothing.
+test(
+  "requestCheck fills its derived half from the fenced run's own slot reading, so a caller's environment that names another value leaves the check exact",
+  async () => {
+    vi.stubEnv(MODEL_VAR, "host-model");
+    onTestFinished(() => vi.unstubAllEnvs());
+
+    const remainder = await requestCheck({ harness: example, atif: fx.atif("fresh"), turn: TURN });
+
+    expect(remainder).toMatchObject({ entries: [], report: "" });
   },
   BUILD_CAP,
 );

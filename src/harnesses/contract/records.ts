@@ -538,6 +538,30 @@ export interface SessionStore {
   exemplars(files: SessionFiles): Promise<Exemplars>;
 }
 
+/** What a slot rule reads: the workspace the session claims and the tree holding its files, the harness home and the OS home, the model, the day, the budget the harness reports, and the environment the harness starts from. */
+export interface SlotInputs {
+  readonly workspace: string;
+  readonly tree: string;
+  readonly home: string;
+  readonly osHome: string;
+  readonly model: string;
+
+  /** The day as `YYYY-MM-DD`. */
+  readonly date: string;
+
+  /** The context budget the harness tells the model, in tokens; absent where the harness states none. */
+  readonly tokenBudget?: number;
+
+  /** The environment the harness starts from: the caller's for a derived request, the fence's for a live run. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+/** A slot's value rule: what the slot stands for, and its value where a request is made, or none where the harness prints none. */
+export interface SlotValueRule {
+  readonly note: string;
+  value(inputs: SlotInputs): string | undefined;
+}
+
 /**
  * One harness plug-in; `name` is the CLI's name for it and its folder under `src/harnesses/`, `verifiedVersion` the
  * harness version its shapes were measured at, which a session it reads need not match.
@@ -586,6 +610,14 @@ export interface Harness {
    * carries (a model string spelling a tag name or an item type) would mark the literal away.
    */
   slotSite(name: SlotName, value: string): SlotSites;
+
+  /**
+   * This harness's own reading of a declared slot whose value the shared rule (src/profile/measure/slots.ts) names
+   * another way: the rule's note and value in place of the shared one's, the slot's kind kept. The note is the
+   * reading's identity: the probe digest covers it and not the function, so a changed reader carries a changed note,
+   * which rebuilds a stored profile on first use; a rule for a slot outside `slots` is refused there.
+   */
+  readonly slotRules?: Readonly<Partial<Record<SlotName, SlotValueRule>>>;
 
   /**
    * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text

@@ -225,7 +225,6 @@ export async function profileFor(
     ...(provider === undefined ? {} : { provider }),
     fence,
     notice,
-    env: process.env,
   });
   await writeProfile(root, profile);
 

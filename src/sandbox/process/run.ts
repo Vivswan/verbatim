@@ -8,6 +8,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
+import Ajv2020 from "ajv/dist/2020.js";
 import type { Binary } from "../../harnesses/contract/records.ts";
 import { processZone } from "../../profile/measure/slots.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
@@ -36,6 +37,7 @@ import type {
   SandboxOptions,
   SandboxPaths,
   SandboxRun,
+  SlotReading,
 } from "./records.ts";
 import {
   type Collected,
@@ -46,6 +48,24 @@ import {
   shippedScript,
 } from "./util.ts";
 
+// The slot reading a result carries, held by the validator: the values as a record of strings, or the refusal;
+// the compile is one-time, as the request module's calendar-day one.
+const isSlotReading = new Ajv2020({ strict: true }).compile<SlotReading>({
+  oneOf: [
+    {
+      type: "object",
+      properties: { values: { type: "object", additionalProperties: { type: "string" } } },
+      required: ["values"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: { refusal: { type: "string" } },
+      required: ["refusal"],
+      additionalProperties: false,
+    },
+  ],
+});
 const RUNS_DIR = "runs";
 const INPUT_FILE = "input.json";
 const RESULT_FILE = "result.json";
@@ -154,17 +174,28 @@ function parseRecorder(value: unknown): InsideRecorder | undefined {
   return check === undefined ? undefined : { url: value.url, log: value.log, check };
 }
 
+// The slot reading a result carries, as the inner program read it where the harness ran.
+function parseSlots(value: unknown): SlotReading | undefined {
+  return isSlotReading(value) ? value : undefined;
+}
+
 function parseResult(value: unknown): InsideResult | undefined {
   if (!isJsonObject(value) || typeof value.os !== "string") return undefined;
 
   const { outcome, os, failure } = value;
   const recorder = parseRecorder(value.recorder);
-  if (outcome === "ran" && recorder !== undefined && failure === undefined) {
-    return { outcome, os, recorder };
+  const slots = parseSlots(value.slots);
+  if (outcome === "ran" && recorder !== undefined && slots !== undefined && failure === undefined) {
+    return { outcome, os, recorder, slots };
   }
 
-  if (outcome === "stopped" && recorder !== undefined && typeof failure === "string") {
-    return { outcome, os, recorder, failure };
+  if (
+    outcome === "stopped" &&
+    recorder !== undefined &&
+    slots !== undefined &&
+    typeof failure === "string"
+  ) {
+    return { outcome, os, recorder, failure, slots };
   }
 
   if (outcome === "refused" && value.recorder === undefined && typeof failure === "string") {
@@ -286,6 +317,7 @@ async function runOnce(
     recorderUrl: result.recorder.url,
     check: result.recorder.check,
     calls: await readLog(result.recorder.log),
+    slots: result.slots,
     exitCode: collected.code,
     stdout: collected.stdout,
     stderr: collected.stderr,

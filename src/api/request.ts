@@ -28,6 +28,7 @@ import type {
   Harness as Plugin,
   Reduced,
   SessionDocument,
+  SlotInputs,
   Turn,
   UnsupportedField,
 } from "../harnesses/contract/records.ts";
@@ -53,6 +54,7 @@ import {
   fillPrompt,
   localDate,
   rendererOf,
+  rulesOf,
   type SlotValues,
   slotValues,
 } from "../profile/measure/slots.ts";
@@ -72,6 +74,7 @@ import { translate } from "../request/translate.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../sandbox/process/home.ts";
 import { layoutOf, placementLayout, placementOf } from "../sandbox/process/placement.ts";
+import type { SlotReading } from "../sandbox/process/records.ts";
 import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
@@ -229,6 +232,9 @@ interface Captured {
   readonly day: CalendarDay;
   readonly placement: Placement;
   readonly reduced: Reduced;
+
+  /** The slot values as read inside the fence where the live turn ran, or the rule's refusal. */
+  readonly slots: SlotReading;
 }
 
 /** A request on the document as written, that document, and for a live request the derived reference it is read through, where there is one. */
@@ -377,8 +383,23 @@ async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prep
   };
 }
 
-function valuesIn(placement: Placement, settings: Settings): SlotValues {
-  return slotValues({ ...placement, model: settings.model, date: settings.date, env: process.env });
+// The slot values of a request made here, in `placement` from this process's environment and files: a derived
+// request is made where the caller stands.
+function valuesIn(run: Prepared, placement: Placement, environment: SlotInputs["env"]): SlotValues {
+  const { settings } = run;
+
+  return slotValues(
+    { ...placement, model: settings.model, date: settings.date, env: environment },
+    rulesOf(run.plugin),
+  );
+}
+
+// The slot values of a live turn, read inside the fence where the harness ran, so the derived half fills with what
+// the harness saw; a rule that refused there refuses the derive by its words.
+function liveValues(captured: Captured): SlotValues {
+  if ("refusal" in captured.slots) throw new Error(captured.slots.refusal);
+
+  return captured.slots.values;
 }
 
 // The index a translated path holds at `at`; a key of another kind there is the derive's defect, named.
@@ -489,9 +510,13 @@ export function callerRefusal(
 // own words, which may spell a marker, are never touched. The document is the one as written, under every path, so
 // the request's origins are in its coordinates, as is every alignment on it, until a result reads them back; a
 // refusal the plug-in raises by path is read back here, the one place every derivation passes.
-function derive(run: Prepared, reduced: Reduced, placement: Placement): Request {
-  const values = valuesIn(placement, run.settings);
-  const filled = fillProfile(run.profile, values, rendererOf(run.plugin));
+function derive(
+  run: Prepared,
+  reduced: Reduced,
+  placement: Placement,
+  values: SlotValues,
+): Request {
+  const filled = fillProfile(run.profile, values, rendererOf(run.plugin), rulesOf(run.plugin));
   const { document, removed } = reduced;
   try {
     return run.plugin.deriveRequest(document, filled, run.settings.turn, placement, values);
@@ -582,6 +607,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     day: calendarDay(localDate(new Date(first.time))),
     placement,
     reduced,
+    slots: outcome.run.slots,
   };
 }
 
@@ -624,7 +650,7 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
   const request = await afterDrop(reduced.dropped, async () => {
     refuseInexact(run);
 
-    return derive(run, reduced, placement);
+    return derive(run, reduced, placement, valuesIn(run, placement, process.env));
   });
 
   return { request, reduced };
@@ -666,9 +692,10 @@ export async function request(options: RequestOptions): Promise<RequestResult> {
 // a live map reads; a derive the plug-in refuses leaves the live request to its calls and its order, and says so.
 // (An inexact profile is no refusal here: a derive that is off still pairs with the live request wherever the two
 // hold the same messages.)
-function referenceFor(run: Prepared, reduced: Reduced, placement: Placement): Request | undefined {
+function referenceFor(run: Prepared, captured: Captured): Request | undefined {
+  const { reduced, placement } = captured;
   try {
-    return derive(run, reduced, placement);
+    return derive(run, reduced, placement, liveValues(captured));
   } catch (error) {
     run.notice(
       `the derived request could not be built, so the live one is mapped by its calls and its order: ${messageOf(error)}`,
@@ -681,11 +708,12 @@ function referenceFor(run: Prepared, reduced: Reduced, placement: Placement): Re
 // The real binary's request, and the derived one for the same placement where the plug-in builds it.
 async function liveMapped(run: Prepared): Promise<Mapped> {
   await using stack = new AsyncDisposableStack();
-  const { live, day, placement, reduced } = await captureLive(run, stack);
+  const captured = await captureLive(run, stack);
+  const { live, day, reduced } = captured;
 
   return {
     request: live.request,
-    reference: referenceFor(underDay(run, day), reduced, placement),
+    reference: referenceFor(underDay(run, day), captured),
     reduced,
   };
 }
@@ -726,15 +754,17 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   await using run = await prepare(options);
 
   await using stack = new AsyncDisposableStack();
-  const { live, day, placement, reduced } = await captureLive(run, stack);
+  const captured = await captureLive(run, stack);
+  const { live, day, placement, reduced } = captured;
   const checked = underDay(run, day);
   const remainder = await afterDrop(reduced.dropped, async () => {
-    const derived = derive(checked, reduced, placement);
+    const values = liveValues(captured);
+    const derived = derive(checked, reduced, placement, values);
 
     return compareRequests(
       derived,
       live,
-      fillPrompt(run.profile.prompt, valuesIn(placement, checked.settings), rendererOf(run.plugin)),
+      fillPrompt(run.profile.prompt, values, rendererOf(run.plugin), rulesOf(run.plugin)),
       DIALECTS[run.plugin.dialect],
       { paths: run.profile.unstable_leaves, namer: run.plugin },
       callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),

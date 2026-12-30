@@ -9,9 +9,13 @@ import type {
   PlacementPath,
   Turn,
 } from "../../harnesses/contract/records.ts";
+import type { SlotValues } from "../../profile/measure/slots.ts";
 import type { Fence } from "../../profile/store/records.ts";
 import type { Recorded, ScriptedTurn } from "../../recorder/records.ts";
 import type { FenceChoice, NetworkCheck } from "../fence/select/records.ts";
+
+/** A turn's slot values as read where the harness ran, or the one refusal a rule made, carried as text so a live run stands and a derive refuses by it. */
+export type SlotReading = { readonly values: SlotValues } | { readonly refusal: string };
 
 /**
  * Where the sandbox lays the harness home: `default` is the plug-in's place under the OS home, as the harness has it
@@ -114,6 +118,9 @@ export interface SandboxRun {
   /** The calls the recorder logged for this run, in arrival order; none where the harness called no model. */
   readonly calls: readonly Recorded[];
 
+  /** The turn's slot values as read inside the fence, where the harness ran, or the rule's refusal. */
+  readonly slots: SlotReading;
+
   /** The inner program's exit: 0 when the plug-in's resume or compact resolved. */
   readonly exitCode: number;
 
@@ -156,14 +163,18 @@ export interface InsideRan {
   readonly outcome: "ran";
   readonly os: string;
   readonly recorder: InsideRecorder;
+
+  /** The turn's slot values, read where the harness ran: its environment and its view of the files. */
+  readonly slots: SlotReading;
 }
 
-/** The plug-in threw after the recorder started; its log is readable, the reason is here. */
+/** The plug-in threw after the recorder started; its log is readable, the reason is here, and the slots are read all the same. */
 export interface InsideStopped {
   readonly outcome: "stopped";
   readonly os: string;
   readonly recorder: InsideRecorder;
   readonly failure: string;
+  readonly slots: SlotReading;
 }
 
 /** Nothing started: the control failed, or the harness is unknown. */

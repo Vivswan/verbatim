@@ -2,8 +2,8 @@
 // directory, then the project and local files under the workspace's .claude directory. Their `env` blocks merge a
 // variable at a time, a later file's value over an earlier one's (measured on 2.1.353; GAPS `settings-files`). The
 // shape read is the measured set alone: the effort variable and its cap, the betas and task switches at their
-// measured words, the deny rules, the additional working directories, and the keys a capture showed moving nothing. Every other key the settings
-// reference's index names, every variable the env-vars page documents but the four read, and every value outside
+// measured words, the shell override, the deny rules, the additional working directories, and the keys a capture showed moving nothing. Every other key the settings
+// reference's index names, every variable the env-vars page documents but those read, and every value outside
 // the measured set refuses by name until a capture measures it: a derived request is exact or off, and nothing is
 // classified from the pages alone (the census of both pages, read on 2026-12-29, is settings.test.ts under tests).
 // A variable the page does not document, outside the harness's prefixes, is the user's own and rides along. A file
@@ -81,12 +81,21 @@ const PROJECTS_KEY = "projects";
 const PROJECT_MCP_KEYS = ["mcpServers", "disabledMcpServers", "enabledMcpServers"];
 const PROJECT_MCP_FILE = ".mcp.json";
 
-// The variables the request follows, named as the env-vars page names them.
+// The variables the request follows, named as the env-vars page names them; the shell override is read by the
+// shell slot's rule (launch/shell.ts), at any value.
 const EFFORT_VARIABLE = "CLAUDE_CODE_EFFORT_LEVEL";
 const BETAS_VARIABLE = "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS";
 const TODO_TOOLS_VARIABLE = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 const TASKS_VARIABLE = "CLAUDE_CODE_ENABLE_TASKS";
-const READ_VARIABLES = [EFFORT_VARIABLE, BETAS_VARIABLE, TODO_TOOLS_VARIABLE, TASKS_VARIABLE];
+/** The variable that picks the Bash tool's shell, read by the shell slot's rule (launch/shell.ts). */
+export const SHELL_VARIABLE = "CLAUDE_CODE_SHELL";
+const READ_VARIABLES = [
+  EFFORT_VARIABLE,
+  BETAS_VARIABLE,
+  TODO_TOOLS_VARIABLE,
+  TASKS_VARIABLE,
+  SHELL_VARIABLE,
+];
 
 // The switch values a capture measured: the betas switch on at `1` and `true` and off at `0`, the todo switch on at
 // `1`, the tasks switch off at `0`. The page's other spellings (`yes`, `on`, `false`, `no`, `off`) are unmeasured
@@ -99,7 +108,7 @@ const SWITCH_WORDS: Readonly<Record<string, readonly string[]>> = {
 const OFF_WORD = "0";
 
 // The prefixes under which the env-vars page documents the harness's variables, and the twelve documented names
-// outside them: every one but the four read refuses by name, unmeasured; a variable outside the prefixes and the
+// outside them: every one but those read refuses by name, unmeasured; a variable outside the prefixes and the
 // names rides along (the census test holds the page's list).
 const HARNESS_PREFIXES =
   "^(CLAUDE|ANTHROPIC_|DISABLE_|MCP_|OTEL_|VERTEX_REGION_|API_|BASH_|ENABLE_|FORCE_|MAX_)";
@@ -249,6 +258,9 @@ interface ConfigFile {
 
 /** What the placement's settings files set that the request follows; each absent where no file sets it. */
 export interface RequestSettings {
+  /** Every variable the files set, merged as the harness merges them, a later file's value over an earlier one's; measured: a variable set here wins over the same one in the harness's own environment. */
+  readonly environment: Readonly<Record<string, string>>;
+
   /** The effort the new turn runs at, over the session's own and the launcher's flag. */
   readonly effort: Setting | undefined;
 
@@ -610,6 +622,14 @@ function directoriesOf(
   );
 }
 
+// A later file's value wins per variable, the files in merge order.
+function mergedEnvironment(files: readonly FileSettings[]): Readonly<Record<string, Setting>> {
+  return keyBy(
+    files.flatMap((file) => file.env),
+    (setting) => setting.name,
+  );
+}
+
 /**
  * What the placement's settings files set that the request follows.
  *
@@ -624,11 +644,7 @@ function directoriesOf(
 export function requestSettings(placement: Placement): RequestSettings {
   const read = mapValues(settingsFiles(placement), (file) => settingsOf(file));
   const files = compact([read.user, read.project, read.local]);
-  // A later file's value wins per variable, the files in merge order.
-  const merged = keyBy(
-    files.flatMap((file) => file.env),
-    (setting) => setting.name,
-  );
+  const merged = mergedEnvironment(files);
   const betasOff = merged[BETAS_VARIABLE];
   const todoTools = merged[TODO_TOOLS_VARIABLE];
   const tasksOff = merged[TASKS_VARIABLE];
@@ -636,6 +652,7 @@ export function requestSettings(placement: Placement): RequestSettings {
   const config = configOf(placement);
 
   return {
+    environment: mapValues(merged, (setting) => setting.value),
     effort: merged[EFFORT_VARIABLE],
     cap: capOf(files),
     betasOff: isOn(betasOff) ? betasOff : undefined,

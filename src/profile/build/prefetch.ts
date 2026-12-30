@@ -49,7 +49,6 @@ export interface PrefetchOptions {
   readonly rebuild: boolean;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
-  readonly env: Readonly<Record<string, string | undefined>>;
   readonly each?: (outcome: PrefetchOutcome) => void;
 
   /** How many sandboxes each build runs at once, as `BuildInput.concurrency`. */
@@ -166,7 +165,6 @@ async function buildAndKeep(
     ...(key.provider === undefined ? {} : { provider: key.provider }),
     fence: options.fence,
     notice: options.notice,
-    env: options.env,
     ...(evidence === undefined ? {} : { evidence: evidence.path }),
     concurrency: options.concurrency,
   });

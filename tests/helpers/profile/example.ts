@@ -134,7 +134,7 @@ export async function datedBinary(): Promise<Binary> {
 
 /** A build of `plugin` from `binary` under the automatic fence, silent, in this process's environment: what a build test runs. */
 export function buildInput(plugin: Harness, binary: Binary): BuildInput {
-  return { plugin, binary, model: PROBE_MODEL, fence: "auto", notice: () => {}, env: process.env };
+  return { plugin, binary, model: PROBE_MODEL, fence: "auto", notice: () => {} };
 }
 
 /** The suite's trajectories as ATIF files under `dir`, made as needed. */

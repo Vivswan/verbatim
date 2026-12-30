@@ -7,36 +7,47 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { platform, release } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Harness, SlotInputs } from "../../harnesses/contract/records.ts";
 import { harnessNamed } from "../../harnesses/contract/registry.ts";
+import { localDate, rulesOf, slotValues } from "../../profile/measure/slots.ts";
 import { startRecorder } from "../../recorder/server.ts";
 import { messageOf } from "../../shared/error.ts";
 import { checkNetwork, describeCheck, fenceHolds } from "../fence/control/network.ts";
 import type { NetworkCheck } from "../fence/select/records.ts";
-import type { InsideInput, InsideRecorder, InsideResult, SandboxPaths } from "./records.ts";
+import type {
+  InsideInput,
+  InsideRecorder,
+  InsideResult,
+  SandboxPaths,
+  SlotReading,
+} from "./records.ts";
 import { SANDBOX_SCRIPTS } from "./util.ts";
 
 // The harness starts from the sandbox's environment, never the caller's, so a profile reads the same whoever built it:
-// a variable of the caller's once reached a request's billing header. PATH and the temp directory alone are the machine's.
+// a variable of the caller's once reached a request's billing header. PATH, SHELL, and the temp directory alone are
+// the machine's.
 const LOCALE = "C.UTF-8";
 const TERMINAL = "dumb";
 // The caller's temp directory stays, one place for both runs of a build: a harness may print a temp path, and one
-// under the sandbox's own root would differ between the two runs with no rule to name it.
-const TEMP_VARIABLES = ["TMPDIR", "TMP", "TEMP"] as const;
+// under the sandbox's own root would differ between the two runs with no rule to name it. SHELL stays, so the harness
+// reads the shell the caller's own run would, and the shell slot marks what it prints; a harness that finds none
+// names its own default, which a build would freeze.
+const MACHINE_VARIABLES = ["SHELL", "TMPDIR", "TMP", "TEMP"] as const;
 
-/** The environment the harness process starts from: the machine's PATH and temp directory, the sandbox's paths with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
+/** The environment the harness process starts from: the machine's PATH, SHELL, and temp directory, the sandbox's paths with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
 export function harnessEnvironment(
   machine: Readonly<Record<string, string | undefined>>,
   paths: SandboxPaths,
   own: Readonly<Record<string, string>>,
   zone: string,
 ): Record<string, string> {
-  const temp = TEMP_VARIABLES.flatMap((name) =>
+  const kept = MACHINE_VARIABLES.flatMap((name) =>
     machine[name] === undefined ? [] : [[name, machine[name]]],
   );
 
   return {
     PATH: machine.PATH ?? "",
-    ...Object.fromEntries(temp),
+    ...Object.fromEntries(kept),
     HOME: paths.osHome,
     XDG_CONFIG_HOME: paths.configDir,
     LANG: LOCALE,
@@ -44,6 +55,63 @@ export function harnessEnvironment(
     TZ: zone,
     ...own,
   };
+}
+
+// What the slot rules read where the harness runs: its environment, its view of the files (the tree at the path
+// the fence shows it), and the day of `instant` in the zone it was handed.
+function inputsOf(
+  input: InsideInput,
+  environment: Readonly<Record<string, string>>,
+  instant: Date,
+): SlotInputs {
+  const { workspace, home, osHome } = input.paths;
+
+  return {
+    workspace,
+    tree: workspace,
+    home,
+    osHome,
+    model: input.model,
+    date: localDate(instant, input.zone),
+    env: environment,
+  };
+}
+
+// The turn's slot values, read before the harness runs, as it reads its environment and files at its start: a turn
+// that writes a settings file or initializes a repository moves nothing the harness printed. The day is provisional
+// here and read again after the turn. A rule's refusal travels as text: a live run stands, a derive refuses by it.
+function readSlots(
+  harness: Harness,
+  input: InsideInput,
+  environment: Readonly<Record<string, string>>,
+  started: Date,
+): SlotReading {
+  try {
+    return { values: slotValues(inputsOf(input, environment, started), rulesOf(harness)) };
+  } catch (error) {
+    return { refusal: messageOf(error) };
+  }
+}
+
+// The day re-read after the turn from the first scripted call's instant, so a build that straddles local midnight
+// fills the day the harness printed; every other slot keeps its reading from before the turn.
+function datedSlots(
+  reading: SlotReading,
+  harness: Harness,
+  input: InsideInput,
+  environment: Readonly<Record<string, string>>,
+  first: Date | undefined,
+): SlotReading {
+  if (first === undefined || "refusal" in reading) return reading;
+
+  try {
+    const { date: _provisional, ...rest } = reading.values;
+    const date = rulesOf(harness).date.value(inputsOf(input, environment, first));
+
+    return { values: date === undefined || date === "" ? rest : { ...rest, date } };
+  } catch (error) {
+    return { refusal: messageOf(error) };
+  }
 }
 
 // The launchers spawn with process.env, so it is replaced whole rather than handed to each.
@@ -67,6 +135,9 @@ async function drive(
     callsBefore: input.callsBefore,
   });
   const started: InsideRecorder = { url: recorder.url, log: recorder.log, check };
+  let environment = harnessEnvironment(process.env, input.paths, {}, input.zone);
+  let reading: SlotReading | undefined;
+  let failure: string | undefined;
 
   try {
     const env = await harness.launch.env({
@@ -78,7 +149,9 @@ async function drive(
       ...(input.provider === undefined ? {} : { provider: input.provider }),
       sessionId: input.run.sessionId,
     });
-    replaceEnvironment(harnessEnvironment(process.env, input.paths, env, input.zone));
+    environment = harnessEnvironment(process.env, input.paths, env, input.zone);
+    replaceEnvironment(environment);
+    reading = readSlots(harness, input, environment, new Date());
 
     const { turn, sessionId } = input.run;
     const binary = input.binary;
@@ -87,11 +160,20 @@ async function drive(
     } else {
       await harness.launch.compact({ binary, home, osHome, workspace, sessionId });
     }
-
-    return { outcome: "ran", os, recorder: started };
   } catch (error) {
-    return { outcome: "stopped", os, recorder: started, failure: messageOf(error) };
+    failure = messageOf(error);
   }
+
+  const slots = datedSlots(
+    reading ?? readSlots(harness, input, environment, new Date()),
+    harness,
+    input,
+    environment,
+    recorder.firstScripted,
+  );
+  if (failure !== undefined) return { outcome: "stopped", os, recorder: started, failure, slots };
+
+  return { outcome: "ran", os, recorder: started, slots };
 }
 
 /**

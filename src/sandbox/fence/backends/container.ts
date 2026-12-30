@@ -75,6 +75,13 @@ function bindFlags(mounts: FenceMounts): readonly string[] {
   ];
 }
 
+// The caller's SHELL reaches the harness as under the other fences; the image's own PATH and temp directory stay.
+function shellFlags(): readonly string[] {
+  const shell = process.env.SHELL;
+
+  return shell === undefined ? [] : ["--env", `SHELL=${shell}`];
+}
+
 function placing(plan: RootPlan | undefined, cwd: string): readonly string[] {
   return plan === undefined ? [] : bind(plan.tree, cwd, false);
 }
@@ -109,6 +116,7 @@ function backendOn(runtime: Runtime): FenceBackend {
       "--network",
       "none",
       ...runtime.userFlags(),
+      ...shellFlags(),
       "--workdir",
       program.cwd,
       ...bindFlags(program.mounts()),
