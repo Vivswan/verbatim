@@ -933,3 +933,70 @@ test("an unanswered call gets an aborted output of its kind after it, and an orp
   expect(paired[7]?.item).toMatchObject({ status: "completed", execution: "client", tools: [] });
   expect(paired[1]?.origin).toEqual(paired[0]?.origin);
 });
+
+// Measured on codex 0.180.0 under unshare, on a hand-authored rollout of ten outputs: as an item joins the history
+// on replay (`record_item_with_metadata` through `truncate_function_output_payload`), a tool output's list body
+// loses every empty `input_text` element at any place, a lone one leaving `[]`; a string body, a list whose line
+// carries `tool_audio_budget_applied` (history.rs L911-921), and a checkpoint's replacement history stand.
+test("a replayed tool output's list body loses its empty text elements at any place, a lone one leaving an empty list; a string body, a budgeted output and a checkpoint's replacement stand", () => {
+  const text = (value: string): JsonObject => ({ type: "input_text", text: value });
+  const call = (type: string, callId: string): ReplayItem => ({
+    kind: "response_item",
+    entry: replayed(
+      type === "function_call"
+        ? { type, call_id: callId, name: "exec_command", arguments: "{}" }
+        : { type, call_id: callId, name: "exec", input: "x" },
+    ),
+  });
+  const answer = (
+    type: string,
+    callId: string,
+    output: JsonObject[] | string,
+    metadata?: JsonObject,
+  ): ReplayItem => ({
+    kind: "response_item",
+    entry: replayed({ type, call_id: callId, output }, metadata),
+  });
+  const pairs = [
+    call("custom_tool_call", "c1"),
+    answer("custom_tool_call_output", "c1", [text("a"), text(""), text("b")]),
+    call("function_call", "c2"),
+    answer("function_call_output", "c2", [text(""), text("b")]),
+    call("custom_tool_call", "c3"),
+    answer("custom_tool_call_output", "c3", [text("a"), text("")]),
+    call("custom_tool_call", "c4"),
+    answer("custom_tool_call_output", "c4", [text("")]),
+    call("function_call", "c5"),
+    answer("function_call_output", "c5", ""),
+    call("function_call", "c6"),
+    answer("function_call_output", "c6", [text("a"), text(""), text("b")], {
+      tool_audio_budget_applied: true,
+    }),
+    call("custom_tool_call", "c7"),
+    answer("custom_tool_call_output", "c7", [text("a"), text("b")]),
+    call("function_call", "c8"),
+    answer("function_call_output", "c8", [text("")], { tool_audio_budget_applied: true }),
+  ];
+  const outputs = (history: readonly OriginatedItem[]): unknown[] =>
+    history.flatMap((entry) =>
+      typeof entry.item.call_id === "string" && "output" in entry.item ? [entry.item.output] : [],
+    );
+
+  expect(outputs(reconstructRollout([user("u1"), ...pairs], false).history)).toEqual([
+    [text("a"), text("b")],
+    [text("b")],
+    [text("a")],
+    [],
+    "",
+    [text("a"), text(""), text("b")],
+    [text("a"), text("b")],
+    [text("")],
+  ]);
+  // The checkpoint's replacement history is installed as the compaction wrote it, the empty element included.
+  expect(
+    outputs(
+      reconstructRollout([header(WINDOW_A), compacted([user("u1"), ...pairs.slice(0, 2)])], true)
+        .history,
+    ),
+  ).toEqual([[text("a"), text(""), text("b")]]);
+});

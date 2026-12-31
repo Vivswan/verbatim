@@ -9,6 +9,7 @@
 // request does not carry (turn attribution, retained context, guardian history, rejected audio, the last started
 // turn) is not computed.
 
+import { setIn } from "@thi.ng/paths";
 import Ajv2020 from "ajv/dist/2020.js";
 import { omit } from "es-toolkit";
 import { SaxesParser } from "saxes";
@@ -80,6 +81,13 @@ const CONTEXTUAL_DEVELOPER_PREFIXES: readonly string[] = [
 // The markers of the model switch announcement (`ModelSwitchInstructions`, context/model_switch_instructions.rs).
 /** The markers around the model switch text (`model_switch_instructions.rs`), which the switch module renders and the replay reads a retained one by. */
 export const MODEL_SWITCH_MARKERS = ["<model_switch>", "</model_switch>"] as const;
+
+// The item kinds whose `output` is a tool's result: a string, or a list of content elements.
+const TOOL_OUTPUT_TYPES: ReadonlySet<string> = new Set([
+  "function_call_output",
+  "custom_tool_call_output",
+]);
+
 // The texts a rollback strips from a developer message of the first turn (`ModelSwitchInstructions` and
 // `PersistentModeState`, read by `drop_last_n_user_turns`).
 const REBUILT_DEVELOPER_MARKERS: readonly (readonly [string, string])[] = [
@@ -1021,6 +1029,25 @@ function worldOf(replay: readonly ReplayItem[]): JsonObject | undefined {
   );
 }
 
+// `record_item_with_metadata` (history.rs) truncates a tool output as the item joins the history on replay
+// (`truncate_function_output_payload`, the output-truncation crate), unless the line's metadata says the audio
+// budget was applied already (`tool_audio_budget_applied`): a list body loses every empty `input_text` element,
+// whatever its place. The cut to the token limit is not modelled, and a checkpoint's replacement history is
+// installed whole (`replace_annotated`).
+function recordedOutput(entry: ReplayedItem): ReplayedItem {
+  const { item } = entry.item;
+  const budgeted = entry.metadata?.tool_audio_budget_applied === true;
+  if (budgeted || !TOOL_OUTPUT_TYPES.has(String(item.type)) || !Array.isArray(item.output)) {
+    return entry;
+  }
+
+  const output = item.output.filter((element) => inputText(element) !== "");
+
+  return output.length === item.output.length
+    ? entry
+    : setIn(entry, ["item", "item", "output"], output);
+}
+
 // L563-656: the checkpoint's replacement history, then the lines after it: an item joins, a compaction with a
 // replacement history belongs to a rolled-back turn and is passed over (one without is no written line: the
 // schema requires the history, so the legacy rebuild of L625-640 has no input here), a rollback drops turns, a
@@ -1036,7 +1063,7 @@ function replayedHistory(
     historyAt === undefined ? [] : [...(items[historyAt] as CompactedItem).replacement];
   for (const item of items.slice(historyAt === undefined ? 0 : historyAt + 1)) {
     if (item.kind === "response_item") {
-      if (item.entry.sent) history.push(item.entry);
+      if (item.entry.sent) history.push(recordedOutput(item.entry));
     } else if (isEvent(item, THREAD_ROLLED_BACK)) {
       history = dropLastUserTurns(history, rolledBackTurns(item.payload));
     }
