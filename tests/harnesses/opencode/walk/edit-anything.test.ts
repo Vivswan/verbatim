@@ -48,10 +48,10 @@ import {
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { derivedOf } from "../../../helpers/contract/derived.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
-import { derivedOf } from "../../contract/derived.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import { fixtureDocument, PROFILE, readStore } from "../harness/store.ts";
 

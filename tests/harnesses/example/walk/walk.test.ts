@@ -6,7 +6,7 @@ import { harness as example } from "../../../../src/harnesses/example/harness/ha
 import { unsupportedFields } from "../../../../src/harnesses/example/walk/walk.ts";
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
 import { fixtureDocument } from "../../../helpers/atif/text.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { COUNT_PATH, HELLO_STEPS, withSessionRecords } from "../harness/fixtures.ts";
 
 /** The placement a walk is given where nothing is written: the example's walk reads neither root. */

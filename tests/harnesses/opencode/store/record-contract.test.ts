@@ -15,6 +15,7 @@ import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   at,
@@ -25,7 +26,6 @@ import {
   type Owned,
   planted,
 } from "../../census/record-contract.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import { WORKSPACE } from "../harness/foreign.ts";
 import {
   fixture,

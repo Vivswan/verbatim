@@ -61,8 +61,8 @@ import {
 } from "../../../../src/harnesses/contract/records.ts";
 import { refusalOf } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FORKED_SESSION,
   FULL_HOME,

@@ -39,11 +39,10 @@ import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
-
 import { planted } from "../../census/record-contract.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   CONVERSATION,
   FIXTURES,

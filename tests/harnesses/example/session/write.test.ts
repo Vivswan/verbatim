@@ -25,7 +25,7 @@ import {
 } from "../../../../src/harnesses/example/session/write.ts";
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
-import { asWritten } from "../../contract/derived.ts";
+import { asWritten } from "../../../helpers/contract/derived.ts";
 import {
   COUNT_PATH,
   documentWith,

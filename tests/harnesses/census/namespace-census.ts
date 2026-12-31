@@ -15,7 +15,7 @@ import {
 import { type FieldKey, fieldPath } from "../../../src/harnesses/contract/paths.ts";
 import type { Walk } from "../../../src/harnesses/contract/walk.ts";
 import type { JsonValue } from "../../../src/shared/json.ts";
-import { expectOnePass } from "../contract/one-pass.ts";
+import { expectOnePass } from "../../helpers/contract/one-pass.ts";
 import { atifFields } from "./atif-schema.ts";
 import { placed } from "./placed.ts";
 import { covered } from "./record-census.ts";

@@ -25,6 +25,7 @@ import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { recordFault } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { type AtifShape, atifFields } from "../../census/atif-schema.ts";
 import {
@@ -37,7 +38,6 @@ import {
 import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
 import { edited, planted, withoutNamespace } from "../../census/record-contract.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, WORKSPACE } from "../harness/foreign.ts";
 import {
   buildStore,

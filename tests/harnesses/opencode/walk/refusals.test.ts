@@ -31,8 +31,8 @@ import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT, refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {

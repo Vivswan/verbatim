@@ -13,10 +13,10 @@ import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { profileSlots, rendererOf } from "../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { fixtureDocument } from "../../helpers/atif/text.ts";
+import { asWritten } from "../../helpers/contract/derived.ts";
+import { expectOnePass } from "../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
-import { asWritten } from "./derived.ts";
-import { expectOnePass } from "./one-pass.ts";
 
 setDefaultTimeout(STORE_CAP);
 

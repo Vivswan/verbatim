@@ -11,6 +11,7 @@ import { fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { UnsupportedField } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import {
   at,
   expectOwned,
@@ -19,7 +20,6 @@ import {
   planted,
   without,
 } from "../../census/record-contract.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   firstText,
   inserting,

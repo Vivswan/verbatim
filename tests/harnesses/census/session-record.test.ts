@@ -31,12 +31,12 @@ import {
 } from "../../../src/harnesses/contract/walk.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
+import { asWritten } from "../../helpers/contract/derived.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
 import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
 import { fixture as claudeCodeFixture } from "../claude-code/harness/refusal-cases.ts";
 import { readFixtureDocument } from "../codex/harness/fixtures.ts";
-import { asWritten } from "../contract/derived.ts";
 import { fixtureDocument } from "../opencode/harness/store.ts";
 import { planted, without } from "./record-contract.ts";
 

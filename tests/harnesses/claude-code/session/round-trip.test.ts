@@ -37,10 +37,10 @@ import type { Placement, SessionDocument } from "../../../../src/harnesses/contr
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { asWritten } from "../../../helpers/contract/derived.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
-import { asWritten } from "../../contract/derived.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
   COMPACTED_HOME,

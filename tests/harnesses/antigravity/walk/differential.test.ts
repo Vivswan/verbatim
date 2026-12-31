@@ -31,9 +31,9 @@ import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { derivedOf } from "../../../helpers/contract/derived.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { derivedOf } from "../../contract/derived.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FIXTURES,
   fixtureDb,

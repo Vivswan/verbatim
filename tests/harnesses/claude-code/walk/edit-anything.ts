@@ -26,15 +26,15 @@ import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { foldEmptied } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
-import { type AtifShape, atifPaths, shaped } from "../../census/atif-schema.ts";
-import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   derivedOf,
   derivedSessionOf,
   givenSessionIndex,
   sessionFieldPaths,
   sessionMismatches,
-} from "../../contract/derived.ts";
+} from "../../../helpers/contract/derived.ts";
+import { type AtifShape, atifPaths, shaped } from "../../census/atif-schema.ts";
+import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   chained,
   FULL_SESSION,

@@ -41,6 +41,7 @@ import type { Profile } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { type Case, caseFile, conformanceCases } from "../../helpers/atif/conformance.ts";
 import { conversionDefects } from "../../helpers/atif/read_back.ts";
+import { asWritten } from "../../helpers/contract/derived.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
 import {
@@ -58,7 +59,6 @@ import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
 import { fixture as claudeCodeFixture } from "../claude-code/harness/refusal-cases.ts";
 import { readFixtureDocument } from "../codex/harness/fixtures.ts";
 import { fixtureDocument } from "../opencode/harness/store.ts";
-import { asWritten } from "./derived.ts";
 
 // The workspace a written session claims when the fixture's trajectory names no cwd.
 const WORKSPACE = "/home/example/project";

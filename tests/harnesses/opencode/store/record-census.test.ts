@@ -33,10 +33,10 @@ import {
 } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import {
   buildStore,

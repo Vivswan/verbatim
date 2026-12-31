@@ -25,7 +25,7 @@ import {
   SESSION_STORE_FIELDS,
   storeSession,
 } from "../../../src/harnesses/contract/walk.ts";
-import { atifText } from "../../helpers/atif/text.ts";
+import { atifText } from "../atif/text.ts";
 
 const FILLED = [...OWN_HEADER, ...DERIVED_HEADER];
 

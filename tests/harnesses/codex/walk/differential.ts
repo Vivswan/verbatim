@@ -21,7 +21,7 @@ import { reduceSession, type SessionDocument } from "../../../../src/harnesses/c
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import {
   expectReadsBackAs,
   NEXT_TURN,

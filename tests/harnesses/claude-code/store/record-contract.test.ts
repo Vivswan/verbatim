@@ -27,6 +27,7 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/wa
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import {
   at,
   edited,
@@ -37,7 +38,6 @@ import {
   planted,
   without,
 } from "../../census/record-contract.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FULL_SESSION,
   filledProfile,

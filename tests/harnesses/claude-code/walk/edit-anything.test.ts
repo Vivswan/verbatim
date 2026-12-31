@@ -12,6 +12,7 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/wa
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { type AtifField, type AtifShape, atifFields, shaped } from "../../census/atif-schema.ts";
 import {
   expectCoveredByPosition,
@@ -21,7 +22,6 @@ import {
   plantedKey,
 } from "../../census/namespace-census.ts";
 import { covered } from "../../census/record-census.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import { profile, WORKSPACE, withScratch, writeChecked } from "../harness/fixtures.ts";
 import {
   carriedHeaderOf,

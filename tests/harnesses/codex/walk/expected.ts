@@ -77,7 +77,7 @@ import {
   givenSessionIndex,
   sessionFieldPaths,
   sessionMismatches,
-} from "../../contract/derived.ts";
+} from "../../../helpers/contract/derived.ts";
 import {
   keptRecordIndex,
   outputFailed,

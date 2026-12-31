@@ -21,9 +21,9 @@ import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/pat
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import { FIXTURES, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
 
 // Every case builds and reads a fixture database, so the file runs under the store cap.

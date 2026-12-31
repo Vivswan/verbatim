@@ -23,8 +23,8 @@ import {
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   OWN_ROWS_SESSION,
   oneBlockSession,

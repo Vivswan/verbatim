@@ -30,8 +30,8 @@ import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts"
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { planted } from "../../census/record-contract.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   basePart,
   baseStep,
