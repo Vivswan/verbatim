@@ -17,11 +17,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import {
-  ancestorsOf,
+  ancestorDirectories,
   claimedDirectory,
   freshDirectory,
+  GIT_MARKER,
   hasLastComponent,
   isDirectorySync,
   isFile,
@@ -30,8 +31,10 @@ import {
   isPresent,
   linkHolders,
   madeDirectory,
+  type RepositoryMarker,
   realInside,
   repositoryDirectories,
+  repositoryRoot,
   unmade,
   within,
 } from "../../src/shared/fs.ts";
@@ -45,6 +48,22 @@ import {
 } from "../helpers/host/fs.ts";
 
 const BYTE_NAMES = byteNamesTaken();
+const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const FS_MODULE = import.meta.resolve("../../src/shared/fs.ts");
+// What node may read to load the module: the module, the manifest that types it, and its one package. A temp
+// directory inside the checkout would gain nothing from these.
+const MODULE_GRANTS = [
+  join(REPO_ROOT, "src", "shared", "fs.ts"),
+  join(REPO_ROOT, "package.json"),
+  join(REPO_ROOT, "node_modules", "empathic"),
+].map((path) => `--allow-fs-read=${path}`);
+// Run under node with its permission model on: the module at argv[1] prints the root of argv[2] under a `.git`
+// entry or a `.jj` directory, or `none`.
+const ROOT_UNDER_NODE = `
+  const { repositoryRoot } = await import(process.argv[1]);
+  const markers = [{ name: ".git" }, { name: ".jj", directory: true }];
+  process.stdout.write(repositoryRoot(process.argv[2], markers) ?? "none");
+`;
 
 test("a missing path is absent, a present one present, and a path under a file is neither: its lookup is raised; a regular file is a file, a directory or a missing path is not", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
@@ -118,9 +137,9 @@ test("a directory is a directory, a file or a missing path is not, and a path un
 // traverse reads as no marker, and the walk goes on to the next root (a stat through the symlink raises EACCES,
 // which the walk never does). The scratch root is a `.git` root of its own, so the walk never climbs past it
 // whatever holds the temp directory; a process the mode does not stop (one with CAP_DAC_READ_SEARCH) sees the
-// marker, so the hidden case runs only where the lookup is denied. The shared walk itself ends at the stop or at
-// the filesystem root and says which.
-test("repositoryDirectories reads a permission-hidden marker as none, and ancestorsOf walks to the stop or to the root", () => {
+// marker, so the hidden case runs only where the lookup is denied. The ancestor chain ends at the stop, inclusive,
+// or at the filesystem root, and a stop off the chain is refused where the library's walk would run to the root.
+test("repositoryDirectories reads a permission-hidden marker as none, and ancestorDirectories walks to the stop or to the root and refuses a stop off the chain", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
   const hidden = join(scratch.path, "hidden");
   const repo = join(scratch.path, "repo");
@@ -148,14 +167,77 @@ test("repositoryDirectories reads a permission-hidden marker as none, and ancest
   }
   expect(repositoryDirectories(workspace)).toEqual([repo, workspace]);
 
-  expect(ancestorsOf(workspace, (directory) => directory === repo)).toEqual({
-    directories: [workspace, repo],
-    stopped: true,
-  });
-  const unstopped = ancestorsOf(workspace, () => false);
-  expect(unstopped.stopped).toBe(false);
-  expect(unstopped.directories[0]).toBe(workspace);
-  expect(unstopped.directories.at(-1)).toBe(sep);
+  expect(ancestorDirectories(workspace, repo)).toEqual([workspace, repo]);
+  const unstopped = ancestorDirectories(workspace);
+  expect(unstopped[0]).toBe(workspace);
+  expect(unstopped.at(-1)).toBe(sep);
+  expect(() => ancestorDirectories(repo, workspace)).toThrow(
+    `${workspace} is not ${repo} or a directory above it`,
+  );
+});
+
+// The nearest across markers is this module's rule, where the library checks one name at a time, so a `.git` file
+// under a `.jj` root wins. A marker spelled as a relative path marks the directory it is joined under, as a
+// harness's configured root markers may be spelled.
+test("repositoryRoot is the nearest directory holding a marker of its kind, a .git file included and a .jj file not, a marker spelled as a path under its root, resolved from a relative start, and nothing for a marker named nowhere", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
+  const markers: readonly RepositoryMarker[] = [GIT_MARKER, { name: ".jj", directory: true }];
+  const jj = join(scratch.path, "jj");
+  const submodule = join(jj, "submodule");
+  const source = join(submodule, "src");
+  const plain = join(scratch.path, "plain");
+  const jjFile = join(scratch.path, "jj-file", "deep");
+  mkdirSync(join(scratch.path, ".git"));
+  mkdirSync(join(jj, ".jj"), { recursive: true });
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(submodule, ".git"), "gitdir: ../.git/modules/submodule\n");
+  mkdirSync(join(plain, "nested"), { recursive: true });
+  writeFileSync(join(plain, "nested", "marker"), "");
+  mkdirSync(jjFile, { recursive: true });
+  writeFileSync(join(scratch.path, "jj-file", ".jj"), "");
+
+  expect(repositoryRoot(source, markers)).toBe(submodule);
+  expect(repositoryRoot(source)).toBe(submodule);
+  expect(repositoryRoot(jj, markers)).toBe(jj);
+  expect(repositoryRoot(jj)).toBe(scratch.path);
+  expect(repositoryRoot(jjFile, markers)).toBe(scratch.path);
+  expect(repositoryRoot(join(plain, "nested"), [{ name: join("nested", "marker") }])).toBe(plain);
+  expect(repositoryRoot(relative(process.cwd(), plain))).toBe(scratch.path);
+  expect(repositoryRoot(plain, [{ name: "verbatim-marker-named-nowhere" }])).toBeUndefined();
+  expect(repositoryDirectories(source, markers)).toEqual([submodule, source]);
+});
+
+// Node's permission model refuses a read outside the allowed paths with a throw, existsSync's included (measured on
+// node 24), where the kernel's mode refuses with EACCES; a marker there is none the same way, so the root is the
+// nearest marker the process may read and no denial reaches the caller.
+test("under node's permission model, a marker on a path the model denies is none, and the nearest readable marker is the root", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
+  const workspace = join(scratch.path, "repo", "workspace");
+  mkdirSync(join(scratch.path, ".git"));
+  mkdirSync(join(scratch.path, "repo", ".git"), { recursive: true });
+  mkdirSync(join(scratch.path, "repo", ".jj"));
+  mkdirSync(workspace);
+
+  const run = Bun.spawnSync(
+    [
+      "node",
+      "--permission",
+      ...MODULE_GRANTS,
+      `--allow-fs-read=${join(scratch.path, ".git")}`,
+      "--input-type=module",
+      "-e",
+      ROOT_UNDER_NODE,
+      FS_MODULE,
+      workspace,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+
+  expect([run.exitCode, run.stderr.toString(), run.stdout.toString()]).toEqual([
+    0,
+    "",
+    scratch.path,
+  ]);
 });
 
 // `{root}` and `{ws}` stand for the corpus root and the workspace, so absolute paths can be asked too.

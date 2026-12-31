@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
 import { dirname, format, join, parse, resolve, sep } from "node:path";
+import { ok } from "empathic/access";
 import { up } from "empathic/walk";
 
 // The kernel's limit on symlink hops in one path walk, 40 on Linux, which the walk below mirrors.
@@ -108,36 +109,6 @@ export function within(ancestor: string, path: string): boolean {
   if (ancestor === sep) return path.startsWith(sep);
 
   return path === ancestor || path.startsWith(ancestor + sep);
-}
-
-/** The directories a walk upward visited, nearest first, and whether it ended at a directory `stop` accepted. */
-export interface Ancestors {
-  readonly directories: string[];
-  readonly stopped: boolean;
-}
-
-/**
- * `start`, resolved, and its ancestors, nearest first, through the first one `stop` accepts, or to the filesystem
- * root when none does; `stopped` says which.
- */
-export function ancestorsOf(start: string, stop: (directory: string) => boolean): Ancestors {
-  const directories = up(resolve(start));
-  const at = directories.findIndex(stop);
-
-  return at === -1
-    ? { directories, stopped: false }
-    : { directories: directories.slice(0, at + 1), stopped: true };
-}
-
-// A marker a permission hides, or one reached through a file, is no marker: the lookup's failure never ends the walk.
-function marks(directory: string, marker: RepositoryMarker): boolean {
-  try {
-    const entry = statSync(join(directory, marker.name), { throwIfNoEntry: false });
-
-    return entry !== undefined && (marker.directory !== true || entry.isDirectory());
-  } catch {
-    return false;
-  }
 }
 
 // What sits at a real directory plus one name: its entry, nothing, or a name the kernel can never open.
@@ -331,33 +302,53 @@ export function realInside(root: string, path: string): string | undefined {
 }
 
 /**
+ * Whether a directory stands at `path`, a link to one followed. A path a permission hides (the kernel's mode, Node's
+ * permission model), a name under a file, or nothing there is none, never a failure: empathic's access answers
+ * false on the throw, and the stat for the kind is read under the same swallow.
+ */
+export function directoryStandsAt(path: string): boolean {
+  try {
+    return ok(path) && statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Whether `marker` stands in `directory`: an entry by name (empathic's access, false on any throw), a directory
+// where the marker asks one.
+function marks(directory: string, marker: RepositoryMarker): boolean {
+  const entry = join(directory, marker.name);
+
+  return marker.directory === true ? directoryStandsAt(entry) : ok(entry);
+}
+
+/**
  * The repository root of `directory`: the nearest of it and its ancestors holding one of `markers`, the `.git`
- * entry unless the caller's harness reads another too; nothing when none does.
+ * entry unless the caller's harness reads another too; nothing when none does. A marker spelled as a relative path
+ * (`nested/marker`) marks the directory it is joined under.
  */
 export function repositoryRoot(
   directory: string,
   markers: readonly RepositoryMarker[] = [GIT_MARKER],
 ): string | undefined {
-  const climbed = ancestorsOf(directory, (candidate) =>
+  return up(resolve(directory)).find((candidate) =>
     markers.some((marker) => marks(candidate, marker)),
   );
-
-  return climbed.stopped ? climbed.directories.at(-1) : undefined;
 }
 
 /**
  * Every directory from `start` upward, nearest first, through `stop`, the file system's root when none is given.
  *
- * @throws {Error} `stop` is neither `start` nor one of its ancestors, where the walk would never end
+ * @throws {Error} `stop` is neither `start` nor one of its ancestors, where the walk would pass it and run to the root
  */
 export function ancestorDirectories(start: string, stop?: string): string[] {
   const from = resolve(start);
-  if (stop === undefined) return ancestorsOf(from, () => false).directories;
+  if (stop === undefined) return up(from);
 
   const end = resolve(stop);
   if (!within(end, from)) throw new Error(`${stop} is not ${start} or a directory above it`);
 
-  return ancestorsOf(from, (directory) => directory === end).directories;
+  return up(from, { last: end });
 }
 
 /**
@@ -381,20 +372,17 @@ export function beside(path: string, name: string): string {
 }
 
 /**
- * The directories from the repository root down to `workspace`, the root being the nearest of `workspace` and its
- * ancestors holding `.git`; `workspace` alone when none does. `statSync` looks for the marker: a `.git` a
- * permission hides is no root, not a failure. `markers` names what marks a root, the `.git` entry unless the
- * caller's harness reads another too.
+ * The directories from the repository root (repositoryRoot) down to `workspace`; `workspace` alone when it is in no
+ * repository. `markers` names what marks a root, the `.git` entry unless the caller's harness reads another too.
  */
 export function repositoryDirectories(
   workspace: string,
   markers: readonly RepositoryMarker[] = [GIT_MARKER],
 ): string[] {
-  const climbed = ancestorsOf(workspace, (directory) =>
-    markers.some((marker) => marks(directory, marker)),
-  );
+  const from = resolve(workspace);
+  const root = repositoryRoot(from, markers);
 
-  return climbed.stopped ? climbed.directories.reverse() : [resolve(workspace)];
+  return root === undefined ? [from] : up(from, { last: root }).reverse();
 }
 
 /**

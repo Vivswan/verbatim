@@ -2,9 +2,9 @@
 // the active project up by (`get_active_project`): the cwd and the trust root, as the harness names them; a linked
 // worktree's root is its main repository's. The repository is discovered from the supplied tree, whose files the
 // harness has at the workspace, and every path git metadata names is read in the harness's coordinates.
-import { existsSync, lstatSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { repositoryDirectories, within } from "../../../shared/fs.ts";
+import { directoryStandsAt, repositoryDirectories, within } from "../../../shared/fs.ts";
 import { claimedPath, laidPath, type Placement } from "../../contract/records.ts";
 
 // The most a `.git` file, a worktree's `gitdir` or `commondir` may hold for the trust root walk to read it
@@ -58,28 +58,19 @@ function gitDirOf(placement: Placement, dotGit: string): string | undefined {
   return target === "" ? undefined : namedBeside(placement, dotGit, target);
 }
 
-// Whether `path` is a directory, a link to one included, as the harness's metadata read tells a directory.
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 // The nearest ancestor of the tree holding a `.git` that is not a directory, or a directory with a `HEAD`, as the
 // walk settles on one (a `.git` directory without `HEAD` is passed over); a laid tree's ancestors on this host are
 // not the fence's, so above the tree the walk goes on only where the tree is the workspace itself.
 function checkoutOf(placement: Placement): string | undefined {
   const { tree, workspace } = placement;
-  const start = isDirectory(tree) ? tree : dirname(tree);
+  const start = directoryStandsAt(tree) ? tree : dirname(tree);
   for (let base = start; ; ) {
     const candidate = repositoryDirectories(base)[0];
     if (candidate === undefined || !existsSync(join(candidate, ".git"))) return undefined;
     if (!within(tree, candidate) && tree !== workspace) return undefined;
 
     const dotGit = join(candidate, ".git");
-    if (!isDirectory(dotGit) || existsSync(join(dotGit, "HEAD"))) return candidate;
+    if (!directoryStandsAt(dotGit) || existsSync(join(dotGit, "HEAD"))) return candidate;
     if (dirname(candidate) === candidate) return undefined;
     base = dirname(candidate);
   }
@@ -128,7 +119,7 @@ function trustRoot(placement: Placement): string | undefined {
   if (checkout === undefined) return undefined;
 
   const dotGit = join(checkout, ".git");
-  if (isDirectory(dotGit)) return checkout;
+  if (directoryStandsAt(dotGit)) return checkout;
 
   return entryOf(dotGit)?.isFile() ? mainRootOf(placement, checkout) : undefined;
 }
