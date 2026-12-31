@@ -1003,6 +1003,16 @@ test(
         `the session's MCP tools (${alpha}) ride after the own tools, and Grep, loaded through ToolSearch outside the string's listing, has no measured place beside them`,
       );
 
+      // With tool search off, a tool the session loaded through ToolSearch from a server the config file no longer
+      // names has a withdrawal no opening carries (the deferred piece is not sent): refused by that reason, not by
+      // a listing the profile does carry (GAPS inline-switch).
+      configureMcpServers(placement);
+      expect(() =>
+        sent(["Write", "WebFetch", "Agent", "Bash"], searchOn, turn, loadedThrough([alpha])),
+      ).toThrow(
+        `the session loaded ${alpha} through ToolSearch from an MCP server the config file no longer names, and its latest prompt_snapshot row lacks ToolSearch`,
+      );
+      configureMcpServers(placement, "example");
       // The control row under the file: no tool of the server is in the row or the deferred listing, so the request
       // refuses by file; a delta row listing one of its tools as deferred counts, and the control's list stands.
       configureMcpServers(placement, "example");

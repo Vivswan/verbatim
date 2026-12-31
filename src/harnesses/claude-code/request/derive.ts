@@ -1987,15 +1987,22 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
 
 // With tool search off the opening sends no deferred-tools piece (the inline-tools member under fable; GAPS
 // `inline-tools`), so the derive leaves the piece out. A session whose rows also list deferred tools in a
-// deferred_tools_delta row (a listing that moved while tool search was on) has an opening no capture shows under
-// tool search off: refused by name, rather than a withdrawal composed for a piece that is not sent (GAPS
-// `inline-switch`).
-function refuseDeltasUnderInline(trajectory: TrajectoryWithSteps): void {
+// deferred_tools_delta row (a listing that moved while tool search was on), or that loaded a tool through
+// ToolSearch from an MCP server the config file no longer names (a withdrawal due), has an opening no capture
+// shows under tool search off: refused by that reason, rather than a withdrawal composed for a piece that is not
+// sent (GAPS `inline-switch`).
+function refuseMovedListingUnderInline(trajectory: TrajectoryWithSteps, loaded: LoadedTools): void {
   const deltas = attachmentsOf(trajectory.steps, DEFERRED_DELTA_KIND);
-  if (deltas.length === 0) return;
+  if (deltas.length > 0) {
+    throw new Error(
+      `the session's rows carry a ${DEFERRED_DELTA_KIND} row and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what the opening carries with tool search off after the deferred listing moved is unmeasured (GAPS inline-switch); run with --live`,
+    );
+  }
+  if (loaded.stale.length === 0) return;
 
+  const names = loaded.stale.map((tool) => tool.name).join(", ");
   throw new Error(
-    `the session's rows carry a ${DEFERRED_DELTA_KIND} row and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what the opening carries with tool search off after the deferred listing moved is unmeasured (GAPS inline-switch); run with --live`,
+    `the session loaded ${names} through ToolSearch from an MCP server the config file no longer names, and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what the opening carries for their withdrawal with tool search off is unmeasured (GAPS inline-switch); run with --live`,
   );
 }
 
@@ -2153,7 +2160,7 @@ function composeRequest(
     settings.mcpServers,
   );
   refuseAdditionUnmeasured(resume.added, turn, layout);
-  if (inline !== undefined) refuseDeltasUnderInline(main);
+  if (inline !== undefined) refuseMovedListingUnderInline(main, loaded);
   const inputs: TurnInputs = {
     turn,
     situation: situationOf(main, opened),
