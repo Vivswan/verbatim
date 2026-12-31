@@ -11,23 +11,17 @@ import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts
 import {
   type Action,
   type ContentPart,
-  type OutputContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
-import {
-  type Block,
-  configFileOf,
-  type StoreRow,
-} from "../../../../src/harnesses/claude-code/harness/records.ts";
+import type { Block, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   instructionsText,
   memoryPath,
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import {
-  attachmentOf,
   type ComposedMessage,
   composeMessages,
   type TurnAttachment,
@@ -38,21 +32,10 @@ import { writeRows } from "../../../../src/harnesses/claude-code/session/write.t
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
-import type { FieldKey } from "../../../../src/harnesses/contract/paths.ts";
-import type {
-  Placement,
-  SessionDocument,
-  Turn,
-} from "../../../../src/harnesses/contract/records.ts";
-import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument, Turn } from "../../../../src/harnesses/contract/records.ts";
 import { localDate } from "../../../../src/profile/measure/slots.ts";
 import { LONG_STEPS } from "../../../../src/profile/probe/suite/long.ts";
-import {
-  agentStep,
-  document as suiteDoc,
-  toolAction,
-  userStep,
-} from "../../../../src/profile/probe/suite/util.ts";
+import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
 import {
   PROBE_MODEL,
@@ -60,13 +43,10 @@ import {
   type SlotValues,
 } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
-
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
-import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
   ATTRIBUTION_ATTACHMENT,
   ATTRIBUTION_ROW_FIELDS,
@@ -74,7 +54,12 @@ import {
   attributionAgain,
   beforeCompaction,
   CARRIED_ROWS,
+  COMPACT_CONTROL,
   CONTEXT_PIECES,
+  CONTROL,
+  controlsOf,
+  conversation,
+  derive,
   FULL_SESSION,
   FULL_SLOTS,
   FULL_TREE,
@@ -82,21 +67,28 @@ import {
   fixtureValues,
   foreignDocument,
   kept,
+  LAB_SKILLS,
   LISTING_ATTACHMENTS,
   PIECES,
   PROFILE_ATTRIBUTION_LINES,
   placementsUnder,
   profile,
+  reference,
+  referenceBlock,
   remindersProfile,
   rowsOf,
   SESSION_ID,
   SESSION_MODEL,
-  settingsPlacement,
+  search,
+  settingsLab,
+  suiteDocument,
   systemTurnsProfile,
+  TOOL_LOADED,
   textBlock,
   texts,
   underSessionModel,
   WORKSPACE,
+  wireMessagesOf,
   withRows,
   withRowsBeforeCompaction,
   withScratch,
@@ -104,21 +96,6 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
-
-// The derive as the CLI calls it: the profile filled by the profile module for the placement, and the same values
-// beside it, the caller's fixed ones among them.
-function derive(
-  document: SessionDocument,
-  turn: Turn,
-  placement: Placement,
-  slots: SlotValues = {},
-): Request {
-  const values = fixtureValues(placement, slots);
-
-  return deriveRequest(document, filledProfile(placement, values), turn, placement, values);
-}
-
-const RECORD_PATHS = keysTo(RECORD_KEYS);
 
 // The probe's own first text, whose live billing suffix the fixture's header carries.
 const PROBE_FIRST_TEXT = "Read notes.txt, run hello.sh, then fix the greeting in it.";
@@ -130,6 +107,7 @@ const BILLING_VERSION = /cc_version=\d+\.\d+\.\d+\./;
 // without the sentence on the summarization request itself, which the harness adds at two user turns or more.
 const COMPACTION_PROMPT =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
+
 const COMPACTION_PROMPT_ONE_TURN =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
 
@@ -241,315 +219,6 @@ test("every message and system block names what it renders: a written session's 
       { from: "turn" },
     ]);
     expect(date?.origin).toEqual({ from: "injected", kind: "system-turn" });
-  });
-});
-
-// The prompt_snapshot steps of the main trajectory, by index: the rows the harness writes at each prompt with the
-// system prompt's sections, which the reader keeps under their steps.
-function snapshotSteps(document: SessionDocument): number[] {
-  const steps = document.trajectory.trajectories[0]?.steps ?? [];
-
-  return steps.flatMap((step, index) =>
-    attachmentOf(step)?.type === "prompt_snapshot" ? [index] : [],
-  );
-}
-
-// The keys of the attachment the reader keeps under the prompt_snapshot step at `index`, and of `rest` inside it.
-function snapshotKeys(index: number, ...rest: FieldKey[]): readonly FieldKey[] {
-  return RECORD_PATHS.step(index, "entries", 0, "row", "attachment", ...rest);
-}
-
-// `document` with the `systemPrompt` of its prompt_snapshot step at `index` replaced by `sections`.
-function withSnapshot(
-  document: SessionDocument,
-  index: number,
-  sections: JsonValue,
-): SessionDocument {
-  return planted(document, snapshotKeys(index, "systemPrompt"), sections);
-}
-
-// A profile built under another model, its preamble and its prompt marked so the source of each block shows.
-function otherModelProfile(placement: Placement): Profile {
-  const filled = filledProfile(placement, { model: "other-model" });
-  const marks = [undefined, " Other preamble.", " Other model."];
-  const system = (filled.request.turn.body.system as JsonObject[]).map((block, at) =>
-    marks[at] === undefined ? block : { ...block, text: `${String(block.text)}${marks[at]}` },
-  );
-
-  return {
-    ...filled,
-    model: "other-model",
-    request: {
-      ...filled.request,
-      turn: { ...filled.request.turn, body: { ...filled.request.turn.body, system } },
-    },
-  };
-}
-
-// Measured on 2.1.353 by fenced resumes of hand-authored sessions and of the harness's own under the string they
-// were written under and under another (GAPS `prompt-snapshot`): the prompt block is the latest prompt_snapshot
-// row's sections joined by a blank line, verbatim, on a user turn and a compaction alike; the preamble is the
-// string's own; the tools are the row's definitions by name where it carries them, else the string's own; a row
-// before the harness's own compaction counts for nothing on the turn after it, which draws the string's own.
-// A snapshot row's tool as the harness writes it from its second row at a prompt on: the wire definition under
-// `schema`, the name and description repeated outside it.
-function snapshotTool(name: string, description: string, properties: JsonObject = {}): JsonObject {
-  return {
-    name,
-    description: `${description} (outer)`,
-    schema: { name, description, input_schema: { type: "object", properties } },
-  };
-}
-
-test("the prompt block and the named tools come from the latest prompt_snapshot row since the last compaction under any model string, the preamble from the string; no row since, the profile's; a row that does not read as one refuses", async () => {
-  await withScratch(async (home) => {
-    const read = await readSession(await beforeCompaction(home));
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
-    const turn = { type: "user", text: "And now?" } as const;
-    const [first, latest] = snapshotSteps(read);
-    if (first === undefined || latest === undefined)
-      throw new Error("the fixture lost its snapshot rows");
-    const sections = ["\nSection one, as the latest snapshot row says.", "# Second\nSection two."];
-    const document = withSnapshot(read, latest, sections);
-    const ownProfile = {
-      ...filledProfile(placement, { model: SESSION_MODEL }),
-      model: SESSION_MODEL,
-    };
-    const texts = (request: Request): string[] => request.system?.map((block) => block.text) ?? [];
-    const names = (request: Request): (string | undefined)[] =>
-      (request.tools ?? []).map((tool) => (tool.type === "function" ? tool.name : tool.type));
-
-    const own = deriveRequest(document, ownProfile, turn, placement, {});
-    expect(texts(own)[0]).toStartWith("x-anthropic-billing-header: cc");
-    expect(texts(own).slice(1)).toEqual([
-      "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
-      sections.join("\n\n"),
-    ]);
-    expect(own.system?.map((block) => block.extras?.cache_control)).toEqual([
-      undefined,
-      { type: "ephemeral" },
-      { type: "ephemeral" },
-    ]);
-    expect(own.system?.map((block) => block.origin)).toEqual([
-      { from: "prompt" },
-      { from: "prompt" },
-      { from: "injected", kind: "prompt_snapshot" },
-    ]);
-    expect(names(own)).toEqual(["Read", "Bash"]);
-    expect(own.params).toMatchObject({ max_tokens: 32000, stream: true });
-
-    const other = deriveRequest(document, otherModelProfile(placement), turn, placement, {});
-    expect(texts(other).slice(1)).toEqual([
-      "You are a Claude agent, built on Anthropic's Claude Agent SDK. Other preamble.",
-      sections.join("\n\n"),
-    ]);
-    expect(names(other)).toEqual(["Read", "Bash"]);
-    const compact = deriveRequest(
-      document,
-      otherModelProfile(placement),
-      { type: "compact" },
-      placement,
-      {},
-    );
-    expect(texts(compact).at(-1)).toBe(sections.join("\n\n"));
-
-    const earlier = deriveRequest(
-      withSnapshot(read, first, ["Not this one."]),
-      otherModelProfile(placement),
-      turn,
-      placement,
-      {},
-    );
-    expect(texts(earlier).at(-1)).toBe(
-      "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
-    );
-
-    for (const noRow of [foreignDocument(), await readSession(FULL_SESSION)]) {
-      const fresh = deriveRequest(noRow, otherModelProfile(placement), turn, placement, {});
-      expect(texts(fresh).at(-1)).toEndWith(" Other model.");
-      expect(fresh.system?.at(-1)?.origin).toEqual({ from: "prompt" });
-      expect(names(fresh)).toEqual(["Read", "Bash"]);
-    }
-
-    // The row's tools replace the string's own definitions by name, the inner definition and not the outer text,
-    // in the string's own order (a reversed row drew the string's order); an own tool the row lacks refuses.
-    const descriptions = (request: Request): (string | undefined)[] =>
-      (request.tools ?? []).map((tool) =>
-        tool.type === "function" ? tool.description : undefined,
-      );
-    const toolRow = (tools: JsonObject[]): SessionDocument =>
-      edited(document, snapshotKeys(latest), (row: JsonObject) => ({ ...row, tools }));
-    const named = toolRow([
-      snapshotTool("Bash", "Runs, as the snapshot says.", { command: { type: "string" } }),
-      snapshotTool("Read", "Reads, as the snapshot says."),
-    ]);
-    const swapped = deriveRequest(named, otherModelProfile(placement), turn, placement, {});
-    expect(names(swapped)).toEqual(["Read", "Bash"]);
-    expect(descriptions(swapped)).toEqual([
-      "Reads, as the snapshot says.",
-      "Runs, as the snapshot says.",
-    ]);
-    expect(swapped.tools?.[1]).toMatchObject({
-      type: "function",
-      parameters: { type: "object", properties: { command: { type: "string" } } },
-    });
-    expect(descriptions(deriveRequest(named, ownProfile, turn, placement, {}))).toEqual([
-      "Reads, as the snapshot says.",
-      "Runs, as the snapshot says.",
-    ]);
-    expect(() =>
-      deriveRequest(
-        toolRow([snapshotTool("Grep", "Searches.")]),
-        otherModelProfile(placement),
-        turn,
-        placement,
-        {},
-      ),
-    ).toThrow("lacks Read, Bash");
-    const partials: JsonObject[] = [{ name: "Read" }, { name: "Read", schema: { name: "Read" } }];
-    for (const partial of partials) {
-      expect(() =>
-        deriveRequest(toolRow([partial]), otherModelProfile(placement), turn, placement, {}),
-      ).toThrow("tools without a whole definition");
-    }
-
-    expect(() =>
-      deriveRequest(withSnapshot(read, latest, "not a list"), ownProfile, turn, placement, {}),
-    ).toThrow("latest prompt_snapshot row");
-  });
-});
-
-// A wire definition of the string's own, as the profile's turn body carries it.
-function ownTool(name: string): JsonObject {
-  return {
-    name,
-    description: `${name} (own)`,
-    input_schema: { type: "object", properties: {} },
-  };
-}
-
-// Each tool of a request as one line: its name and description, a deferred one marked; a server tool its type.
-function toolLines(request: Request): string[] {
-  return (request.tools ?? []).map((tool) =>
-    tool.type === "function"
-      ? `${tool.name}: ${tool.description}${tool.extras?.defer_loading === true ? " (deferred)" : ""}`
-      : tool.type,
-  );
-}
-
-// `document` with `step` inserted before its last step.
-function withStepBeforeLast(document: SessionDocument, step: Step): SessionDocument {
-  const steps = document.trajectory.trajectories[0]?.steps ?? [];
-
-  return withSteps(document, steps.toSpliced(-1, 0, step));
-}
-
-/** The fixture session before its compaction, read back under `home`, with its latest snapshot row's tools replaced per call. */
-interface SnapshotRowFixture {
-  readonly read: SessionDocument;
-  readonly placement: Placement;
-
-  /** `document` (the read session by default) with the latest snapshot row's tools replaced by `names`, each defined as the row says. */
-  readonly rowOf: (names: readonly string[], document?: SessionDocument) => SessionDocument;
-}
-
-async function snapshotRowFixture(home: string): Promise<SnapshotRowFixture> {
-  const read = await readSession(await beforeCompaction(home));
-  const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
-  const latest = snapshotSteps(read).at(-1);
-  if (latest === undefined) throw new Error("the fixture lost its snapshot rows");
-
-  return {
-    read,
-    placement,
-    rowOf: (names, document = read) =>
-      edited(document, snapshotKeys(latest), (row: JsonObject) => ({
-        ...row,
-        tools: names.map((name) => snapshotTool(name, `${name}, as the row says.`)),
-      })),
-  };
-}
-
-// The fixture profile under the session's own model, its turn body's tools replaced by `tools`; the compaction
-// body keeps the fixture's two.
-function ownProfileOf(placement: Placement, tools: readonly JsonObject[]): Profile {
-  const fixture = { ...filledProfile(placement, { model: SESSION_MODEL }), model: SESSION_MODEL };
-
-  return {
-    ...fixture,
-    request: {
-      ...fixture.request,
-      turn: { ...fixture.request.turn, body: { ...fixture.request.turn.body, tools } },
-    },
-  };
-}
-
-// The harness's tool list on resume from a row naming tools beside the string's own (measured on 2.1.353 by fenced
-// resumes with a planted row, GAPS `tool-order`), which nothing but this test holds the derive to: the own tools in
-// the string's order, an extra right after the own tool it followed in the row, the placeholder before the last.
-test("a snapshot row's extra tools follow the own tool each followed in the row, the own in the string's order, the placeholder before the last; a row lacking an own tool, a row naming the placeholder, and an own tool without a name refuse", async () => {
-  await withScratch(async (home) => {
-    const { placement, rowOf } = await snapshotRowFixture(home);
-    const turn = { type: "user", text: "And now?" } as const;
-    const ownTools = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool);
-    const own = ownProfileOf(placement, ownTools);
-    const sent = (names: readonly string[]): string[] =>
-      (deriveRequest(rowOf(names), own, turn, placement, {}).tools ?? []).map((tool) =>
-        tool.type === "function" ? `${tool.name}: ${tool.description}` : tool.type,
-      );
-
-    // Each case: the row's order, then the list the harness sends for it.
-    const cases: [string, readonly string[], readonly string[]][] = [
-      [
-        "extras after Write and after Agent, the own reversed",
-        ["Write", "AskUserQuestion", "Bash", "Agent", "EnterPlanMode"],
-        ["Agent", "EnterPlanMode", "Bash", "Write", "DeferredToolPlaceholder", "AskUserQuestion"],
-      ],
-      [
-        "an extra leading",
-        ["EnterPlanMode", "Agent", "Bash", "Write"],
-        ["EnterPlanMode", "Agent", "Bash", "DeferredToolPlaceholder", "Write"],
-      ],
-      [
-        "two extras after the last own tool keep their relative order, the run split by the placeholder before the last",
-        ["Agent", "Bash", "Write", "AskUserQuestion", "EnterPlanMode"],
-        ["Agent", "Bash", "Write", "AskUserQuestion", "DeferredToolPlaceholder", "EnterPlanMode"],
-      ],
-      [
-        "the control: no extra, the own reversed",
-        ["Write", "Bash", "Agent"],
-        ["Agent", "Bash", "DeferredToolPlaceholder", "Write"],
-      ],
-    ];
-    for (const [label, row, expected] of cases) {
-      expect(sent(row), label).toEqual(
-        expected.map((name) =>
-          name === "DeferredToolPlaceholder"
-            ? `${name}: ${name} (own)`
-            : `${name}: ${name}, as the row says.`,
-        ),
-      );
-    }
-
-    expect(() => sent(["Write", "Agent", "AskUserQuestion"])).toThrow("lacks Bash");
-    expect(() => sent(["Agent", "Bash", "DeferredToolPlaceholder", "Write"])).toThrow(
-      "names DeferredToolPlaceholder",
-    );
-
-    // An own tool without a name (a server tool the string carries opaque) has no place the row can give it.
-    const opaque = {
-      ...own,
-      request: {
-        ...own.request,
-        turn: {
-          ...own.request.turn,
-          body: { ...own.request.turn.body, tools: [...ownTools, { type: "web_search_20250305" }] },
-        },
-      },
-    };
-    expect(() =>
-      deriveRequest(rowOf(["Agent", "Bash", "Write"]), opaque, turn, placement, {}),
-    ).toThrow("without a name");
   });
 });
 
@@ -1555,10 +1224,6 @@ function withActionRows(
   );
 }
 
-function suiteDocument(id: string, steps: readonly Step[]): SessionDocument {
-  return { trajectory: suiteDoc(id, steps), blobs: new Map() };
-}
-
 // Measured on the probe's session after its own /compact: the command rows the harness writes in the user's voice
 // are user rows its resume never answers, so no synthetic response parts them from the turn.
 test("the harness's own command rows in user steps, the caveat, the command, and its output, await no response, each alone and together; a person's prompt does", async () => {
@@ -1612,11 +1277,14 @@ function textOf(step: Step | undefined): string {
 
 // Prompts of the person's that open like the harness's own text, or carry no text at all, with the blob the image names.
 const PNG = Buffer.from("png");
+
 const PNG_BLOBS: Blobs = new Map([[sha256Urn(PNG), PNG]]);
+
 const PNG_PART = {
   type: "image",
   source: { media_type: "image/png", digest: sha256Urn(PNG) },
 } as const;
+
 const PERSONS_PROMPTS: readonly Step[] = [
   userStep("<div>Fix this tag</div>"),
   { source: "user", content: [PNG_PART] },
@@ -1789,18 +1457,6 @@ test("the compaction request leaves out the response after the last call's resul
   });
 });
 
-// A document of one prompt and `responses` responses, one block each but the last, which makes an answered call
-// (two blocks), so the assistant rows the task reminder counts are `responses + 1`.
-function conversation(responses: number): SessionDocument {
-  const steps = [
-    userStep("Read it."),
-    ...Array.from({ length: responses - 1 }, (_, at) => agentStep(`Step ${at + 1}.`)),
-    agentStep("Reading.", [toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t")]),
-  ];
-
-  return suiteDocument("reminders-doc", steps);
-}
-
 // A document whose first response makes a task call and then says `after` more things, then one more response: the
 // rows the task reminder counts are `after + 1`, the call's own row excluded.
 function afterTaskCall(after: number): SessionDocument {
@@ -1965,24 +1621,12 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
 // 2.1.353 (fable, the three 5-5 strings, sonnet-4-5) and on a real session by the field tier: each reference
 // naming a tool the run lacks goes, `Tool loaded.` follows the message's results once per result still referencing
 // a tool, and a result emptied that way says so in one text; the session's own run had every tool it referenced.
-const TOOL_LOADED = "Tool loaded.";
 const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
+
 const RUN_TOOLS: ReadonlySet<string> = new Set(["WebFetch", "WebSearch", "Read"]);
-
-function reference(name: string): OutputContentPart {
-  return { type: "data", data: { type: "tool_reference", tool_name: name } };
-}
-
-function search(id: string, output: readonly OutputContentPart[]): Action {
-  return toolAction(id, "ToolSearch", { query: "select:WebFetch" }, output);
-}
 
 function resultOf(id: string, content: JsonValue): Block {
   return { type: "tool_result", tool_use_id: id, content } as Block;
-}
-
-function referenceBlock(name: string): JsonObject {
-  return { type: "tool_reference", tool_name: name };
 }
 
 test("a ToolSearch result goes out with the references the run has and `Tool loaded.` after the message's results, one per result still referencing a tool; an emptied result says so; the session's own run keeps every reference", () => {
@@ -2080,75 +1724,6 @@ test("a ToolSearch result goes out with the references the run has and `Tool loa
   const [, , , turn] = composeMessages(withBudget, new Map(), "system-turns", RUN_TOOLS).messages;
   expect(turn?.role).toBe("system");
   expect(turn?.content).toEqual([textBlock(PIECES.budget) as Block]);
-});
-
-// The derive holds a stored reference to the string's own tools: the fixture profile's inline Read and Bash and
-// its deferred WebFetch stand, a name none of them has goes, and the text the composer adds names its kind.
-test("a derived ToolSearch result keeps the references to the profile's inline and deferred tools, drops the rest, and names the loaded text as injected", async () => {
-  const steps = [
-    userStep("Load it."),
-    agentStep("Searching.", [
-      search("s1", [reference("WebFetch"), reference("Bash"), reference("TaskCreate")]),
-    ]),
-    agentStep("Done."),
-  ];
-  const document = suiteDocument("search-derive-doc", steps);
-  await withScratch((scratch) => {
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
-    const request = derive(document, { type: "user", text: "Next." }, placement, {});
-    const results = request.messages?.find((message) => message.parts[0]?.type === "tool_result");
-    const [result, text] = results?.parts ?? [];
-
-    expect(results?.origin).toEqual({
-      from: "step",
-      step: stepIdAt(rootTrajectory(document.trajectory), 1),
-    });
-    expect(result?.type === "tool_result" ? result.parts : undefined).toEqual([
-      { type: "opaque", body: referenceBlock("WebFetch") },
-      { type: "opaque", body: referenceBlock("Bash") },
-    ]);
-    expect(text).toEqual({
-      type: "text",
-      text: TOOL_LOADED,
-      origin: { from: "injected", kind: "tool-loaded" },
-      extras: { type: "text" },
-    });
-  });
-});
-
-// The tool set a stored reference is held to follows the settings as the tools and the listing do: a bare deny rule
-// on an inline tool (Bash) and on a deferred one (WebFetch) drops their references and keeps WebSearch's.
-test("a bare deny rule drops a stored reference to its tool, inline or deferred, and an undenied deferred tool's reference stays with the loaded text", async () => {
-  const document = suiteDocument("search-deny-doc", [
-    userStep("Load it."),
-    agentStep("Searching.", [
-      search("s1", [reference("Bash"), reference("WebFetch"), reference("WebSearch")]),
-    ]),
-    agentStep("Done."),
-  ]);
-  const referenced = (request: Request): JsonObject[] => {
-    const results = request.messages?.find((message) => message.parts[0]?.type === "tool_result");
-    const [result] = results?.parts ?? [];
-
-    return (
-      (result?.type === "tool_result" ? result.parts : [])?.flatMap((part) =>
-        part.type === "opaque" ? [part.body] : [],
-      ) ?? []
-    );
-  };
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    expect(referenced(lab.at(document))).toEqual(
-      ["Bash", "WebFetch", "WebSearch"].map(referenceBlock),
-    );
-
-    lab.set(lab.files.project, { permissions: { deny: ["WebFetch", "Bash"] } });
-    const denied = lab.at(document);
-    expect(referenced(denied)).toEqual([referenceBlock("WebSearch")]);
-    expect(
-      texts(denied.messages?.find((message) => message.parts[0]?.type === "tool_result")),
-    ).toEqual([TOOL_LOADED]);
-  });
 });
 
 // A profile whose turn body shows the reminders layout opens a document from elsewhere with the pieces as wrapped
@@ -2261,24 +1836,8 @@ test("the instruction reminder reads CLAUDE.md under the tree and names it under
   });
 });
 
-// The per-turn control, measured on 2.1.353 under claude-opus-5-5, claude-sonnet-5-5, and claude-haiku-5-5: the
-// system message right after the conversation's first message carries `output_config` as a key of its own.
-const CONTROL = { effort: "medium" };
-// The compaction body's own control differs from the turn body's and from the fixture's top-level effort, so a
-// compaction turn is seen to copy the body it clones.
-const COMPACT_CONTROL = { effort: "low" };
-
-// The messages as the dialect renders them for the wire, each role and key as sent.
-function wireMessagesOf(request: Request): JsonObject[] {
-  return anthropic.render(request).messages as JsonObject[];
-}
-
 function wireRoles(request: Request): (JsonValue | undefined)[] {
   return wireMessagesOf(request).map((message) => message.role);
-}
-
-function controlsOf(request: Request): (JsonValue | undefined)[] {
-  return wireMessagesOf(request).map((message) => message.output_config);
 }
 
 test("the per-turn control a profile's system message carries goes on the system message after the first message, into one with no content where none follows it, and nowhere else; a profile without it adds nothing", async () => {
@@ -2523,349 +2082,16 @@ test("a response's reasoning parts go out as stored under its row's own model st
   });
 });
 
-// A snapshot row's MCP tools follow the config file (fenced resumes of a planted row under fable and sonnet-5-5
-// with a stdio server named in the os-home's config file, and without one, GAPS mcp-row-tool), which nothing but
-// this test holds the derive to: one whose server the file names rides after the own tools with the row's
-// definition, the kept ones in code-unit name order whatever the row's (the server offered zeta before alpha), the
-// placeholder before the last, on a user turn and a compaction alike; one whose server the file does not name drops;
-// the messages stand as the control's either way, as the fence drew no announcement for a kept or a dropped tool.
-// A server is matched
-// in the form its tools' names carry (`my.server` as `my_server`, the permissions page), the one configured name
-// prefixing the tool's rest (`a__b` beside `a`, the changelog's names). A server the file names with none of its
-// tools in the row or the deferred listing refuses by file, as its tools reach the request through a handshake the
-// derive does not perform; a row's tool a `deferred_tools_delta` row lists counts as listed.
-test("a snapshot row's MCP tools ride after the own tools in name order with the row's definitions where the config file names their server in its tool-name form, the placeholder before the last, on a compaction too, and drop where it does not, the messages the control's either way; a server with no tool in the rows, a dropped tool ToolSearch loaded, two servers prefixing one name, a plugin's server, and a bare MCP name refuse", async () => {
-  await withScratch(async (home) => {
-    const { read, placement, rowOf } = await snapshotRowFixture(home);
-    const turn = { type: "user", text: "And now?" } as const;
-    // The compaction body's tools are the turn body's too, so a compaction turn reads the same own list.
-    const withTools = (tools: readonly JsonObject[]): Profile => {
-      const profile = ownProfileOf(placement, tools);
-      const { compact } = profile.request;
-
-      return {
-        ...profile,
-        request: {
-          ...profile.request,
-          compact: compact === null ? null : { ...compact, body: { ...compact.body, tools } },
-        },
-      };
-    };
-    const own = withTools(["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool));
-    const requestOf = (
-      names: readonly string[],
-      profile = own,
-      at: Turn = turn,
-      document = read,
-    ): Request => deriveRequest(rowOf(names, document), profile, at, placement, {});
-    const sent = (...args: Parameters<typeof requestOf>): string[] => toolLines(requestOf(...args));
-    // The whole message sequence, the turn's own rows included; the tools are compared apart.
-    const messagesOf = (request: Request): readonly Message[] | undefined => request.messages;
-    const rowLine = (name: string): string => `${name}: ${name}, as the row says.`;
-    const { root, path } = configFileOf(placement);
-    const configFile = join(placement[root], path);
-    const server = { type: "stdio", command: "node", args: ["server.mjs"] };
-    const configure = (...servers: readonly string[]): void =>
-      writeFileSync(
-        configFile,
-        JSON.stringify({ mcpServers: Object.fromEntries(servers.map((name) => [name, server])) }),
-      );
-    const alpha = "mcp__example__alpha";
-    const zeta = "mcp__example__zeta";
-    const delta = "mcp__other__delta";
-    const row = ["Agent", "Bash", alpha, "Write", zeta, delta];
-    const controlRow = ["Agent", "Bash", "Write"];
-    const control = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map((name) =>
-      name === "DeferredToolPlaceholder" ? `${name}: ${name} (own)` : rowLine(name),
-    );
-    const controlMessages = messagesOf(requestOf(controlRow));
-    expect(controlMessages?.length).toBeGreaterThan(0);
-
-    // No config file: every MCP tool drops, the list and the messages the control's.
-    expect(sent(row)).toEqual(control);
-    expect(messagesOf(requestOf(row))).toEqual(controlMessages);
-
-    // The file names `example`: alpha and zeta ride after the own tools in name order, the placeholder before the
-    // last, `other`'s tool drops, the messages still the control's; the compaction request carries the same list;
-    // one kept tool stands last alone.
-    configure("example");
-    const keptLines = [
-      rowLine("Agent"),
-      rowLine("Bash"),
-      rowLine("Write"),
-      rowLine(alpha),
-      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
-      rowLine(zeta),
-    ];
-    expect(sent(row)).toEqual(keptLines);
-    expect(messagesOf(requestOf(row))).toEqual(controlMessages);
-    expect(sent(["Agent", "Bash", "Write", zeta, delta, alpha])).toEqual(keptLines);
-    expect(sent(row, own, { type: "compact" })).toEqual(keptLines);
-    expect(sent(["Agent", "Bash", "Write", zeta])).toEqual([
-      ...control.slice(0, 2),
-      rowLine("Write"),
-      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
-      rowLine(zeta),
-    ]);
-
-    // A server is matched in the form its tools carry: `my.server`'s tools are `mcp__my_server__`; the one
-    // configured name prefixing the rest decides the server, `a__b`'s `lookup` or `a`'s `b__lookup`, and both
-    // configured refuse as ambiguous.
-    const dotted = "mcp__my_server__list";
-    configure("my.server");
-    expect(sent([...controlRow, dotted])).toEqual([
-      ...control.slice(0, 2),
-      rowLine("Write"),
-      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
-      rowLine(dotted),
-    ]);
-    const nested = "mcp__a__b__lookup";
-    for (const name of ["a__b", "a"]) {
-      configure(name);
-      expect(sent([...controlRow, nested]), name).toEqual([
-        ...control.slice(0, 2),
-        rowLine("Write"),
-        "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
-        rowLine(nested),
-      ]);
-    }
-    configure("a", "a__b");
-    expect(() => sent([...controlRow, nested])).toThrow(
-      `names ${nested}, an MCP name the configured servers a and a__b both prefix, ambiguous`,
-    );
-
-    // A row's tool the session also loaded through ToolSearch (a result referencing it, a record defining it) goes
-    // as the row has it where its server is named; where it is not, the row drops it and the record's standing
-    // is unmeasured, so the request refuses by name.
-    const loaded = withStepBeforeLast(
-      withStepBeforeLast(read, {
-        ...agentStep("Loading.", [
-          {
-            ...toolAction("s1", "ToolSearch", { query: `select:${alpha}` }, [
-              { type: "data", data: { type: "tool_reference", tool_name: alpha } },
-            ]),
-            extensions: kept({ type: "user", uuid: "s1" } as unknown as StoreRow, [], 1),
-          },
-        ]),
-      }),
-      attachmentStep("00000000-0000-4000-8000-0000000000c2", {
-        type: "deferred_tools_record",
-        entries: [
-          {
-            name: alpha,
-            description: `${alpha}, as the record says.`,
-            input_schema: { type: "object", properties: {} },
-            defer_loading: true,
-          },
-        ],
-      }),
-    );
-    configure("example");
-    expect(sent([...controlRow, alpha], own, turn, loaded)).toEqual([
-      ...control.slice(0, 2),
-      rowLine("Write"),
-      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
-      rowLine(alpha),
-    ]);
-    configure("docs");
-    const overlap = `names ${alpha} of an MCP server the config file does not name, which the session also loaded through ToolSearch`;
-    expect(() => sent([...controlRow, alpha, "mcp__docs__lookup"], own, turn, loaded)).toThrow(
-      overlap,
-    );
-
-    // A kept MCP tool beside a tool ToolSearch loaded outside the string's deferred listing (Grep, the listing being
-    // WebFetch alone) has no measured order between the two, so the request refuses by name.
-    const loadedGrep = withStepBeforeLast(
-      withStepBeforeLast(read, {
-        ...agentStep("Loading.", [
-          {
-            ...toolAction("s2", "ToolSearch", { query: "select:Grep" }, [
-              { type: "data", data: { type: "tool_reference", tool_name: "Grep" } },
-            ]),
-            extensions: kept({ type: "user", uuid: "s2" } as unknown as StoreRow, [], 1),
-          },
-        ]),
-      }),
-      attachmentStep("00000000-0000-4000-8000-0000000000c3", {
-        type: "deferred_tools_record",
-        entries: [
-          {
-            name: "Grep",
-            description: "Grep, as the record says.",
-            input_schema: { type: "object", properties: {} },
-            defer_loading: true,
-          },
-        ],
-      }),
-    );
-    configure("example");
-    expect(() => sent([...controlRow, alpha], own, turn, loadedGrep)).toThrow(
-      `names MCP tools of a named server (${alpha}) and the session loaded Grep through ToolSearch outside the string's listing`,
-    );
-
-    // The control row under the file: no tool of the server is in the row or the deferred listing, so the request
-    // refuses by file; a delta row listing one of its tools as deferred counts, and the control's list stands.
-    configure("example");
-    expect(() => sent(controlRow)).toThrow(
-      `${configFile} names the MCP server example, none of whose tools the latest prompt_snapshot row carries or the deferred listing lists`,
-    );
-    const listed = withStepBeforeLast(
-      read,
-      attachmentStep("00000000-0000-4000-8000-0000000000c1", {
-        type: "deferred_tools_delta",
-        addedNames: [alpha],
-        removedNames: [],
-      }),
-    );
-    expect(sent(controlRow, own, turn, listed)).toEqual(control);
-    configure("example", "docs");
-    expect(() => sent(row)).toThrow("names the MCP server docs, none of whose tools");
-
-    // Unmeasured and refused: a plugin's server, read on the segment before the first separator of a name no
-    // configured server prefixes (a configured server named `plugin` keeps its tool), and an MCP name with no
-    // server and tool parts (a trailing separator among them).
-    configure("plugin");
-    expect(sent([...controlRow, "mcp__plugin__lookup"])).toEqual([
-      ...control.slice(0, 2),
-      rowLine("Write"),
-      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
-      rowLine("mcp__plugin__lookup"),
-    ]);
-    expect(() =>
-      sent([...controlRow, "mcp__plugin_pack_tools__lookup", "mcp__plugin__lookup"]),
-    ).toThrow("a tool of a plugin's MCP server");
-    for (const bare of ["mcp__lookup", "mcp__example__", "mcp____lookup"]) {
-      expect(() => sent([...controlRow, bare]), bare).toThrow(
-        "an MCP name with no server and tool parts",
-      );
-    }
-  });
-});
-
-// A tool loaded during the session through ToolSearch rides the resume's tool list (three probe suites the harness
-// ran itself in the fence, each read back and resumed under fable, one under sonnet-5-5; the field tier's real
-// sessions): in the order the `tool_reference` blocks first appear, a name the string's deferred listing holds at
-// its name's place among the own tools, any other after the row's tools before the placeholder, each defined by
-// its `deferred_tools_record` entry, `defer_loading` included (GAPS tool-order).
-test("ToolSearch-loaded tools join in the stored results' first-reference order, a listed one at its name's place among the own, another before the placeholder, each its record entry; an unrecorded reference loads nothing", async () => {
-  await withScratch((scratch) => {
-    const { placement } = placementsUnder(scratch);
-    const turn = { type: "user", text: "Next." } as const;
-    // The string: CronCreate, a name the listing carries, so a listed tool and the model string meet in one piece;
-    // the own tools with Read between Bash and Write, so a listed tool's place among them differs from the place
-    // before the placeholder.
-    const MODEL = "CronCreate";
-    const listing = `The following deferred tools are now available via ToolSearch.\n${MODEL}\nWebFetch`;
-    const base = systemTurnsProfile([PIECES.environment, PIECES.model, listing, PIECES.date]);
-    const ownNames = ["Agent", "Bash", "Read", "DeferredToolPlaceholder", "Write"];
-    const own: Profile = {
-      ...base,
-      model: MODEL,
-      request: {
-        ...base.request,
-        turn: {
-          ...base.request.turn,
-          body: { ...base.request.turn.body, model: MODEL, tools: ownNames.map(ownTool) },
-        },
-      },
-    };
-    const entry = (name: string): JsonObject => ({
-      name,
-      description: `${name}, as the record says.`,
-      input_schema: { type: "object", properties: {} },
-      defer_loading: true,
-    });
-    const reference = (name: string) =>
-      ({ type: "data", data: { type: "tool_reference", tool_name: name } }) as const;
-    // One ToolSearch call per list of references, its result row stored at `line`, so two calls of one response
-    // can stand in the file the other way round from their call order.
-    const search = (id: string, references: readonly string[], line: number): Action => ({
-      ...toolAction(id, "ToolSearch", { query: "select:tools" }, references.map(reference)),
-      extensions: kept({ type: "user", uuid: id } as unknown as StoreRow, [], line),
-    });
-    const loaded = (searches: readonly Action[], recorded: readonly string[]): SessionDocument =>
-      suiteDocument("loaded-doc", [
-        userStep("Load them."),
-        agentStep("Loading.", searches),
-        attachmentStep("00000000-0000-4000-8000-0000000000a1", {
-          type: "deferred_tools_record",
-          entries: recorded.map(entry),
-        }),
-        agentStep("Loaded."),
-      ]);
-    const sent = (document: SessionDocument, where = placement, profile = own): string[] =>
-      (deriveRequest(document, profile, turn, where, {}).tools ?? []).map((tool) =>
-        tool.type === "function"
-          ? `${tool.name}: ${tool.description}${tool.extras?.defer_loading === true ? " (deferred)" : ""}`
-          : tool.type,
-      );
-    const ownLine = (name: string): string => `${name}: ${name} (own)`;
-    const recordLine = (name: string): string => `${name}: ${name}, as the record says. (deferred)`;
-    const lines = (names: readonly string[]): string[] =>
-      names.map((name) => (ownNames.includes(name) ? ownLine(name) : recordLine(name)));
-    const cronPlaced = lines(["Agent", "Bash", MODEL, "Read", "DeferredToolPlaceholder", "Write"]);
-
-    expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]))).toEqual(cronPlaced);
-    // Two unlisted names: the stored rows' order (the second call's row first), each once, not the record's order.
-    const alpha = "mcp__example__alpha";
-    const beta = "mcp__example__beta";
-    const two = [search("s1", [alpha, beta], 9), search("s2", [beta], 8)];
-    expect(sent(loaded(two, [alpha, beta]))).toEqual(
-      lines(["Agent", "Bash", "Read", beta, alpha, "DeferredToolPlaceholder", "Write"]),
-    );
-    // A reference no record row defines names a tool the run lacks, whose reference the result drops: not loaded.
-    expect(sent(loaded([search("s1", ["Grep"], 1)], []))).toEqual(lines(ownNames));
-    // No placeholder: an unlisted loaded tool follows the own tools; an own tool without a name refuses as such.
-    const toolsOf = (names: readonly string[]): Profile => ({
-      ...own,
-      request: {
-        ...own.request,
-        turn: {
-          ...own.request.turn,
-          body: { ...own.request.turn.body, tools: names.map(ownTool) },
-        },
-      },
-    });
-    const bare = toolsOf(["Agent", "Bash", "Write"]);
-    expect(sent(loaded([search("s1", [alpha], 1)], [alpha]), placement, bare)).toEqual(
-      lines(["Agent", "Bash", "Write", alpha]),
-    );
-    const opaque = {
-      ...bare,
-      request: {
-        ...bare.request,
-        turn: {
-          ...bare.request.turn,
-          body: {
-            ...bare.request.turn.body,
-            tools: [
-              ...(bare.request.turn.body.tools as JsonObject[]),
-              { type: "web_search_20250305" },
-            ],
-          },
-        },
-      },
-    };
-    expect(() => sent(loaded([search("s1", [alpha], 1)], [alpha]), placement, opaque)).toThrow(
-      "the resume's tool list cannot place",
-    );
-
-    // A workspace path carrying the listing's heading: the pieces are cut from the probe's body, so the listing stays whole.
-    const heading = join(scratch, "The following deferred tools are now available via ToolSearch");
-    mkdirSync(heading);
-    const there = { home: scratch, osHome: scratch, workspace: heading, tree: heading };
-    expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]), there)).toEqual(cronPlaced);
-  });
-});
-
 // A session the harness wrote in auto mode under settings with deny rules carries an `auto_mode_rules` row holding
 // the rules' text and nothing rendered; when it sends that row's message the harness renders the row under its
 // heading as the message's first block, and the turn's user-side reminders form one list whose last block takes the
 // seam newline where the list meets the row's text (measured on 2.1.353 by `request --check` on such a session).
 const RULES_TEXT =
   "In auto mode an automated check reviews tool calls.\n\nDenied tool calls, as tool or tool(pattern):\n- WebFetch";
+
 const INSTRUCTIONS_TEXT =
   "Codebase and user instructions are shown below.\n\nContents of /w/CLAUDE.md (project instructions, checked into the codebase):\n\nAnswer tersely.";
+
 const GIT_CONTEXT =
   "As you answer the user's questions, you can use the following context:\n# gitStatus\nCurrent branch: main";
 
@@ -2892,6 +2118,7 @@ function openedByHarness(withRules: boolean): SessionDocument {
 // session_context row both put it on the first note and none on the second.
 const NOTE_A =
   'Note: the file "/w/hello.sh" was read or changed before this conversation was summarized.';
+
 const NOTE_B =
   'Note: the file "/w/notes.txt" was read or changed before this conversation was summarized.';
 
@@ -2951,14 +2178,6 @@ test("an unrendered auto_mode_rules row goes out first in its message under the 
   });
 });
 
-// The per-turn control's value follows the session's own rows (hand-authored sessions at xhigh checked under the
-// fence's high on 2.1.353): a turn's effort is the `perTurnEffort` of the rows the writer gives the response that
-// answered it, the new turn's the session's last, which the launcher passes as `--effort` off the written file (the
-// profile's where the session has none); the control goes on the system message after a user message whose effort
-// differs from the one before, a system message with no content inserted where none follows, the first message's
-// always; the body's own control follows the session's effort too. The written file is the control: the launcher
-// reads it, so the derive's effort and the file's last must agree, a fresh response (the exemplar's rows) and an
-// unanswered prompt (no response row) included.
 function bodyControlOf(request: Request): JsonValue | undefined {
   return (anthropic.render(request) as JsonObject).output_config;
 }
@@ -3009,6 +2228,14 @@ function appended(document: SessionDocument, steps: readonly Step[]): SessionDoc
   return withSteps(document, [...(document.trajectory.trajectories[0]?.steps ?? []), ...steps]);
 }
 
+// The per-turn control's value follows the session's own rows (hand-authored sessions at xhigh checked under the
+// fence's high on 2.1.353): a turn's effort is the `perTurnEffort` of the rows the writer gives the response that
+// answered it, the new turn's the session's last, which the launcher passes as `--effort` off the written file (the
+// profile's where the session has none); the control goes on the system message after a user message whose effort
+// differs from the one before, a system message with no content inserted where none follows, the first message's
+// always; the body's own control follows the session's effort too. The written file is the control: the launcher
+// reads it, so the derive's effort and the file's last must agree, a fresh response (the exemplar's rows) and an
+// unanswered prompt (no response row) included.
 test("the per-turn control takes each turn's perTurnEffort as the writer's rows carry it: a control where a turn's differs, inserted empty where none follows, the written file's last on the new turn and the body", async () => {
   await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
@@ -3159,231 +2386,132 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
   });
 });
 
-// The settings tests share one placement: a config directory and a workspace under the scratch, the three settings
-// files the derive reads, a profile with a controlled system turn and an Agent tool (the fixture's tools carry none,
-// so one with the `effort` parameter joins them), and the full fixture session at xhigh for the stored-rows cases.
-// The lab's skills piece: the fixture's bundled entry and the one the workflows switch hides with its tool.
-const LAB_SKILLS = `${PIECES.skills}\n- workflow-authoring: Reference for writing a Workflow tool script.`;
-
-interface SettingsLab {
-  readonly placement: Placement;
-  readonly fixturePlacement: Placement;
-  readonly files: {
-    readonly user: string;
-    readonly project: string;
-    readonly local: string;
-    readonly fixtureUser: string;
-  };
-  readonly set: (file: string, settings: JsonObject | undefined) => void;
-  readonly env: (variables: Record<string, string>) => JsonObject;
-  readonly at: (document: SessionDocument, where?: Placement) => Request;
-  readonly controls: (request: Request) => JsonValue[];
-  readonly toolNames: (request: Request) => string[];
-  readonly agentParameters: (request: Request) => string[];
-  readonly listing: (request: Request) => string;
-  readonly listed: (request: Request) => string | undefined;
-  readonly heading: string;
-  readonly stored: () => SessionDocument;
-  readonly profile: Profile;
-}
-
-async function settingsLab(scratch: string): Promise<SettingsLab> {
-  const { placement, files, set } = settingsPlacement(scratch);
-  const agentTool: JsonObject = {
-    name: "Agent",
-    description: "Launch a new agent.",
-    input_schema: {
-      type: "object",
-      properties: { prompt: { type: "string" }, effort: { type: "string" } },
-      required: ["prompt"],
-    },
-  };
-  const workflowTool: JsonObject = {
-    name: "Workflow",
-    description: "Execute a workflow script.",
-    input_schema: { type: "object", properties: { script: { type: "string" } } },
-  };
-  const base = systemTurnsProfile(
-    [...CONTEXT_PIECES.map((piece) => (piece === PIECES.skills ? LAB_SKILLS : piece)), PIECES.date],
-    CONTROL,
-    COMPACT_CONTROL,
-  );
-  const controlled: Profile = {
-    ...base,
-    request: {
-      ...base.request,
-      turn: {
-        ...base.request.turn,
-        body: {
-          ...base.request.turn.body,
-          tools: [...(base.request.turn.body.tools as JsonObject[]), agentTool, workflowTool],
-        },
-      },
-    },
-  };
-  const turn = { type: "user", text: "Next." } as const;
-  const dir = join(scratch, "projects", projectSlug(WORKSPACE));
-  cpSync(dirname(FULL_SESSION), dir, { recursive: true });
-  const path = join(dir, `${SESSION_ID}.jsonl`);
-  await writeRows(
-    path,
-    (await rowsOf<StoreRow>(FULL_SESSION)).map((row) =>
-      row.type === "assistant" ? { ...row, perTurnEffort: "xhigh" } : row,
-    ),
-  );
-  const stored = await readSession(path);
-  const [heading] = PIECES.deferred.split("\n");
-
-  return {
-    placement,
-    fixturePlacement: { ...placement, home: scratch, workspace: WORKSPACE, tree: FULL_TREE },
-    files: { ...files, fixtureUser: join(scratch, "settings.json") },
-    set,
-    env: (variables) => ({ env: variables }),
-    at: (document, where = placement) => deriveRequest(document, controlled, turn, where, {}),
-    controls: (request) =>
-      controlsOf(request).filter((control): control is JsonValue => control !== undefined),
-    toolNames: (request) =>
-      (anthropic.render(request).tools as JsonObject[]).map((tool) => String(tool.name)),
-    agentParameters: (request) => {
-      const agent = (anthropic.render(request).tools as JsonObject[]).find(
-        (tool) => tool.name === "Agent",
-      );
-
-      const schema = (agent?.input_schema ?? {}) as JsonObject;
-
-      return Object.keys((schema.properties ?? {}) as JsonObject);
-    },
-    listing: (request) => texts(request.messages?.at(-1))[0] ?? "",
-    // The names under the deferred heading, up to the next piece.
-    listed: (request) =>
-      (texts(request.messages?.at(-1))[0] ?? "").split(`${heading}\n`)[1]?.split("\n\n")[0],
-    heading: heading ?? "",
-    stored: () => stored,
-    profile: controlled,
-  };
-}
-
 // Measured in a user file at an opening (GAPS `settings-files`): the two strings replaced the reminder's commit and
 // PR lines, one empty string dropped its heading pair, both empty dropped the block, the seam newline then on the
 // block before it. On a turn after the opening the harness sent the reminder again with the strings, the stored row
 // holding the model's own lines, and both empty its withdrawal over such a row (GAPS `listings`); a compaction's
 // request carries no reminder of the turn's. A reminder without a heading is unmeasured.
-test("the attribution strings replace the reminder's two lines at an opening, an empty one drops its pair, both empty drop the block; a later turn announces them where its row holds other lines, both empty the withdrawal over a row; a headless reminder refuses", async () => {
-  const foreign = foreignDocument();
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    const { files, set, at, placement } = lab;
-    writeFileSync(join(placement.tree, "CLAUDE.md"), "# Probe\n");
-    // The turn's message, before the system turn: the harness opens the session at the new turn.
-    const opening = (request: Request): string[] => texts(request.messages?.at(-2));
-    const [instructions = "", control, text] = opening(at(foreign));
-    expect(instructions).toStartWith("<system-reminder>\nCodebase and user instructions");
-    // The fixture profile's reminder, its five lines read back out of the wrapper and the seam newline.
-    const reminder = attributionAgain(PROFILE_ATTRIBUTION_LINES.commit);
-    expect(control).toBe(reminder);
-    expect(text).toBe("Next.");
-    const lines = reminder
-      .slice("<system-reminder>\n".length, -"\n</system-reminder>\n".length)
-      .split("\n");
-    const [opener = "", commitHeading = "", , prHeading = ""] = lines;
+test(
+  "the attribution strings replace the reminder's two lines at an opening, an empty one drops its pair, both empty drop the block; a later turn " +
+    "announces them where its row holds other lines, both empty the withdrawal over a row; a headless reminder refuses",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch(async (scratch) => {
+      const lab = await settingsLab(scratch);
+      const { files, set, at, placement } = lab;
+      writeFileSync(join(placement.tree, "CLAUDE.md"), "# Probe\n");
+      // The turn's message, before the system turn: the harness opens the session at the new turn.
+      const opening = (request: Request): string[] => texts(request.messages?.at(-2));
+      const [instructions = "", control, text] = opening(at(foreign));
+      expect(instructions).toStartWith("<system-reminder>\nCodebase and user instructions");
+      // The fixture profile's reminder, its five lines read back out of the wrapper and the seam newline.
+      const reminder = attributionAgain(PROFILE_ATTRIBUTION_LINES.commit);
+      expect(control).toBe(reminder);
+      expect(text).toBe("Next.");
+      const lines = reminder
+        .slice("<system-reminder>\n".length, -"\n</system-reminder>\n".length)
+        .split("\n");
+      const [opener = "", commitHeading = "", , prHeading = ""] = lines;
 
-    set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
-    expect(opening(at(foreign))).toEqual([
-      instructions,
-      `${wrapped(lines.with(2, "Probe trailer").with(4, "Probe footer").join("\n"))}\n`,
-      "Next.",
-    ]);
-    set(files.user, { attribution: { commit: "", pr: "Probe footer" } });
-    expect(opening(at(foreign))[1]).toBe(
-      `${wrapped([opener, prHeading, "Probe footer"].join("\n"))}\n`,
-    );
-    set(files.user, { attribution: { commit: "Probe trailer", pr: "" } });
-    expect(opening(at(foreign))[1]).toBe(
-      `${wrapped([opener, commitHeading, "Probe trailer"].join("\n"))}\n`,
-    );
-    set(files.user, { attribution: { commit: "", pr: "" } });
-    expect(opening(at(foreign))).toEqual([`${instructions}\n`, "Next."]);
-    // A commit string that reads like the PR heading is a line, never the heading: the PR pair still goes.
-    set(files.user, { attribution: { commit: prHeading, pr: "" } });
-    expect(opening(at(foreign))[1]).toBe(
-      `${wrapped([opener, commitHeading, prHeading].join("\n"))}\n`,
-    );
-
-    // The reminder without its PR heading: the strings have no line to replace.
-    const headless = updateInUnsafe(
-      lab.profile,
-      ["request", "turn", "body", "messages", 0, "content", 2, "text"],
-      (text: string) => text.replace(`${prHeading}\n`, ""),
-    ) as Profile;
-    set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
-    expect(() =>
-      deriveRequest(foreign, headless, { type: "user", text: "Next." }, placement, {}),
-    ).toThrow(`carries no ${JSON.stringify(prHeading)} line`);
-
-    // The stored fixture ends in the harness's own compaction, so its next turn reopens; the session before that
-    // boundary continues. A continuing session with no attribution row, or one holding the model's own lines in
-    // the harness's shape, gets the reminder with the strings again; one whose row holds the strings themselves
-    // gets none, the strings held against the row as given (a multiline string whole, one reading like the PR
-    // heading as a line, an empty one as empty); both empty draw the withdrawal over a row and nothing without one.
-    set(files.user, undefined);
-    const strings = (commit: string, pr: string): void =>
-      set(files.fixtureUser, { attribution: { commit, pr } });
-    const continuing = await readSession(await beforeCompaction(scratch));
-    const turnOf = (document: SessionDocument): string[] =>
-      texts(at(document, lab.fixturePlacement).messages?.at(-2));
-    const reminderOf = (...kept: string[]): string => `${wrapped(kept.join("\n"))}\n`;
-    const withStrings = reminderOf(
-      opener,
-      commitHeading,
-      "Probe trailer",
-      prHeading,
-      "Probe footer",
-    );
-    const stored = (row: JsonObject): SessionDocument =>
-      withRows(continuing, [
-        { type: "remote_session_change", url: null, ...ATTRIBUTION_ROW_FIELDS, ...row },
+      set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
+      expect(opening(at(foreign))).toEqual([
+        instructions,
+        `${wrapped(lines.with(2, "Probe trailer").with(4, "Probe footer").join("\n"))}\n`,
+        "Next.",
       ]);
-    strings("Probe trailer", "Probe footer");
-    expect(turnOf(continuing)).toEqual([withStrings, "Next."]);
-    expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([withStrings, "Next."]);
-    expect(turnOf(stored({ commit: "Probe trailer", pr: "Probe footer" }))).toEqual(["Next."]);
-    strings("", "Probe footer");
-    expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
-      reminderOf(opener, prHeading, "Probe footer"),
-      "Next.",
-    ]);
-    expect(turnOf(stored({ commit: "", pr: "Probe footer" }))).toEqual(["Next."]);
-    strings("Probe trailer\nsecond line", "Probe footer");
-    expect(turnOf(stored({ commit: "Probe trailer\nsecond line", pr: "Probe footer" }))).toEqual([
-      "Next.",
-    ]);
-    expect(turnOf(stored({ commit: "Probe trailer", pr: "Probe footer" }))).toEqual([
-      reminderOf(opener, commitHeading, "Probe trailer\nsecond line", prHeading, "Probe footer"),
-      "Next.",
-    ]);
-    strings(prHeading, "");
-    expect(turnOf(stored({ commit: prHeading, pr: "" }))).toEqual(["Next."]);
-    // The reopening: the fixture's compacted session with the harness's attribution row before the boundary.
-    strings("Probe trailer", "Probe footer");
-    const compacted = withRowsBeforeCompaction(lab.stored(), [ATTRIBUTION_ATTACHMENT]);
-    expect(texts(at(compacted, lab.fixturePlacement).messages?.at(-2))).toContainEqual(withStrings);
-    const compaction = (document: SessionDocument): Request =>
-      deriveRequest(document, lab.profile, { type: "compact" }, lab.fixturePlacement, {});
-    for (const document of [continuing, foreign]) {
-      expect(JSON.stringify(compaction(document))).not.toContain("Probe trailer");
-    }
-    // Both empty: the harness withdraws its earlier guidance over a row, in these words (two fenced resumes at
-    // 2.1.353), and sends nothing where no row stands or where it reopens the session.
-    strings("", "");
-    expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
-      `${wrapped("From here on, do not add attribution lines to git commit messages or pull request descriptions (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, and applies even if a CLAUDE.md or memory rule asks for attribution lines).")}\n`,
-      "Next.",
-    ]);
-    expect(turnOf(continuing)).toEqual(["Next."]);
-    expect(JSON.stringify(at(compacted, lab.fixturePlacement))).not.toContain("attribution");
-  });
-});
+      set(files.user, { attribution: { commit: "", pr: "Probe footer" } });
+      expect(opening(at(foreign))[1]).toBe(
+        `${wrapped([opener, prHeading, "Probe footer"].join("\n"))}\n`,
+      );
+      set(files.user, { attribution: { commit: "Probe trailer", pr: "" } });
+      expect(opening(at(foreign))[1]).toBe(
+        `${wrapped([opener, commitHeading, "Probe trailer"].join("\n"))}\n`,
+      );
+      set(files.user, { attribution: { commit: "", pr: "" } });
+      expect(opening(at(foreign))).toEqual([`${instructions}\n`, "Next."]);
+      // A commit string that reads like the PR heading is a line, never the heading: the PR pair still goes.
+      set(files.user, { attribution: { commit: prHeading, pr: "" } });
+      expect(opening(at(foreign))[1]).toBe(
+        `${wrapped([opener, commitHeading, prHeading].join("\n"))}\n`,
+      );
+
+      // The reminder without its PR heading: the strings have no line to replace.
+      const headless = updateInUnsafe(
+        lab.profile,
+        ["request", "turn", "body", "messages", 0, "content", 2, "text"],
+        (text: string) => text.replace(`${prHeading}\n`, ""),
+      ) as Profile;
+      set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
+      expect(() =>
+        deriveRequest(foreign, headless, { type: "user", text: "Next." }, placement, {}),
+      ).toThrow(`carries no ${JSON.stringify(prHeading)} line`);
+
+      // The stored fixture ends in the harness's own compaction, so its next turn reopens; the session before that
+      // boundary continues. A continuing session with no attribution row, or one holding the model's own lines in
+      // the harness's shape, gets the reminder with the strings again; one whose row holds the strings themselves
+      // gets none, the strings held against the row as given (a multiline string whole, one reading like the PR
+      // heading as a line, an empty one as empty); both empty draw the withdrawal over a row and nothing without one.
+      set(files.user, undefined);
+      const strings = (commit: string, pr: string): void =>
+        set(files.fixtureUser, { attribution: { commit, pr } });
+      const continuing = await readSession(await beforeCompaction(scratch));
+      const turnOf = (document: SessionDocument): string[] =>
+        texts(at(document, lab.fixturePlacement).messages?.at(-2));
+      const reminderOf = (...kept: string[]): string => `${wrapped(kept.join("\n"))}\n`;
+      const withStrings = reminderOf(
+        opener,
+        commitHeading,
+        "Probe trailer",
+        prHeading,
+        "Probe footer",
+      );
+      const stored = (row: JsonObject): SessionDocument =>
+        withRows(continuing, [
+          { type: "remote_session_change", url: null, ...ATTRIBUTION_ROW_FIELDS, ...row },
+        ]);
+      strings("Probe trailer", "Probe footer");
+      expect(turnOf(continuing)).toEqual([withStrings, "Next."]);
+      expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([withStrings, "Next."]);
+      expect(turnOf(stored({ commit: "Probe trailer", pr: "Probe footer" }))).toEqual(["Next."]);
+      strings("", "Probe footer");
+      expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
+        reminderOf(opener, prHeading, "Probe footer"),
+        "Next.",
+      ]);
+      expect(turnOf(stored({ commit: "", pr: "Probe footer" }))).toEqual(["Next."]);
+      strings("Probe trailer\nsecond line", "Probe footer");
+      expect(turnOf(stored({ commit: "Probe trailer\nsecond line", pr: "Probe footer" }))).toEqual([
+        "Next.",
+      ]);
+      expect(turnOf(stored({ commit: "Probe trailer", pr: "Probe footer" }))).toEqual([
+        reminderOf(opener, commitHeading, "Probe trailer\nsecond line", prHeading, "Probe footer"),
+        "Next.",
+      ]);
+      strings(prHeading, "");
+      expect(turnOf(stored({ commit: prHeading, pr: "" }))).toEqual(["Next."]);
+      // The reopening: the fixture's compacted session with the harness's attribution row before the boundary.
+      strings("Probe trailer", "Probe footer");
+      const compacted = withRowsBeforeCompaction(lab.stored(), [ATTRIBUTION_ATTACHMENT]);
+      expect(texts(at(compacted, lab.fixturePlacement).messages?.at(-2))).toContainEqual(
+        withStrings,
+      );
+      const compaction = (document: SessionDocument): Request =>
+        deriveRequest(document, lab.profile, { type: "compact" }, lab.fixturePlacement, {});
+      for (const document of [continuing, foreign]) {
+        expect(JSON.stringify(compaction(document))).not.toContain("Probe trailer");
+      }
+      // Both empty: the harness withdraws its earlier guidance over a row, in these words (two fenced resumes at
+      // 2.1.353), and sends nothing where no row stands or where it reopens the session.
+      strings("", "");
+      expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
+        `${wrapped("From here on, do not add attribution lines to git commit messages or pull request descriptions (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, and applies even if a CLAUDE.md or memory rule asks for attribution lines).")}\n`,
+        "Next.",
+      ]);
+      expect(turnOf(continuing)).toEqual(["Next."]);
+      expect(JSON.stringify(at(compacted, lab.fixturePlacement))).not.toContain("attribution");
+    });
+  },
+);
 
 // Measured in a user file (GAPS `settings-files`): at an opening workflows off took the Workflow tool out of the tools
 // and the workflow-authoring entry out of the skills listing, on moved nothing; on the first turn after the harness's
@@ -3563,106 +2691,6 @@ test("the betas switch refuses naming the user settings file, the one the live p
   });
 });
 
-// Measured under claude-fable-5-1, whose listing names no Task tool, at an opening: the todo switch listed the four
-// in name order, TodoWrite alone beside the tasks variable off, nothing for the tasks variable alone; the reminder's
-// text, a listing already naming the family, and the switch on a later turn or a compaction (whether the stored
-// listing gains the tools) are unmeasured and refuse.
-test("the todo switch lists the four Task tools in name order, or TodoWrite beside the tasks variable off, at an opening; a due reminder, a listing already naming the family, a later turn, and a compaction refuse by file", async () => {
-  const foreign = foreignDocument();
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    const { files, set, env, at, heading } = lab;
-
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
-    expect(lab.listing(at(foreign))).toContain(
-      `${heading}\nTaskCreate\nTaskGet\nTaskList\nTaskUpdate\nWebFetch`,
-    );
-    expect(() => at(conversation(9))).toThrow(/task reminder/);
-    set(files.fixtureUser, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
-    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(/stored listing gains the tools/);
-    expect(() =>
-      deriveRequest(foreign, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
-    ).toThrow(/on a compaction/);
-    set(files.fixtureUser, undefined);
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" }));
-    expect(lab.listing(at(foreign))).toContain(`${heading}\nTodoWrite\nWebFetch`);
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TASKS: "0" }));
-    expect(lab.listing(at(foreign))).toContain(`${heading}\nWebFetch\n`);
-    set(files.user, undefined);
-    expect(() => at(conversation(9))).not.toThrow();
-
-    // A profile whose listing already names the family: the tasks variable off refuses.
-    const listed = systemTurnsProfile(
-      [PIECES.environment, `${heading}\nTaskCreate\nTaskUpdate\nWebFetch`, PIECES.date],
-      CONTROL,
-    );
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TASKS: "0" }));
-    expect(() =>
-      deriveRequest(foreign, listed, { type: "user", text: "Next." }, lab.placement, {}),
-    ).toThrow(files.user);
-  });
-});
-
-// Measured: a bare deny rule removed an inline tool from the tools (Read, which also took the CLAUDE.md reminder with
-// it, so that one refuses) and a deferred one from the listing (WebFetch), a command-specific pattern removed nothing;
-// the whole-tool forms, a denied ToolSearch (the MCP page: it loads the MCP tools upfront), a denied EndConversation
-// (the permissions page: exempt while another tool remains), a later turn, the compaction's request on one, an
-// effort setting on a compaction, and an emptied listing are unmeasured and refuse by file.
-test("a bare deny rule removes its tool from the tools and the listing, a command pattern leaves it; whole-tool forms, Read, ToolSearch, EndConversation, a later turn, a compaction, and an emptied listing refuse", async () => {
-  const foreign = foreignDocument();
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    const { files, set, env, at } = lab;
-    const control = at(foreign);
-    expect(lab.toolNames(control)).toContain("Bash");
-    expect(lab.listed(control)).toBe("WebFetch\nWebSearch");
-
-    set(files.project, { permissions: { deny: ["WebFetch", "Bash", "Bash(rm -rf *)"] } });
-    const denied = at(foreign);
-    expect(lab.toolNames(denied)).toEqual(lab.toolNames(control).filter((name) => name !== "Bash"));
-    expect(lab.listed(denied)).toBe("WebSearch");
-
-    for (const rule of ["Bash(*)", "Web*"]) {
-      set(files.project, { permissions: { deny: [rule] } });
-      expect(() => at(foreign)).toThrow(files.project);
-    }
-    set(files.project, { permissions: { deny: ["Read"] } });
-    expect(() => at(foreign)).toThrow(/Read, which took the instruction reminder/);
-    set(files.project, { permissions: { deny: ["ToolSearch"] } });
-    expect(() => at(foreign)).toThrow(/ToolSearch, whose removal loads the MCP tools upfront/);
-    set(files.project, { permissions: { deny: ["EndConversation"] } });
-    expect(() => at(foreign)).toThrow(/EndConversation, whose deny the permissions page exempts/);
-    set(files.project, undefined);
-    set(files.fixtureUser, { permissions: { deny: ["WebFetch"] } });
-    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(files.fixtureUser);
-    for (const document of [lab.stored(), foreign]) {
-      expect(() =>
-        deriveRequest(document, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
-      ).toThrow(files.fixtureUser);
-    }
-
-    // Unmeasured too: the effort variable or its cap on a compaction's request, and rules that remove every deferred
-    // tool, judged after the task switch adds its tools (the profile's two denied leave the four, while a rule naming
-    // one of the four refuses).
-    for (const settings of [env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }), { maxEffortLevel: "low" }]) {
-      set(files.fixtureUser, settings);
-      expect(() =>
-        deriveRequest(foreign, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
-      ).toThrow(/unmeasured on a compaction's request/);
-    }
-    set(files.fixtureUser, undefined);
-    set(files.project, { permissions: { deny: ["WebSearch", "WebFetch"] } });
-    expect(() => at(foreign)).toThrow(/remove every deferred tool/);
-    set(files.project, { permissions: { deny: ["WebSearch"] } });
-    expect(lab.listed(at(foreign))).toBe("WebFetch");
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
-    set(files.project, { permissions: { deny: ["WebSearch", "WebFetch"] } });
-    expect(lab.listed(at(foreign))).toBe("TaskCreate\nTaskGet\nTaskList\nTaskUpdate");
-    set(files.project, { permissions: { deny: ["TaskCreate"] } });
-    expect(() => at(foreign)).toThrow(/a tool the task switch adds/);
-  });
-});
-
 // The launcher passes a resume the last `perTurnEffort` of the written file, whatever row carries it, so the derive
 // reads the rows the writer would write, the rows off the chain included: a trailing branch's later effort is the
 // session's, not the chain's last.
@@ -3765,9 +2793,12 @@ test("the session's effort follows the written file's last perTurnEffort, a row 
 // sessions: the harness's own `-p` run that hit its limit leaves the last tool result pending under a
 // `max_turns_reached` row, and the resume joins the new turn to that result's message instead of answering it.
 const AFTER_STOP_TURN = { type: "user", text: "And now?" } as const;
+
 const NO_RESPONSE = "No response requested.";
+
 const REREAD_OPENING =
   /^<system-reminder>\nInstruction files were re-read when this session started\./;
+
 const ATTRIBUTION_OPENING = /^<system-reminder>\nAttribution for git commits/;
 
 // The budget the harness persisted after the result, told from the profile's full one by its count.
@@ -3787,6 +2818,7 @@ const RESUME_DAYS: readonly SlotValues[] = [{ date: FULL_SLOTS.date }, {}];
 
 // A reminder row the harness rendered on the user's side with a picture beside its text.
 const MIXED_NOTE = wrapped("A note with a picture.");
+
 const MIXED_ROW: Step = {
   source: "system",
   content: [{ type: "text", text: MIXED_NOTE }, PNG_PART],
@@ -3870,67 +2902,71 @@ function resultContent(message: Message | undefined): string | undefined {
 
 // The re-read notice stands because the scratch placement lacks the session's CLAUDE.md. On the recorded day no date
 // line parts the notice from the attribution and the text, so the three reach the result as one message.
-test("a pending tool result under an uncommitted max-turns stop takes the new turn into its message: no synthetic response, the reminder rows folded into the result, the attribution and the text as blocks, on the recorded day and a later one", async () => {
-  const document = await pendingDocument(UNCOMMITTED_STOP);
-  const withAttribution = await pendingDocument(UNCOMMITTED_STOP, 7, {
-    opening: [ATTRIBUTION_ROW],
-  });
-  await withScratch((scratch) => {
-    for (const day of RESUME_DAYS) {
-      const later = day.date === undefined;
-      const systemTurns = afterStop(
-        document,
-        systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]),
-        scratch,
-        day,
-      );
-      expect(JSON.stringify(systemTurns.messages)).not.toContain(NO_RESPONSE);
-      expect(wireRoles(systemTurns).slice(-3)).toEqual(["assistant", "user", "system"]);
-      const joined = systemTurns.messages?.at(-2);
-      expect(joined?.parts.map((part) => part.type)).toEqual(["tool_result", "text", "text"]);
-      const content = resultContent(joined) ?? "";
-      expect(content).toStartWith(
-        "1\tprobe notes\n2\n\n<system-reminder>\nInstruction files were re-read",
-      );
-      expect(content).toEndWith("</system-reminder>");
-      expect(content.split("<system-reminder>")).toHaveLength(2);
-      expect(texts(joined)).toEqual([expect.stringMatching(ATTRIBUTION_OPENING), "And now?"]);
-      expect(texts(joined)[0]).toEndWith("</system-reminder>\n");
-      const systemTurn = texts(systemTurns.messages?.at(-1))[0] ?? "";
-      expect(systemTurn).toStartWith(`${STORED_BUDGET}\n\n`);
-      expect(systemTurn).toContain(PIECES.budget);
-      expect(systemTurn.includes("The date has changed")).toBe(later);
+test(
+  "a pending tool result under an uncommitted max-turns stop takes the new turn into its message: no synthetic response, the reminder rows " +
+    "folded into the result, the attribution and the text as blocks, on the recorded day and a later one",
+  async () => {
+    const document = await pendingDocument(UNCOMMITTED_STOP);
+    const withAttribution = await pendingDocument(UNCOMMITTED_STOP, 7, {
+      opening: [ATTRIBUTION_ROW],
+    });
+    await withScratch((scratch) => {
+      for (const day of RESUME_DAYS) {
+        const later = day.date === undefined;
+        const systemTurns = afterStop(
+          document,
+          systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]),
+          scratch,
+          day,
+        );
+        expect(JSON.stringify(systemTurns.messages)).not.toContain(NO_RESPONSE);
+        expect(wireRoles(systemTurns).slice(-3)).toEqual(["assistant", "user", "system"]);
+        const joined = systemTurns.messages?.at(-2);
+        expect(joined?.parts.map((part) => part.type)).toEqual(["tool_result", "text", "text"]);
+        const content = resultContent(joined) ?? "";
+        expect(content).toStartWith(
+          "1\tprobe notes\n2\n\n<system-reminder>\nInstruction files were re-read",
+        );
+        expect(content).toEndWith("</system-reminder>");
+        expect(content.split("<system-reminder>")).toHaveLength(2);
+        expect(texts(joined)).toEqual([expect.stringMatching(ATTRIBUTION_OPENING), "And now?"]);
+        expect(texts(joined)[0]).toEndWith("</system-reminder>\n");
+        const systemTurn = texts(systemTurns.messages?.at(-1))[0] ?? "";
+        expect(systemTurn).toStartWith(`${STORED_BUDGET}\n\n`);
+        expect(systemTurn).toContain(PIECES.budget);
+        expect(systemTurn.includes("The date has changed")).toBe(later);
 
-      const reminders = afterStop(document, remindersProfile("claude-sonnet-4-5"), scratch, day);
-      expect(JSON.stringify(reminders.messages)).not.toContain(NO_RESPONSE);
-      expect(wireRoles(reminders).slice(-2)).toEqual(["assistant", "user"]);
-      const folded = reminders.messages?.at(-1);
-      const pieces = resultContent(folded)?.split("\n\n<system-reminder>\n") ?? [];
-      expect(pieces[0]).toBe("1\tprobe notes\n2");
-      expect(pieces.slice(1).map((piece) => piece.split("\n")[0])).toEqual([
-        STORED_BUDGET,
-        ...[...CONTEXT_PIECES, PIECES.budget].map((piece) => piece.split("\n")[0]),
-        "Instruction files were re-read when this session started.",
-        ...(later ? [expect.stringMatching(/^The date has changed\. Today's date is now /)] : []),
-      ]);
-      expect(texts(folded)).toEqual([expect.stringMatching(ATTRIBUTION_OPENING), "And now?"]);
+        const reminders = afterStop(document, remindersProfile("claude-sonnet-4-5"), scratch, day);
+        expect(JSON.stringify(reminders.messages)).not.toContain(NO_RESPONSE);
+        expect(wireRoles(reminders).slice(-2)).toEqual(["assistant", "user"]);
+        const folded = reminders.messages?.at(-1);
+        const pieces = resultContent(folded)?.split("\n\n<system-reminder>\n") ?? [];
+        expect(pieces[0]).toBe("1\tprobe notes\n2");
+        expect(pieces.slice(1).map((piece) => piece.split("\n")[0])).toEqual([
+          STORED_BUDGET,
+          ...[...CONTEXT_PIECES, PIECES.budget].map((piece) => piece.split("\n")[0]),
+          "Instruction files were re-read when this session started.",
+          ...(later ? [expect.stringMatching(/^The date has changed\. Today's date is now /)] : []),
+        ]);
+        expect(texts(folded)).toEqual([expect.stringMatching(ATTRIBUTION_OPENING), "And now?"]);
 
-      // With the attribution on file nothing but the notice stands between the result and the text: the notice
-      // folds without the seam newline the text would have put on it, and the text follows the result (measured
-      // under fable on the recorded day).
-      const quiet = afterStop(
-        withAttribution,
-        systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]),
-        scratch,
-        day,
-      );
-      const plain = quiet.messages?.at(-2);
-      expect(plain?.parts.map((part) => part.type)).toEqual(["tool_result", "text"]);
-      expect(resultContent(plain)).toBe(content);
-      expect(texts(plain)).toEqual(["And now?"]);
-    }
-  });
-});
+        // With the attribution on file nothing but the notice stands between the result and the text: the notice
+        // folds without the seam newline the text would have put on it, and the text follows the result (measured
+        // under fable on the recorded day).
+        const quiet = afterStop(
+          withAttribution,
+          systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]),
+          scratch,
+          day,
+        );
+        const plain = quiet.messages?.at(-2);
+        expect(plain?.parts.map((part) => part.type)).toEqual(["tool_result", "text"]);
+        expect(resultContent(plain)).toBe(content);
+        expect(texts(plain)).toEqual(["And now?"]);
+      }
+    });
+  },
+);
 
 // The controls: a committed stop, or none, draws the harness's own response before the turn (GAPS
 // `dangling-user-turn`), the notice then a block of the turn's message; a stop after a response changes nothing;
@@ -4019,60 +3055,6 @@ test("a reminder ending in its own newline folds whole beside a prompt block: th
     `${wrapped(PIECES.attribution)}\n`,
     "And now?",
   ]);
-});
-
-// Measured: an MCP deny rule removed nothing from a request carrying no MCP tool. Beside one, inline or in the
-// deferred listing (a profile's or a stored shape's), the pair is unmeasured, so the derive refuses by file rather
-// than keeping or removing the tool.
-test("an MCP deny rule passes a request carrying no MCP tool and refuses by file one that carries an MCP tool, inline or deferred", async () => {
-  const foreign = foreignDocument();
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    const { files, set, at, placement } = lab;
-    const control = anthropic.render(at(foreign));
-    set(files.user, { permissions: { deny: ["mcp__server__tool"] } });
-    expect(anthropic.render(at(foreign))).toEqual(control);
-
-    const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
-    const mcpTool: JsonObject = {
-      name: "mcp__server__tool",
-      description: "A server's tool.",
-      input_schema: { type: "object", properties: {} },
-    };
-    const withMcp: Profile = {
-      ...base,
-      request: {
-        ...base.request,
-        turn: {
-          ...base.request.turn,
-          body: {
-            ...base.request.turn.body,
-            tools: [...(base.request.turn.body.tools as JsonObject[]), mcpTool],
-          },
-        },
-      },
-    };
-    const turn = { type: "user", text: "Next." } as const;
-    expect(() => deriveRequest(foreign, withMcp, turn, placement, {})).toThrow(
-      "an MCP rule beside a request carrying an MCP tool",
-    );
-    const deferredMcp = systemTurnsProfile(
-      [
-        ...CONTEXT_PIECES.map((piece) =>
-          piece === PIECES.deferred ? `${piece}\nmcp__server__tool` : piece,
-        ),
-        PIECES.date,
-      ],
-      CONTROL,
-      COMPACT_CONTROL,
-    );
-    expect(() => deriveRequest(foreign, deferredMcp, turn, placement, {})).toThrow(
-      "an MCP rule beside a request carrying an MCP tool",
-    );
-    set(files.user, undefined);
-    expect(() => deriveRequest(foreign, withMcp, turn, placement, {})).not.toThrow();
-    expect(() => deriveRequest(foreign, deferredMcp, turn, placement, {})).not.toThrow();
-  });
 });
 
 // Measured under `sonnet`: a file's sonnet target drew the target model's whole body, which no profile of the alias

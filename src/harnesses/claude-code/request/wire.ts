@@ -1474,3 +1474,22 @@ export function effectiveEffort(
     fallback: fallback === undefined ? undefined : cappedEffort(fallback, cap),
   };
 }
+
+/** The attachments of the harness's rows of `kind` under `steps`, in step order. */
+export function attachmentsOf(steps: readonly Step[], kind: string): JsonObject[] {
+  return steps.flatMap((step) => {
+    const attachment = attachmentOf(step);
+
+    return attachment?.type === kind ? [attachment] : [];
+  });
+}
+
+/**
+ * The steps since the harness's last compaction boundary, all of them where there is none: the ones it looks in
+ * for a snapshot row (after its own compaction with no row since, it built the prompt and tools afresh for the
+ * string and the placement, measured under fable and sonnet-5-5 over a compacted fable session), and the ones
+ * whose person's turn makes one more turn of a reopening.
+ */
+export function sinceCompaction(steps: readonly Step[]): readonly Step[] {
+  return steps.slice(steps.findLastIndex((step) => step.compaction !== undefined) + 1);
+}

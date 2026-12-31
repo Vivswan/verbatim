@@ -2,7 +2,7 @@
 // run-to-run variation (an id minted at the turn, the text quoted in its unstable rows) counted as drift would fail
 // every healthy check of such a harness, and a changed prompt not counted would let the harness move unseen.
 import { beforeAll, expect, test } from "bun:test";
-import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
+import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";

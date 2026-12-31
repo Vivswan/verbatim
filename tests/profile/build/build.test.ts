@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { asyncNoop, countBy, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
-import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
+import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import type {
   Binary,

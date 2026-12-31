@@ -2,7 +2,7 @@
 // GAPS.md row: the word diff hands the build a fragment (the seconds of a clock, the tail of a uuid), a kind with no
 // row fails the end-to-end GAPS check, and a place no grammar holds fails the build naming both runs' slices.
 import { expect, test } from "bun:test";
-import { unstableSpan } from "../../../../src/harnesses/claude-code/request/unstable.ts";
+import { unstableSpan } from "../../../../src/harnesses/claude-code/harness/unstable.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 

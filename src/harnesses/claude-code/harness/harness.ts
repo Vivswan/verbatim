@@ -14,13 +14,13 @@ import {
 import { probe } from "../launch/probe.ts";
 import { shellRule } from "../launch/shell.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
-import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
 import { admit, writeSession } from "../session/write.ts";
 import { HARNESS_NAME, homeUnder, STORE_VERSION } from "./records.ts";
+import { unstableSpan } from "./unstable.ts";
 
 /** The plug-in; the registry's one entry for this harness. */
 export const harness: Harness = {

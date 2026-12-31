@@ -2,14 +2,27 @@
 // removed however the test ends.
 
 import { expect } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import {
+  type Action,
+  type OutputContentPart,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
@@ -21,7 +34,9 @@ import {
   type StoreRow,
   type UserRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
-import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
+import { projectSlug, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
@@ -30,6 +45,7 @@ import type {
   RecordedProfiles,
   SessionDocument,
   SessionFiles,
+  Turn,
 } from "../../../../src/harnesses/contract/records.ts";
 import {
   fillProfile,
@@ -37,10 +53,22 @@ import {
   rendererOf,
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
+import {
+  agentStep,
+  document as suiteDoc,
+  toolAction,
+  userStep,
+} from "../../../../src/profile/probe/suite/util.ts";
 import type { LiveRequest, Profile, SlotValues } from "../../../../src/profile/store/records.ts";
-import type { Message, TextPart } from "../../../../src/request/records.ts";
+import { anthropic } from "../../../../src/request/anthropic.ts";
+import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
-import { isJsonObject, type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
+import {
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+  mapStrings,
+} from "../../../../src/shared/json.ts";
 import { fixtureProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
@@ -952,4 +980,184 @@ export function attributionAgain(commit: string): string {
   return `${wrapped(
     `Attribution for git commits and pull requests you create from here on:\n- End git commit messages with:\n${commit}\n- End pull request descriptions with:\n${PROFILE_ATTRIBUTION_LINES.pr}`,
   )}\n`;
+}
+
+/**
+ * The derive as the CLI calls it: the profile filled by the profile module for the placement, and the same values
+ * beside it, the caller's fixed ones among them.
+ */
+export function derive(
+  document: SessionDocument,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues = {},
+): Request {
+  const values = fixtureValues(placement, slots);
+
+  return deriveRequest(document, filledProfile(placement, values), turn, placement, values);
+}
+
+/** A session document of the probe suite's shape under `id`, holding `steps` as its one trajectory. */
+export function suiteDocument(id: string, steps: readonly Step[]): SessionDocument {
+  return { trajectory: suiteDoc(id, steps), blobs: new Map() };
+}
+
+/**
+ * A document of one prompt and `responses` responses, one block each but the last, which makes an answered call
+ * (two blocks), so the assistant rows the task reminder counts are `responses + 1`.
+ */
+export function conversation(responses: number): SessionDocument {
+  const steps = [
+    userStep("Read it."),
+    ...Array.from({ length: responses - 1 }, (_, at) => agentStep(`Step ${at + 1}.`)),
+    agentStep("Reading.", [toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t")]),
+  ];
+
+  return suiteDocument("reminders-doc", steps);
+}
+
+/** The text the harness appends after a message's results, once per result still referencing a tool. */
+export const TOOL_LOADED = "Tool loaded.";
+
+/** A ToolSearch result's data part referencing the tool `name`. */
+export function reference(name: string): OutputContentPart {
+  return { type: "data", data: { type: "tool_reference", tool_name: name } };
+}
+
+/** A ToolSearch call `id` whose result parts are `output`. */
+export function search(id: string, output: readonly OutputContentPart[]): Action {
+  return toolAction(id, "ToolSearch", { query: "select:WebFetch" }, output);
+}
+
+/** The block form of a tool reference to `name`, as the harness sends it. */
+export function referenceBlock(name: string): JsonObject {
+  return { type: "tool_reference", tool_name: name };
+}
+
+/**
+ * The per-turn control, measured on 2.1.353 under claude-opus-5-5, claude-sonnet-5-5, and claude-haiku-5-5: the
+ * system message right after the conversation's first message carries `output_config` as a key of its own.
+ */
+export const CONTROL = { effort: "medium" };
+
+/**
+ * The compaction body's own control differs from the turn body's and from the fixture's top-level effort, so a
+ * compaction turn is seen to copy the body it clones.
+ */
+export const COMPACT_CONTROL = { effort: "low" };
+
+/** The messages as the dialect renders them for the wire, each role and key as sent. */
+export function wireMessagesOf(request: Request): JsonObject[] {
+  return anthropic.render(request).messages as JsonObject[];
+}
+
+/** Each wire message's `output_config`, by message, undefined where a message carries none. */
+export function controlsOf(request: Request): (JsonValue | undefined)[] {
+  return wireMessagesOf(request).map((message) => message.output_config);
+}
+
+// The settings tests share one placement: a config directory and a workspace under the scratch, the three settings
+// files the derive reads, a profile with a controlled system turn and an Agent tool (the fixture's tools carry none,
+// so one with the `effort` parameter joins them), and the full fixture session at xhigh for the stored-rows cases.
+// The lab's skills piece: the fixture's bundled entry and the one the workflows switch hides with its tool.
+export const LAB_SKILLS = `${PIECES.skills}\n- workflow-authoring: Reference for writing a Workflow tool script.`;
+
+interface SettingsLab {
+  readonly placement: Placement;
+  readonly fixturePlacement: Placement;
+  readonly files: {
+    readonly user: string;
+    readonly project: string;
+    readonly local: string;
+    readonly fixtureUser: string;
+  };
+  readonly set: (file: string, settings: JsonObject | undefined) => void;
+  readonly env: (variables: Record<string, string>) => JsonObject;
+  readonly at: (document: SessionDocument, where?: Placement) => Request;
+  readonly controls: (request: Request) => JsonValue[];
+  readonly toolNames: (request: Request) => string[];
+  readonly agentParameters: (request: Request) => string[];
+  readonly listing: (request: Request) => string;
+  readonly listed: (request: Request) => string | undefined;
+  readonly heading: string;
+  readonly stored: () => SessionDocument;
+  readonly profile: Profile;
+}
+
+/** The settings tests' shared placement under `scratch`: the config directory, the workspace, the three settings files the derive reads, and the readers the tests share. */
+export async function settingsLab(scratch: string): Promise<SettingsLab> {
+  const { placement, files, set } = settingsPlacement(scratch);
+  const agentTool: JsonObject = {
+    name: "Agent",
+    description: "Launch a new agent.",
+    input_schema: {
+      type: "object",
+      properties: { prompt: { type: "string" }, effort: { type: "string" } },
+      required: ["prompt"],
+    },
+  };
+  const workflowTool: JsonObject = {
+    name: "Workflow",
+    description: "Execute a workflow script.",
+    input_schema: { type: "object", properties: { script: { type: "string" } } },
+  };
+  const base = systemTurnsProfile(
+    [...CONTEXT_PIECES.map((piece) => (piece === PIECES.skills ? LAB_SKILLS : piece)), PIECES.date],
+    CONTROL,
+    COMPACT_CONTROL,
+  );
+  const controlled: Profile = {
+    ...base,
+    request: {
+      ...base.request,
+      turn: {
+        ...base.request.turn,
+        body: {
+          ...base.request.turn.body,
+          tools: [...(base.request.turn.body.tools as JsonObject[]), agentTool, workflowTool],
+        },
+      },
+    },
+  };
+  const turn = { type: "user", text: "Next." } as const;
+  const dir = join(scratch, "projects", projectSlug(WORKSPACE));
+  cpSync(dirname(FULL_SESSION), dir, { recursive: true });
+  const path = join(dir, `${SESSION_ID}.jsonl`);
+  await writeRows(
+    path,
+    (await rowsOf<StoreRow>(FULL_SESSION)).map((row) =>
+      row.type === "assistant" ? { ...row, perTurnEffort: "xhigh" } : row,
+    ),
+  );
+  const stored = await readSession(path);
+  const [heading] = PIECES.deferred.split("\n");
+
+  return {
+    placement,
+    fixturePlacement: { ...placement, home: scratch, workspace: WORKSPACE, tree: FULL_TREE },
+    files: { ...files, fixtureUser: join(scratch, "settings.json") },
+    set,
+    env: (variables) => ({ env: variables }),
+    at: (document, where = placement) => deriveRequest(document, controlled, turn, where, {}),
+    controls: (request) =>
+      controlsOf(request).filter((control): control is JsonValue => control !== undefined),
+    toolNames: (request) =>
+      (anthropic.render(request).tools as JsonObject[]).map((tool) => String(tool.name)),
+    agentParameters: (request) => {
+      const agent = (anthropic.render(request).tools as JsonObject[]).find(
+        (tool) => tool.name === "Agent",
+      );
+
+      const schema = (agent?.input_schema ?? {}) as JsonObject;
+
+      return Object.keys((schema.properties ?? {}) as JsonObject);
+    },
+    listing: (request) => texts(request.messages?.at(-1))[0] ?? "",
+    // The names under the deferred heading, up to the next piece.
+    listed: (request) =>
+      (texts(request.messages?.at(-1))[0] ?? "").split(`${heading}\n`)[1]?.split("\n\n")[0],
+    heading: heading ?? "",
+    stored: () => stored,
+    profile: controlled,
+  };
 }
