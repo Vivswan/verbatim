@@ -8,7 +8,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { identity, pick } from "es-toolkit";
-import type { KeyHeader } from "../../../request/records.ts";
+import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
@@ -21,7 +21,7 @@ import type {
   ResumeInput,
 } from "../../contract/harness.ts";
 import { unlimited } from "../../contract/harness.ts";
-import { headerLines, headerVariable, hostPlatform, npmLaunch } from "../../contract/launch.ts";
+import { headerLines, hostPlatform, npmLaunch } from "../../contract/launch.ts";
 import type { Endpoint, Roots } from "../../contract/records.ts";
 import { isDefaultLayout } from "../../contract/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
@@ -59,8 +59,9 @@ const API_KEY_VARIABLE = "ANTHROPIC_API_KEY";
 const AUTH_TOKEN_VARIABLE = "ANTHROPIC_AUTH_TOKEN";
 const TEMP_VARIABLE = "CLAUDE_CODE_TMPDIR";
 const CUSTOM_HEADERS_VARIABLE = "ANTHROPIC_CUSTOM_HEADERS";
-// The binary sends ANTHROPIC_API_KEY as x-api-key and ANTHROPIC_AUTH_TOKEN as a bearer token, so one is set by the
-// endpoint's form and the other never, or the request would carry both.
+// The binary sends ANTHROPIC_API_KEY as x-api-key and ANTHROPIC_AUTH_TOKEN as a bearer token, so the endpoint's form
+// fills one and the other is pinned empty, which the binary reads as unset (measured in the fence on 2.1.358), so a
+// settings file's value never fills it.
 const KEY_VARIABLES: Readonly<Record<KeyHeader, string>> = {
   "x-api-key": API_KEY_VARIABLE,
   authorization: AUTH_TOKEN_VARIABLE,
@@ -207,11 +208,11 @@ function managedSettingsFiles(root: string | undefined): string[] {
 
 /**
  * Refuses a managed settings file under `root` whose `env` block sets a connection variable: a managed file sits
- * above `--settings` (https://code.claude.com/docs/en/settings#settings-precedence), so no pin keeps the run on the
- * recorder.
+ * above `--settings` (https://code.claude.com/docs/en/settings#settings-precedence), so no pin keeps the run on its
+ * endpoint.
  *
- * @throws {Error} a managed file sets ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN, named with the file, or cannot be
- *   read as a JSON object
+ * @throws {Error} a managed file sets a connection variable (`CONNECTION_VARIABLES`: the base URL, either key
+ *   variable, or the custom headers), named with the file, or cannot be read as a JSON object
  */
 export function refuseManagedConnection(root: string | undefined): void {
   for (const file of managedSettingsFiles(root)) {
@@ -221,10 +222,20 @@ export function refuseManagedConnection(root: string | undefined): void {
     const set = CONNECTION_VARIABLES.find((name) => env[name] !== undefined);
     if (set !== undefined) {
       throw new Error(
-        `${file} sets ${set}, which outranks the launcher's ${SETTINGS_FLAG}, so the fenced run would leave the recorder`,
+        `${file} sets ${set}, which outranks the launcher's ${SETTINGS_FLAG}, so the fenced run would leave its endpoint`,
       );
     }
   }
+}
+
+// Both key variables, the endpoint's form filling one and the other empty, so the `--settings` pin holds both.
+function keyVariables(endpoint: Endpoint): Record<string, string> {
+  return Object.fromEntries(
+    KEY_HEADERS.map((form) => [
+      KEY_VARIABLES[form],
+      form === endpoint.keyHeader ? endpoint.key : "",
+    ]),
+  );
 }
 
 // The binary reads its extra headers as `Name: Value` lines, newline-separated, so a repeated name goes as one
@@ -256,9 +267,10 @@ export function refuseManagedTemp(root: string | undefined): void {
 
 /**
  * The environment that points the binary at the endpoint and the placement's homes, asks for the model, carries the
- * key in the variable its header form names and the endpoint's headers, keeps it quiet, and puts its temp directory
- * under the sandbox's. The plug-in sets no compaction window (CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset), so the
- * probe's window is not read.
+ * key in the variable its header form names and the endpoint's header lines (empty when it carries none, so the
+ * `--settings` pin holds the variable against a settings file's line; measured in the fence on 2.1.358), keeps it
+ * quiet, and puts its temp directory under the sandbox's. The plug-in sets no compaction window
+ * (CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset), so the probe's window is not read.
  *
  * @throws {Error} a managed settings file on this machine sets a connection variable or the temp directory
  */
@@ -275,8 +287,8 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
     ...models,
     ...homeVariables(input),
     [BASE_URL_VARIABLE]: providerBase(endpoint.url, input.model),
-    [KEY_VARIABLES[endpoint.keyHeader]]: endpoint.key,
-    ...headerVariable(endpoint, CUSTOM_HEADERS_VARIABLE, customHeaderLines),
+    ...keyVariables(endpoint),
+    [CUSTOM_HEADERS_VARIABLE]: customHeaderLines(endpoint),
     // The binary's own temp directory (`claude-<uid>` under it on Unix, `claude` on Windows) follows this variable on
     // every platform; its macOS default is /tmp whatever TMPDIR says (https://code.claude.com/docs/en/env-vars,
     // CLAUDE_CODE_TMPDIR). Pinned through --settings with the connection variables, so no user or project file moves it.
@@ -294,10 +306,14 @@ async function storedEffort(path: string): Promise<string | undefined> {
   return effort;
 }
 
-// A settings file's `env` block replaces a variable the binary inherited, so the fence's own ride again through
-// `--settings`, above every settings file but a managed one (https://code.claude.com/docs/en/settings#settings-precedence).
-function pinnedSettings(environment: NodeJS.ProcessEnv): string {
-  return JSON.stringify({ env: pick(environment, PINNED_VARIABLES) });
+/**
+ * The `--settings` pin of a turn spawned in `environment`: the connection variables, the quiet switches, the sandbox
+ * marker, and the temp directory as the environment holds them, above the user, project, and local files, since a
+ * settings file's `env` block replaces a variable the binary inherited
+ * (https://code.claude.com/docs/en/settings#settings-precedence); the field run's own command takes it too.
+ */
+export function settingsPin(environment: NodeJS.ProcessEnv): [flag: string, settings: string] {
+  return [SETTINGS_FLAG, JSON.stringify({ env: pick(environment, PINNED_VARIABLES) })];
 }
 
 /** The arguments of one headless turn spawned in `environment`: the fence's variables pinned, then a resume at the session's own effort when the session exists, or a start under the id when it does not. */
@@ -311,8 +327,7 @@ export async function turnArgs(
 
   return [
     ...HEADLESS_ARGS,
-    SETTINGS_FLAG,
-    pinnedSettings(environment),
+    ...settingsPin(environment),
     ...(effort === undefined ? [] : [EFFORT_FLAG, effort]),
     exists ? RESUME_FLAG : SESSION_ID_FLAG,
     turn.sessionId,
@@ -357,10 +372,16 @@ function resultEventOf(line: string): JsonObject | undefined {
 }
 
 /** One headless process started under the session id and fed every user turn as stream-json, as a person types them; the process the continuous history is measured on. */
+/** The arguments of the one process that takes every turn of `sessionId` spawned in `environment`: the same pin as a headless turn, so a settings file moves it off its endpoint no more, then the stream switches and the id. */
+export function continuousArgs(sessionId: string, environment: NodeJS.ProcessEnv): string[] {
+  return [...settingsPin(environment), ...STREAM_ARGS, SESSION_ID_FLAG, sessionId];
+}
+
 export async function continuous(input: ContinuousInput): Promise<ContinuousProcess> {
-  const child = driveLines([input.binary.path, ...STREAM_ARGS, SESSION_ID_FLAG, input.sessionId], {
+  const environment = binaryEnvironment(input);
+  const child = driveLines([input.binary.path, ...continuousArgs(input.sessionId, environment)], {
     cwd: input.workspace,
-    env: binaryEnvironment(input),
+    env: environment,
   });
 
   return {

@@ -40,6 +40,7 @@ import {
   type VerdictRow,
   verifyOptions,
 } from "../src/cli/session/verify.ts";
+import { settingsPin } from "../src/harnesses/claude-code/launch/launch.ts";
 import type { Harness } from "../src/harnesses/contract/harness.ts";
 import { headerLines } from "../src/harnesses/contract/launch.ts";
 import type { Endpoint, Header, Roots } from "../src/harnesses/contract/records.ts";
@@ -47,7 +48,12 @@ import { harnessNamed } from "../src/harnesses/contract/registry.ts";
 import { sessionDocumentOf } from "../src/harnesses/contract/stream.ts";
 import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
 import { DIALECTS } from "../src/request/dialects.ts";
-import { KEY_HEADERS, type KeyHeader, requestHeaders } from "../src/request/records.ts";
+import {
+  type Dialect,
+  KEY_HEADERS,
+  type KeyHeader,
+  requestHeaders,
+} from "../src/request/records.ts";
 import { runtimeRoot } from "../src/sandbox/process/home.ts";
 import { firstLine, runCollected } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
@@ -59,9 +65,6 @@ const LABEL = "test_field";
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
-// The routes the dialects post to; a base URL that already ends in one would have the harness append its own route
-// after it.
-const PROVIDER_ROUTES = Object.values(DIALECTS).map((dialect) => dialect.path);
 const RESUME_MS = 300_000;
 const POST_MS = 60_000;
 const FIELD_TEMP_PREFIX = "verbatim-field-";
@@ -92,13 +95,13 @@ interface ResumeInput {
   readonly turn: string;
 }
 
-/** One harness's field wiring: its own command for the turn with its permissions narrowed, and the variables a field run sets beside the plug-in's env(). */
+/** One harness's field wiring: its own command for the turn with its permissions narrowed, given the plug-in's env() for a harness that pins it, and the variables a field run sets beside that env(). */
 interface Wiring {
   /** The reason a turn cannot reach the harness on its command line, or nothing; settled before anything runs. */
   readonly turnRule?: (turn: string) => string | undefined;
 
   /** The harness's command for the turn. */
-  argv(input: ResumeInput): string[];
+  argv(input: ResumeInput, env: Readonly<Record<string, string>>): string[];
 
   /** The variables a field run sets beside the plug-in's own, none for most harnesses. */
   readonly env?: Readonly<Record<string, string>>;
@@ -118,8 +121,10 @@ class UsageRefusal extends Error {}
 
 const WIRINGS: Readonly<Record<string, Wiring>> = {
   "claude-code": {
-    argv: ({ binary, model, sessionId, turn }) => [
+    // The pin the fenced run takes, so the user's own settings files move neither the endpoint nor the key.
+    argv: ({ binary, model, sessionId, turn }, env) => [
       binary,
+      ...settingsPin(env),
       "-p",
       "--resume",
       sessionId,
@@ -200,6 +205,12 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
     ],
   },
 };
+
+// What a harness appends to a base URL in `dialect`'s convention: `path` (the dialect's own, or a rendered request's)
+// less the base the URL already carries.
+function appendedRoute(dialect: Dialect, path: string = dialect.path): string {
+  return path.slice(dialect.base.length);
+}
 
 function usage(message: string): never {
   throw new UsageRefusal(message);
@@ -320,7 +331,9 @@ function baseUrlOf(baseUrl: string): string {
     usage("--base-url carries credentials in its authority; the key goes in --api-key");
   }
   const path = url.pathname.replace(/\/+$/, "");
-  const route = PROVIDER_ROUTES.find((candidate) => path.endsWith(candidate));
+  // A base URL already ending in a route a harness appends would have the harness append its own after it.
+  const routes = Object.values(DIALECTS).map((dialect) => appendedRoute(dialect));
+  const route = routes.find((candidate) => path.endsWith(candidate));
   if (route !== undefined) {
     usage(
       `--base-url already ends in the provider route ${route}; the harness appends its own, so give the URL that route hangs from`,
@@ -431,7 +444,7 @@ async function resumeVerdict(
     model: input.model,
     sessionId: input.sessionId,
   });
-  const run = await runCollected(wiring.argv(input), {
+  const run = await runCollected(wiring.argv(input, env), {
     cwd: placement.workspace,
     env: childEnvironment({ ...tempVariables(temp.path), ...env, ...wiring.env }),
     timeout: RESUME_MS,
@@ -489,7 +502,7 @@ async function shapeVerdict(
   // (`requestHeaders`); the route is the rendered path less the part the dialect's base already carries.
   const headers = requestHeaders(rendered, endpoint, headerLines(endpoint));
   const query = rendered.query === "" ? "" : `?${rendered.query}`;
-  const route = rendered.path.slice(DIALECTS[dialect].base.length);
+  const route = appendedRoute(DIALECTS[dialect], rendered.path);
 
   let response: Response;
   try {

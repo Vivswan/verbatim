@@ -1,4 +1,4 @@
-// How codex-cli is found, fetched, pointed at the recorder, and driven. `binary` reads the version the codex on
+// How codex-cli is found, fetched, pointed at its endpoint (the recorder, or a real provider), and driven. `binary` reads the version the codex on
 // PATH prints.
 //
 // `fetch` unpacks the platform build of @openai/codex from the npm registry: the tarball published under the
@@ -13,8 +13,8 @@
 // `openai`), the model, analytics and web search off, and the probe's auto-compact limit for a home with no
 // config.toml, which has run Codex under the launcher's alone; it names HOME too, which the binary's host roots
 // come from.
-// The key rides in the variable the provider's `env_key` names, which the binary sends as a bearer token, its one
-// form.
+// The key rides in the variable the launcher's provider table's `env_key` names, or in CODEX_API_KEY for a thread
+// under the built-in `openai` provider, which names no `env_key`; the binary sends it as a bearer token, its one form.
 //
 // `resume` runs one more turn headless under the model the config names, passed as `--model` since `exec resume`
 // keeps the thread's recorded model over a config.toml `model` (`launch_value` in `exec/src/lib.rs` at the tag:
@@ -64,6 +64,12 @@ const VERSION_LINE = /codex-cli (\S+)/;
 const LAUNCHER_PACKAGE = "@openai/codex";
 const UNFENCED_PLATFORM = "win32";
 const API_KEY_VARIABLE = "OPENAI_API_KEY";
+
+// The built-in `openai` provider names no `env_key` at this version, and `exec` takes its key from CODEX_API_KEY
+// (model-provider-info and exec at the rust-v0.179.0 tag); the launcher's own table names OPENAI_API_KEY. Measured
+// in the fence: under the built-in provider with OPENAI_API_KEY alone the requests carried no credential header.
+const BUILT_IN_KEY_VARIABLE = "CODEX_API_KEY";
+
 const DEFAULT_HOME_DIR = ".codex";
 const HOME_VARIABLE = "CODEX_HOME";
 const BIN_DIR = "bin";
@@ -116,7 +122,7 @@ function homesOf(placement: Roots): Record<string, string> {
 // The provider the config names is the thread's own: Codex resumes a rollout under the provider its newest file
 // records, the header's `model_provider` displaced by each later settings event's `model_provider_id`, any
 // thread's (`providerOf`, the reading the reader shares, measured in the fence; `extract.rs` in the state crate),
-// and refuses one the config has no table for (`modelProviderNotConfigured`), so the recorder goes under that id;
+// and refuses one the config has no table for (`modelProviderNotConfigured`), so the endpoint goes under that id;
 // a thread not yet written takes the provider the run asks for, else the launcher's name, and the seed then
 // records it; a thread recording none takes the launcher's name. A built-in other than `openai` takes overrides
 // the launcher does not write, so it is refused.
@@ -135,7 +141,7 @@ async function recordedProvider(path: string): Promise<string | undefined> {
 export function launchedProvider(provider: string | undefined): string {
   if (provider !== undefined && RESERVED_PROVIDERS.includes(provider)) {
     throw new Error(
-      `the thread records the model provider ${provider}, a Codex built-in the launcher does not point at the recorder`,
+      `the thread records the model provider ${provider}, a Codex built-in the launcher does not point at its endpoint`,
     );
   }
 
@@ -358,7 +364,9 @@ export const launch: Launch = {
       configText(input, provider, homeConfig(input).table),
     );
 
-    return { ...homesOf(input), [API_KEY_VARIABLE]: key };
+    const keyVariable = provider === OPENAI_PROVIDER ? BUILT_IN_KEY_VARIABLE : API_KEY_VARIABLE;
+
+    return { ...homesOf(input), [keyVariable]: key };
   },
 
   resume: turn,

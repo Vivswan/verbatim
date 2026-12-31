@@ -348,16 +348,16 @@ const READ_VARIABLES = [
   "CLAUDE_CODE_SHELL",
 ];
 
-// The variables a capture showed moving nothing in a user file: the base URL, the auth token, and the binary's temp
-// directory at any string (the two values each lists are examples), since the launcher's `--settings` pin outranks
-// the three files; every other one at the words the reader keeps, each measured (the advisor switch is no row of the
-// env-vars page), a word outside the list refusing by field. The headers variable takes one header field line (a
-// token name, a non-empty visible-ASCII value); its effect is on the request's headers, not the body.
+// The variables a capture showed moving nothing in a user file: the base URL, the two key variables, the custom
+// headers, and the binary's temp directory at any string (the two values each lists are examples), since the
+// launcher's `--settings` pin outranks the three files; every other one at the words the reader keeps, each measured
+// (the advisor switch is no row of the env-vars page), a word outside the list refusing by field.
 const PASSED_VARIABLES: readonly (readonly [string, readonly string[]])[] = [
+  ["ANTHROPIC_API_KEY", ["a-key", "another key"]],
   ["ANTHROPIC_AUTH_TOKEN", ["a-token", "another token"]],
   ["ANTHROPIC_BASE_URL", ["http://127.0.0.1:9", "https://proxy.example.com/v1"]],
+  ["ANTHROPIC_CUSTOM_HEADERS", ["X-Probe: 1", "X-Probe: 1\nX-Other: two words"]],
   ["CLAUDE_CODE_TMPDIR", ["/tmp", "/var/tmp/example scratch"]],
-  ["ANTHROPIC_CUSTOM_HEADERS", ["X-Probe: 1", "X-Other: two words"]],
   ["ANTHROPIC_DEFAULT_HAIKU_MODEL", ["claude-haiku-5-5", "claude-fable-5-1"]],
   ["ANTHROPIC_DEFAULT_SONNET_MODEL", ["claude-sonnet-5-5", "claude-fable-5-1"]],
   ["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", ["1", "0"]],
@@ -378,7 +378,6 @@ const TEAMS_VARIABLE = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS";
 
 // The env-vars page's other variables, every one refused by name until measured.
 const REFUSED_VARIABLES = [
-  "ANTHROPIC_API_KEY",
   "ANTHROPIC_AWS_API_KEY",
   "ANTHROPIC_AWS_BASE_URL",
   "ANTHROPIC_AWS_WORKSPACE_ID",
@@ -951,12 +950,6 @@ test("every documented variable is read or refused by name as the census says; a
     ] as const) {
       set(files.user, { env: { [name]: word } });
       expect(() => requestSettings(placement), name).toThrow(`env.${name}: must be one of`);
-    }
-    for (const value of ["X-Probe: a\u200bb", "X-Probe:", "X-Probe: ", "X-Probe: 1\nX-Other: 2"]) {
-      set(files.user, { env: { ANTHROPIC_CUSTOM_HEADERS: value } });
-      expect(() => requestSettings(placement), value).toThrow(
-        "env.ANTHROPIC_CUSTOM_HEADERS: must match pattern",
-      );
     }
     set(files.user, { env: { FOO: "1", MY_APP_URL: "https://example.com" } });
     expect(requestSettings(placement)).toEqual({

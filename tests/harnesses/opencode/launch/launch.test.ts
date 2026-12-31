@@ -267,61 +267,65 @@ test("env refuses a runtime directory whose socket path would not fit a Unix soc
   expect(existsSync(userHome)).toBe(false);
 });
 
-test("env writes the config into the user home's config directory, points the harness at the recorder, names the key's variable in its authorization header and the runtime directory for the daemon's socket, and confines it: the store under the harness home, the rest under the user home", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
-  const root = scratch.path;
-  const home = join(root, "home");
-  const userHome = join(root, "user-home");
-  const env = await launch.env({
-    home,
-    userHome,
-    workspace: join(root, "ws"),
-    endpoint: RECORDER,
-    window: launch.probeWindow,
-    tempDir: join(root, "tmp"),
-    runtimeDir: "/tmp/vs-example",
-    model: "probe-model",
-    sessionId: SESSION,
-  });
-  expect(env.XDG_DATA_HOME).toBe(join(home, ".local", "share"));
-  for (const key of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG"]) {
-    expect(env[key], key).toStartWith(`${userHome}/`);
-  }
+test(
+  "env writes the config into the user home's config directory, points the harness at the recorder, names the key's variable in its authorization header and the runtime directory for the daemon's socket, " +
+    "and confines it: the store under the harness home, the rest under the user home",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+    const root = scratch.path;
+    const home = join(root, "home");
+    const userHome = join(root, "user-home");
+    const env = await launch.env({
+      home,
+      userHome,
+      workspace: join(root, "ws"),
+      endpoint: RECORDER,
+      window: launch.probeWindow,
+      tempDir: join(root, "tmp"),
+      runtimeDir: "/tmp/vs-example",
+      model: "probe-model",
+      sessionId: SESSION,
+    });
+    expect(env.XDG_DATA_HOME).toBe(join(home, ".local", "share"));
+    for (const key of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG"]) {
+      expect(env[key], key).toStartWith(`${userHome}/`);
+    }
 
-  expect(env.HOME).toBe(userHome);
-  expect(env.OPENCODE_PTY_SOCKET_DIR).toBe("/tmp/vs-example");
-  expect(env.VERBATIM_API_KEY).toBe(RECORDER.key);
-  expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
-  const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
-    model: string;
-    providers: Record<
-      string,
-      {
-        settings: Record<string, unknown>;
-        headers: Record<string, string>;
-        models: Record<string, { limit: { context: number; output: number } }>;
-      }
-    >;
-    agents: Record<string, { model: string }>;
-    update: string;
-    share: string;
-  };
-  const [provider] = Object.keys(config.providers);
-  const settings = config.providers[provider ?? ""];
-  expect(settings?.settings).toEqual({ baseURL: "http://127.0.0.1:4242/v1" });
-  expect(settings?.headers).toEqual({ authorization: "Bearer {env:VERBATIM_API_KEY}" });
-  expect(Object.keys(settings?.models ?? {})).toEqual(["probe-model"]);
-  expect(config.model).toBe(`${provider}/probe-model`);
-  for (const agent of ["title", "summary", "compaction"]) {
-    expect(config.agents[agent]?.model, agent).toBe(`${provider}/probe-model`);
-  }
+    expect(env.HOME).toBe(userHome);
+    expect(env.OPENCODE_PTY_SOCKET_DIR).toBe("/tmp/vs-example");
+    expect(env.VERBATIM_API_KEY).toBe(RECORDER.key);
+    expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
+    const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
+      model: string;
+      providers: Record<
+        string,
+        {
+          settings: Record<string, unknown>;
+          headers: Record<string, string>;
+          models: Record<string, { limit: { context: number; output: number } }>;
+        }
+      >;
+      agents: Record<string, { model: string }>;
+      update: string;
+      share: string;
+    };
+    const [provider] = Object.keys(config.providers);
+    const settings = config.providers[provider ?? ""];
+    expect(settings?.settings).toEqual({ baseURL: "http://127.0.0.1:4242/v1" });
+    expect(settings?.headers).toEqual({ authorization: "Bearer {env:VERBATIM_API_KEY}" });
+    expect(Object.keys(settings?.models ?? {})).toEqual(["probe-model"]);
+    expect(config.model).toBe(`${provider}/probe-model`);
+    for (const agent of ["title", "summary", "compaction"]) {
+      expect(config.agents[agent]?.model, agent).toBe(`${provider}/probe-model`);
+    }
 
-  const limit = settings?.models["probe-model"]?.limit;
-  expect((limit?.context ?? 0) > (limit?.output ?? 0)).toBe(true);
-  expect(launch.tokensBeforeCompact).toBeGreaterThan(MEASURED_NOT_COMPACTED);
-  expect(launch.tokensBeforeCompact).toBeLessThan(limit?.context ?? 0);
-  expect([config.update, config.share]).toEqual(["disable", "disabled"]);
-});
+    const limit = settings?.models["probe-model"]?.limit;
+    expect((limit?.context ?? 0) > (limit?.output ?? 0)).toBe(true);
+    expect(launch.tokensBeforeCompact).toBeGreaterThan(MEASURED_NOT_COMPACTED);
+    expect(launch.tokensBeforeCompact).toBeLessThan(limit?.context ?? 0);
+    expect([config.update, config.share]).toEqual(["disable", "disabled"]);
+  },
+);
 
 // A real provider's endpoint: the SDK appends /messages alone to baseURL, so the Anthropic base takes /v1; the key
 // stays out of the file behind the variable the authorization header names, which follows the given headers (a

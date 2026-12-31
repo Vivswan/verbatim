@@ -372,6 +372,33 @@ test("env writes a config a TOML parser reads back whole, a model name carrying 
   expect(config.model).toBe(model);
 });
 
+// The built-in `openai` provider names no `env_key` at 0.179.0 and `exec` reads CODEX_API_KEY, so the key rides
+// there for a thread under it and in the table's OPENAI_API_KEY otherwise; measured in the fence with the recorder:
+// under the built-in with OPENAI_API_KEY alone no credential header went, with CODEX_API_KEY the bearer did.
+test("env hands the key to the built-in openai provider through CODEX_API_KEY and to the launcher's table through OPENAI_API_KEY, never both", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const input = (home: string, provider: string | undefined) => ({
+    home,
+    userHome: home,
+    workspace: join(home, "ws"),
+    endpoint: RECORDER,
+    window: launch.probeWindow,
+    tempDir: join(home, "tmp"),
+    runtimeDir: "/tmp/example-runtime",
+    model: "example-model",
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+    ...(provider === undefined ? {} : { provider }),
+  });
+
+  const builtIn = await launch.env(input(join(scratch.path, "built-in"), "openai"));
+  const own = await launch.env(input(join(scratch.path, "own"), undefined));
+
+  expect(builtIn.CODEX_API_KEY).toBe(RECORDER.key);
+  expect(builtIn).not.toHaveProperty("OPENAI_API_KEY");
+  expect(own.OPENAI_API_KEY).toBe(RECORDER.key);
+  expect(own).not.toHaveProperty("CODEX_API_KEY");
+});
+
 // A thread Codex ran records the provider it ran under, and `exec resume` refuses a thread whose provider the
 // config has no table for (0.179.0: `modelProviderNotConfigured`, measured in the fence with a rollout naming a
 // foreign id), so the recorder's table is written under the thread's own id.
@@ -559,7 +586,7 @@ test("env on a home without the thread names the asked provider, and resume seed
   // An asked built-in other than openai is refused on the fresh home as a recorded one is, never written as a
   // custom table Codex rejects.
   await expect(envUnder("ollama")).rejects.toThrow(
-    "a Codex built-in the launcher does not point at the recorder",
+    "a Codex built-in the launcher does not point at its endpoint",
   );
 
   await launch.resume({

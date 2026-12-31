@@ -14,6 +14,7 @@ import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/rec
 import {
   binary,
   binaryEnvironment,
+  continuousArgs,
   env,
   fetchBinary,
   latest,
@@ -128,45 +129,51 @@ test("a managed settings file, or one under managed-settings.d, setting CLAUDE_C
   expect(variables.CLAUDE_CODE_TMPDIR).toBe(join(scratch.path, "tmp"));
 });
 
-test("env points every model variable at the probe model, the endpoint at the recorder with its key as the auth token, HOME at the user home, the config dir at the harness home, and the binary's temp directory at the sandbox's; no header line rides in it", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
-  const home = join(scratch.path, "home");
-  const userHome = join(scratch.path, "user-home");
-  const temp = join(scratch.path, "tmp");
-  const variables = await env({
-    endpoint: RECORDER,
-    window: undefined,
-    tempDir: temp,
-    runtimeDir: "/tmp/example-runtime",
-    home,
-    userHome,
-    workspace: join(scratch.path, "work"),
-    model: "probe-model",
-    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
-  });
-  expect(variables).toEqual({
-    ANTHROPIC_BASE_URL: "http://127.0.0.1:4242",
-    ANTHROPIC_AUTH_TOKEN: RECORDER.key,
-    CLAUDE_CONFIG_DIR: home,
-    CLAUDE_CODE_TMPDIR: temp,
-    HOME: userHome,
-    ANTHROPIC_MODEL: "probe-model",
-    ANTHROPIC_DEFAULT_OPUS_MODEL: "probe-model",
-    ANTHROPIC_DEFAULT_SONNET_MODEL: "probe-model",
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-model",
-    ANTHROPIC_DEFAULT_FABLE_MODEL: "probe-model",
-    ANTHROPIC_SMALL_FAST_MODEL: "probe-model",
-    CLAUDE_CODE_SUBAGENT_MODEL: "probe-model",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    DISABLE_TELEMETRY: "1",
-    DISABLE_ERROR_REPORTING: "1",
-    DISABLE_AUTOUPDATER: "1",
-    CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1",
-    CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
-    DO_NOT_TRACK: "1",
-    IS_SANDBOX: "1",
-  });
-});
+test(
+  "env points every model variable at the probe model, the endpoint at the recorder with its key as the auth token, HOME at the user home, the config dir at the harness home, " +
+    "and the binary's temp directory at the sandbox's; the other key variable and the header lines ride empty, so the pin is a closed set",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
+    const home = join(scratch.path, "home");
+    const userHome = join(scratch.path, "user-home");
+    const temp = join(scratch.path, "tmp");
+    const variables = await env({
+      endpoint: RECORDER,
+      window: undefined,
+      tempDir: temp,
+      runtimeDir: "/tmp/example-runtime",
+      home,
+      userHome,
+      workspace: join(scratch.path, "work"),
+      model: "probe-model",
+      sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+    });
+    expect(variables).toEqual({
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:4242",
+      ANTHROPIC_API_KEY: "",
+      ANTHROPIC_AUTH_TOKEN: RECORDER.key,
+      ANTHROPIC_CUSTOM_HEADERS: "",
+      CLAUDE_CONFIG_DIR: home,
+      CLAUDE_CODE_TMPDIR: temp,
+      HOME: userHome,
+      ANTHROPIC_MODEL: "probe-model",
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "probe-model",
+      ANTHROPIC_DEFAULT_SONNET_MODEL: "probe-model",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-model",
+      ANTHROPIC_DEFAULT_FABLE_MODEL: "probe-model",
+      ANTHROPIC_SMALL_FAST_MODEL: "probe-model",
+      CLAUDE_CODE_SUBAGENT_MODEL: "probe-model",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+      DISABLE_AUTOUPDATER: "1",
+      CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1",
+      CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
+      DO_NOT_TRACK: "1",
+      IS_SANDBOX: "1",
+    });
+  },
+);
 
 // A real provider's endpoint through the same knobs: the binary appends /v1/messages to ANTHROPIC_BASE_URL, so the
 // URL goes as given, path included; the key is the auth token; the headers are ANTHROPIC_CUSTOM_HEADERS, one
@@ -192,8 +199,9 @@ test("env spells a real endpoint as given: the URL with its path, the key as the
 });
 
 // Anthropic's own API takes the key as x-api-key, which the binary sends under ANTHROPIC_API_KEY; the bearer form
-// rides in ANTHROPIC_AUTH_TOKEN. One variable per form, never both, so the endpoint sees one credential header.
-test("env sets ANTHROPIC_API_KEY under the x-api-key form and ANTHROPIC_AUTH_TOKEN under the bearer form, never the other", async () => {
+// rides in ANTHROPIC_AUTH_TOKEN. The form fills one and the other rides empty, which the binary reads as unset, so
+// the endpoint sees one credential header and a settings file's value never fills the other (the fence, 2.1.358).
+test("env fills ANTHROPIC_API_KEY under the x-api-key form and ANTHROPIC_AUTH_TOKEN under the bearer form, the other pinned empty so a settings file never fills it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-code-launch-"));
   const placement = {
     home: "/tmp/example-home",
@@ -210,9 +218,9 @@ test("env sets ANTHROPIC_API_KEY under the x-api-key form and ANTHROPIC_AUTH_TOK
   const bearer = await env({ ...placement, endpoint: REAL_ENDPOINT });
 
   expect(apiKey.ANTHROPIC_API_KEY).toBe(X_API_KEY_ENDPOINT.key);
-  expect(apiKey).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+  expect(apiKey.ANTHROPIC_AUTH_TOKEN).toBe("");
   expect(bearer.ANTHROPIC_AUTH_TOKEN).toBe(REAL_ENDPOINT.key);
-  expect(bearer).not.toHaveProperty("ANTHROPIC_API_KEY");
+  expect(bearer.ANTHROPIC_API_KEY).toBe("");
 });
 
 test("a turn resumes a session the home holds and starts one under the id when it does not", async () => {
@@ -246,7 +254,7 @@ test("a turn resumes a session the home holds and starts one under the id when i
 
 // Measured before the pin: a user file's `env.ANTHROPIC_BASE_URL`, laid into the fenced home, sent the run to its URL,
 // exit 1 after the binary's retries and no request recorded. A variable `env` adds without a word on pinning fails here.
-test("every turn, fresh or resumed, pins the recorder's URL and token, the quiet switches, and the sandbox marker through --settings as the environment holds them; the model variables and the homes stay out", async () => {
+test("every turn, fresh, resumed, or the continuous process's, pins the endpoint's URL and key, the quiet switches, and the sandbox marker through --settings as the environment holds them; the model variables and the homes stay out", async () => {
   await withScratch(async (home) => {
     const workspace = "/tmp/example-work";
     const sessionId = "44444444-4444-4444-8444-444444444444";
@@ -285,12 +293,15 @@ test("every turn, fresh or resumed, pins the recorder's URL and token, the quiet
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, "");
     expect(await pinnedBy()).toEqual(fresh);
+
+    const streamed = continuousArgs(sessionId, environment);
+    expect(JSON.parse(streamed[streamed.indexOf("--settings") + 1] ?? "")).toEqual(fresh);
   });
 });
 
 // A managed settings file sits above `--settings` (the settings page), so a connection variable set there would take
 // the fenced run off the recorder with nothing the launcher can pin; the refusal names the file and the variable.
-test("a managed settings file, or one under managed-settings.d, setting ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN refuses by file and name; one setting another variable, or no managed root, passes", async () => {
+test("a managed settings file, or one under managed-settings.d, setting a connection variable (the base URL, either key variable, or the custom headers) refuses by file and name; one setting another variable, or no managed root, passes", async () => {
   await withScratch(async (root) => {
     const file = join(root, "managed-settings.json");
     const dir = join(root, "managed-settings.d");
@@ -305,8 +316,14 @@ test("a managed settings file, or one under managed-settings.d, setting ANTHROPI
     writeFileSync(dropped, JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "managed-token" } }));
     expect(() => refuseManagedConnection(root)).toThrow(`${dropped} sets ANTHROPIC_AUTH_TOKEN`);
 
-    writeFileSync(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9/" } }));
-    expect(() => refuseManagedConnection(root)).toThrow(`${file} sets ANTHROPIC_BASE_URL`);
+    for (const [name, value] of [
+      ["ANTHROPIC_BASE_URL", "http://127.0.0.1:9/"],
+      ["ANTHROPIC_API_KEY", "managed-key"],
+      ["ANTHROPIC_CUSTOM_HEADERS", "X-Managed: 1"],
+    ] as const) {
+      writeFileSync(file, JSON.stringify({ env: { [name]: value } }));
+      expect(() => refuseManagedConnection(root), name).toThrow(`${file} sets ${name}`);
+    }
   });
 });
 

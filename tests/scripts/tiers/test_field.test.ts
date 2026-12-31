@@ -159,7 +159,12 @@ test.each([
   [
     "a base URL ending in a provider route",
     ["--base-url", "http://127.0.0.1:1/v1/chat/completions", "--api-key", KEY],
-    /already ends in the provider route \/v1\/chat\/completions/,
+    /already ends in the provider route \/chat\/completions/,
+  ],
+  [
+    "a base URL ending in the route a harness appends to its base",
+    ["--base-url", "http://127.0.0.1:1/llm/responses", "--api-key", KEY],
+    /already ends in the provider route \/responses/,
   ],
   [
     "a base URL with credentials in it",

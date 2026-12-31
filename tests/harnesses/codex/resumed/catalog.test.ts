@@ -694,7 +694,7 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
       PLACEMENT,
       RECORDED,
     ),
-  ).rejects.toThrow("a Codex built-in the launcher does not point at the recorder");
+  ).rejects.toThrow("a Codex built-in the launcher does not point at its endpoint");
 });
 
 // The probe runner's document before a build's first turn names the build's provider, as the session Codex writes

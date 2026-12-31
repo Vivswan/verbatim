@@ -137,15 +137,6 @@ const ALIAS_TARGETS: Readonly<Record<string, string>> = {
 const MODEL_ALIASES = new Set(["default", "best", "fable", "sonnet", "opus", "haiku", "opusplan"]);
 const LONG_CONTEXT_SUFFIX = "[1m]";
 
-// One header field line as the env-vars page spells the variable (`Name: Value`): a token name and a non-empty value
-// of visible ASCII, the one shape measured; the page's several lines, and a NUL, a line break, or a character past
-// U+00FF in a value, which the harness refuses before any request (the errors page), refuse here by field. Its
-// effect is on the request's headers, not the body.
-const HEADER_LINE: SchemaObject = {
-  type: "string",
-  pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]+: ?[\\x21-\\x7E][\\x20-\\x7E]*$",
-};
-
 const STRING: SchemaObject = { type: "string" };
 const STRINGS: SchemaObject = { type: "array", items: STRING };
 const BOOLEAN: SchemaObject = { type: "boolean" };
@@ -169,15 +160,17 @@ function listOf(items: SchemaObject): SchemaObject {
   return { type: "array", items };
 }
 
-// The variables a capture showed moving nothing in a user file. The base URL, the auth token, and the binary's temp
-// directory pass at any string: the launcher's `--settings` pin outranks the three files (launch/launch.ts), and a
-// managed file, which it does not outrank, the launcher refuses. Every other one passes at the words measured: the switches at `1` and `0`, or
-// at `1` alone, the two limits at two numbers, the headers at one line, the two alias targets at two strings under
-// a request naming a full model id. One name the env-vars page does not document is among them (the advisor switch).
+// The variables a capture showed moving nothing in a user file. The base URL, the two key variables, the custom
+// headers, and the binary's temp directory pass at any string: the launcher's `--settings` pin outranks the three
+// files (launch/launch.ts), and a managed file, which it does not outrank, the launcher refuses. Every other one
+// passes at the words measured: the switches at `1` and `0`, or at `1` alone, the two limits at two numbers, the two
+// alias targets at two strings under a request naming a full model id. One name the env-vars page does not document
+// is among them (the advisor switch).
 const PASSED_VARIABLES: Readonly<Record<string, SchemaObject>> = {
+  ANTHROPIC_API_KEY: STRING,
   ANTHROPIC_AUTH_TOKEN: STRING,
   ANTHROPIC_BASE_URL: STRING,
-  ANTHROPIC_CUSTOM_HEADERS: HEADER_LINE,
+  ANTHROPIC_CUSTOM_HEADERS: STRING,
   ANTHROPIC_DEFAULT_HAIKU_MODEL: STRING,
   ANTHROPIC_DEFAULT_SONNET_MODEL: STRING,
   CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: words("1", "0"),
