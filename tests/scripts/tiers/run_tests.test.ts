@@ -22,7 +22,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { lockSync } from "proper-lockfile";
 import { parse } from "yaml";
@@ -153,6 +153,15 @@ const SCALE_RUNS = [
     "timed out after 1ms",
   ],
 ] as const;
+// The lanes' routes into the budget: the launcher hands down the host's threads divided by the lanes its own
+// environment names, one lane unset, never under 1; an empty count or one that is no whole number of 1 or more is
+// refused.
+const LANE_RUNS = [
+  ["no variable", undefined, String(availableParallelism())],
+  ["as many lanes as the host has threads", String(availableParallelism()), "1"],
+  ["twice the host's threads in lanes", String(2 * availableParallelism()), "1"],
+] as const;
+const REFUSED_LANES = ["", "0", "abc", "1.5"];
 const FAILING_TEST = `import { test } from "bun:test";
 
 test("fails", () => {
@@ -210,7 +219,7 @@ import { lockSync } from "proper-lockfile";
 
 const KEYS = ["HOME", "TMPDIR", "TMP", "TEMP", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
   "XDG_STATE_HOME", "VERBATIM_TEST_LAUNCHER", "VERBATIM_TEST_TIER", "VERBATIM_TEST_CAP_SCALE",
-  "LAUNCHER_ENV_FILE_MARK"];
+  "VERBATIM_THREADS", "LAUNCHER_ENV_FILE_MARK"];
 
 function homeLock() {
   try {
@@ -344,12 +353,13 @@ function modeSet(path: string | Buffer, mode: number): Disposable {
 
 // What a launcher runs under: the scratch checkout as its cwd, the PATH scratchCheckout gave, the checkout's tmp
 // as the OS temp directory, and the marks cleared on the way in, so the report proves the launcher supplied them,
-// not this run's own; the scale is the test's own too, never the suite's.
+// not this run's own; the scale and the lane count are the test's own too, never the suite's.
 function launcherOptions(
   root: string,
   path: string,
   report: string,
   scale?: string,
+  lanes?: string,
 ): LaunchOptions {
   return {
     cwd: root,
@@ -361,6 +371,8 @@ function launcherOptions(
       VERBATIM_TEST_LAUNCHER: undefined,
       VERBATIM_TEST_TIER: undefined,
       VERBATIM_TEST_CAP_SCALE: scale,
+      VERBATIM_TEST_LANES: lanes,
+      VERBATIM_THREADS: undefined,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -399,7 +411,7 @@ function reportsIn(file: string): Report[] {
     .map((line) => JSON.parse(line) as Report);
 }
 
-function launch(root: string, args: readonly string[], scale?: string): Launch {
+function launch(root: string, args: readonly string[], scale?: string, lanes?: string): Launch {
   const path = scratchCheckout(root);
   const tmp = join(root, "tmp");
   using laid = layHomes(tmp);
@@ -408,7 +420,7 @@ function launch(root: string, args: readonly string[], scale?: string): Launch {
   const report = join(root, "report.json");
   const run = Bun.spawnSync(
     [process.execPath, join(root, LAUNCHER), ...args],
-    launcherOptions(root, path, report, scale),
+    launcherOptions(root, path, report, scale, lanes),
   );
 
   return {
@@ -452,6 +464,7 @@ test.each(TIERS)(
           VERBATIM_TEST_LAUNCHER: "1",
           VERBATIM_TEST_TIER: tier,
           VERBATIM_TEST_CAP_SCALE: "1",
+          VERBATIM_THREADS: String(availableParallelism()),
         },
         tmpdir: join(home, "tmp"),
         tools: unit ? expect.arrayContaining(["bun", "git"]) : [],
@@ -646,5 +659,31 @@ test.each(SCALE_RUNS)(
     if (timeout === undefined) expect(run.stderr).not.toContain("timed out");
     else expect(run.stderr).toContain(timeout);
     expect(run.left).toEqual(run.kept);
+  },
+);
+
+test.each(LANE_RUNS)(
+  "%s: the report sees the host threads the run may use, the host's own divided by the lanes",
+  (_route, lanes, threads) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const run = launch(scratch.path, [`./${UNIT_REPORT}`], undefined, lanes);
+
+    expect(run.code).toBe(0);
+    expect(run.reports.map((entry) => entry.env.VERBATIM_THREADS)).toEqual([threads]);
+    expect(run.left).toEqual(run.kept);
+  },
+);
+
+test.each(REFUSED_LANES)(
+  "a lane count of %j is refused naming the variable and the value before the sweep, a home, or a test: tmp is as it was",
+  (lanes) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const run = launch(scratch.path, [`./${UNIT_REPORT}`], undefined, lanes);
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("VERBATIM_TEST_LANES");
+    expect(run.stderr).toContain(JSON.stringify(lanes));
+    expect(run.reports).toEqual([]);
+    expect(run.left).toEqual(run.before);
   },
 );

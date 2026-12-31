@@ -10,6 +10,11 @@
 // Under VERBATIM_TEST_CAP_SCALE, bun's default per-test cap is raised by the same scale as the files' own caps. The
 // variable is read once here (tests/helpers/host/constants.ts, which refuses an invalid value) and the resolved scale
 // goes to the test process under the same name, so an env file bun loads for that process cannot split the two.
+// The test process gets the host threads its run may use under VERBATIM_THREADS, the library's own variable: the
+// host's divided by the test runs the machine runs at once, VERBATIM_TEST_LANES in the launcher's own environment,
+// one lane when unset. A build asking no concurrency sizes its sandbox pool from it, one pool per fence in each
+// process that builds (the test process, each worker of --parallel, and by default each CLI or release binary a
+// test spawns, which a test may clear it for), so each such process holds, per fence, the run's share of the host.
 
 import { randomBytes } from "node:crypto";
 import {
@@ -21,16 +26,20 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { Subprocess } from "bun";
 import { lockSync } from "proper-lockfile";
 import which from "which";
 import { HARNESSES } from "../src/harnesses/contract/registry.ts";
+import { THREADS_VARIABLE } from "../src/profile/build/build.ts";
+import { integerOf } from "../src/shared/json.ts";
 import { CAP_SCALE, SCALE_VARIABLE, scaled } from "../tests/helpers/host/constants.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";
+// The test runs this machine runs at once, which share its threads; the lane shell that wraps every run sets it.
+const LANES_VARIABLE = "VERBATIM_TEST_LANES";
 const TIER_MARK = "VERBATIM_TEST_TIER";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
@@ -265,7 +274,25 @@ function unitPath(home: string): string {
   return bin;
 }
 
-function launcherEnv(home: string, tier: "unit" | "release"): Record<string, string> {
+/** The host threads this run may use: the host's own divided by the lanes, one lane when the variable is unset, never under 1; an empty or other invalid lane count refuses the run naming it. */
+function threadBudget(): number {
+  const raw = process.env[LANES_VARIABLE];
+  if (raw === undefined) return availableParallelism();
+  const lanes = integerOf(raw);
+  if (lanes === undefined || lanes < 1) {
+    refuse(
+      `${LANES_VARIABLE} is the test runs this machine runs at once and must be a whole number of 1 or more, not ${JSON.stringify(raw)}`,
+    );
+  }
+
+  return Math.max(1, Math.floor(availableParallelism() / lanes));
+}
+
+function launcherEnv(
+  home: string,
+  tier: "unit" | "release",
+  threads: number,
+): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value;
@@ -286,12 +313,13 @@ function launcherEnv(home: string, tier: "unit" | "release"): Record<string, str
     PATH: tier === "unit" ? unitPath(home) : (process.env.PATH ?? ""),
     [LAUNCHER_MARK]: "1",
     [TIER_MARK]: tier,
-    // The scale as resolved here wins over any env file bun loads for the test process.
+    // The scale and the thread budget as resolved here win over any env file bun loads for the test process.
     [SCALE_VARIABLE]: String(CAP_SCALE),
+    [THREADS_VARIABLE]: String(threads),
   });
 }
 
-async function runTests(run: Run): Promise<number> {
+async function runTests(run: Run, threads: number): Promise<number> {
   sweepStaleHomes(tmpdir());
   const home = join(tmpdir(), `${HOME_PREFIX}${process.pid}-${randomBytes(3).toString("hex")}`);
   using _held = heldHome(home);
@@ -307,7 +335,7 @@ async function runTests(run: Run): Promise<number> {
   try {
     child = Bun.spawn([...run.command, ...TIMEOUT_ARGS, ...run.args, ...files], {
       cwd: REPO_ROOT,
-      env: launcherEnv(home, run.tier),
+      env: launcherEnv(home, run.tier, threads),
       stdio: ["inherit", "inherit", "inherit"],
     });
     return await child.exited;
@@ -320,6 +348,7 @@ async function runTests(run: Run): Promise<number> {
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   const run = argv[0] === "--e2e" ? e2eRun(argv.slice(1)) : unitRun(argv);
+  const threads = threadBudget();
 
-  process.exit(await runTests(run));
+  process.exit(await runTests(run, threads));
 }

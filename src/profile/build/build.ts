@@ -50,7 +50,7 @@ import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/record
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { openPickedSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
+import { integerOf, isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { alignRequest, compareRequests } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
 import {
@@ -165,6 +165,9 @@ const THREADS_PER_SANDBOX: Readonly<Record<Fence, number>> = {
   container: 2,
 };
 const MOST_SANDBOXES = 8;
+
+/** The variable naming the host threads this process may run sandboxes on, a whole number of 1 or more; unset, the host's own. The test launcher hands a run its share of the host under it, and a child the run spawns inherits it. */
+export const THREADS_VARIABLE = "VERBATIM_THREADS";
 
 // How much of a span's text its row keeps as the excerpt.
 const EXCERPT_CHARS = 40;
@@ -816,9 +819,30 @@ export async function settledInOrder<T extends readonly Promise<unknown>[] | []>
   return Result.getOrThrow(Result.all(outcomes)) as Settled<T>;
 }
 
-/** The default permits of a fence's pool, what a build asking none sizes it with at its first use: one per fence-weighted host thread, at least one, at most eight. */
-export function sandboxCap(fence: Fence): number {
-  return clamp(Math.floor(availableParallelism() / THREADS_PER_SANDBOX[fence]), 1, MOST_SANDBOXES);
+// The host threads this process may run sandboxes on: THREADS_VARIABLE where it stands, else the host's own.
+function threadsOf(env: Readonly<Record<string, string | undefined>>): number {
+  const raw = env[THREADS_VARIABLE];
+  if (raw === undefined) return availableParallelism();
+  const count = integerOf(raw);
+  if (count === undefined || count < 1) {
+    throw new Error(
+      `${THREADS_VARIABLE} must be a whole number of 1 or more, not ${JSON.stringify(raw)}`,
+    );
+  }
+
+  return count;
+}
+
+/**
+ * The default permits of a fence's pool, what a build asking none sizes it with at its first use: one per fence-weighted thread of the host threads the process may use (THREADS_VARIABLE in `env`, else the host's own), at least one, at most eight.
+ *
+ * @throws {Error} a variable value that is no whole number of 1 or more, naming both
+ */
+export function sandboxCap(
+  fence: Fence,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+  return clamp(Math.floor(threadsOf(env) / THREADS_PER_SANDBOX[fence]), 1, MOST_SANDBOXES);
 }
 
 /** The sandboxes a fence admits at once in this process: the semaphore and the permits it was made with. */
@@ -844,13 +868,20 @@ export function concurrencyOf(value: number): Concurrency {
   return value as Concurrency;
 }
 
-// The pool of each fence, made with the permits of the first build under it in this process and shared by every
-// build after.
+// The pool of each fence, made with the permits the first build under it in this process asked, or the fence's cap
+// read then, and shared by every build after: a pool that stands reads the environment no more.
 const sandboxPool = memoize(
-  ({ permits }: { readonly fence: Fence; readonly permits: number }): SandboxPool => ({
-    slots: Semaphore.makeUnsafe(permits),
-    permits,
-  }),
+  ({
+    fence,
+    asked,
+  }: {
+    readonly fence: Fence;
+    readonly asked: Concurrency | undefined;
+  }): SandboxPool => {
+    const permits = asked ?? sandboxCap(fence);
+
+    return { slots: Semaphore.makeUnsafe(permits), permits };
+  },
   { getCacheKey: ({ fence }) => fence },
 );
 
@@ -864,7 +895,7 @@ export function resetSandboxPool(fence: Fence): void {
 // drift the bound it asked.
 function fenceFor(picked: PickedFence, asked: Concurrency | undefined): BuildFence {
   const fence = picked.backend.name;
-  const pool = sandboxPool({ fence, permits: asked ?? sandboxCap(fence) });
+  const pool = sandboxPool({ fence, asked });
   if (asked !== undefined && pool.permits !== asked) {
     const held = `${pool.permits} permit${pool.permits === 1 ? "" : "s"}`;
     throw new Error(

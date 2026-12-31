@@ -190,7 +190,7 @@ export function concurrencyOption(
 ): Option<"--concurrency <n>", undefined, undefined, Concurrency> {
   return new Option(
     "--concurrency <n>",
-    `how many sandboxes ${around} runs at once, a whole number of 1 or more (default: the host's threads, half under the container fence, at most eight)`,
+    `how many sandboxes ${around} runs at once, a whole number of 1 or more (default: the host threads VERBATIM_THREADS names, the host's own unset, half under the container fence, at most eight)`,
   ).argParser(concurrencyArgument);
 }
 

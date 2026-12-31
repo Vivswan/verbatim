@@ -6,7 +6,7 @@ import { type Collected, runCollected } from "../../../src/sandbox/process/util.
 
 const ENTRY = resolve(import.meta.dir, "..", "..", "..", "src", "cli", "app", "main.ts");
 
-/** The launch of `verbatim <args>`: the entry under bun, with `env` laid over the launcher's environment. */
+/** The launch of `verbatim <args>`: the entry under bun, with `env` laid over the launcher's environment, a variable given as undefined cleared from it. */
 interface Launch {
   readonly command: string[];
   readonly cwd: string;
@@ -16,7 +16,7 @@ interface Launch {
 // Colors are the terminal's; a test reads plain text whatever the launcher's shell set, and bun warns when both
 // variables stand, so the forcing one goes.
 function launch(
-  env: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, string | undefined>>,
   args: readonly string[],
   through: readonly string[] = [],
 ): Launch {
@@ -29,10 +29,10 @@ function launch(
   };
 }
 
-/** Run `verbatim <args>` as the child of `through` (a command that pins or traces it), with the given variables added to the environment. */
+/** Run `verbatim <args>` as the child of `through` (a command that pins or traces it), with the given variables added to the environment, one given as undefined cleared from it. */
 export function verbatimThrough(
   through: readonly string[],
-  env: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, string | undefined>>,
   ...args: string[]
 ): Promise<Collected> {
   const { command, cwd, env: whole } = launch(env, args, through);
@@ -40,9 +40,9 @@ export function verbatimThrough(
   return runCollected(command, { cwd, env: whole });
 }
 
-/** Run `verbatim <args>` with the given variables added to the environment. */
+/** Run `verbatim <args>` with the given variables added to the environment, one given as undefined cleared from it. */
 export function verbatimWith(
-  env: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, string | undefined>>,
   ...args: string[]
 ): Promise<Collected> {
   return verbatimThrough([], env, ...args);

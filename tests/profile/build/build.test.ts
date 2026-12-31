@@ -8,7 +8,7 @@
 // another would pass every other test here, slower by the sum.
 import { beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, renameSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { asyncNoop, countBy, omit, takeWhile, withTimeout } from "es-toolkit";
@@ -54,6 +54,7 @@ import {
   type RunRequest,
   sandboxCap,
   settledInOrder,
+  THREADS_VARIABLE,
   type VariedLeaf,
   variedLeaves,
   withinReordered,
@@ -900,6 +901,21 @@ test(
   },
   2 * BUILD_CAP,
 );
+
+// The fence's cap is of the host threads the process may use: VERBATIM_THREADS where it stands (the test launcher
+// hands a run its share of the host under it, and a CLI or release binary a test spawns inherits it), else the
+// host's own; one sandbox per fence-weighted thread, at most eight; any other value is refused naming both.
+test("sandboxCap weighs the host threads VERBATIM_THREADS names by the fence, at most eight, takes the host's own unset, and refuses any other value by name", () => {
+  expect(sandboxCap("unshare", {})).toBe(Math.min(availableParallelism(), 8));
+  expect(sandboxCap("unshare", { [THREADS_VARIABLE]: "3" })).toBe(3);
+  expect(sandboxCap("container", { [THREADS_VARIABLE]: "3" })).toBe(1);
+  expect(sandboxCap("unshare", { [THREADS_VARIABLE]: "40" })).toBe(8);
+  for (const value of ["", "0", "-1", "1.5", "abc"]) {
+    expect(() => sandboxCap("unshare", { [THREADS_VARIABLE]: value })).toThrow(
+      `VERBATIM_THREADS must be a whole number of 1 or more, not ${JSON.stringify(value)}`,
+    );
+  }
+});
 
 // The one rule a concurrency meets where a number enters (the public operations, the CLI's parser); the build takes
 // the checked value alone, so nothing inside it checks again.

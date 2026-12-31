@@ -6,6 +6,7 @@ import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
+import { THREADS_VARIABLE } from "../../../src/profile/build/build.ts";
 import {
   cacheRoot,
   type OpenHistory,
@@ -118,11 +119,13 @@ test.each(["0", "-1", "0.99999999999999999", "1e0", "x"])(
 // A sandbox leaf holds one permit of the fence's semaphore and nothing else, so a host with one thread, where the
 // cap is one permit, still builds two strings; a leaf waiting on a permit a waiting leaf holds would stall here for
 // good. taskset pins the child to one allowed CPU, and the case's measured premise is that node and bun then report
-// one available thread, which the cap reads; a host without taskset, or with no allowed list, has nothing to pin with.
+// one available thread, which the cap reads once VERBATIM_THREADS is cleared for the child (the launcher hands the
+// run's whole budget down, which the pin does not change, and the cap reads the variable ahead of the host's
+// count); a host without taskset, or with no allowed list, has nothing to pin with.
 test.skipIf(which.sync("taskset", { nothrow: true }) === null || PINNED_CPU === undefined)(
   "two model strings build under one host thread, where the fence's cap is one permit",
   async () => {
-    const env = { XDG_CACHE_HOME: cache.path };
+    const env = { XDG_CACHE_HOME: cache.path, [THREADS_VARIABLE]: undefined };
     const under = join(cache.path, "verbatim", "profiles", "example@1.0.0");
 
     const outcome = await verbatimThrough(

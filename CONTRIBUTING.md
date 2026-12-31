@@ -107,6 +107,8 @@ Every cap a test sets goes through it: a constant of `tests/helpers/host/constan
 
 Unset or empty reads as 1, and any other value must decode to a positive finite number or the run is refused before a test runs. The launcher reads the variable once and hands the resolved scale to every test, so it belongs in the launcher's own environment, never only in an env file forwarded to bun.
 
+On a machine running several test runs at once, `VERBATIM_TEST_LANES=<n>` names how many: the launcher hands the test process `VERBATIM_THREADS`, the host's threads (`availableParallelism()`) divided by the lanes, never under 1, which a CLI or release binary a test spawns inherits by default (a test whose premise is the host's own count clears it for that child, as the one-thread build test does), and a build asking no `--concurrency` sizes its sandbox pool from it (`sandboxCap` in `src/profile/build/build.ts`): one pool per fence in each process that builds (bun's `--parallel` workers each have their own), one sandbox per fence-weighted thread, at most eight, so a pool is the lesser of the lane share and the fence's clamp. Unset reads as one lane; empty or any value that is no whole number of 1 or more is refused before a test runs. CI never sets it, so a runner's budget is its own threads.
+
 ## Commits
 
 Subjects are [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `feat:`, `fix:`, `perf:`, and `revert:` release, and so does a breaking change marked with `!` after the type or with a `BREAKING CHANGE:` footer, whatever its type; the other types do not. The body is plain prose, one line per paragraph, never hard-wrapped.
