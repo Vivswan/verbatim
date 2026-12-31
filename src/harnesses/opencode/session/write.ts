@@ -583,8 +583,6 @@ function partRows(
   where: string,
   inline: boolean,
 ): PartRow[] {
-  // The markers are held to their actions first (namedActions throws for one naming no action, which the walk refused).
-  namedActions(step, where);
   const rows: PartRow[] = [];
   for (const { part, slot, action, call, identity: kept } of partPlacements(step)) {
     if (inline && typeof kept[INLINE_PART] === "number") continue;
