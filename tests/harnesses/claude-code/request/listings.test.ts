@@ -14,6 +14,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { agentStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
+  AFTER_COMPACTION_SESSION,
   attributionAgain,
   beforeCompaction,
   CARRIED_ROWS,
@@ -167,8 +168,9 @@ test("a switch announces the model piece, the never-listed deferred names, the n
     expect(JSON.stringify(compact.messages)).not.toContain(PIECES.model);
     expect(JSON.stringify(compact.messages)).not.toContain("Attribution for git commits");
 
-    // After the harness's own compaction the reopening's date and reminders go out anyway; the model piece and the
-    // listing come first in the system turn, and the rows before the boundary count.
+    // After the harness's own compaction the rows before the boundary count for nothing: the listings go out whole
+    // with the note, under a switch the environment piece whole before the model piece, and the date afresh (GAPS
+    // `reopening-rows`).
     const reopened = deriveRequest(
       withRowsBeforeCompaction(await readSession(FULL_SESSION), listingRows(SESSION_COMMIT_LINE)),
       switched,
@@ -177,7 +179,16 @@ test("a switch announces the model piece, the never-listed deferred names, the n
       {},
     );
     expect(texts(reopened.messages?.at(-1))).toEqual([
-      [PIECES.model, deferred, PIECES.autoMode, PIECES.budget, PIECES.date].join("\n\n"),
+      [
+        PIECES.environment,
+        PIECES.model,
+        PIECES.deferred,
+        PIECES.agents,
+        PIECES.skills,
+        PIECES.autoMode,
+        PIECES.budget,
+        PIECES.date,
+      ].join("\n\n"),
     ]);
   });
 });
@@ -582,6 +593,8 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     expect(served).not.toContain(alpha);
     rmSync(configFile);
 
+    // A delta row before the boundary counts for nothing on the turn after it: the listings go out whole and no name
+    // is withdrawn (a gone name in such a row drew no withdrawal in the fence, GAPS `listing-withdrawal`).
     const compacted = await readSession(FULL_SESSION);
     const reopened = (rows: readonly JsonObject[]) => () =>
       deriveRequest(
@@ -591,13 +604,53 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
         fixturePlacement,
         values,
       );
-    expect(reopened(toolGone)).toThrow(
-      "this placement lacks (Grep) on the turn after the harness's own compaction, where their withdrawal is unmeasured",
+    for (const rows of [toolGone, typeGone]) {
+      const system = texts(reopened(rows)().messages?.at(-1)).join("\n\n");
+      expect(system).toContain(PIECES.deferred);
+      expect(system).toContain(PIECES.agents);
+      expect(system).not.toContain("no longer available");
+    }
+    // The same rows since the boundary count: a gone name refuses on that turn by name, and a prompt_snapshot row
+    // since the boundary makes it the harness's own continuing turn, which withdraws the name in its listing's place.
+    const snapshotRow = { type: "prompt_snapshot", systemPrompt: ["A prompt."] };
+    const since = (rows: readonly JsonObject[]) => () =>
+      deriveRequest(withRows(compacted, rows), full, TURN, fixturePlacement, values);
+    expect(since(toolGone)).toThrow(
+      "this placement lacks (Grep) on the turn after the harness's own compaction",
     );
-    expect(reopened(typeGone)).toThrow(
-      "this placement lacks (reviewer) on the turn after the harness's own compaction, where their withdrawal is unmeasured",
+    expect(since(typeGone)).toThrow(
+      "this placement lacks (reviewer) on the turn after the harness's own compaction",
     );
-    // A gone server's loaded tool and a skill the rows lack refuse on that turn the same way, each named once.
+    expect(texts(since([...toolGone, snapshotRow])().messages?.at(-1)).join("\n\n")).toContain(
+      withdrawnTools(["Grep"]),
+    );
+    // An answered person's turn since the boundary changes none of it: the after-compaction fixture holds one and
+    // refuses the gone name the same, withdrawing it under a snapshot row alone.
+    const answered = await readSession(AFTER_COMPACTION_SESSION);
+    const sinceAnswered = (rows: readonly JsonObject[]) => () =>
+      deriveRequest(withRows(answered, rows), full, TURN, fixturePlacement, values);
+    expect(sinceAnswered(toolGone)).toThrow(
+      "this placement lacks (Grep) on the turn after the harness's own compaction",
+    );
+    expect(
+      texts(sinceAnswered([...toolGone, snapshotRow])().messages?.at(-1)).join("\n\n"),
+    ).toContain(withdrawnTools(["Grep"]));
+    // A configured server is seen by the rows since the boundary alone: its tool in a delta row before the boundary
+    // leaves it unseen, which refuses by file; the same row since the boundary seats it (GAPS `mcp-row-tool`).
+    const seatedRows = [deferredRow([alpha]), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW];
+    const servedFile = configureMcpServers(fixturePlacement, "example");
+    expect(reopened(seatedRows)).toThrow("names the MCP server example, none of whose tools");
+    expect(since(seatedRows)).not.toThrow();
+    rmSync(servedFile);
+    // The agents and skills listings and the note follow their rows since the boundary the same way.
+    const carriedSince = texts(
+      since([...listingRows(SESSION_COMMIT_LINE), NOTE_ROW])().messages?.at(-1),
+    ).join("\n\n");
+    expect(carriedSince).toContain(PIECES.deferred);
+    expect(carriedSince).not.toContain(PIECES.agents);
+    expect(carriedSince).not.toContain(PIECES.skills);
+    expect(carriedSince).not.toContain(PIECES.autoMode);
+    // A gone server's loaded tool refuses on that turn the same way, wherever the rows sit.
     expect(() =>
       deriveRequest(
         withLoaded(withRowsBeforeCompaction(compacted, CARRIED_ROWS), [alpha]),
@@ -614,8 +667,11 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
       join(scratch, "skills", "extra", "SKILL.md"),
       "---\nname: extra\ndescription: An extra probe skill\n---\n\nSay extra.\n",
     );
-    expect(reopened(CARRIED_ROWS)).toThrow(
-      "the placement holds skills the session's skill_listing row lacks (extra) on the turn after the harness's own compaction",
+    // The carried rows before the boundary leave the skills listing whole with the placement's extra skill; since the
+    // boundary their skill_listing row lacks it, which refuses by name.
+    expect(texts(reopened(CARRIED_ROWS)().messages?.at(-1)).join("\n\n")).toContain("- extra:");
+    expect(since(CARRIED_ROWS)).toThrow(
+      "skills the session's skill_listing row lacks (extra) on the turn after the harness's own compaction",
     );
   });
 });

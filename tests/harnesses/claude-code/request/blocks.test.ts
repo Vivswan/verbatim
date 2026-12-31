@@ -1088,9 +1088,9 @@ test("an opening quotes the config directory's CLAUDE.md before the workspace's 
   });
 });
 
-// What the harness says of a file type the derive does not lay, of a path stored twice or a User or AutoMem entry
-// stored twice, and of a reopening with the environment changed is unmeasured: each refuses by name, as does a
-// row storing the directories or the worktree flag in a shape the harness never wrote.
+// What the harness says of a file type the derive does not lay, and of a path stored twice or a User or AutoMem
+// entry stored twice, is unmeasured: each refuses by name, as does a row storing the directories or the worktree
+// flag in a shape the harness never wrote.
 test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; refused: RegExp }>([
   {
     name: "a stored file of a type the derive does not lay",
@@ -1221,22 +1221,32 @@ test.each<{ name: string; type: string; laid: string | undefined }>([
   });
 });
 
-// The turn after the harness's own compaction re-sent its listings and context pieces whole before the update in
-// every capture with the environment changed, a shape the derive holds no rule for; with the environment as
-// recorded it sends the date and the files afresh, as before.
-test("the turn after the harness's compaction refuses an environment change and announces nothing else", async () => {
+// The turn after the harness's own compaction with the environment changed announces the update as a continuing
+// turn does, the listings whole where no delta row stands since the boundary, and the files and the date afresh
+// (fenced resumes of hand-authored sessions at 2.1.358, the OS version changed, GAPS `reopening-rows`); with the
+// environment as recorded it sends the date and the files afresh, as before.
+test("the turn after the harness's compaction announces an environment change with the rest afresh", async () => {
   await withScratch(async (home) => {
     const document = await written(home, asIs, true);
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
     const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
 
-    expect(() => derivedAt(document, moved)).toThrow(/turn after the harness's own compaction/);
+    const elsewhere = tail(derivedAt(document, moved, { date: "2026-03-05" }));
+    expect(elsewhere.system?.[0]).toStartWith("# Environment update");
+    expect(elsewhere.system?.[0]).toContain(ELSEWHERE);
+    expect(elsewhere.system?.[0]).toEndWith("Today's date is 2026-03-05.");
+    expect(
+      elsewhere.user.some((text) =>
+        text.startsWith("<system-reminder>\nCodebase and user instructions"),
+      ),
+    ).toBe(true);
     const { user, system } = tail(derivedAt(document, here, { date: "2026-03-05" }));
     expect(user.at(-1)).toBe("And now?");
     expect(
       user.some((text) => text.startsWith("<system-reminder>\nCodebase and user instructions")),
     ).toBe(true);
-    expect(system).toEqual(["Today's date is 2026-03-05."]);
+    expect(system?.[0]).toEndWith("Today's date is 2026-03-05.");
+    expect(system?.[0]).not.toContain("# Environment update");
   });
 });
 

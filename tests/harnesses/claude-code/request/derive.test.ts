@@ -59,6 +59,7 @@ import { scaled } from "../../../helpers/host/constants.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
+  AGENTS_ATTACHMENT,
   ATTRIBUTION_ATTACHMENT,
   ATTRIBUTION_ROW_FIELDS,
   attachmentStep,
@@ -77,6 +78,7 @@ import {
   chained,
   controlsOf,
   conversation,
+  DEFERRED_ATTACHMENT,
   derive,
   FIXTURE_FINAL,
   FULL_SESSION,
@@ -117,6 +119,7 @@ import {
   WORKSPACE,
   wireMessagesOf,
   withRows,
+  withRowsBefore,
   withRowsBeforeCompaction,
   withScratch,
   withSteps,
@@ -540,6 +543,241 @@ test("a compaction after the harness's own boundary carries the instruction and 
         anchor,
       ).toThrow(/lacks the sentences the earlier-summary passage joins/);
     }
+  });
+});
+
+// A user turn on a session continued by hand after the harness's own boundary, measured in the fence at 2.1.358
+// under claude-fable-5-1 (GAPS `reopening-rows`): each piece sent again follows the attachment rows since the
+// boundary, a person's turn since it changing nothing; the rows before the boundary count for nothing, an
+// instructions row there storing a type the derive does not lay included, which the same row since it refuses.
+test("a user turn after the harness's own boundary reads the rows since it: the reminders go again without an instructions row, the date afresh without a date row and as the changed-date line with one, the model piece without a model row after the last turn, the agents listing without its row; a snapshot row since changes none of it; a row before the boundary is not read", async () => {
+  const stored = await readSession(AFTER_COMPACTION_SESSION);
+  const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+  const summaryAt = steps.findIndex((step) => step.compaction !== undefined);
+  const dateRow = { type: "date", date: "2026-03-04" };
+  const modelRow = {
+    type: "model",
+    identity: { modelId: SESSION_MODEL, marketingName: null, knowledgeCutoff: null },
+    text: `You are powered by the model ${SESSION_MODEL}.`,
+  };
+  const snapshotRow = { type: "prompt_snapshot", systemPrompt: ["A prompt."] };
+  // An instructions row storing a file of a type the derive does not lay (GAPS `resume-announcements`).
+  const localRow = {
+    type: "instructions",
+    files: [{ path: `${WORKSPACE}/CLAUDE.local.md`, type: "Local", content: "Be brief." }],
+  };
+  // Rows right after the summary, before the hand-written turn.
+  const afterSummary = (rows: readonly JsonObject[]): SessionDocument =>
+    withRowsBefore(stored, rows, summaryAt + 1);
+  await withScratch((scratch) => {
+    const home = join(scratch, "home");
+    const memory = join(home, memoryPath(WORKSPACE));
+    mkdirSync(dirname(memory), { recursive: true });
+    writeFileSync(memory, "# Memory\n\n- Keep it short.\n");
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    // An instructions row quoting the placement's two files as the harness stores them, trimmed, so a continuing
+    // read re-reads nothing.
+    const instructionsRow = {
+      type: "instructions",
+      files: [
+        {
+          path: `${WORKSPACE}/CLAUDE.md`,
+          type: "Project",
+          content: readFileSync(join(FULL_TREE, "CLAUDE.md"), "utf8").trim(),
+        },
+        { path: memory, type: "AutoMem", content: readFileSync(memory, "utf8").trim() },
+      ],
+    };
+    const cases: readonly {
+      readonly name: string;
+      readonly document: SessionDocument;
+      readonly reminders: boolean;
+      readonly date: "afresh" | "changed";
+      readonly model: boolean;
+      readonly agents: boolean;
+      readonly deferred?: boolean;
+      readonly attribution?: boolean;
+    }[] = [
+      {
+        name: "no row since",
+        document: stored,
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: true,
+      },
+      {
+        name: "an instructions row since",
+        document: withRows(stored, [instructionsRow]),
+        reminders: false,
+        date: "afresh",
+        model: true,
+        agents: true,
+      },
+      {
+        name: "a date row since",
+        document: withRows(stored, [dateRow]),
+        reminders: true,
+        date: "changed",
+        model: true,
+        agents: true,
+      },
+      {
+        name: "a model row after the last turn",
+        document: withRows(stored, [modelRow]),
+        reminders: true,
+        date: "afresh",
+        model: false,
+        agents: true,
+      },
+      {
+        name: "a model row before the last turn",
+        document: afterSummary([modelRow]),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: true,
+      },
+      {
+        name: "an agents row since",
+        document: withRows(stored, [AGENTS_ATTACHMENT]),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: false,
+      },
+      {
+        name: "an agents row before the boundary",
+        document: withRowsBeforeCompaction(stored, [AGENTS_ATTACHMENT]),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: true,
+      },
+      {
+        name: "a snapshot row since",
+        document: withRows(stored, [snapshotRow]),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: true,
+      },
+      {
+        name: "an instructions row storing a Local file before the boundary",
+        document: withRowsBeforeCompaction(stored, [localRow]),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: true,
+      },
+      {
+        name: "a deferred row since",
+        document: withRows(stored, [DEFERRED_ATTACHMENT]),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: true,
+        deferred: false,
+      },
+      {
+        name: "an attribution row since",
+        document: withRows(stored, [ATTRIBUTION_ATTACHMENT]),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: true,
+        attribution: false,
+      },
+    ];
+    for (const {
+      name,
+      document,
+      reminders,
+      date,
+      model,
+      agents,
+      deferred = true,
+      attribution = true,
+    } of cases) {
+      const messages =
+        derive(document, { type: "user", text: "Next." }, placement, {
+          model: SESSION_MODEL,
+          date: "2026-03-05",
+        }).messages ?? [];
+      const turn = texts(messages.at(-2));
+      const system = texts(messages.at(-1)).join("\n\n");
+      expect(turn.at(-1), name).toBe("Next.");
+      expect(
+        turn.some((text) => text.startsWith(INSTRUCTIONS_OPENING)),
+        name,
+      ).toBe(reminders);
+      expect(
+        turn.some((text) => text.startsWith(MEMORY_OPENING)),
+        name,
+      ).toBe(reminders);
+      expect(
+        turn.some((text) => text.startsWith("<system-reminder>\nAttribution")),
+        name,
+      ).toBe(attribution);
+      expect(system.endsWith("Today's date is 2026-03-05."), name).toBe(date === "afresh");
+      expect(system.includes("The date has changed. Today's date is now 2026-03-05."), name).toBe(
+        date === "changed",
+      );
+      expect(system.includes(`You are powered by the model ${SESSION_MODEL}.`), name).toBe(model);
+      expect(system.includes("Available agent types"), name).toBe(agents);
+      expect(system.includes("The following deferred tools are now available"), name).toBe(
+        deferred,
+      );
+    }
+    expect(() =>
+      derive(withRows(stored, [localRow]), { type: "user", text: "Next." }, placement, {
+        model: SESSION_MODEL,
+        date: "2026-03-05",
+      }),
+    ).toThrow("stores a file of type Local");
+  });
+});
+
+// Under another model string the turn after a boundary sends the environment piece whole however its rows read
+// (three fenced resumes at 2.1.358, the environment row since the boundary matching the placement); the row's
+// shape is still checked (GAPS `resume-announcements`).
+test("a user turn after the harness's own boundary under another model string sends the environment piece whole before the model piece, with a matching environment row since the boundary too; under the session's own string that row draws nothing; a malformed row refuses under the switch", async () => {
+  const stored = await readSession(AFTER_COMPACTION_SESSION);
+  // An environment row recording the placement as the fixture's slots fill it.
+  const matchingRow = {
+    type: "environment",
+    snapshot: {
+      workingDirectory: WORKSPACE,
+      isGitRepo: false,
+      platform: "linux",
+      osVersion: "Linux 6.6.0-example",
+      shell: "bash",
+      isWorktree: false,
+      additionalWorkingDirectories: [],
+    },
+  };
+  await withScratch((home) => {
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const systemOf = (document: SessionDocument, slots: SlotValues): string =>
+      texts(
+        derive(document, { type: "user", text: "Next." }, placement, slots).messages?.at(-1),
+      ).join("\n\n");
+    for (const document of [stored, withRows(stored, [matchingRow])]) {
+      const system = systemOf(document, {});
+      expect(system).toStartWith("# Environment\n");
+      expect(system.indexOf("# Environment")).toBeLessThan(system.indexOf("You are powered by"));
+      expect(system).not.toContain("# Environment update");
+    }
+    expect(systemOf(withRows(stored, [matchingRow]), { model: SESSION_MODEL })).not.toContain(
+      "# Environment",
+    );
+    const malformedRow = {
+      type: "environment",
+      snapshot: { ...matchingRow.snapshot, isWorktree: "true" },
+    };
+    expect(() => systemOf(withRows(stored, [malformedRow]), {})).toThrow(
+      "isWorktree is not a boolean",
+    );
   });
 });
 
@@ -1129,6 +1367,20 @@ test(
       expect(reopening[1]).toStartWith(
         `${GIT_STATUS_OPENING}\nThis is the git status after the conversation was compacted. ${GIT_STATUS_NOTE}\n\nCurrent branch: main\n`,
       );
+      // A session_context row since the boundary withdraws the status, one before it does not (GAPS `reopening-rows`).
+      const contextRow = {
+        type: "session_context",
+        context: "# gitStatus\nCurrent branch: main\n",
+      };
+      const statusOf = (document: SessionDocument): string[] =>
+        texts(
+          derive(document, { type: "user", text: "And now?" }, placement, {
+            ...FULL_SLOTS,
+            git: "true",
+          }).messages?.[4],
+        ).filter((text) => text.startsWith(GIT_STATUS_OPENING));
+      expect(statusOf(withRows(document, [contextRow]))).toEqual([]);
+      expect(statusOf(withRowsBeforeCompaction(document, [contextRow]))).toHaveLength(1);
     });
   },
   REPOSITORY_CAP,
@@ -1355,7 +1607,10 @@ test("after a compaction the conversation restarts with the summary, then the ro
     expect(texts(messages[4])[3]).toEndWith("\n");
     expect(texts(messages[4])[4]).toBe(UNFINISHED);
     expect(texts(messages[4])[5]).toBe("And now?");
-    expect(texts(messages[5])).toEqual([`Today's date is ${FULL_SLOTS.date}.`]);
+    // The listing rows sit before the boundary, so the listings and the model piece go out again before the date.
+    expect(texts(messages[5])).toHaveLength(1);
+    expect(texts(messages[5])[0]).toStartWith(`You are powered by the model ${SESSION_MODEL}.`);
+    expect(texts(messages[5])[0]).toEndWith(`Today's date is ${FULL_SLOTS.date}.`);
   });
 });
 
@@ -1926,6 +2181,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       expect(opening[0]).toStartWith(PIECES.environment);
       expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
+      // The carried rows sit before the boundary, so the listings and the model piece lead the system turn again.
       const reopened = deriveRequest(
         withRowsBeforeCompaction(await readSession(FULL_SESSION), CARRIED_ROWS),
         underSessionModel(noted),
@@ -1933,7 +2189,9 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
         fixturePlacement,
         {},
       );
-      expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
+      expect(texts(reopened.messages?.at(-1))).toHaveLength(1);
+      expect(texts(reopened.messages?.at(-1))[0]).toStartWith(PIECES.model);
+      expect(texts(reopened.messages?.at(-1))[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
       const compact = deriveRequest(conversation(1), noted, { type: "compact" }, placement, {});
       expect(texts(compact.messages?.at(-1))).toEqual([PIECES.date]);
@@ -1976,7 +2234,7 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
       fixturePlacement,
       {},
     );
-    expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
+    expect(texts(reopened.messages?.at(-1))[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
     const continuing = deriveRequest(
       withRows(await readSession(await beforeCompaction(scratch)), CARRIED_ROWS),

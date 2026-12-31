@@ -32,11 +32,13 @@ import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
   attachmentStep,
   beforeCompaction,
+  boundaryStep,
   COMPACT_CONTROL,
   CONTEXT_PIECES,
   CONTROL,
   configureMcpServers,
   conversation,
+  DEFERRED_ATTACHMENT,
   DEFERRED_HEADING,
   DEFERRED_NAMES,
   derive,
@@ -1133,15 +1135,30 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
     const withDelta = (tools: readonly JsonObject[]): SessionDocument =>
       suiteDocument("snapshot-delta-doc", [
         userStep("Say hello."),
-        attachmentStep("00000000-0000-4000-8000-0000000000a3", {
-          type: "deferred_tools_delta",
-          addedNames: ["WebFetch"],
-          removedNames: [],
-        }),
+        attachmentStep("00000000-0000-4000-8000-0000000000a3", DEFERRED_ATTACHMENT),
         snapshotRow(tools),
         agentStep("Hello."),
       ]);
     expect(() => deriveRequest(withDelta([unknown]), own, turn, placement, {})).toThrow(
+      "what the opening carries with tool search off after the deferred listing moved is unmeasured",
+    );
+    // The rows since the last boundary alone count (GAPS `reopening-rows`): the delta row before a boundary beside
+    // the tool-search-off row since it derives, the listing having moved before the harness's own compaction; the
+    // same row since the boundary refuses as above.
+    const deltaStep = attachmentStep("00000000-0000-4000-8000-0000000000a4", DEFERRED_ATTACHMENT);
+    const acrossBoundary = (deltaSince: boolean): SessionDocument =>
+      suiteDocument("snapshot-delta-compacted-doc", [
+        userStep("Say hello."),
+        ...(deltaSince ? [] : [deltaStep]),
+        agentStep("Hello."),
+        boundaryStep(),
+        ...(deltaSince ? [deltaStep] : []),
+        snapshotRow([unknown]),
+        userStep("Again."),
+        agentStep("Hello again."),
+      ]);
+    expect(() => deriveRequest(acrossBoundary(false), own, turn, placement, {})).not.toThrow();
+    expect(() => deriveRequest(acrossBoundary(true), own, turn, placement, {})).toThrow(
       "what the opening carries with tool search off after the deferred listing moved is unmeasured",
     );
     expect(systemTurnOf(deriveRequest(withDelta(onRow), own, turn, placement, {}))).toBe(

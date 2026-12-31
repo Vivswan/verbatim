@@ -1774,7 +1774,7 @@ export function attachmentsOf(steps: readonly Step[], kind: string): JsonObject[
  * The steps since the harness's last compaction boundary, all of them where there is none: the ones it looks in
  * for a snapshot row (after its own compaction with no row since, it built the prompt and tools afresh for the
  * string and the placement, measured under fable and sonnet-5-5 over a compacted fable session), and the ones
- * whose person's turn makes one more turn of a reopening.
+ * whose attachment rows a turn after the boundary reads its pieces against (GAPS `reopening-rows`).
  */
 export function sinceCompaction(steps: readonly Step[]): readonly Step[] {
   return steps.slice(steps.findLastIndex((step) => step.compaction !== undefined) + 1);

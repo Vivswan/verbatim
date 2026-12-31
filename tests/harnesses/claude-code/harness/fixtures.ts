@@ -97,14 +97,28 @@ export const ATTRIBUTION_ROW_FIELDS = {
   managedPr: false,
 } as const;
 
+/** The delta row the harness writes when it lists the fixture profile's one deferred tool. */
+export const DEFERRED_ATTACHMENT: JsonObject = {
+  type: "deferred_tools_delta",
+  addedNames: ["WebFetch"],
+  removedNames: [],
+};
+
+/** The row the harness writes when it lists the fixture profile's one agent type. */
+export const AGENTS_ATTACHMENT: JsonObject = {
+  type: "agent_listing_delta",
+  addedTypes: ["general-purpose"],
+  removedTypes: [],
+};
+
 /**
  * The attachments of the rows the harness writes when it lists the deferred tools, the agents, and the skills and
  * sends the attribution reminder, hand-authored for the fixture profile's listings and lines in the harness's own
  * shape: a session carrying them announces none of the four on resume.
  */
 export const LISTING_ATTACHMENTS: readonly JsonObject[] = [
-  { type: "deferred_tools_delta", addedNames: ["WebFetch"], removedNames: [] },
-  { type: "agent_listing_delta", addedTypes: ["general-purpose"], removedTypes: [] },
+  DEFERRED_ATTACHMENT,
+  AGENTS_ATTACHMENT,
   { type: "skill_listing", content: "- greet: Greets the probe" },
   {
     type: "remote_session_change",
@@ -881,9 +895,8 @@ function stepsOf(document: SessionDocument): readonly Step[] {
   return document.trajectory.trajectories[0]?.steps ?? [];
 }
 
-// `document` with `rows` as unrendered attachment steps inserted before the step at `index`, in order, each row's
-// uuid counted on from the steps already there, so nested calls never repeat one.
-function withRowsBefore(
+/** `document` with `rows` as unrendered attachment steps inserted before the step at `index`, in order, each row's uuid counted on from the steps already there, so nested calls never repeat one. */
+export function withRowsBefore(
   document: SessionDocument,
   rows: readonly JsonObject[],
   index: number,

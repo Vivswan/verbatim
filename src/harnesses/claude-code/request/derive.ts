@@ -92,6 +92,7 @@ import {
   type ResumedInstructions,
   reminderOpening,
   resumedInstructions,
+  type StoredInstruction,
   storedInstructions,
   USER_FILE,
   USER_RULES_DIR,
@@ -377,7 +378,7 @@ const NEXT_CONTEXT = "The next context cannot see what happened here";
 const EARLIER_SUMMARY_LEAD =
   "This summary takes the place of any such earlier summary, which the next context cannot see either: carry over what is still needed from it. ";
 
-/** How the harness meets a turn: a session it has not written yet or one verbatim wrote, the first turn after its own compaction, or one more turn. */
+/** How the harness meets a turn: a session it has not written yet or one verbatim wrote, a turn after its own compaction with no snapshot row since the boundary, or one more turn. */
 type Situation = "opening" | "reopening" | "continuing";
 
 /** The kinds of the system-side pieces, by their openings; `head` is text before the first opening. */
@@ -403,6 +404,12 @@ interface TurnInputs {
   readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
   readonly opened: Opened;
+
+  /** The steps since the session's last compaction boundary, all of them with none: a turn after the boundary reads its pieces against their attachment rows (GAPS `reopening-rows`). */
+  readonly since: readonly Step[];
+
+  /** Whether the turn runs under another model string than the session's latest model row names (GAPS `model-switch`). */
+  readonly switched: boolean;
   readonly exemplars: LiveRequests;
   readonly placement: Placement;
   readonly slots: SlotValues;
@@ -469,10 +476,14 @@ interface Announced {
  */
 interface Resumed {
   readonly environment: EnvironmentChange | undefined;
-  readonly date: string | undefined;
-  readonly instructions: ResumedInstructions;
+  readonly date: Resent<string | undefined>;
+  readonly instructions: Resent<ResumedInstructions>;
   readonly agents: readonly QueuedRow[];
 }
+
+/** A piece a later turn sends by its rows: afresh and whole after a boundary with no row of it since (GAPS `reopening-rows`), else what changed against the latest row, nothing included. */
+type Resent<Changed> =
+  { readonly kind: "afresh" } | { readonly kind: "changed"; readonly changed: Changed };
 
 /**
  * The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the
@@ -499,12 +510,18 @@ interface TurnPieces {
   readonly gitStatus: readonly TurnAttachment[];
 }
 
+const AFRESH = { kind: "afresh" } as const;
+
 const NOTHING_RESUMED: Resumed = {
   environment: undefined,
-  date: undefined,
-  instructions: { notice: undefined, memory: undefined },
+  date: { kind: "changed", changed: undefined },
+  instructions: { kind: "changed", changed: { notice: undefined, memory: undefined } },
   agents: [],
 };
+
+// The environment piece again, whole, as a turn after a boundary under another model string sends it (GAPS
+// `reopening-rows`).
+const WHOLE_ENVIRONMENT: EnvironmentChange = { kind: "whole" };
 
 // One process from the first step listed everything at that step, so a later turn of it announces nothing.
 const NOTHING_ANNOUNCED: Announced = {
@@ -563,16 +580,17 @@ function listedNames(deltas: readonly JsonObject[], added: string, removed: stri
 }
 
 // A server the config file names with none of its tools in the latest snapshot row or in the deferred listing the
-// delta rows leave refuses by file: what the harness sends for them follows a handshake no derivation performs
-// (its tools the rows lack joined the turn's deferred listing in every capture, GAPS `mcp-row-tool`).
+// delta rows since the last boundary leave (the rows a turn after it reads, GAPS `reopening-rows`) refuses by file:
+// what the harness sends for them follows a handshake no derivation performs (its tools the rows lack joined the
+// turn's deferred listing in every capture, GAPS `mcp-row-tool`).
 function refuseUnseenServers(
   servers: McpServers,
   snapshot: Snapshot | undefined,
-  trajectory: TrajectoryWithSteps,
+  since: readonly Step[],
 ): void {
   if (servers.names.size === 0) return;
 
-  const deltas = attachmentsOf(trajectory.steps, DEFERRED_DELTA_KIND);
+  const deltas = attachmentsOf(since, DEFERRED_DELTA_KIND);
   const listed = [...listedNames(deltas, "addedNames", "removedNames")]
     .filter(isMcpName)
     .map((name) => resolvedServer(name, servers, "the session's deferred-tool rows list"))
@@ -652,24 +670,49 @@ function skillsAnnouncementOf(
   return added.length === 0 ? undefined : { kind: "added", entries: added };
 }
 
-// What a continuing turn announces of the context its rows have not, a piece per row (a fenced resume of a session
-// without the rows under its own string drew the three listings, the note, and the attribution, and no model piece;
-// one carrying the rows drew none of them; GAPS `listings`): the model piece where the latest model row names
-// another string, nothing with no row (GAPS `model-switch`); the deferred listing cut to the names no delta row
-// listed, whole with none (a switch drew the four Task tools); the agents and skills listings and the auto-mode
-// note where no row of theirs stands; the attribution as `attributionAnnouncement` reads the latest attribution
-// row (its commit line names the model, so a switch draws the reminder again). A listed deferred tool or
-// agent type the placement lacks is withdrawn, the names in code-unit order whatever the rows' (two planted in
-// reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`). The rows are read once, by kind.
+// Whether the session's steps hold a compaction boundary, which the steps since it then fall short of.
+function compactedOf({ since, trajectory }: Pick<TurnInputs, "since" | "trajectory">): boolean {
+  return since.length < trajectory.steps.length;
+}
+
+// The model string the latest model row among `rows` names, none without one.
+function storedModelOf(rows: readonly JsonObject[]): string | undefined {
+  const identity = rows.at(-1)?.identity;
+  const stored = isJsonObject(identity) ? identity.modelId : undefined;
+
+  return typeof stored === "string" ? stored : undefined;
+}
+
+// Whether a turn runs under another model string than the session's latest model row names (GAPS `model-switch`).
+function modelSwitched(steps: readonly Step[], model: string): boolean {
+  const stored = storedModelOf(attachmentsOf(steps, MODEL_ROW_KIND));
+
+  return stored !== undefined && stored !== model;
+}
+
+// What a later turn announces of the context its rows have not, a piece per row kind, the rows read since the
+// last boundary and over the whole session with none (GAPS `listings`, `reopening-rows`); the one fact read before
+// the boundary is the latest model row's string. A fenced resume of a session without the rows under its own
+// string drew the three listings, the note, and the attribution, and no model piece; one carrying the rows drew
+// none of them; after a boundary the harness's own rows since it counted and the rows before it did not. By piece:
+//  - the model piece: under another string than the latest model row names (GAPS `model-switch`), or after a
+//    boundary with no model row after the last person's turn since it
+//  - the deferred listing: cut to the names no delta row listed, whole with none (a switch drew the four Task tools)
+//  - the agents and skills listings and the auto-mode note: where no row of theirs stands
+//  - the attribution: as `attributionAnnouncement` reads the latest attribution row (its commit line names the
+//    model, so a switch draws the reminder again)
+// A listed deferred tool or agent type the placement lacks is withdrawn, the names in code-unit order whatever the
+// rows' (two planted in reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`). The rows since the boundary
+// are read once, by kind, the model row's place against the last person's turn by step.
 function announcedOf(
   inputs: TurnInputs,
   agentTypes: readonly string[],
   attribution: AttributionState,
 ): Announced {
-  const { trajectory, model, deferred, settings, loaded } = inputs;
+  const { deferred, settings, loaded, since, switched } = inputs;
   const { listing } = deferred;
   const servers = settings.mcpServers;
-  const rows = trajectory.steps.flatMap((step) => {
+  const rows = since.flatMap((step) => {
     const attachment = attachmentOf(step);
 
     return attachment === undefined ? [] : [attachment];
@@ -680,12 +723,13 @@ function announcedOf(
   const listedTypes = listedNames(agentDeltas, "addedTypes", "removedTypes");
   const withdrawnTools = withdrawnToolsOf(difference([...listedTools], listing), servers);
 
-  const identity = ofKind(MODEL_ROW_KIND).at(-1)?.identity;
-  const stored = isJsonObject(identity) ? identity.modelId : undefined;
+  const compacted = compactedOf(inputs);
+  const afterTurn = since.slice(since.findLastIndex(isPersonsTurn) + 1);
+  const modelAfresh = compacted && attachmentsOf(afterTurn, MODEL_ROW_KIND).length === 0;
   const attributionRow = ofKind(ATTRIBUTION_ROW_KIND).at(-1);
 
   return {
-    model: typeof stored === "string" && stored !== model,
+    model: switched || modelAfresh,
     deferred: difference(listing, [...listedTools]),
     withdrawnTools,
     withdrawnAgents: difference([...listedTypes], agentTypes).sort(),
@@ -713,56 +757,68 @@ function announces(announced: Announced, kind: PieceKind): boolean {
   }
 }
 
-// What the harness announces on a turn whose placement changed since the session's rows were written, against
-// the latest environment, date, and instructions rows (fenced resumes at 2.1.353 under fable, sonnet-5-5, and
-// sonnet-4-5, the cwd moved by the fence and one field varied per run): on a continuing turn the environment
-// update or the whole environment piece, the date line, and the instruction files re-read; nothing where the rows
-// and the placement agree, as the build's resume turns show. The turn after the harness's own compaction sends the
-// date and the files afresh, and with the environment changed re-sent the listings and the context pieces whole
-// before the update in every capture, a shape the derive holds no rule for, so it refuses. An opening has no rows.
-// A continuing turn and that turn alike queue the row naming the background agents the written file never heard
-// back from (fenced resumes under fable on hand-authored sessions, one and two agents, the fixture's reopening too).
+// What the harness announces on a later turn of what changed since the session's rows were written, against the
+// latest environment, date, and instructions rows, and nothing where the rows and the placement agree, as the
+// build's resume turns show (fenced resumes at 2.1.353 under fable, sonnet-5-5, and sonnet-4-5, the cwd moved by
+// the fence and one field varied per run; GAPS `resume-announcements`). After a boundary a piece with no row of
+// its own since it goes out afresh instead, a person's turn since it changing nothing (fenced resumes of
+// hand-authored sessions at 2.1.358, GAPS `reopening-rows`):
+//  - the environment: the update or the whole piece by the latest environment row wherever it stands, whole under
+//    another model string however the rows read, the row's shape checked all the same
+//  - the date: the changed-date line, or the piece afresh with no date row since the boundary
+//  - the instruction files: the re-read notice and the memory reminder, or the reminders afresh with no
+//    instructions row since the boundary (a row before it never read)
+// An opening has no rows. Every later turn queues the row naming the background agents the written file never
+// heard back from (fenced resumes under fable on hand-authored sessions, one and two agents, the fixture's
+// reopening too).
 function resumedOf(inputs: TurnInputs): Resumed {
-  const { trajectory, written, situation, placement, slots, settings } = inputs;
+  const { trajectory, written, situation, placement, slots, settings, since, switched } = inputs;
   if (situation === "opening") return NOTHING_RESUMED;
 
   const { steps } = trajectory;
   const text = unfinishedAgentsText(written);
   const agents: QueuedRow[] =
     text === undefined ? [] : [{ text, origin: injected(AGENTS_UNFINISHED_KIND) }];
+  const compacted = compactedOf(inputs);
+
   const snapshot = attachmentsOf(steps, ENVIRONMENT_ROW_KIND).at(-1)?.snapshot;
-  const environment = isJsonObject(snapshot)
+  const change = isJsonObject(snapshot)
     ? environmentChange(snapshot, placement.workspace, slots, settings.directories)
     : undefined;
-  if (situation === "reopening") {
-    if (environment !== undefined) {
-      throw new Error(
-        [
-          "the placement's environment differs from the session's environment row on the turn after the harness's own compaction,",
-          "where the harness re-sent its listings and context pieces whole before the update, a shape the derive holds no rule for",
-          "(GAPS resume-announcements); run with --live",
-        ].join(" "),
-      );
-    }
+  const environment = compacted && switched ? WHOLE_ENVIRONMENT : change;
 
-    return { ...NOTHING_RESUMED, agents };
-  }
-
-  const stored = attachmentsOf(steps, DATE_ROW_KIND).at(-1)?.date;
+  const dates = attachmentsOf(since, DATE_ROW_KIND);
+  const stored = dates.at(-1)?.date;
   const today = slots.date;
-  const date =
-    typeof stored === "string" && today !== undefined ? dateChangedText(stored, today) : undefined;
-  const instructionsStep = steps.findLast(
-    (step) => attachmentOf(step)?.type === INSTRUCTIONS_ROW_KIND,
-  );
-  const uuid =
-    instructionsStep === undefined ? undefined : recordOf(instructionsStep)?.entries[0]?.row.uuid;
-  const files = storedInstructions({
-    uuid: typeof uuid === "string" ? uuid : undefined,
-    files: instructionsStep === undefined ? undefined : attachmentOf(instructionsStep)?.files,
-  });
+  const date: Resent<string | undefined> =
+    compacted && dates.length === 0
+      ? AFRESH
+      : {
+          kind: "changed",
+          changed:
+            typeof stored === "string" && today !== undefined
+              ? dateChangedText(stored, today)
+              : undefined,
+        };
 
-  return { environment, date, instructions: resumedInstructions(files, placement), agents };
+  const instructions: Resent<ResumedInstructions> =
+    compacted && attachmentsOf(since, INSTRUCTIONS_ROW_KIND).length === 0
+      ? AFRESH
+      : { kind: "changed", changed: resumedInstructions(latestInstructions(since), placement) };
+
+  return { environment, date, instructions, agents };
+}
+
+// The files the latest instructions row among `steps` stores, checked as the store's row shape requires; none
+// without a row.
+function latestInstructions(steps: readonly Step[]): StoredInstruction[] {
+  const step = steps.findLast((step) => attachmentOf(step)?.type === INSTRUCTIONS_ROW_KIND);
+  const uuid = step === undefined ? undefined : recordOf(step)?.entries[0]?.row.uuid;
+
+  return storedInstructions({
+    uuid: typeof uuid === "string" ? uuid : undefined,
+    files: step === undefined ? undefined : attachmentOf(step)?.files,
+  });
 }
 
 function entrypointOf(trajectory: TrajectoryWithSteps, fallback: string): string {
@@ -862,19 +918,26 @@ export function historyOf(document: SessionDocument, asked: History): History {
   return harnessOpened(rootTrajectory(document.trajectory)) ? "resumed" : asked;
 }
 
-// The harness opens a session it has not written with the context pieces and the turn's reminders; the first turn
-// of the person's after a compaction of its own gets the turn's reminders again, the context pieces standing in the
-// rows the compaction wrote; one more turn on a session it wrote gets neither. One process opened at the first
-// step meets the turn as one more turn, or as its opening when no person's turn stands yet.
-function situationOf(trajectory: TrajectoryWithSteps, opened: Opened): Situation {
+// The harness opens a session it has not written with the context pieces and the turn's reminders; after a
+// compaction of its own it builds the prompt and the tools afresh until it has written a snapshot row since the
+// boundary (GAPS `prompt-snapshot`; `snapshot` is that row as `snapshotOf` read it), which is the reopening; one
+// more turn on a session it wrote is continuing,
+// the pieces a turn after a boundary sends again reading the rows since it either way (GAPS `reopening-rows`). One
+// process opened at the first step meets the turn as one more turn, or as its opening when no person's turn
+// stands yet.
+function situationOf(
+  trajectory: TrajectoryWithSteps,
+  opened: Opened,
+  since: readonly Step[],
+  snapshot: Snapshot | undefined,
+): Situation {
   if (opened === "turn") return "opening";
 
   const { steps } = trajectory;
   if (opened === "first-step" && !steps.some(isPersonsTurn)) return "opening";
-  const since = sinceCompaction(steps);
-  if (since.length === steps.length) return "continuing";
+  if (!compactedOf({ since, trajectory })) return "continuing";
 
-  return since.some(isPersonsTurn) ? "continuing" : "reopening";
+  return snapshot === undefined ? "reopening" : "continuing";
 }
 
 function injected(kind: string): Injected {
@@ -1104,12 +1167,17 @@ function resumedRows(resumed: Resumed, piece: () => readonly SystemPiece[]): Res
 
   return {
     environment: environmentRows,
-    files: userRowOf([
-      [instructions.notice, REREAD_KIND],
-      [instructions.memory, MEMORY_KIND],
-    ]),
+    files:
+      instructions.kind === "afresh"
+        ? []
+        : userRowOf([
+            [instructions.changed.notice, REREAD_KIND],
+            [instructions.changed.memory, MEMORY_KIND],
+          ]),
     date:
-      date === undefined ? [] : rowsOn("system", [{ type: TEXT, text: date }], DATE_CHANGED_KIND),
+      date.kind === "changed" && date.changed !== undefined
+        ? rowsOn("system", [{ type: TEXT, text: date.changed }], DATE_CHANGED_KIND)
+        : [],
   };
 }
 
@@ -1289,9 +1357,9 @@ function openingAttachments(
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
     task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
-  // The budget rides with every turn of the person's, the note with an opening or a reopening, or on a later turn
-  // of a session with no row of it.
-  const noteDue = situation !== "continuing" || announced?.autoMode === true;
+  // The budget rides with every turn of the person's, the note with an opening, or on a later turn where no row
+  // of it stands since the last boundary.
+  const noteDue = situation === "opening" || announced?.autoMode === true;
   const perTurnRows = pieces
     .filter((piece) => piece.kind === "budget" || (piece.kind === "autoMode" && noteDue))
     .flatMap((piece) =>
@@ -1312,7 +1380,7 @@ function openingAttachments(
     ...taskRows,
     ...perTurnRows,
   ];
-  if (situation === "continuing") {
+  if (situation !== "opening") {
     const attribution = attributionReminder(reminders);
     const attributionRows = (): TurnAttachment[] => {
       if (announced?.attribution === "withdrawal") {
@@ -1323,8 +1391,15 @@ function openingAttachments(
         ? rowsOn("prompt", [attribution], REMINDER_KIND)
         : [];
     };
+    // After a boundary the file reminders and the date go out whole where no row of theirs stands since it, the
+    // git status with them, as the opening lays them.
+    const files = resumed.instructions.kind === "afresh" ? fileReminders(placement) : changed.files;
+    const date =
+      resumed.date.kind === "afresh"
+        ? rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND)
+        : changed.date;
 
-    return [...lead, ...changed.files, ...changed.date, ...attributionRows()];
+    return [...lead, ...files, ...gitStatus, ...date, ...attributionRows()];
   }
 
   return [
@@ -1458,9 +1533,9 @@ function refuseUnmeasured(
   refuseWorkflowsUnmeasured(settings, situation, turn, deferred);
 }
 
-// A withdrawal on the turn after the harness's own compaction is unmeasured (the captures of that turn all had the
-// placement moved, a shape the derive refuses), so a listed name the placement lacks, or a loaded tool of a gone
-// MCP server, refuses there by name.
+// A withdrawal on the turn after the harness's own compaction is unmeasured (the harness's own rows since the
+// boundary withdrew the listings whole; no capture had a gone name in a row since it), so a listed name the
+// placement lacks, or a loaded tool of a gone MCP server, refuses there by name.
 function refuseReopeningWithdrawal({
   withdrawnTools,
   withdrawnAgents,
@@ -1516,15 +1591,9 @@ function refuseUnansweredCompaction(history: HistoryFacts): void {
 // wrote, and for the start where it holds none (GAPS `git-status`); it stays a block of the prompt's message where
 // the prompt joins a tool result, the file reminders folding into it. No placement file is read for a turn that
 // sends no reminder.
-function compactionAttachments({
-  trajectory,
-  placement,
-  pieces,
-  slots,
-}: TurnInputs): TurnAttachment[] {
-  const { steps } = trajectory;
-  const since = sinceCompaction(steps);
-  const moment: GitStatusMoment = since.length < steps.length ? "compacted" : "start";
+function compactionAttachments(inputs: TurnInputs): TurnAttachment[] {
+  const { since, placement, pieces, slots } = inputs;
+  const moment: GitStatusMoment = compactedOf(inputs) ? "compacted" : "start";
   const files =
     attachmentsOf(since, INSTRUCTIONS_ROW_KIND).length > 0
       ? []
@@ -1536,6 +1605,16 @@ function compactionAttachments({
       : rowsOn("system", asBlocks(dates), SYSTEM_TURN_KIND);
 
   return [...files, ...date];
+}
+
+// The git status rows a user turn carries: at an opening worded for the start, after a boundary with no
+// session_context row since it worded for the compaction, else none (GAPS `git-status`, `reopening-rows`).
+function gitStatusAt(inputs: TurnInputs): TurnAttachment[] {
+  const { situation, since, placement, slots } = inputs;
+  if (situation === "opening") return gitStatusRows(placement, slots, "start");
+  if (!compactedOf(inputs) || attachmentsOf(since, SESSION_CONTEXT_KIND).length > 0) return [];
+
+  return gitStatusRows(placement, slots, "compacted");
 }
 
 // The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
@@ -1599,11 +1678,8 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
       launch,
       reminders,
       hiddenSkills: hiddenSkillsOf(settings),
-      // The row is read only where the turn sends one, so no git runs for a continuing turn.
-      gitStatus:
-        situation === "continuing"
-          ? []
-          : gitStatusRows(placement, inputs.slots, situation === "opening" ? "start" : "compacted"),
+      // The row is read only where the turn sends one, so no git runs for a turn that sends none.
+      gitStatus: gitStatusAt(inputs),
     }),
   };
 }
@@ -1990,9 +2066,9 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
 // deferred_tools_delta row (a listing that moved while tool search was on), or that loaded a tool through
 // ToolSearch from an MCP server the config file no longer names (a withdrawal due), has an opening no capture
 // shows under tool search off: refused by that reason, rather than a withdrawal composed for a piece that is not
-// sent (GAPS `inline-switch`).
-function refuseMovedListingUnderInline(trajectory: TrajectoryWithSteps, loaded: LoadedTools): void {
-  const deltas = attachmentsOf(trajectory.steps, DEFERRED_DELTA_KIND);
+// sent (GAPS `inline-switch`); the rows since the last boundary count, as `reopening-rows` has it.
+function refuseMovedListingUnderInline(since: readonly Step[], loaded: LoadedTools): void {
+  const deltas = attachmentsOf(since, DEFERRED_DELTA_KIND);
   if (deltas.length > 0) {
     throw new Error(
       `the session's rows carry a ${DEFERRED_DELTA_KIND} row and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what the opening carries with tool search off after the deferred listing moved is unmeasured (GAPS inline-switch); run with --live`,
@@ -2137,8 +2213,9 @@ function composeRequest(
   const settings = requestSettings(placement, profile.model);
   refuseUnrenderable(settings);
 
+  const since = sinceCompaction(main.steps);
   const snapshot = snapshotOf(main, settings.mcpServers);
-  refuseUnseenServers(settings.mcpServers, snapshot, main);
+  refuseUnseenServers(settings.mcpServers, snapshot, since);
   const exemplars = exemplarsOf(profile, opened, turn);
   // The live request of the turn's kind: its body is cloned below, and its head goes out as measured, less the
   // advanced-tool-use beta under a resume with tool search off (`headOf`).
@@ -2160,10 +2237,12 @@ function composeRequest(
     settings.mcpServers,
   );
   refuseAdditionUnmeasured(resume.added, turn, layout);
-  if (inline !== undefined) refuseMovedListingUnderInline(main, loaded);
+  if (inline !== undefined) refuseMovedListingUnderInline(since, loaded);
   const inputs: TurnInputs = {
     turn,
-    situation: situationOf(main, opened),
+    situation: situationOf(main, opened, since, snapshot),
+    since,
+    switched: modelSwitched(main.steps, model),
     model,
     document,
     trajectory: main,

@@ -65,6 +65,7 @@ import {
   FIXTURE_FINAL,
   FORKED_SESSION,
   FULL_SESSION,
+  FULL_SLOTS,
   FULL_TREE,
   filledProfile,
   foreignDocument,
@@ -290,9 +291,9 @@ test("a person's prompt that opens with a tag or carries no text awaits a respon
   });
 });
 
-// The same classification decides the situation after the harness's own compaction: such a prompt answered after it
-// makes the next turn one more turn, not a reopening with the date and attribution again.
-test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's: the next turn reopens nothing", async () => {
+// Such a prompt answered after the harness's own compaction is a person's turn all the same, and the next turn still
+// reads the rows since the boundary: none stand, so the reminders and the date go out again (GAPS `reopening-rows`).
+test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's, and the next turn still sends the reminders and the date afresh", async () => {
   const document = withRowsBeforeCompaction(await readSession(FULL_SESSION), LISTING_ATTACHMENTS);
   await withScratch((home) => {
     const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
@@ -305,8 +306,11 @@ test("a tagged or image-only prompt after the harness's own compaction is a turn
       const request = derive(continued, { type: "user", text: "Next." }, placement, {
         model: SESSION_MODEL,
       });
-      expect(texts(request.messages?.at(-1))).toEqual([UNFINISHED, "Next."]);
-      expect(JSON.stringify(request.messages)).not.toContain("Attribution for git commits");
+      const turn = texts(request.messages?.at(-2));
+      expect(turn[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
+      expect(turn.slice(-2)).toEqual([UNFINISHED, "Next."]);
+      expect(JSON.stringify(request.messages)).toContain("Attribution for git commits");
+      expect(texts(request.messages?.at(-1))[0]).toEndWith(`Today's date is ${FULL_SLOTS.date}.`);
     }
   });
 });
