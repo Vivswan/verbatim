@@ -520,6 +520,12 @@ interface InstructionFile extends QuotedFile {
   readonly type: keyof typeof PARENTHETICAL;
 }
 
+/** The instruction files a placement reads: the config directory's CLAUDE.md, and the workspace's project files. */
+interface ReadInstructions {
+  readonly user: InstructionFile;
+  readonly project: readonly InstructionFile[];
+}
+
 function present<T extends QuotedFile>(file: T): file is T & PresentFile {
   return file.content !== undefined;
 }
@@ -607,32 +613,31 @@ function projectPaths(placement: Placement): readonly string[] {
   return claude.length === 0 ? [AGENTS_FILE] : PROJECT_FILES;
 }
 
-// Every path the harness reads an instruction file at, as it names each: the config directory's CLAUDE.md and the
-// workspace's project files, AGENTS.md included.
-function locationPaths(placement: Placement): string[] {
-  return [
-    join(placement.home, USER_FILE),
-    ...[...PROJECT_FILES, AGENTS_FILE].map((path) =>
-      claimedPath(placement, join(placement.tree, path)),
-    ),
-  ];
-}
-
-// The instruction files in the order the harness quotes them: the config directory's CLAUDE.md, then the
-// workspace's project files under the tree, each named under the workspace.
-function instructionFiles(placement: Placement): InstructionFile[] {
-  const user = join(placement.home, USER_FILE);
-  const project = projectPaths(placement).map((path): InstructionFile => {
-    const named = claimedPath(placement, join(placement.tree, path));
+// The instruction files a placement reads: the config directory's CLAUDE.md, and the workspace's project files
+// under the tree, each named under the workspace.
+function instructionFiles(placement: Placement): ReadInstructions {
+  const path = join(placement.home, USER_FILE);
+  const user: InstructionFile = {
+    type: USER_TYPE,
+    named: path,
+    content: instructionContent(path, path),
+  };
+  const project = projectPaths(placement).map((file): InstructionFile => {
+    const named = claimedPath(placement, join(placement.tree, file));
 
     return {
       type: PROJECT_TYPE,
       named,
-      content: instructionContent(join(placement.tree, path), named),
+      content: instructionContent(join(placement.tree, file), named),
     };
   });
 
-  return [{ type: USER_TYPE, named: user, content: instructionContent(user, user) }, ...project];
+  return { user, project };
+}
+
+// The read files in the order the harness quotes them: the config directory's CLAUDE.md first.
+function quotedOrder(read: ReadInstructions): InstructionFile[] {
+  return [read.user, ...read.project];
 }
 
 function contentsOf(file: InstructionFile & PresentFile): string {
@@ -641,7 +646,7 @@ function contentsOf(file: InstructionFile & PresentFile): string {
 
 /** The instruction-file reminder the first user message opens with, when the config directory or the workspace has a CLAUDE.md. */
 export function instructionsText(placement: Placement): string | undefined {
-  const files = instructionFiles(placement).filter(present);
+  const files = quotedOrder(instructionFiles(placement)).filter(present);
   if (files.length === 0) return undefined;
 
   return reminder([INSTRUCTIONS_HEADER, ...files.map(contentsOf)].join("\n\n"));
@@ -959,17 +964,16 @@ export function storedInstructions(
   return stored;
 }
 
-// Whether a stored file stands as the harness loaded it: at the same path with the same content. A file at its
-// stored path but gone, or with other content, is unmeasured (every capture moved the path) and refuses.
-function stands(
-  stored: StoredInstruction | undefined,
-  now: QuotedFile,
-): stored is StoredInstruction {
-  if (stored === undefined) return false;
-  if (now.content === undefined) refuseResume(`${stored.path} is gone from its stored path`);
-  if (now.content === stored.content) return true;
+// A stored entry of `type` (User or AutoMem) at the very path the placement lays that file at: the fence lays the
+// home apart from a session's, so the file gone or changed there is unmeasured and refuses by name; one with the
+// same content stands, as the build's resume turns show. An entry of another type at that path is the per-path rule's.
+function checkOwnPath(type: string, stored: StoredInstruction | undefined, now: QuotedFile): void {
+  if (stored === undefined || stored.type !== type || stored.content === now.content) return;
+  if (now.content === undefined) {
+    refuseResume(`the ${stored.type} file ${stored.path} is gone from its own path`);
+  }
 
-  refuseResume(`${stored.path} has other content than the session's instructions row stores`);
+  refuseResume(`the ${stored.type} file ${stored.path} has other content at its own path`);
 }
 
 /** The user-side blocks a resume opens the turn with for the instruction files: the re-read notice, then the memory reminder sent again. */
@@ -980,12 +984,13 @@ export interface ResumedInstructions {
 
 /**
  * What a resume says of the instruction files against the session's latest `instructions` row (fenced captures of
- * 2.1.353, the placement moved); nothing while every file stands as the row stores it. The notice opens with its
- * sentence, quotes each instruction file new or moved in the harness's order (the config directory's CLAUDE.md,
- * the workspace's project files), then names each stored file no longer at its path in the row's order; the
+ * 2.1.353, the placement moved and at the recorded cwd); nothing while every file stands as the row stores it. The
+ * harness holds each stored file to its path: a read file with a stored entry at its path and the same content
+ * stands; any other read file is quoted in the harness's order (the config directory's CLAUDE.md, the workspace's
+ * project files) after the notice's sentence; a stored path no read file has is named gone, in the row's order. The
  * memory reminder goes out again, marked as replacing its earlier copy, where the row does not store it at its path.
  *
- * @throws {Error} a file at its stored path gone or changed, or a workspace file no capture measured
+ * @throws {Error} a User or AutoMem file gone or changed at its own path, or a workspace file no capture measured
  */
 export function resumedInstructions(
   stored: readonly StoredInstruction[],
@@ -993,44 +998,36 @@ export function resumedInstructions(
 ): ResumedInstructions {
   const byPath = new Map(stored.map((file) => [file.path, file]));
   const read = instructionFiles(placement);
-  // A stored file at a location the harness would read, but reads no file at now (gone, or passed over for a
-  // CLAUDE.md), is the same-path case no capture measured.
-  const readPaths = new Set(read.map((file) => file.named));
-  const unread = stored.find(
-    (file) => locationPaths(placement).includes(file.path) && !readPaths.has(file.path),
-  );
-  if (unread !== undefined) refuseResume(`${unread.path} is gone from its stored path`);
-
   const memoryNow = memoryFile(placement);
-  const standing = new Set<StoredInstruction>();
+  checkOwnPath(USER_TYPE, byPath.get(read.user.named), read.user);
+  checkOwnPath(MEMORY_TYPE, byPath.get(memoryNow.named), memoryNow);
+
+  const readPaths = new Set<string>();
   const contents: string[] = [];
-  for (const file of read) {
-    const own = byPath.get(file.named);
-    if (stands(own, file)) {
-      standing.add(own);
-    } else if (present(file)) {
-      contents.push(contentsOf(file));
+  for (const file of quotedOrder(read)) {
+    if (!present(file)) continue;
+
+    readPaths.add(file.named);
+    if (byPath.get(file.named)?.content !== file.content) contents.push(contentsOf(file));
+  }
+  let memory: string | undefined;
+  if (present(memoryNow)) {
+    readPaths.add(memoryNow.named);
+    if (!byPath.has(memoryNow.named)) {
+      memory = memoryReminder(memoryNow, [MEMORY_OPENING, "", MEMORY_REPLACES]);
     }
   }
-  const memory = byPath.get(memoryNow.named);
-  const memoryStands = stands(memory, memoryNow);
-  if (memoryStands) standing.add(memory);
 
   const gone = stored
-    .filter((file) => !standing.has(file))
+    .filter((file) => !readPaths.has(file.path))
     .map((file) => `${NO_LONGER_PRESENT}${file.path}`);
   const opening = `${REREAD_OPENING}${contents.length === 0 ? "." : REREAD_CHANGED}`;
+  const notice =
+    contents.length === 0 && gone.length === 0
+      ? undefined
+      : reminder([opening, ...contents, ...gone].join("\n\n"));
 
-  return {
-    notice:
-      contents.length === 0 && gone.length === 0
-        ? undefined
-        : reminder([opening, ...contents, ...gone].join("\n\n")),
-    memory:
-      present(memoryNow) && !memoryStands
-        ? memoryReminder(memoryNow, [MEMORY_OPENING, "", MEMORY_REPLACES])
-        : undefined,
-  };
+  return { notice, memory };
 }
 
 /** The date line a resume adds when the day differs from the one the session's latest `date` row stores. */

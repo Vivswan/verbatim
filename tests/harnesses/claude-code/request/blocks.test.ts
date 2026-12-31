@@ -209,6 +209,13 @@ type Files = Readonly<Record<string, string>>;
 
 const NO_FILES: Files = {};
 const PROJECT_FILE: Files = { "CLAUDE.md": PROJECT_CONTENT };
+const STORED_AGENTS = { ...STORED_PROJECT, path: `${WORKSPACE}/AGENTS.md` };
+const AGENTS_ONLY: Files = { "AGENTS.md": "# Agents project\n\nAnswer kindly.\n" };
+const CHANGED_FILE: Files = { "CLAUDE.md": "# Example project\n\nAnswer in full.\n" };
+const CONTENTS_HERE = `Contents of ${WORKSPACE}/CLAUDE.md (project instructions, checked into the codebase):\n\n# Example project\n\nAnswer tersely.`;
+const CONTENTS_HERE_CHANGED = `Contents of ${WORKSPACE}/CLAUDE.md (project instructions, checked into the codebase):\n\n# Example project\n\nAnswer in full.`;
+const CONTENTS_AGENTS_HERE = `Contents of ${WORKSPACE}/AGENTS.md (project instructions, checked into the codebase):\n\n# Agents project\n\nAnswer kindly.`;
+const GONE_AGENTS = `Instructions no longer present: ${WORKSPACE}/AGENTS.md`;
 
 /** A placement under `home` for a workspace resumed at `workspace`, its tree holding `files` by relative path. */
 function placed(home: string, workspace: string, files: Files): Placement {
@@ -729,6 +736,79 @@ test.each<{
   });
 });
 
+// Measured at the recorded working directory, the fence binding the claim (fenced resumes at 2.1.353 under fable):
+// the harness holds each stored file to its path. A read file with a stored entry at its path and the same content
+// draws nothing; any other read file is quoted under the differing clause; a stored path no read file has is named
+// gone, whichever location it was. A dropped additional working directory's update goes out beside the notice.
+test.each<{
+  name: string;
+  files: JsonValue;
+  tree: Files;
+  snapshot?: JsonObject;
+  user: string[];
+  system?: string[];
+}>([
+  {
+    name: "the stored project file present with the same content, the control",
+    files: [STORED_PROJECT],
+    tree: PROJECT_FILE,
+    user: ["And now?"],
+  },
+  {
+    name: "the stored project file gone",
+    files: [STORED_PROJECT],
+    tree: NO_FILES,
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, "And now?"],
+  },
+  {
+    name: "the stored project file with other content",
+    files: [STORED_PROJECT],
+    tree: CHANGED_FILE,
+    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}`)}\n`, "And now?"],
+  },
+  {
+    name: "the stored .claude/CLAUDE.md gone",
+    files: [STORED_DOT],
+    tree: NO_FILES,
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_DOT}`)}\n`, "And now?"],
+  },
+  {
+    name: "a stored AGENTS.md with a CLAUDE.md standing now",
+    files: [STORED_AGENTS],
+    tree: PROJECT_FILE,
+    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE}\n\n${GONE_AGENTS}`)}\n`, "And now?"],
+  },
+  {
+    name: "the stored CLAUDE.md gone with an AGENTS.md standing in",
+    files: [STORED_PROJECT],
+    tree: AGENTS_ONLY,
+    user: [
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS_HERE}\n\n${GONE_PROJECT}`)}\n`,
+      "And now?",
+    ],
+  },
+  {
+    name: "the stored project file gone beside a dropped additional working directory",
+    files: [STORED_PROJECT],
+    tree: NO_FILES,
+    snapshot: { additionalWorkingDirectories: ["/home/example/other"] },
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, "And now?"],
+    system: [`${UPDATE_HEADING}\n${REMOVED}\n${entry("/home/example/other")}`],
+  },
+])(
+  "the instruction files re-read at the recorded working directory: $name",
+  async ({ files, tree, snapshot, user, system }) => {
+    await withScratch(async (home) => {
+      const document = await written(home, (attachment) =>
+        withSnapshot(snapshot ?? {})(withFiles(files)(attachment)),
+      );
+      const placement = placed(home, WORKSPACE, tree);
+
+      expect(tail(derivedAt(document, placement))).toEqual({ user, system });
+    });
+  },
+);
+
 // A real session resumed in the fence drew the turn message as three text blocks where the derive sent one (field
 // pass 10): the notice, the memory reminder, and the text, a list on the wire with no cache mark, since the system
 // turn after it takes the mark; the control's turn, the last message here, is its one text block under the mark
@@ -963,25 +1043,10 @@ test("an opening quotes the config directory's CLAUDE.md before the workspace's 
   });
 });
 
-// Every capture moved the workspace, so what the harness says of a file changed or gone at its own path, of a
-// file type the derive does not lay, of two files of one type, and of a reopening with the environment changed
-// is unmeasured: each refuses by name, and a stored file gone at the same path too, as does a row storing the
-// directories or the worktree flag in a shape the harness never wrote.
+// What the harness says of a file type the derive does not lay, of a path stored twice or a User or AutoMem entry
+// stored twice, and of a reopening with the environment changed is unmeasured: each refuses by name, as does a
+// row storing the directories or the worktree flag in a shape the harness never wrote.
 test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; refused: RegExp }>([
-  {
-    name: "the project file changed at its path",
-    files: [STORED_PROJECT],
-    snapshot: {},
-    tree: { "CLAUDE.md": "# Example project\n\nAnswer in full.\n" },
-    refused: /CLAUDE\.md has other content/,
-  },
-  {
-    name: "the project file gone from its path",
-    files: [STORED_PROJECT],
-    snapshot: {},
-    tree: NO_FILES,
-    refused: /CLAUDE\.md is gone from its stored path/,
-  },
   {
     name: "a stored file of a type the derive does not lay",
     files: [
@@ -1075,6 +1140,43 @@ test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; r
 
     expect(() => derivedAt(document, placement)).toThrow(refused);
     expect(() => derivedAt(document, placement)).toThrow(/GAPS resume-announcements/);
+  });
+});
+
+// The fence lays the home apart from a session's, so a User or AutoMem file gone or changed at its own path is
+// unmeasured and refuses by name (a probe that writes the session once the sandbox's home is known measures it);
+// the same file there with the same content stands, the control, as the build's resume turns show.
+test.each<{ name: string; type: string; laid: string | undefined }>([
+  { name: "the user-level file gone from its own path", type: "User", laid: undefined },
+  {
+    name: "the user-level file with other content at its own path",
+    type: "User",
+    laid: USER_CONTENT_CHANGED,
+  },
+  { name: "the memory file gone from its own path", type: "AutoMem", laid: undefined },
+  {
+    name: "the memory file with other content at its own path",
+    type: "AutoMem",
+    laid: "# Memory\n\n- forgotten\n",
+  },
+])("unmeasured, refused by name: $name", async ({ type, laid }) => {
+  await withScratch(async (home) => {
+    const under = type === "User" ? "CLAUDE.md" : memoryPath(WORKSPACE);
+    const content = type === "User" ? USER_CONTENT : MEMORY_CONTENT;
+    const stored = { path: join(home, under), type, content: content.trimEnd() };
+    const document = await written(home, withFiles([STORED_PROJECT, stored]));
+    const placement = placed(home, WORKSPACE, PROJECT_FILE);
+    if (laid !== undefined) layUnderHome(home, under, laid);
+    const reason =
+      laid === undefined ? "is gone from its own path" : "has other content at its own path";
+
+    expect(() => derivedAt(document, placement)).toThrow(
+      `the ${type} file ${stored.path} ${reason}`,
+    );
+    expect(() => derivedAt(document, placement)).toThrow(/GAPS resume-announcements/);
+
+    layUnderHome(home, under, content);
+    expect(tail(derivedAt(document, placement))).toEqual({ user: ["And now?"], system: undefined });
   });
 });
 

@@ -8,11 +8,12 @@
 //
 // The derive numbers steps and parts on the document as written; every coordinate a caller reads, a refusal's path
 // included, is mapped back to the caller's document.
-import { cp } from "node:fs/promises";
+import { cp, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { difference, uniq, xor } from "es-toolkit";
+import { quote } from "shlex";
 import {
   modelOf,
   rootTrajectory,
@@ -396,6 +397,32 @@ function claimOf(settings: Settings): string | undefined {
   return claimed.source === "trajectory" ? claimed.path : undefined;
 }
 
+// Whether a directory a caller could name stands at `path`: one this process cannot look up (a parent it may not
+// traverse, a file on the way) counts as none, since --workspace would refuse it the same, and the lookup never
+// fails the request it advises on.
+async function standsHere(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// A caller who named no workspace gets an empty one, with the session's cwd the trajectory's recorded one; where
+// that directory stands on this host, its files are what such a caller means, so the notice names the flag that
+// reads them, its argument quoted for a shell. A recorded cwd absent here draws nothing: the empty workspace is
+// the placement there is.
+async function noticeRecordedCwd(settings: Settings, notice: Notice): Promise<void> {
+  if (settings.workspace !== undefined) return;
+
+  const claim = claimOf(settings);
+  if (claim === undefined || !(await standsHere(claim))) return;
+
+  notice(
+    `the trajectory records ${claim} as its working directory, a directory on this host; its files enter the request only through --workspace ${quote(claim)}`,
+  );
+}
+
 // The provider the written session names, which the live run resumes under: the trajectory's own where the plug-in
 // declares it, read on the document less what the writer's refusal names where a drop removes it (a store with no
 // place for a provider loses `agent.model.provider`), so the derive and the live turn read one profile.
@@ -427,6 +454,7 @@ async function prepare(
   const plugin = pluginOf(resolved);
   const fence = options.fence ?? "auto";
   const given = await settingsOf(options, date, keep);
+  await noticeRecordedCwd(given, notice);
   await using stack = new AsyncDisposableStack();
   const placement = stack.use(
     await placementOf(

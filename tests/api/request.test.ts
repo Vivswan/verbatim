@@ -17,6 +17,7 @@ import { existsSync, mkdtempDisposableSync, readdirSync, readFileSync } from "no
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
+import { split } from "shlex";
 import {
   CalendarDayError,
   calendarDay,
@@ -67,6 +68,7 @@ import { messageOf } from "../../src/shared/error.ts";
 import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
 import * as temp from "../../src/shared/temp.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
+import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { endedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
@@ -641,6 +643,51 @@ test(
   },
   BUILD_CAP,
 );
+
+// A field run passed no --workspace on sessions whose recorded cwd stood on the host, and read the stored project
+// file as gone: the request's workspace is an empty temp directory unless the flag names one, so the notice says
+// where the files are, before the derive runs and whatever it then says, the path quoted as a shell takes it. The
+// controls: a recorded cwd absent here, or one the lookup cannot answer for, draws no notice and no refusal, nor
+// does a workspace named.
+test("with no workspace named and the recorded cwd a directory on this host, request notices the flag once, the path shell-quoted; absent here, under a file, or with a workspace named, it says nothing", async () => {
+  const fresh = (await readAtifFile(fx.atif("fresh"))).document;
+  const standing = join(fx.work, "standing cwd");
+  await mkdir(standing, { recursive: true });
+  const atif = join(fx.work, "standing.atif.jsonl");
+  await writeFile(atif, atifText(withRecordedCwd(fresh, standing)));
+  const absent = join(fx.work, "absent.atif.jsonl");
+  await writeFile(absent, atifText(withRecordedCwd(fresh, join(fx.work, "absent-cwd"))));
+  // A recorded cwd under a regular file: the lookup fails with ENOTDIR, which is no notice and no refusal.
+  const marker = join(fx.work, "a-file");
+  await writeFile(marker, "");
+  const underFile = join(fx.work, "under-file.atif.jsonl");
+  await writeFile(underFile, atifText(withRecordedCwd(fresh, join(marker, "cwd"))));
+  const notices: string[] = [];
+  const inputs = { harness: example, turn: TURN, notice: (line: string) => notices.push(line) };
+  // The line ends in a shell fragment, read as a shell reads it: the flag and the path as one word.
+  const decoded = (line: string): [string, string[]] => {
+    const at = line.indexOf(" --workspace ");
+
+    return [line.slice(0, at), split(line.slice(at + 1))];
+  };
+  const noticed: [string, string[]] = [
+    `the trajectory records ${standing} as its working directory, a directory on this host; its files enter the request only through`,
+    ["--workspace", standing],
+  ];
+
+  await request({ ...inputs, atif });
+  expect(notices.map(decoded)).toEqual([noticed]);
+
+  notices.length = 0;
+  await requestMap({ ...inputs, atif });
+  expect(notices.map(decoded)).toEqual([noticed]);
+
+  notices.length = 0;
+  await request({ ...inputs, atif, workspace: standing });
+  await request({ ...inputs, atif: absent });
+  await request({ ...inputs, atif: underFile });
+  expect(notices).toEqual([]);
+});
 
 // The alignment the map and the check share reads a request with no origins (a live one with no derived reference)
 // by its calls and its order on the document as written, so every place must come back at the caller's step: with
