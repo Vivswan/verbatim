@@ -7,8 +7,8 @@ import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../reques
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
-import { walk } from "../session/unsupported.ts";
 import { admit, mint, write } from "../session/write.ts";
+import { walk } from "../walk/walk.ts";
 import { HARNESS_NAME, OPENCODE_VERSION, wireOf } from "./records.ts";
 
 /** OpenCode: the dialect its model's family speaks, one SQLite store under the home, headless through `run` and `serve`. */

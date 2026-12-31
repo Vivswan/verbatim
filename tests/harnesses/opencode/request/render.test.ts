@@ -10,7 +10,7 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";

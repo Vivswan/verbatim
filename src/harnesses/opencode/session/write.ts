@@ -3,7 +3,7 @@
 // else from the profile's exemplar of that row kind, so a session read from the store writes back as it was and
 // one from elsewhere gets rows shaped like the harness's own. A home with no store gets one from the profile's
 // schema exemplar. The store has a home only for the fields the reader exposes; any other ATIF field would be
-// dropped or rewritten on write, so unsupported.ts refuses every one by its path before anything is created.
+// dropped or rewritten on write, so walk.ts refuses every one by its path before anything is created.
 //
 // The one mechanism behind an unchanged row coming back byte for byte and a changed one carrying nothing stale:
 // the reader keeps each row's and part's data under its record whole, in the store's key order (an attachment's
@@ -92,8 +92,8 @@ import {
   unfinishedAs,
   usageAsRead,
 } from "../harness/records.ts";
+import { walk } from "../walk/walk.ts";
 import { type ProjectRoots, projectIdOf } from "./project.ts";
-import { walk } from "./unsupported.ts";
 import { checkSchema, databasePath, sessionModelOf } from "./util.ts";
 
 const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";

@@ -28,9 +28,9 @@ import {
 } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";

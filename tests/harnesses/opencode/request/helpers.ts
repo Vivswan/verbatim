@@ -29,8 +29,8 @@ import {
   userBuilt,
 } from "../../../../src/harnesses/opencode/request/render.ts";
 import { deriveRequest } from "../../../../src/harnesses/opencode/request/request.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import {
   fillProfile,
   localDate,

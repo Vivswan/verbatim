@@ -8,7 +8,7 @@
 import { expect, test } from "bun:test";
 import { omit } from "es-toolkit";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
-import { KNOWN } from "../../../../src/harnesses/opencode/session/unsupported.ts";
+import { KNOWN } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import {
   atifFieldsBullets,
   DERIVED_BULLET,

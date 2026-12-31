@@ -45,8 +45,8 @@ import {
   SESSION_TITLE,
   WIRES,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";

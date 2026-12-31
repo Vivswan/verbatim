@@ -26,12 +26,12 @@ import {
   trajectoryKeys,
 } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import {
   RECORD_SCHEMA,
   type RecordKind,
 } from "../../../../src/harnesses/opencode/store/record-schema.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";

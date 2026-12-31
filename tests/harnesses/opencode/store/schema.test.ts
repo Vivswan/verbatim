@@ -11,7 +11,7 @@ import { versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { OPENCODE_VERSION } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { walk } from "../../../../src/harnesses/opencode/session/unsupported.ts";
+import { walk } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import {
   buildStore,
   fixture,
