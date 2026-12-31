@@ -8,15 +8,7 @@
 // each output keeps and refuses when the two lists differ: nothing is left today, and every package the code imports
 // is a devDependency. @vercel/nft reads the records from the written outputs: Bun's metafile lists no imports on an
 // output, an external one included.
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
 import { nodeFileTrace } from "@vercel/nft";
@@ -39,7 +31,7 @@ const LIBRARY_TSCONFIG = join(REPO_ROOT, "tsconfig.library.json");
 const PROGRAM_FILES = PROGRAMS.map((name) => `${name}.js`);
 const LIBRARY_FILE = `${LIBRARY}.js`;
 const TYPES = "types";
-const TYPES_ENTRY = join(TYPES, "api", "index.d.ts");
+const TYPES_ENTRY = `${TYPES}/api/index.d.ts`;
 const EXPECTED = [...PROGRAM_FILES, LIBRARY_FILE].sort();
 
 // js-yaml 3 requires esprima inside a try, through an aliased `require`, for its `!!js/function` type, which
@@ -171,10 +163,7 @@ if (import.meta.main) {
   if (emitted.join("\n") !== EXPECTED.join("\n")) {
     fail(`expected ${EXPECTED.join(", ")}, got ${emitted.join(", ")}`);
   }
-  if (
-    !existsSync(join(outdir, TYPES_ENTRY)) ||
-    declarations.some((file) => !file.endsWith(".d.ts"))
-  ) {
+  if (!declarations.includes(TYPES_ENTRY) || declarations.some((file) => !file.endsWith(".d.ts"))) {
     fail(`expected ${TYPES_ENTRY} and declarations alone under ${TYPES}/`);
   }
 
