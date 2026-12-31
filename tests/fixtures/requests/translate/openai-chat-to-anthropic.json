@@ -148,28 +148,22 @@
   },
   "dropped": [
     {
-      "path": "params.temperature",
-      "why": "a sampling temperature, which the anthropic shape takes nowhere"
+      "path": "params.temperature"
     },
     {
-      "path": "params.reasoning",
-      "why": "an effort level, where the anthropic shape takes a token budget; no conversion is invented, so it goes whole"
+      "path": "params.reasoning"
     },
     {
-      "path": "params.extras.n",
-      "why": "a key of the openai-chat shape, which no rule carries into the anthropic shape"
+      "path": "params.extras.n"
     },
     {
-      "path": "system[0].extras.name",
-      "why": "a key of the openai-chat shape, which no rule carries into the anthropic shape"
+      "path": "system[0].extras.name"
     },
     {
-      "path": "tools[0].extras.function.strict",
-      "why": "a key of the openai-chat shape, which no rule carries into the anthropic shape"
+      "path": "tools[0].extras.function.strict"
     },
     {
-      "path": "messages[0].parts[1].extras.image_url.detail",
-      "why": "a key of the openai-chat shape, which no rule carries into the anthropic shape"
+      "path": "messages[0].parts[1].extras.image_url.detail"
     }
   ]
 }

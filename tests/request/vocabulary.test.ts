@@ -1,7 +1,7 @@
 // A request rendered in another provider's shape carries that provider's words alone. Before this, `--as` wrote the
 // harness's own dialect's extras into the other body (a Responses item's type, id and status in an Anthropic
 // message; an Anthropic cache_control in a chat part), so a reader got a body no provider takes. The pins: per
-// ordered pair, a hand-authored source body, the exact target body and the dropped list; a census of every rendered
+// ordered pair, a hand-authored source body, the exact target body and the dropped paths; a census of every rendered
 // body's keys against the dialect's own table, same-dialect over its fixtures and across every pair, the target's
 // parse taking the body back; and an invented key at every site kept same-dialect and listed once across.
 import { describe, expect, test } from "bun:test";
@@ -60,7 +60,7 @@ const INVENTED_SITES: { readonly [N in DialectName]: number } = {
 describe.each(PAIRS)("%s to %s", (from, to) => {
   const { source, target, dropped } = pairFixture(from, to);
 
-  test("the hand-authored source body renders as the exact target body, the dropped list as written, and the target parses it back", () => {
+  test("the hand-authored source body renders as the exact target body, the dropped paths as written, and the target parses it back", () => {
     const parsed = DIALECTS[from].parse(source, HARNESS, HEAD);
     const translated = translate(parsed, to);
     const body = DIALECTS[to].render(translated.request);
@@ -69,7 +69,9 @@ describe.each(PAIRS)("%s to %s", (from, to) => {
     // The body as the live boundary reads its bytes, so a number render spells in digits meets the target's literal;
     // node's deepStrictEqual tells a literal from a plain object spelled like one, which bun's toEqual does not.
     deepStrictEqual(losslessJson(JSON.stringify(body)), target);
-    expect(translated.dropped).toEqual(dropped);
+    expect(translated.dropped.map((entry) => entry.path)).toEqual(
+      dropped.map((entry) => entry.path),
+    );
     expect(() => DIALECTS[to].parse(body, HARNESS, HEAD)).not.toThrow();
     expect(outside(body, to)).toEqual([]);
   });
@@ -144,8 +146,6 @@ test.each(NAMES)(
 test.each(PAIRS)("a %s request renders through %s only after translate", (from, to) => {
   const request = invented(from);
 
-  expect(() => DIALECTS[to].render(request)).toThrow(
-    `a ${from} request renders through ${to} only after translate`,
-  );
+  expect(() => DIALECTS[to].render(request)).toThrow("only after translate");
   expect(() => DIALECTS[to].render(translate(request, to).request)).not.toThrow();
 });

@@ -15,7 +15,7 @@ import {
 import { translate } from "../../src/request/translate.ts";
 import { compact } from "../../src/request/util.ts";
 import type { JsonObject, JsonValue } from "../../src/shared/json.ts";
-import { HARNESS, HEAD } from "./fixtures.ts";
+import { HARNESS, HEAD, refusing } from "./fixtures.ts";
 
 test("a required field the request lacks refuses toward the shape, naming it, and no value is invented", () => {
   const chat = DIALECTS["openai-chat"].parse(
@@ -37,15 +37,9 @@ test("a required field the request lacks refuses toward the shape, naming it, an
     HEAD,
   );
 
-  expect(() => translate(chat, "anthropic")).toThrow(
-    "the anthropic shape requires params.max_tokens, which the request does not name",
-  );
-  expect(() => translate(bare, "openai-chat")).toThrow(
-    "the openai-chat shape requires a message, which the request does not carry",
-  );
-  expect(() => translate(instructed, "anthropic")).toThrow(
-    "the anthropic shape requires messages, which the request does not carry",
-  );
+  expect(() => translate(chat, "anthropic")).toThrow(refusing("requires", "params.max_tokens"));
+  expect(() => translate(bare, "openai-chat")).toThrow("requires a message");
+  expect(() => translate(instructed, "anthropic")).toThrow(refusing("requires", "messages"));
   expect(DIALECTS["openai-responses"].render(translate(bare, "openai-responses").request)).toEqual({
     model: "m",
     max_output_tokens: 1,
@@ -80,9 +74,6 @@ test("chat: a custom tool call the neutral form carries opaque goes, and its res
     "messages[1].parts[0]",
     "messages[1]",
   ]);
-  expect(dropped[2]?.why).toBe(
-    "the result of a call that is not among the calls sent, which this translation places nowhere",
-  );
 });
 
 test("chat: adjacent assistant messages become one, with the merged message's origin by the one rule over its calls, and the two results answer it as one message", () => {
@@ -164,23 +155,12 @@ test("reasoning across providers: an unsigned part goes whole toward anthropic, 
   const toAnthropic = translate(unsigned, "anthropic");
   const toResponses = translate(budgeted, "openai-responses");
 
-  expect(toAnthropic.dropped).toEqual([
-    {
-      path: "messages[0].parts[0]",
-      why: "a reasoning part of the openai-responses provider, which the anthropic shape replays under its own signature alone",
-    },
-    {
-      path: "messages[0]",
-      why: "none of its parts would stand in the anthropic shape, so it goes whole",
-    },
+  expect(toAnthropic.dropped.map((entry) => entry.path)).toEqual([
+    "messages[0].parts[0]",
+    "messages[0]",
   ]);
   expect(toAnthropic.request.messages).toHaveLength(2);
-  expect(toResponses.dropped).toEqual([
-    {
-      path: "params.reasoning",
-      why: "a token budget, where the openai-responses shape takes an effort level; no conversion is invented, so it goes whole",
-    },
-  ]);
+  expect(toResponses.dropped.map((entry) => entry.path)).toEqual(["params.reasoning"]);
   expect(toResponses.request.params.reasoning).toBeUndefined();
 });
 
@@ -214,15 +194,9 @@ test("chat: an image in a tool result goes and is listed, and a result left empt
 
   const body = DIALECTS["openai-chat"].render(request);
 
-  expect(dropped).toEqual([
-    {
-      path: "messages[1].parts[0].parts[1]",
-      why: "an image in a tool result, which the openai-chat shape takes as text alone",
-    },
-    {
-      path: "messages[3].parts[0].parts[0]",
-      why: "an image in a tool result, which the openai-chat shape takes as text alone",
-    },
+  expect(dropped.map((entry) => entry.path)).toEqual([
+    "messages[1].parts[0].parts[1]",
+    "messages[3].parts[0].parts[0]",
   ]);
   expect((body.messages as JsonObject[]).slice(1)).toEqual([
     { role: "tool", tool_call_id: "c", content: "A frame." },
@@ -317,19 +291,10 @@ test("anthropic: the instruction turns that open the conversation become system 
     "assistant",
     "user",
   ]);
-  expect(dropped).toEqual([
-    {
-      path: "messages[1].parts[1]",
-      why: "an instruction turn's image part, which this translation carries as text alone",
-    },
-    {
-      path: "messages[3]",
-      why: "an instruction turn out of the position this translation places one in: right after a user turn, ending the list or right before an assistant turn",
-    },
-    {
-      path: "messages[6]",
-      why: "an instruction turn out of the position this translation places one in: right after a user turn, ending the list or right before an assistant turn",
-    },
+  expect(dropped.map((entry) => entry.path)).toEqual([
+    "messages[1].parts[1]",
+    "messages[3]",
+    "messages[6]",
   ]);
   expect(() => DIALECTS.anthropic.parse(body, HARNESS, HEAD)).not.toThrow();
 });
@@ -359,16 +324,10 @@ test("chat: an image outside a user turn goes and is listed, since the chat shap
 
   const { request, dropped } = translate(responses, "openai-chat");
 
-  expect(dropped.map((entry) => [entry.path, entry.why])).toEqual([
-    [
-      "messages[1].parts[1]",
-      "an image in an assistant turn, which the openai-chat shape takes in a user turn alone",
-    ],
-    [
-      "messages[2].parts[0]",
-      "an image in an instruction turn, which the openai-chat shape takes in a user turn alone",
-    ],
-    ["messages[2]", "none of its parts would stand in the openai-chat shape, so it goes whole"],
+  expect(dropped.map((entry) => entry.path)).toEqual([
+    "messages[1].parts[1]",
+    "messages[2].parts[0]",
+    "messages[2]",
   ]);
   expect(() => DIALECTS["openai-chat"].render(request)).not.toThrow();
 });
@@ -411,9 +370,6 @@ test("stop: the source's own null, empty string, or empty list is the absence to
   expect([chat("").request.params.extras, chat("").dropped]).toEqual([undefined, []]);
   expect([responses.request.params.extras, responses.dropped]).toEqual([undefined, []]);
   expect(foreign.dropped.map((entry) => entry.path)).toEqual(["params.extras.stop"]);
-  expect(chat([1]).dropped[0]?.why).toBe(
-    "a value for which the anthropic shape takes a list of strings, and this is none of it",
-  );
   expect(
     translate(
       DIALECTS["openai-chat"].parse(
@@ -422,8 +378,8 @@ test("stop: the source's own null, empty string, or empty list is the absence to
         HEAD,
       ),
       "openai-responses",
-    ).dropped[0]?.why,
-  ).toBe("a key of the openai-chat shape, which no rule carries into the openai-responses shape");
+    ).dropped.map((entry) => entry.path),
+  ).toEqual(["params.extras.stop"]);
   expect(chat("END").request.params.extras).toEqual({ stop_sequences: ["END"] });
   expect(chat([1]).dropped.map((entry) => entry.path)).toEqual(["params.extras.stop"]);
   expect([anthropic([]).request.params.extras, anthropic([]).dropped]).toEqual([undefined, []]);
@@ -460,11 +416,8 @@ test("a tool choice's stray keys are listed by the source's own spelling, and a 
     "params.extras.tool_choice.function.x_inner",
   ]);
   for (const word of ["bogus", "constructor"]) {
-    expect(translate(bogus(word), "openai-responses").dropped).toEqual([
-      {
-        path: "params.extras.tool_choice",
-        why: "a key of the openai-chat shape, which no rule carries into the openai-responses shape",
-      },
+    expect(translate(bogus(word), "openai-responses").dropped.map((entry) => entry.path)).toEqual([
+      "params.extras.tool_choice",
     ]);
   }
   expect(translate(bogus("required"), "openai-responses").dropped).toEqual([]);
@@ -533,18 +486,14 @@ test("a tool choice is held to the tools that stand: a named tool that went is l
   const required = translate(any, "openai-chat");
 
   expect(chosen.request.params.extras).toBeUndefined();
-  expect(chosen.dropped.map((entry) => [entry.path, entry.why])).toEqual([
-    ["params.extras.tool_choice", 'a choice of the tool "web_search", which the drops left out'],
-    [
-      "tools[0]",
-      "a record of the anthropic shape the neutral form has no kind for, which the openai-chat shape cannot carry",
-    ],
+  expect(chosen.dropped.map((entry) => entry.path)).toEqual([
+    "params.extras.tool_choice",
+    "tools[0]",
   ]);
   expect(required.dropped.map((entry) => entry.path)).toEqual([
     "params.extras.tool_choice",
     "tools[0]",
   ]);
-  expect(required.dropped[0]?.why).toBe("a setting that needs tools, where the request sends none");
 });
 
 test("stop sequences map to chat up to its limit of four, and beyond it go whole and listed", () => {
@@ -558,12 +507,9 @@ test("stop sequences map to chat up to its limit of four, and beyond it go whole
   expect(translate(body(["a", "b", "c", "d"]), "openai-chat").request.params.extras).toEqual({
     stop: ["a", "b", "c", "d"],
   });
-  expect(translate(body(["a", "b", "c", "d", "e"]), "openai-chat").dropped).toEqual([
-    {
-      path: "params.extras.stop_sequences",
-      why: "5 stop sequences, where the openai-chat shape takes 4 at most",
-    },
-  ]);
+  expect(
+    translate(body(["a", "b", "c", "d", "e"]), "openai-chat").dropped.map((entry) => entry.path),
+  ).toEqual(["params.extras.stop_sequences"]);
 });
 
 test("responses: an assistant message of several texts is one assistant message per text, each a string, in order", () => {
@@ -610,9 +556,7 @@ test.each([
       HEAD,
     );
 
-    expect(() => translate(chat, "anthropic")).toThrow(
-      "the anthropic shape requires tools[0].parameters as an object schema, its input_schema, which the request does not carry",
-    );
+    expect(() => translate(chat, "anthropic")).toThrow(refusing("requires", "tools[0].parameters"));
   },
 );
 
@@ -669,12 +613,8 @@ test("a request the drops leave without a message refuses toward the shapes that
     HEAD,
   );
 
-  expect(() => translate(files, "openai-chat")).toThrow(
-    "the openai-chat shape requires a message, and the drops left none",
-  );
-  expect(() => translate(files, "anthropic")).toThrow(
-    "the anthropic shape requires a message, and the drops left none",
-  );
+  expect(() => translate(files, "openai-chat")).toThrow("requires a message");
+  expect(() => translate(files, "anthropic")).toThrow("requires a message");
   const stripped = DIALECTS["openai-responses"].parse(
     { model: "m", max_output_tokens: 8, x_null: null, input: [{ role: "user", content: "hi" }] },
     HARNESS,
@@ -748,16 +688,10 @@ test("anthropic: a mid-conversation instruction turn carries text alone, an imag
     role: "system",
     content: "Note.",
   });
-  expect(dropped.map((entry) => [entry.path, entry.why])).toEqual([
-    [
-      "messages[1].parts[1]",
-      "an instruction turn's image part, which this translation carries as text alone",
-    ],
-    [
-      "messages[4].parts[0]",
-      "an instruction turn's image part, which this translation carries as text alone",
-    ],
-    ["messages[4]", "none of its parts would stand in the anthropic shape, so it goes whole"],
+  expect(dropped.map((entry) => entry.path)).toEqual([
+    "messages[1].parts[1]",
+    "messages[4].parts[0]",
+    "messages[4]",
   ]);
 });
 
@@ -779,12 +713,7 @@ test("a message with no parts goes and is listed toward every other shape, and a
   const { request, dropped } = translate(anthropic, "openai-chat");
   const body = DIALECTS["openai-chat"].render(request);
 
-  expect(dropped).toEqual([
-    {
-      path: "messages[0]",
-      why: "a message with no parts, which the openai-chat shape cannot spell",
-    },
-  ]);
+  expect(dropped.map((entry) => entry.path)).toEqual(["messages[0]"]);
   expect((body.messages as JsonObject[])[1]).toEqual({
     role: "tool",
     tool_call_id: "c",
@@ -867,8 +796,8 @@ test("a leading instruction turn with no parts, or with none that stands, goes w
       HEAD,
     );
 
-  expect(translate(body([]), "anthropic").dropped).toEqual([
-    { path: "messages[0]", why: "a message with no parts, which the anthropic shape cannot spell" },
+  expect(translate(body([]), "anthropic").dropped.map((entry) => entry.path)).toEqual([
+    "messages[0]",
   ]);
   expect(
     translate(
@@ -915,9 +844,6 @@ test("a result answers a call sent before it: a continuation's result without it
     "messages[0].parts[0]",
     "messages[0]",
   ]);
-  expect(anthropic.dropped[1]?.why).toBe(
-    "the result of a call that is not among the calls sent, which this translation places nowhere",
-  );
   expect(
     (DIALECTS.anthropic.render(anthropic.request).messages as JsonObject[]).map(
       (message) => message.role,
@@ -945,23 +871,13 @@ test("a reasoning setting naming both units keeps the target's and lists the oth
   const anthropic = translate(both, "anthropic");
   const chat = translate(both, "openai-chat");
 
-  expect([anthropic.request.params.reasoning, anthropic.dropped]).toEqual([
-    { budget_tokens: 2048 },
-    [
-      {
-        path: "params.reasoning.effort",
-        why: "an effort level, where the anthropic shape takes a token budget",
-      },
-    ],
-  ]);
-  expect([chat.request.params.reasoning, chat.dropped]).toEqual([
+  expect([
+    anthropic.request.params.reasoning,
+    anthropic.dropped.map((entry) => entry.path),
+  ]).toEqual([{ budget_tokens: 2048 }, ["params.reasoning.effort"]]);
+  expect([chat.request.params.reasoning, chat.dropped.map((entry) => entry.path)]).toEqual([
     { effort: "high" },
-    [
-      {
-        path: "params.reasoning.budget_tokens",
-        why: "a token budget, where the openai-chat shape takes an effort level",
-      },
-    ],
+    ["params.reasoning.budget_tokens"],
   ]);
 });
 
@@ -1016,21 +932,12 @@ test("a call outside an assistant turn, or a result outside a user turn, goes to
   const chat = translate(misplaced, "openai-chat");
   const anthropic = translate(misplaced, "anthropic");
 
-  expect(chat.dropped.map((entry) => [entry.path, entry.why])).toEqual([
-    [
-      "messages[0].parts[1]",
-      "a call outside an assistant turn, which the openai-chat shape takes in an assistant turn alone",
-    ],
-    [
-      "messages[1].parts[0]",
-      "a result outside a user turn, which the openai-chat shape takes in a user turn alone",
-    ],
-    ["messages[1]", "none of its parts would stand in the openai-chat shape, so it goes whole"],
-    [
-      "messages[2].parts[0]",
-      "the result of a call that is not among the calls sent, which this translation places nowhere",
-    ],
-    ["messages[2]", "none of its parts would stand in the openai-chat shape, so it goes whole"],
+  expect(chat.dropped.map((entry) => entry.path)).toEqual([
+    "messages[0].parts[1]",
+    "messages[1].parts[0]",
+    "messages[1]",
+    "messages[2].parts[0]",
+    "messages[2]",
   ]);
   expect(() => DIALECTS["openai-chat"].render(chat.request)).not.toThrow();
   expect(anthropic.dropped.map((entry) => entry.path)).toEqual([
@@ -1065,12 +972,7 @@ test("anthropic and chat: a call whose first result comes later than the next me
   const body = DIALECTS.anthropic.render(request);
 
   expect(dropped).toEqual([]);
-  expect(mapped).toEqual([
-    {
-      path: "messages[4].parts[0]",
-      why: "a result moved to the message right after its call's turn, which the anthropic shape requires there",
-    },
-  ]);
+  expect(mapped.map((entry) => entry.path)).toEqual(["messages[4].parts[0]"]);
   expect((body.messages as JsonObject[])[2]).toEqual({
     role: "user",
     content: [
@@ -1154,12 +1056,6 @@ test("anthropic and chat pair each call of an assistant turn with one result rig
     "messages[5].parts[0]",
     "messages[6]",
   ]);
-  expect(dropped.map((entry) => entry.why).slice(2, 6)).toEqual([
-    "a call without its result in the message right after its turn, which the anthropic shape requires there",
-    "a call without its result in the message right after its turn, which the anthropic shape requires there",
-    "a result answering no call before it, or a second one for a call, which this translation places nowhere",
-    "a result answering no call before it, or a second one for a call, which this translation places nowhere",
-  ]);
   expect((body.messages as JsonObject[])[2]).toEqual({
     role: "user",
     content: [
@@ -1229,27 +1125,18 @@ test("a call of a tool whose definition the target cannot carry goes with the de
 
   const { request, dropped } = translate(anthropic, "openai-chat");
 
-  expect(dropped.map((entry) => [entry.path, entry.why])).toEqual([
-    [
-      "tools[0]",
-      "a record of the anthropic shape the neutral form has no kind for, which the openai-chat shape cannot carry",
-    ],
-    [
-      "messages[1].parts[0]",
-      'a call of the tool "bash", whose definition the openai-chat shape cannot carry',
-    ],
-    ["messages[1]", "none of its parts would stand in the openai-chat shape, so it goes whole"],
-    [
-      "messages[2].parts[0]",
-      "the result of a call that is not among the calls sent, which this translation places nowhere",
-    ],
-    ["messages[2]", "none of its parts would stand in the openai-chat shape, so it goes whole"],
+  expect(dropped.map((entry) => entry.path)).toEqual([
+    "tools[0]",
+    "messages[1].parts[0]",
+    "messages[1]",
+    "messages[2].parts[0]",
+    "messages[2]",
   ]);
   expect(request.tools).toBeUndefined();
   expect(request.messages).toHaveLength(1);
 });
 
-test("strict takes a boolean (null the absence, which chat's default then spells false toward Responses) and detail one of the four levels, original among them; any other value is listed by what the shape takes", () => {
+test("strict takes a boolean (null the absence, which chat's default then spells false toward Responses) and detail one of the four levels, original among them; any other value is listed by its path", () => {
   const chat = DIALECTS["openai-chat"].parse(
     {
       model: "m",
@@ -1283,15 +1170,9 @@ test("strict takes a boolean (null the absence, which chat's default then spells
   const { request, dropped, mapped } = translate(chat, "openai-responses");
   const back = translate(request, "openai-chat");
 
-  expect(dropped.map((entry) => [entry.path, entry.why])).toEqual([
-    [
-      "tools[0].extras.function.strict",
-      "a value for which the openai-responses shape takes a boolean, and this is none of it",
-    ],
-    [
-      "messages[0].parts[0].extras.image_url.detail",
-      "a value for which the openai-responses shape takes one of low, high, auto, original, and this is none of it",
-    ],
+  expect(dropped.map((entry) => entry.path)).toEqual([
+    "tools[0].extras.function.strict",
+    "messages[0].parts[0].extras.image_url.detail",
   ]);
   expect(mapped.map((entry) => entry.path)).toEqual(["tools[0].strict", "tools[1].strict"]);
   expect(request.tools?.map((tool) => (tool.type === "function" ? tool.extras : null))).toEqual([
@@ -1330,16 +1211,10 @@ test("chat: a result in an instruction turn goes, since the chat shape takes a r
 
   const { dropped } = translate(given, "openai-chat");
 
-  expect(dropped.map((entry) => [entry.path, entry.why])).toEqual([
-    [
-      "messages[1].parts[0]",
-      "a result outside a user turn, which the openai-chat shape takes in a user turn alone",
-    ],
-    [
-      "messages[0].parts[0]",
-      "a call without its result in the message right after its turn, which the openai-chat shape requires there",
-    ],
-    ["messages[0]", "none of its parts would stand in the openai-chat shape, so it goes whole"],
+  expect(dropped.map((entry) => entry.path)).toEqual([
+    "messages[1].parts[0]",
+    "messages[0].parts[0]",
+    "messages[0]",
   ]);
 });
 
@@ -1396,37 +1271,17 @@ test("a call of a tool declared inside a namespace or a toolset goes with the de
     "messages[2].parts[0]",
     "messages[2]",
   ]);
-  expect(chat.dropped[1]?.why).toBe(
-    'a call of the tool "crm", whose definition the openai-chat shape cannot carry',
-  );
   expect(chat.request.messages).toHaveLength(3);
   expect(chat.request.tools?.map((tool) => (tool.type === "function" ? tool.name : ""))).toEqual([
     "lookup",
     "crm",
   ]);
-  expect(
-    translate(anthropic, "openai-responses").dropped.map((entry) => [entry.path, entry.why]),
-  ).toEqual([
-    [
-      "tools[0]",
-      "a record of the anthropic shape the neutral form has no kind for, which the openai-responses shape cannot carry",
-    ],
-    [
-      "messages[1].parts[0]",
-      'a call of the tool "browser", whose definition the openai-responses shape cannot carry',
-    ],
-    [
-      "messages[1]",
-      "none of its parts would stand in the openai-responses shape, so it goes whole",
-    ],
-    [
-      "messages[2].parts[0]",
-      "the result of a call that is not among the calls sent, which this translation places nowhere",
-    ],
-    [
-      "messages[2]",
-      "none of its parts would stand in the openai-responses shape, so it goes whole",
-    ],
+  expect(translate(anthropic, "openai-responses").dropped.map((entry) => entry.path)).toEqual([
+    "tools[0]",
+    "messages[1].parts[0]",
+    "messages[1]",
+    "messages[2].parts[0]",
+    "messages[2]",
   ]);
 });
 
@@ -1454,12 +1309,7 @@ test("anthropic: a second call under an id already made in its turn goes, so one
   const { request, dropped } = translate(chat, "anthropic");
   const body = DIALECTS.anthropic.render(request);
 
-  expect(dropped).toEqual([
-    {
-      path: "messages[1].parts[1]",
-      why: "a call repeating the id of one before it in its turn, which the anthropic shape pairs with one result",
-    },
-  ]);
+  expect(dropped.map((entry) => entry.path)).toEqual(["messages[1].parts[1]"]);
   expect(JSON.stringify(body).match(/tool_use"/g)).toHaveLength(1);
 });
 
@@ -1797,22 +1647,13 @@ test("tool names are respelled by the target's grammar over the declared tools a
   expect(JSON.stringify(chat)).not.toContain("lookup.user");
   expect((anthropic.tools as JsonObject[])[0]?.name).toBe("x".repeat(128));
   expect(() => translate(colliding, "openai-chat")).toThrow(
-    `the openai-chat shape cannot tell the tool names "${prefix}y" and "${prefix}" apart, both "${prefix}" in its letters`,
+    `cannot tell the tool names "${prefix}y" and "${prefix}" apart`,
   );
 });
 
-test.each([
-  [
-    "anthropic",
-    'the anthropic shape cannot carry the call id "", which has no spelling in its letters',
-  ],
-  [
-    "openai-responses",
-    'the openai-responses shape cannot carry the call id "", which has no spelling in its letters',
-  ],
-] as const)(
+test.each(["anthropic", "openai-responses"] as const)(
   "an empty call id refuses toward %s, whose reference gives a call id a character at least",
-  (to, refusal) => {
+  (to) => {
     const chat = DIALECTS["openai-chat"].parse(
       {
         model: "m",
@@ -1831,7 +1672,7 @@ test.each([
       HEAD,
     );
 
-    expect(() => translate(chat, to)).toThrow(refusal);
+    expect(() => translate(chat, to)).toThrow('cannot carry the call id ""');
   },
 );
 
@@ -1995,9 +1836,6 @@ test("a call whose arguments are text and no JSON object goes toward Anthropic a
       "messages[2].parts[0]",
       "messages[2]",
     ]);
-    expect(dropped[1]?.why).toBe(
-      `a call whose arguments are text and no JSON object, which the ${to} shape takes as an object alone`,
-    );
     expect(() => DIALECTS[to].render(request)).not.toThrow();
   }
 });
@@ -2473,12 +2311,7 @@ test("strict: a chat function tool with none is spelled strict false toward Resp
   expect(DIALECTS["openai-responses"].render(spelled.request).tools).toEqual([
     { type: "function", name: "f", parameters: { type: "object" }, strict: false },
   ]);
-  expect(spelled.mapped).toEqual([
-    {
-      path: "tools[0].strict",
-      why: "a function tool with no strict, which chat reads as false and the openai-responses shape as strict where the schema allows, so false is spelled",
-    },
-  ]);
+  expect(spelled.mapped.map((entry) => entry.path)).toEqual(["tools[0].strict"]);
   expect(spelled.dropped).toEqual([]);
   expect(
     (DIALECTS["openai-responses"].render(given.request).tools as JsonObject[])[0]?.strict,

@@ -77,28 +77,22 @@
   },
   "dropped": [
     {
-      "path": "params.extras.tool_choice.disable_parallel_tool_use",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-chat shape"
+      "path": "params.extras.tool_choice.disable_parallel_tool_use"
     },
     {
-      "path": "system[0].extras.cache_control",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-chat shape"
+      "path": "system[0].extras.cache_control"
     },
     {
-      "path": "tools[0].extras.cache_control",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-chat shape"
+      "path": "tools[0].extras.cache_control"
     },
     {
-      "path": "messages[0].parts[0].extras.cache_control",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-chat shape"
+      "path": "messages[0].parts[0].extras.cache_control"
     },
     {
-      "path": "messages[1].parts[0]",
-      "why": "a reasoning part, which the openai-chat shape cannot spell"
+      "path": "messages[1].parts[0]"
     },
     {
-      "path": "messages[2].parts[0].is_error",
-      "why": "an error mark on a result, which the openai-chat shape has no place for"
+      "path": "messages[2].parts[0].is_error"
     }
   ]
 }

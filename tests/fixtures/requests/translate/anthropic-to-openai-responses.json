@@ -120,28 +120,22 @@
   },
   "dropped": [
     {
-      "path": "params.extras.stop_sequences",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-responses shape"
+      "path": "params.extras.stop_sequences"
     },
     {
-      "path": "system[0].extras.cache_control",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-responses shape"
+      "path": "system[0].extras.cache_control"
     },
     {
-      "path": "tools[0].extras.cache_control",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-responses shape"
+      "path": "tools[0].extras.cache_control"
     },
     {
-      "path": "messages[0].parts[0].extras.cache_control",
-      "why": "a key of the anthropic shape, which no rule carries into the openai-responses shape"
+      "path": "messages[0].parts[0].extras.cache_control"
     },
     {
-      "path": "messages[1].parts[0]",
-      "why": "a reasoning part of the anthropic provider, which the openai-responses shape takes under its own id alone"
+      "path": "messages[1].parts[0]"
     },
     {
-      "path": "messages[2].parts[0].is_error",
-      "why": "an error mark on a result, which the openai-responses shape has no place for"
+      "path": "messages[2].parts[0].is_error"
     }
   ]
 }

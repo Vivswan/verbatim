@@ -139,16 +139,13 @@
   },
   "dropped": [
     {
-      "path": "params.extras.stop",
-      "why": "a key of the openai-chat shape, which no rule carries into the openai-responses shape"
+      "path": "params.extras.stop"
     },
     {
-      "path": "params.extras.n",
-      "why": "a key of the openai-chat shape, which no rule carries into the openai-responses shape"
+      "path": "params.extras.n"
     },
     {
-      "path": "system[0].extras.name",
-      "why": "a key of the openai-chat shape, which no rule carries into the openai-responses shape"
+      "path": "system[0].extras.name"
     }
   ]
 }

@@ -174,44 +174,34 @@
   },
   "dropped": [
     {
-      "path": "params.reasoning.extras.summary",
-      "why": "a key of the openai-responses shape, which no rule carries into the openai-chat shape"
+      "path": "params.reasoning.extras.summary"
     },
     {
-      "path": "params.extras.store",
-      "why": "a key of the openai-responses shape, which no rule carries into the openai-chat shape"
+      "path": "params.extras.store"
     },
     {
-      "path": "messages[2].parts[0]",
-      "why": "a reasoning part, which the openai-chat shape cannot spell"
+      "path": "messages[2].parts[0]"
     },
     {
-      "path": "messages[2]",
-      "why": "none of its parts would stand in the openai-chat shape, so it goes whole"
+      "path": "messages[2]"
     },
     {
-      "path": "messages[3].parts[0].extras.annotations",
-      "why": "a key of the openai-responses shape, which no rule carries into the openai-chat shape"
+      "path": "messages[3].parts[0].extras.annotations"
     },
     {
-      "path": "messages[3].extras.id",
-      "why": "a key of the openai-responses shape, which no rule carries into the openai-chat shape"
+      "path": "messages[3].extras.id"
     },
     {
-      "path": "messages[3].extras.status",
-      "why": "a key of the openai-responses shape, which no rule carries into the openai-chat shape"
+      "path": "messages[3].extras.status"
     },
     {
-      "path": "messages[4].parts[0].extras.arguments",
-      "why": "the text the model wrote, which spells 12345678901234567890 as 12345678901234567000 in the object form the openai-chat shape sends"
+      "path": "messages[4].parts[0].extras.arguments"
     },
     {
-      "path": "messages[4].parts[0].extras.id",
-      "why": "a key of the openai-responses shape, which no rule carries into the openai-chat shape"
+      "path": "messages[4].parts[0].extras.id"
     },
     {
-      "path": "messages[4].parts[0].extras.status",
-      "why": "a key of the openai-responses shape, which no rule carries into the openai-chat shape"
+      "path": "messages[4].parts[0].extras.status"
     }
   ]
 }

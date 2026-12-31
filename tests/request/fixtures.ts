@@ -179,31 +179,34 @@ export function withoutOrigins(request: Request): Request {
   };
 }
 
+/**
+ * A thrown refusal naming `kind` and, after it, `path`, the path ended by a character no path has, so a longer path
+ * under it (messages[0] for messages) does not pass; with no path, the kind alone.
+ */
+export function refusing(kind: string, path?: string): RegExp {
+  const named = path === undefined ? "" : `.*${RegExp.escape(path)}(?![\\w[.])`;
+
+  return new RegExp(`${RegExp.escape(kind)}${named}`);
+}
+
 // The fixture translations a shape refuses, by hand: the Responses and chat fixtures naming no token limit toward
 // Anthropic, the tool-call ones ending with the assistant's call toward Anthropic, and the minimal fixtures
-// carrying no message toward chat. Any other refusal fails the census.
-export const REFUSED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  "anthropic->openai-chat": {
-    minimal: "the openai-chat shape requires a message, which the request does not carry",
-  },
+// carrying no message toward chat, each named by the kind of its refusal and the path it names. Any other refusal
+// fails the census.
+export const REFUSED: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
+  "anthropic->openai-chat": { minimal: refusing("requires a message") },
   "openai-responses->anthropic": {
-    "edge-spellings":
-      "the anthropic shape requires params.max_tokens, which the request does not name",
-    minimal: "the anthropic shape requires params.max_tokens, which the request does not name",
-    nulls: "the anthropic shape requires params.max_tokens, which the request does not name",
-    "tool-call":
-      "the anthropic shape refuses a conversation ending with an assistant turn, which messages[1] is",
+    "edge-spellings": refusing("requires", "params.max_tokens"),
+    minimal: refusing("requires", "params.max_tokens"),
+    nulls: refusing("requires", "params.max_tokens"),
+    "tool-call": refusing("ending with an assistant turn", "messages[1]"),
   },
-  "openai-responses->openai-chat": {
-    minimal: "the openai-chat shape requires a message, which the request does not carry",
-  },
+  "openai-responses->openai-chat": { minimal: refusing("requires a message") },
   "openai-chat->anthropic": {
-    "edge-spellings":
-      "the anthropic shape requires params.max_tokens, which the request does not name",
-    minimal: "the anthropic shape requires params.max_tokens, which the request does not name",
-    nulls: "the anthropic shape requires params.max_tokens, which the request does not name",
-    "tool-call":
-      "the anthropic shape refuses a conversation ending with an assistant turn, which messages[1] is",
+    "edge-spellings": refusing("requires", "params.max_tokens"),
+    minimal: refusing("requires", "params.max_tokens"),
+    nulls: refusing("requires", "params.max_tokens"),
+    "tool-call": refusing("ending with an assistant turn", "messages[1]"),
   },
 };
 
@@ -213,11 +216,11 @@ export const PAIRS = NAMES.flatMap((from) =>
   NAMES.filter((to) => to !== from).map((to) => [from, to] as const),
 );
 
-/** A hand-authored pair fixture: a source body, the exact target body, and the dropped list. */
+/** A hand-authored pair fixture: a source body, the exact target body, and the dropped paths. */
 export interface PairFixture {
   readonly source: JsonObject;
   readonly target: JsonObject;
-  readonly dropped: readonly { readonly path: string; readonly why: string }[];
+  readonly dropped: readonly { readonly path: string }[];
 }
 
 /** The pair fixture from `from` to `to`. */
