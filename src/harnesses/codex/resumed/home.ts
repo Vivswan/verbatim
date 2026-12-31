@@ -12,10 +12,11 @@ import { stringify as stringifyToml } from "smol-toml";
 import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue, ownValue } from "../../../shared/json.ts";
-import type { CompactionExtension } from "../harness/records.ts";
+import { type CompactionExtension, PAGINATED } from "../harness/records.ts";
 import { laidConfig } from "../launch/launch.ts";
 import { FORWARDED_KEYS, type homeConfig, parsedConfig } from "../request/settings.ts";
-import { extensionOf, type keptExtension, threadIdOf, uuidSpelled } from "../store/util.ts";
+import { extensionOf, threadIdOf, uuidSpelled } from "../store/util.ts";
+import { exemplarResume } from "./laid.ts";
 
 // The recorder's endpoint the launcher mints per run (`laidConfig`): `base_url` in the provider block, or
 // `openai_base_url` for the built-in provider, a loopback URL ending in `/v1` whose port no home can foresee; the
@@ -152,68 +153,123 @@ export function refuseHomeDifference(home: HomeDifference): void {
   );
 }
 
-// A compaction step's own dynamic-tools snapshot: the kept checkpoint's, or for a fresh compaction the one the
-// writer stamps from the profile's compacted exemplar with the written thread's id (`resumeMetadata` in write.ts).
-function compactionSnapshot(step: Step, profile: Profile, threadId: string): JsonValue | undefined {
-  const kept = extensionOf<CompactionExtension>(step)?.compacted?.payload as JsonObject | undefined;
-  if (kept !== undefined) {
-    return isJsonObject(kept.resume_metadata) ? kept.resume_metadata.dynamic_tools : undefined;
+/** A compaction's dynamic-tools snapshot as Codex decodes it (`DynamicToolsSnapshot`, history/src/compaction_resume_metadata.rs L53-58): its owner, canonical, and its tools list. */
+interface Snapshot {
+  readonly owner: string;
+  readonly tools: readonly JsonValue[];
+}
+
+// The refusal of a snapshot Codex's decoder rejects: its loaders skip the line on resume and build the context
+// without it (an earlier checkpoint may then stand), which the derivation does not model.
+function rejectedSnapshot(
+  whose: string,
+  field: string,
+  value: JsonValue | undefined,
+  reads: string,
+): Error {
+  return new Error(
+    `${whose} resume_metadata.dynamic_tools${field} is ${JSON.stringify(value)}, ${reads}; ` +
+      "Codex's loaders skip the line on resume and build the context without it, which the derivation does not model, so use --live",
+  );
+}
+
+// A snapshot value as Codex decodes it: none where the line keeps none (null or absent); else an object whose
+// `thread_id` is a UUID (`ThreadId`, thread_id.rs) and whose `tools` is a list, or a line Codex rejects. The
+// positional sequence serde would also decode for the struct is not represented here, so it refuses too.
+function decodedSnapshot(value: JsonValue | undefined, whose: string): Snapshot | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isJsonObject(value)) {
+    throw new Error(
+      `${whose} resume_metadata.dynamic_tools is ${JSON.stringify(value)}, no snapshot object; ` +
+        "the positional sequence serde would also decode is not represented here, so use --live",
+    );
   }
 
-  const exemplar = profile.exemplars.compacted?.payload;
-  const resume = isJsonObject(exemplar) ? exemplar.resume_metadata : undefined;
-  const snapshot = isJsonObject(resume) ? resume.dynamic_tools : undefined;
+  const owner = uuidSpelled(value.thread_id);
+  if (owner === undefined) {
+    throw rejectedSnapshot(whose, ".thread_id", value.thread_id, "no thread id Codex parses");
+  }
+  if (!Array.isArray(value.tools)) {
+    throw rejectedSnapshot(whose, ".tools", value.tools, "no list Codex decodes");
+  }
 
-  return isJsonObject(snapshot) ? { ...snapshot, thread_id: threadId } : undefined;
+  return { owner, tools: value.tools };
+}
+
+// A kept checkpoint's snapshot, where the line keeps one.
+function keptSnapshot(step: Step): Snapshot | undefined {
+  const kept = extensionOf<CompactionExtension>(step)?.compacted?.payload as JsonObject | undefined;
+  const value =
+    kept !== undefined && isJsonObject(kept.resume_metadata)
+      ? kept.resume_metadata.dynamic_tools
+      : undefined;
+
+  return decodedSnapshot(value, "a kept compaction checkpoint's");
+}
+
+// A compaction step's own snapshot: the kept checkpoint's, or for a fresh compaction the exemplar's as the writer
+// stamps it (`resumeMetadata` in write.ts: an object takes the written thread's id, anything else is written as
+// it is), decoded the same way.
+function compactionSnapshot(step: Step, profile: Profile, threadId: string): Snapshot | undefined {
+  if (extensionOf<CompactionExtension>(step)?.compacted !== undefined) return keptSnapshot(step);
+
+  const exemplar = exemplarResume(profile).dynamic_tools;
+  const stamped = isJsonObject(exemplar) ? { ...exemplar, thread_id: threadId } : exemplar;
+
+  return decodedSnapshot(stamped, "the fresh compaction's exemplar");
 }
 
 /**
  * The dynamic tools a resumed thread restores (`latest_dynamic_tools` in `history/src/lib.rs`): the newest
  * compaction whose snapshot the thread owns decides, a kept checkpoint's or the one a fresh compaction gets from
- * the writer's exemplar, else the session_meta's own list; nothing where the thread restores none. The thread
- * owns a snapshot under the written identity (`trajectoryId`'s thread id) or the kept original the writer renames,
- * each a parsed UUID (`ThreadId`), whatever case it is spelled in; an owner that is none owns nothing.
+ * the writer's exemplar, else the laid header's own list; nothing where the thread restores none. The thread
+ * owns a snapshot under the written identity (`trajectoryId`'s thread id) or the kept original the writer renames
+ * (`keptId`), each a parsed UUID (`ThreadId`), whatever case it is spelled in; an owner that is none owns nothing.
+ *
+ * @param header - the header the writer lays for the thread (write.ts laidHeader): the kept header's, a fresh
+ * thread's the exemplar's
+ * @param keptId - the kept header's own thread id; none for a fresh thread
+ * @throws {Error} a checkpoint the derive reads, kept or the fresh exemplar's, whose snapshot Codex's decoder
+ * rejects (an owner no thread id parses, tools no list), a line its loaders skip
  */
 export function restoredDynamicTools(
   steps: readonly Step[],
-  kept: ReturnType<typeof keptExtension>,
+  header: JsonObject,
+  keptId: string | undefined,
   profile: Profile,
   trajectoryId: string,
 ): RestoredTools | undefined {
-  const meta = kept?.rollout.meta.payload as unknown as JsonObject | undefined;
   const threadId = threadIdOf(trajectoryId);
   const owners = new Set(
-    [threadId, meta?.id].flatMap((id) => {
-      const spelled = typeof id === "string" ? uuidSpelled(id) : undefined;
+    [threadId, keptId].flatMap((id) => {
+      const spelled = uuidSpelled(id);
 
       return spelled === undefined ? [] : [spelled];
     }),
   );
-  const owned = steps
-    .filter((step) => step.compaction !== undefined)
+  const compactions = steps.filter((step) => step.compaction !== undefined);
+  // Under a paginated history Codex reads the newest checkpoint alone (rollout model_context.rs L39-56) and
+  // prepends the header to the lines after it (thread-store model_context.rs L76-89, delegating at L190-197;
+  // thread_processor.rs L5341-5395), so an earlier compaction's snapshot is out of its sight; a legacy history
+  // replays every line (history/src/lib.rs L905-927). A kept or fresh snapshot Codex rejects refuses where it is read.
+  const visible = header.history_mode === PAGINATED ? compactions.slice(-1) : compactions;
+  const owned = visible
     .map((step) => ({
       fresh: extensionOf<CompactionExtension>(step)?.compacted === undefined,
       snapshot: compactionSnapshot(step, profile, threadId),
     }))
-    .findLast(({ snapshot }) => {
-      const owner =
-        isJsonObject(snapshot) && typeof snapshot.thread_id === "string"
-          ? uuidSpelled(snapshot.thread_id)
-          : undefined;
-
-      return owner !== undefined && owners.has(owner);
-    });
+    .findLast(({ snapshot }) => snapshot !== undefined && owners.has(snapshot.owner));
   const found =
     owned === undefined
       ? {
           source: "session_meta.dynamic_tools",
-          tools: meta === undefined ? undefined : ownValue(meta, "dynamic_tools"),
+          tools: ownValue(header, "dynamic_tools"),
         }
       : {
           source: owned.fresh
             ? "the fresh compaction's own checkpoint, the writer's exemplar"
             : "the kept compaction checkpoint's resume_metadata.dynamic_tools",
-          tools: isJsonObject(owned.snapshot) ? owned.snapshot.tools : undefined,
+          tools: owned.snapshot?.tools,
         };
 
   return Array.isArray(found.tools) && found.tools.length > 0
@@ -238,6 +294,7 @@ export function refuseRestoredTools(restored: RestoredTools | undefined): void {
  * Stops a turn whose thread restores selected capability roots, which can change the selected-environment skills
  * catalog Codex renders.
  *
+ * @param header - the header the writer lays for the thread (write.ts laidHeader)
  * @throws {Error} naming the field and how many roots it holds
  */
 // Codex restores the roots `session_meta.selected_capability_roots` names (`get_selected_capability_roots` in
@@ -245,9 +302,8 @@ export function refuseRestoredTools(restored: RestoredTools | undefined): void {
 // turn's environments (`session/mcp.rs`, `ext/skills/src/provider/executor.rs`), which the selected-environment
 // skills section then lists where a thread with none draws the update the derivation renders (GAPS
 // `skills-update`); what the section renders for a thread with roots is unmeasured.
-export function refuseSelectedRoots(kept: ReturnType<typeof keptExtension>): void {
-  const meta = kept?.rollout.meta.payload as unknown as JsonObject | undefined;
-  const roots = meta === undefined ? undefined : ownValue(meta, "selected_capability_roots");
+export function refuseSelectedRoots(header: JsonObject): void {
+  const roots = ownValue(header, "selected_capability_roots");
   if (!Array.isArray(roots) || roots.length === 0) return;
 
   throw new Error(

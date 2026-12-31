@@ -15,13 +15,11 @@ import {
   PAGINATED,
   PASSTHROUGH_KEY,
   type ResponseItemMetadata,
-  type TrajectoryExtension,
 } from "../harness/records.ts";
 import { CONFIGURATION_UPDATE_TYPE, harnessAuthored } from "../request/wire.ts";
 import { keptEntriesOf, retainingIds } from "../session/write.ts";
 import {
   type BuiltItem,
-  exemplarOf,
   exemplarPayload,
   type ItemBuilder,
   isBaseFragmentItem,
@@ -50,16 +48,12 @@ import {
 /** The step id of each step of the trajectory, read once for the whole walk. */
 type StepIds = ReadonlyMap<Step, number>;
 
-/** A thread's session_meta as the writer lays it: the kept header's fields, or the exemplar's payload. */
-export type LaidMeta = Readonly<Record<string, unknown>>;
-
-/** What the replay's lines are built from: the plan, the trajectory as admitted with its built items, the kept record, the session_meta laid for the thread, the profile's exemplars, and the model the writer settles the turn contexts to. */
+/** What the replay's lines are built from: the plan, the trajectory as admitted with its built items, the header the writer lays (write.ts laidHeader), the profile's exemplars, and the model the turn contexts settle to. */
 export interface Laid {
   readonly plan: Plan;
   readonly trajectory: AdmittedTrajectory;
   readonly builder: ItemBuilder;
-  readonly kept: TrajectoryExtension | undefined;
-  readonly meta: LaidMeta;
+  readonly header: JsonObject;
   readonly profile: Profile;
   readonly model: string | undefined;
 }
@@ -287,9 +281,14 @@ function settingsOf(
 
 /** The compaction compatibility hash the asked model's turn contexts carry: the profile's turn context exemplar's (`comp_hash`, write.ts copies the exemplar's payload). */
 export function exemplarCompHash(profile: Profile): string | undefined {
-  const payload = exemplarOf(profile, "turn_context").payload;
+  return stringOr(exemplarPayload(profile, "turn_context").comp_hash);
+}
 
-  return isJsonObject(payload) ? stringOr(payload.comp_hash) : undefined;
+/** The compacted exemplar's resume metadata, the shape a fresh compaction's checkpoint takes (write.ts resumeMetadata); empty where the exemplar carries none. */
+export function exemplarResume(profile: Profile): JsonObject {
+  const resume = exemplarPayload(profile, "compacted").resume_metadata;
+
+  return isJsonObject(resume) ? resume : {};
 }
 
 // A fresh compaction's resume metadata as the writer settles the compacted exemplar's (write.ts, settleResume):
@@ -300,9 +299,7 @@ function freshResume(
   next: string | undefined,
   previous: string | undefined,
 ): ResumeMetadata {
-  const payload = exemplarOf(profile, "compacted").payload;
-  const exemplar = isJsonObject(payload) ? payload.resume_metadata : undefined;
-  const shape = isJsonObject(exemplar) ? exemplar : {};
+  const shape = exemplarResume(profile);
 
   return {
     lastStartedTurnId: next,
@@ -403,12 +400,10 @@ function compactedReplayItem(
 }
 
 // A header in Codex's reading: Codex prepends the resumed file's header to a lineage's lines (model_context.rs;
-// read.ts reads it so), so every header names the kept record's window, its own or none; a fresh header is
-// minted one (write.ts freshMeta).
-function headerReplayItem(kept: TrajectoryExtension | undefined): ReplayItem {
-  if (kept === undefined) return { kind: "session_meta", windowId: v7() };
-
-  const window = kept.rollout.meta.payload.context_window;
+// read.ts reads it so), so every header names the laid header's window, its own or none (a fresh header's the
+// one the writer mints, write.ts freshMeta).
+function headerReplayItem(header: JsonObject): ReplayItem {
+  const window = header.context_window;
 
   return { kind: "session_meta", windowId: isJsonObject(window) ? window.window_id : undefined };
 }
@@ -418,7 +413,7 @@ function headerReplayItem(kept: TrajectoryExtension | undefined): ReplayItem {
 // built for it, a usage record, or a compaction.
 function replayLine(line: PlannedLine, index: number, laying: Laying): ReplayItem {
   const { laid, settling } = laying;
-  if (line.kind === "session_meta") return headerReplayItem(laid.kept);
+  if (line.kind === "session_meta") return headerReplayItem(laid.header);
   if (line.kind === "context") {
     const item = contextReplayItem(line, settling);
     if (item.kind === "turn_context") laying.turnModel = item.model;
@@ -486,18 +481,7 @@ function replayItemsOf(laid: Laid): ReplayItem[] {
   return laid.plan.lines.map((line, index) => replayLine(line, index, laying));
 }
 
-/**
- * The session_meta the writer lays for the thread, read once for its identity, its source and the replay mode:
- * the kept rollout's header, a fresh thread's the exemplar's payload (write.ts freshMeta), refused as the writer
- * refuses an exemplar without one.
- */
-export function laidMetaOf(kept: TrajectoryExtension | undefined, profile: Profile): LaidMeta {
-  return kept === undefined
-    ? exemplarPayload(profile, "session_meta")
-    : { ...kept.rollout.meta.payload };
-}
-
 /** Codex's reading of the file the write lays, under the mode its header names: a kept header's own, legacy where it names none (`ThreadHistoryMode`'s default), the exemplar's for a fresh header. */
 export function replayOf(laid: Laid): Reconstruction {
-  return reconstructRollout(replayItemsOf(laid), laid.meta.history_mode === PAGINATED);
+  return reconstructRollout(replayItemsOf(laid), laid.header.history_mode === PAGINATED);
 }

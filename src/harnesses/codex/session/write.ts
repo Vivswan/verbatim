@@ -31,6 +31,7 @@ import type {
 } from "../../contract/records/records.ts";
 import { admit as admitWalk } from "../../contract/walk/walk.ts";
 import {
+  type BaseInstructions,
   type Compacted,
   type CompactionExtension,
   HARNESS_NAME,
@@ -40,6 +41,7 @@ import {
   type SessionMetaLine,
   type StepExtension,
   type TokenUsage,
+  type TrajectoryExtension,
   writtenProvider,
 } from "../harness/records.ts";
 import { type BuiltItem, exemplarPayload, ItemBuilder, retainedAcross } from "../store/items.ts";
@@ -53,6 +55,7 @@ import {
   projected,
   trajectoryStart,
 } from "../store/plan.ts";
+import { assertBaseInstructions } from "../store/record-schema.ts";
 import {
   checkHomeHolds,
   compareRollouts,
@@ -630,56 +633,123 @@ function freshMeta(profile: Profile): Record<string, JsonValue> {
   };
 }
 
-/** What every header of a write is laid under: the profile, the trajectory as admitted, the target, the thread id, the trajectory's start, and the base instructions the walk settled (Admission.baseText). */
+/** What every header of a write is laid under: the trajectory as admitted, the target, the thread id, and the trajectory's start. */
 interface LaidRun {
-  readonly profile: Profile;
   readonly trajectory: AdmittedTrajectory;
   readonly target: SessionTarget;
   readonly id: string;
   readonly startTime: string;
-  readonly baseText: string | undefined;
 }
 
-// One segment's header payload: the kept header's, else the exemplar's, under the thread, `startTime` (the
-// segment's own), the target.
-function sessionMeta(
+/**
+ * The header the writer lays for a thread before the run's own fields (the thread, its start, the target, the
+ * provider): the kept header's payload, else the exemplar's (`freshMeta`); its base instructions the trajectory's
+ * text in the kept shape, else the exemplar's, none where the trajectory has no base text. The derivation reads the
+ * thread's identity, source, mode, capability roots and dynamic tools off the same header.
+ *
+ * @param kept - the kept rollout's header line; none for a fresh thread
+ * @param baseText - the trajectory's base instructions as the walk settled them (Admission.baseText)
+ * @returns the payload, and the base instructions it carries as the record
+ * @throws {Error} the exemplar the header or its base instructions shape comes from has no payload object, or
+ * the laid base instructions are none the rollout schema admits (assertBaseInstructions)
+ */
+export function laidHeader(
   kept: SessionMetaLine | undefined,
+  profile: Profile,
+  baseText: string | undefined,
+): LaidHeader {
+  const payload = kept === undefined ? freshMeta(profile) : { ...jsonOf(kept.payload) };
+  // The base instructions are the trajectory's, as the walk settled them (the first standing base part's text,
+  // else the mirror): the kept record's text follows them and goes with them, and a record without them takes
+  // the exemplar's shape around the trajectory's text.
+  if (baseText === undefined) {
+    delete payload.base_instructions;
+
+    return { payload, baseInstructions: undefined };
+  }
+
+  // A kept header without the shape takes the exemplar's; a fresh header is the exemplar's already.
+  const own = payload.base_instructions;
+  const shape =
+    kept !== undefined && !isJsonObject(own)
+      ? exemplarPayload(profile, SESSION_META).base_instructions
+      : own;
+  const laid = { ...(isJsonObject(shape) ? shape : {}), text: baseText };
+  // The shape comes from a kept header the reader held to the schema or from an exemplar the profile schema
+  // leaves open; the laid one is held to the rollout schema here, for the write and the derivation alike, so no
+  // header is written that the reader would not read back. The schema is stricter than Codex on one point, a
+  // null provenance, which Codex reads as none (serde's Option) and the schema refuses.
+  payload.base_instructions = laid;
+  assertBaseInstructions(laid);
+
+  return { payload, baseInstructions: laid };
+}
+
+/** The header the writer lays: its payload, and its base instructions as the record, parsed once at the schema boundary (none where the trajectory has no base text). */
+export interface LaidHeader {
+  readonly payload: Record<string, JsonValue>;
+  readonly baseInstructions: BaseInstructions | undefined;
+}
+
+/** One segment of a thread's lineage as the writer lays it: the kept header line, none for a fresh thread, and its header as laid (laidHeader). */
+export interface LaidSegment {
+  readonly kept: SessionMetaLine | undefined;
+  readonly laid: LaidHeader;
+}
+
+/** A thread's segments as the writer lays them, oldest first: the ancestors, then the leaf Codex resumes under; a fresh thread's one leaf. */
+export interface LaidHeaders {
+  readonly ancestors: readonly LaidSegment[];
+  readonly leaf: LaidSegment;
+}
+
+/**
+ * Every header the writer lays for the thread, one per kept segment (`keptSegments`): the writer lays its files
+ * from them under the run's fields (laidFiles) and the derivation resumes under the leaf's, so an exemplar
+ * refusal on any segment is met by both.
+ */
+export function laidHeaders(
+  kept: TrajectoryExtension | undefined,
+  profile: Profile,
+  baseText: string | undefined,
+): LaidHeaders {
+  const segments = keptSegments(kept);
+  const lay = (header: SessionMetaLine | undefined): LaidSegment => ({
+    kept: header,
+    laid: laidHeader(header, profile, baseText),
+  });
+
+  return {
+    ancestors: segments.slice(0, -1).map((segment) => lay(segment.header)),
+    leaf: lay(segments.at(-1)?.header),
+  };
+}
+
+// One segment's header payload: the header as laid, under the thread, `startTime` (the segment's own), the target.
+function sessionMeta(
+  segment: LaidSegment,
   startTime: string,
   run: LaidRun,
 ): Record<string, JsonValue> {
-  const { profile, trajectory, id, target } = run;
-  const payload = kept === undefined ? freshMeta(profile) : { ...jsonOf(kept.payload) };
-  const roots = Array.isArray(payload.runtime_workspace_roots)
-    ? payload.runtime_workspace_roots
-    : [];
-  Object.assign(payload, {
+  const { trajectory, id, target } = run;
+  const laid = segment.laid.payload;
+  const roots = Array.isArray(laid.runtime_workspace_roots) ? laid.runtime_workspace_roots : [];
+  const payload: Record<string, JsonValue> = {
+    ...laid,
     id,
     session_id: id,
     timestamp: startTime,
     cwd: target.workspace,
     runtime_workspace_roots:
-      kept === undefined
+      segment.kept === undefined
         ? [target.workspace]
-        : roots.map((root) => (root === payload.cwd ? target.workspace : root)),
-  });
+        : roots.map((root) => (root === laid.cwd ? target.workspace : root)),
+  };
   // The provider is the trajectory's: present, it is the header's; absent, the header carries none, fresh or kept,
   // and the settings events carry the launcher's name (`writtenProvider`).
   const provider = trajectory.trajectory.agent.model?.provider;
   if (provider === undefined) delete payload.model_provider;
   else payload.model_provider = provider;
-
-  // The base instructions are the trajectory's, as the walk settled them (the first standing base part's text,
-  // else the mirror): the kept record's text follows them and goes with them, and a record without them takes
-  // the exemplar's shape around the trajectory's text.
-  const text = run.baseText;
-  if (text === undefined) {
-    delete payload.base_instructions;
-  } else {
-    const shape = isJsonObject(payload.base_instructions)
-      ? payload.base_instructions
-      : exemplarPayload(profile, SESSION_META).base_instructions;
-    payload.base_instructions = { ...(isJsonObject(shape) ? shape : {}), text };
-  }
 
   return payload;
 }
@@ -1160,8 +1230,7 @@ interface Laid {
 }
 
 /** A segment to lay: its kept header, none for the one fresh file of a document that kept none, and its kept name as the walk admitted it, none for a fresh file. */
-interface Segment {
-  readonly header: SessionMetaLine | undefined;
+interface Segment extends LaidSegment {
   readonly name: KeptName | undefined;
 }
 
@@ -1192,11 +1261,11 @@ function laidFiles(run: LaidRun, segments: readonly Segment[]): Laid[] {
   const laid: Laid[] = [];
   let previous: RolloutName | undefined;
   for (const [index, segment] of segments.entries()) {
-    const start = index === 0 ? startTime : (segment.header?.payload.timestamp ?? startTime);
-    const payload = sessionMeta(segment.header, start, run);
+    const start = index === 0 ? startTime : (segment.kept?.payload.timestamp ?? startTime);
+    const payload = sessionMeta(segment, start, run);
     const { path, name } = segmentPath(target, id, start, segment.name, previous);
     laid.push({
-      header: line(SESSION_META, segment.header?.timestamp ?? startTime, payload),
+      header: line(SESSION_META, segment.kept?.timestamp ?? startTime, payload),
       path,
       name,
     });
@@ -1230,10 +1299,8 @@ export async function write(
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
   const id = threadIdOf(trajectory.trajectory_id);
-  const segments = keptSegments(kept).map((segment, k) => ({
-    header: segment.header,
-    name: names[k],
-  }));
+  const { ancestors, leaf } = laidHeaders(kept, profile, baseText);
+  const segments = [...ancestors, leaf].map((segment, k) => ({ ...segment, name: names[k] }));
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
   const [firstStep] = trajectory.steps;
   const startTime = trajectoryStart(
@@ -1242,10 +1309,7 @@ export async function write(
     now,
   );
   const lines = new Lines();
-  const laid = laidFiles(
-    { profile, trajectory, target, id, startTime, baseText },
-    segments.length === 0 ? [{ header: undefined, name: undefined }] : segments,
-  );
+  const laid = laidFiles({ trajectory, target, id, startTime }, segments);
   checkHomeHolds(
     target.home,
     id,

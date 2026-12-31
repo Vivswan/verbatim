@@ -29,7 +29,8 @@ export function fileText(path: string): string | undefined {
 }
 
 /**
- * A file's text as Codex reads one it needs whole (`read_to_string`, a strict UTF-8 read): nothing where `absent`
+ * A file's text as Codex reads one it needs whole (`read_to_string`, or the file system's `read_file_text`: a
+ * strict UTF-8 read): nothing where `absent`
  * says the error is an absence (a missing path alone by default); any other failure to read it, a directory at
  * the path included, and bytes that are not UTF-8 are raised under `named`, since Codex stops before any turn on
  * them.

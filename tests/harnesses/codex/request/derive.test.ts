@@ -53,7 +53,7 @@ import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
@@ -66,6 +66,7 @@ import {
   MIRROR_PATH,
   nonRootRefusal,
   PROFILE,
+  REVERTED,
   readFixtureDocument,
   replacing,
   withHome,
@@ -920,8 +921,9 @@ test("a skills listing in the history with no stored skills section draws the no
 // Codex restores the capability roots a session_meta names (`get_selected_capability_roots`, `history/src/lib.rs`)
 // and discovers skills under them (`ext/skills/src/provider/executor.rs`), which can change the selected-environment
 // skills catalog it renders where the derivation renders the update, so a thread naming any refuses by name; none,
-// or an empty list, derives.
-test("a session_meta naming selected capability roots refuses by name; an empty list derives", async () => {
+// or an empty list, derives. A fresh thread's header is the exemplar's (write.ts freshMeta), its roots and its
+// dynamic tools included, so the derivation reads both off the header it lays, not off a kept record alone.
+test("a session_meta naming selected capability roots refuses by name; an empty list derives; a fresh thread's exemplar naming roots or dynamic tools refuses the same way", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const rootsPath = [...keptRollout(document).path, "meta", "payload", "selected_capability_roots"];
   const root = {
@@ -938,6 +940,26 @@ test("a session_meta naming selected capability roots refuses by name; an empty 
     "names 2 root(s)",
   );
   expect(inputOf(await derive(planted(document, rootsPath, [])))).toHaveLength(6);
+
+  const laying = (field: string, value: JsonValue): Profile =>
+    setInUnsafe(PROFILE_OPENAI, ["exemplars", "session_meta", "payload", field], value);
+  const freshThread = freshDocument(FRESH_THREAD, "codex", "m", "openai");
+  const deriveFresh = (profile: Profile) =>
+    requestFor(freshThread, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+  const tool = {
+    type: "function",
+    name: "x",
+    description: "d",
+    inputSchema: {},
+    deferLoading: true,
+  };
+
+  await expect(deriveFresh(laying("selected_capability_roots", [root]))).rejects.toThrow(
+    "session_meta.selected_capability_roots names 1 root(s)",
+  );
+  await expect(deriveFresh(laying("dynamic_tools", [tool]))).rejects.toThrow(
+    "the thread restores 1 dynamic tool(s) from session_meta.dynamic_tools",
+  );
 });
 
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
@@ -3174,19 +3196,83 @@ test("a resumed thread's thread_source, fork and parent follow its session_meta 
   }
 });
 
-// The writer lays a fresh thread's header from the session_meta exemplar's payload and refuses an exemplar without
-// one (exemplarPayload); the derivation reads the same header once for the identity, the source and the replay
-// mode, so it refuses the same way instead of deriving a request for a session the writer cannot produce.
-test("a fresh thread under a profile whose session_meta exemplar has no payload object refuses as the writer does", async () => {
-  const document = freshDocument(FRESH_THREAD, "codex", "m", "openai");
-  const profile: Profile = {
-    ...PROFILE_OPENAI,
-    exemplars: { ...PROFILE_OPENAI.exemplars, session_meta: {} },
-  };
+// The writer lays a fresh thread's header from the session_meta exemplar's payload, takes that exemplar's
+// base_instructions shape around the trajectory's base text where a kept header has none, and lays a fresh turn's
+// context from the turn_context exemplar; each refuses an exemplar without a payload object (exemplarPayload). The
+// derivation reads the same headers, so it refuses the same way instead of deriving a request for a session the
+// writer cannot produce, and no earlier: a stepless thread lays no turn context, so neither side reads that exemplar.
+test("a fresh thread, or a kept header without base instructions under a base text, refuses as the writer does under a profile whose session_meta or turn_context exemplar has no payload object; a stepless thread reads no turn context exemplar", async () => {
+  const withoutPayload = (profile: Profile, key: string): Profile =>
+    setInUnsafe(profile, ["exemplars", key], {});
+  const stepped = withSteps(fresh(), () => [
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+  ]);
+  const stepless = freshDocument(FRESH_THREAD, "codex", "m", "openai");
+  const seeded = planted(
+    await read(join(FIXTURES, "seeded.jsonl")),
+    MIRROR_PATH,
+    "You are an example agent.",
+  );
+  const derive = (document: SessionDocument, profile: Profile) =>
+    requestFor(document, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
 
+  for (const key of ["session_meta", "turn_context"]) {
+    await expect(derive(stepped, withoutPayload(PROFILE, key))).rejects.toThrow(
+      `exemplar "${key}" has no payload object`,
+    );
+  }
+  await expect(derive(seeded, withoutPayload(PROFILE, "session_meta"))).rejects.toThrow(
+    'exemplar "session_meta" has no payload object',
+  );
+  // The writer lays every segment's header of a lineage, so an ancestor without base instructions meets the
+  // exemplar the same way, whatever the leaf carries.
+  const reverted = await read(join(REVERTED.dir, REVERTED.child));
+  const ancestorBase = [
+    ...keptRollout(reverted).path,
+    "ancestors",
+    0,
+    "meta",
+    "payload",
+    "base_instructions",
+  ];
   await expect(
-    requestFor(document, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    derive(without(reverted, ancestorBase), withoutPayload(PROFILE, "session_meta")),
   ).rejects.toThrow('exemplar "session_meta" has no payload object');
+  expect(bodyOf(await derive(stepless, withoutPayload(PROFILE_OPENAI, "turn_context"))).model).toBe(
+    "m",
+  );
+  // A kept turn context is copied, never laid from the exemplar, and Codex compares the compaction hashes only
+  // where both stand (turn.rs), so a thread whose kept context names none reads no turn context exemplar either.
+  const kept = await read(join(FIXTURES, "text-turn.jsonl"));
+  expect(inputOf(await derive(kept, withoutPayload(PROFILE, "turn_context")))).toHaveLength(6);
+});
+
+// The written header's base_instructions provenance is the laid header's: the kept header's own, or the
+// exemplar's shape the writer takes around a text the kept header lacks (write.ts laidHeader). Codex reads the
+// model's own text by it (`base_instructions_provenance`, session.rs) and sends the prompt copy without the
+// checklist-tool guidance, so the derive reads the same header.
+test("a kept header without base instructions takes the exemplar's provenance: the prompt copy drops the checklist-tool guidance under a model provenance and stands whole under a custom one", async () => {
+  const guided = "Intro\n## Plan tool\nUse it.\n";
+  const seeded = planted(await read(join(FIXTURES, "seeded.jsonl")), MIRROR_PATH, guided);
+  const laying = (provenance: JsonObject): Profile =>
+    setInUnsafe(PROFILE, ["exemplars", "session_meta", "payload", "base_instructions"], {
+      text: "An exemplar's text.",
+      provenance,
+    });
+  const promptOf = async (profile: Profile) =>
+    firstText(
+      inputOf(
+        await requestFor(seeded, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+      )[0],
+    );
+
+  expect(await promptOf(laying({ type: "model", model: "example-model" }))).toBe("Intro\n");
+  expect(await promptOf(laying({ type: "custom" }))).toBe(guided);
+  // A provenance of neither variant passes the profile schema and reaches the written header, which Codex then
+  // cannot decode ("failed to read session metadata"), so the laid header refuses it by name for both sides.
+  await expect(promptOf(laying({ type: "model" }))).rejects.toThrow(
+    'base_instructions the rollout schema does not admit: provenance lacks "model"',
+  );
 });
 
 // Codex reads the home's installation_id as a UUID in any spelling its parser takes and posts the canonical one,

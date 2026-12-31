@@ -7,7 +7,7 @@
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import { deepestError } from "../../../shared/ajv.ts";
 import { type LeafWalk, refuseLeaves, type UnsupportedField } from "../../contract/walk/walk.ts";
-import { ENCODING } from "../harness/records.ts";
+import { type BaseInstructions, ENCODING } from "../harness/records.ts";
 import extension from "./extension.schema.json" with { type: "json" };
 import rollout from "./rollout.schema.json" with { type: "json" };
 import { describeFault, type FaultWords } from "./rollout.ts";
@@ -38,6 +38,12 @@ const ACTION_WORDS: FaultWords = {
   root: "the action",
   unknownType: "has a type Codex does not read",
   fallback: "is not as Codex reads it",
+};
+
+const BASE_INSTRUCTIONS_WORDS: FaultWords = {
+  root: "base_instructions",
+  unknownType: "has a type the rollout schema does not admit",
+  fallback: "is not as the rollout schema admits it",
 };
 
 // strictRequired is off as in the ATIF validator. The schemas load on the first value checked, so a command
@@ -104,4 +110,23 @@ export function actionFault(kind: ActionKind, action: unknown): string | undefin
  */
 export function recordFault(kind: RecordKind, record: unknown): string | undefined {
   return faultOf(validatorAt(`extension#/$defs/${kind}`), record, RECORD_WORDS);
+}
+
+/**
+ * Holds a laid header's `base_instructions` to the rollout schema (the session_meta's own definition: a text, and a
+ * provenance of one of its two variants where one stands), read as the record from then on.
+ *
+ * @throws {Error} naming why they are none the schema admits; no file the reader would refuse is written
+ */
+export function assertBaseInstructions(value: unknown): asserts value is BaseInstructions {
+  const fault = faultOf(
+    validatorAt("rollout#/$defs/sessionMetaLine/properties/payload/properties/base_instructions"),
+    value,
+    BASE_INSTRUCTIONS_WORDS,
+  );
+  if (fault === undefined) return;
+
+  throw new Error(
+    `the session_meta the writer lays carries base_instructions the rollout schema does not admit: ${fault}; no file the reader would refuse is written`,
+  );
 }

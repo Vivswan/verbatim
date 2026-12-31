@@ -63,7 +63,11 @@ import {
 } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
-import { type ContextLine, writtenProvider } from "../harness/records.ts";
+import {
+  type BaseInstructionsProvenance,
+  type ContextLine,
+  writtenProvider,
+} from "../harness/records.ts";
 import { launchedProvider } from "../launch/launch.ts";
 import { zoneRule } from "../launch/zone.ts";
 import {
@@ -81,13 +85,9 @@ import {
   refuseSelectedRoots,
   restoredDynamicTools,
 } from "../resumed/home.ts";
-import { type Laid, type LaidMeta, laidMetaOf, replayOf } from "../resumed/laid.ts";
+import { type Laid, replayOf } from "../resumed/laid.ts";
 import type { Reconstruction } from "../resumed/replay.ts";
-import {
-  headerProvenance,
-  switchedBlock,
-  withoutUpdatePlanInstructions,
-} from "../resumed/switch.ts";
+import { switchedBlock, withoutUpdatePlanInstructions } from "../resumed/switch.ts";
 import {
   type Block,
   type ContextUpdate,
@@ -101,8 +101,8 @@ import {
   selectedSkillsNotice,
   sessionsBlock,
 } from "../resumed/updates.ts";
-import { admitted } from "../session/write.ts";
-import { exemplarOf, ItemBuilder } from "../store/items.ts";
+import { admitted, laidHeaders } from "../session/write.ts";
+import { exemplarPayload, ItemBuilder } from "../store/items.ts";
 import { type AdmittedTrajectory, planLines } from "../store/plan.ts";
 import {
   keptExtension,
@@ -429,7 +429,7 @@ function withField(object: JsonObject, key: string, value: JsonValue | undefined
 /**
  * The identity Codex restores the thread from its session_meta on resume, each field as the record names it.
  *
- * @param meta - the session_meta the writer lays: the kept rollout's, a fresh thread's the exemplar's
+ * @param header - the header the writer lays for the thread (write.ts laidHeader)
  */
 // On resume Codex reads the thread's originator (`effective_originator` in `thread_manager.rs`;
 // `get_session_originator` reads an empty one as none, so the process default stands, which the profile's live
@@ -438,10 +438,14 @@ function withField(object: JsonObject, key: string, value: JsonValue | undefined
 // parent (`get_resumed_parent_thread_id`). Not modelled: the app-server's service name map and the environment
 // override around the originator, and a fork header without the ordinal reading it from `history_base` (GAPS
 // `identity`).
-export function threadIdentity(meta: LaidMeta): ThreadIdentity {
-  const { originator, thread_source: threadSource, forked_from_ordinal_exclusive: ordinal } = meta;
+export function threadIdentity(header: JsonObject): ThreadIdentity {
+  const {
+    originator,
+    thread_source: threadSource,
+    forked_from_ordinal_exclusive: ordinal,
+  } = header;
   // A thread id as `ThreadId` displays it: the hyphenated lower-case spelling of any form its parser takes.
-  const forkedFrom = uuidSpelled(meta.forked_from_id);
+  const forkedFrom = uuidSpelled(header.forked_from_id);
 
   return {
     originator: typeof originator === "string" && originator !== "" ? originator : undefined,
@@ -450,7 +454,7 @@ export function threadIdentity(meta: LaidMeta): ThreadIdentity {
       forkedFrom === undefined
         ? undefined
         : { id: forkedFrom, ordinal: typeof ordinal === "number" ? ordinal : undefined },
-    parent: uuidSpelled(meta.parent_thread_id),
+    parent: uuidSpelled(header.parent_thread_id),
   };
 }
 
@@ -904,10 +908,7 @@ function injectedItem(
 ): OriginatedItem[] {
   if (blocks.length === 0) return [];
 
-  const payload = exemplarOf(profile, `response_item.message.${role}`).payload;
-  if (!isJsonObject(payload))
-    throw new Error(`exemplar "response_item.message.${role}" has no payload`);
-
+  const payload = exemplarPayload(profile, `response_item.message.${role}`);
   const parts = blocks.map((block): Origin => ({ from: "injected", kind: block.kind }));
   const item = freshItem(
     {
@@ -1011,18 +1012,17 @@ function fragmentHash(text: string): string {
 }
 
 // Whether Codex reads the thread's base instructions as the model's own (`base_instructions_provenance`,
-// `session.rs` L920-939): a kept header's provenance says; a header without one is the model's where its text
-// equals the bundled template, else nobody's; no header text at all is the model's. A profile carries the template
-// only as the prompt copy (its live base item, the template without the checklist-tool guidance), so a text that
+// `session.rs` L920-939): the laid header's provenance says (the kept header's own, or the exemplar's shape the
+// writer takes around a text the kept header lacks); a header without one is the model's where its text equals
+// the bundled template, else nobody's; no header text at all is the model's. A profile carries the template only
+// as the prompt copy (its live base item, the template without the checklist-tool guidance), so a text that
 // strips to the copy without equalling it may or may not be the template, and refuses by name.
 function modelsOwnText(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
+  provenance: BaseInstructionsProvenance | undefined,
   own: string | undefined,
   rendered: string,
 ): boolean {
-  const kept = headerProvenance(document, trajectory.trajectory_id);
-  if (kept !== undefined) return kept.type === "model";
+  if (provenance !== undefined) return provenance.type === "model";
   if (own === undefined) return true;
   if (own === rendered || withoutUpdatePlanInstructions(own) !== rendered) return false;
 
@@ -1046,14 +1046,13 @@ interface Instructions {
 // model's own text instead where the model's (`world_state.rs`), the inherited text otherwise (measured: a header
 // carrying the guidance went without it in the prefix under the model provenance, whole under the custom one).
 function instructionsOf(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
+  provenance: BaseInstructionsProvenance | undefined,
   opening: Opening,
   own: string | undefined,
 ): Instructions {
   const rendered = textParts(opening.base)[0] ?? "";
   const inherited = own ?? rendered;
-  const model = modelsOwnText(document, trajectory, own, rendered);
+  const model = modelsOwnText(provenance, own, rendered);
 
   return {
     prompt: model ? withoutUpdatePlanInstructions(inherited) : inherited,
@@ -1177,16 +1176,17 @@ function laidProvider(trajectory: TrajectoryWithSteps): string {
 function refuseUnmeasuredResume(
   trajectory: TrajectoryWithSteps,
   kept: ReturnType<typeof keptExtension>,
-  meta: LaidMeta,
+  header: JsonObject,
   profile: Profile,
   config: ReturnType<typeof homeConfig>,
   model: string,
 ): void {
+  const keptId = kept?.rollout.meta.payload.id;
   refuseRestoredTools(
-    restoredDynamicTools(trajectory.steps, kept, profile, trajectory.trajectory_id),
+    restoredDynamicTools(trajectory.steps, header, keptId, profile, trajectory.trajectory_id),
   );
-  refuseSelectedRoots(kept);
-  refuseNonRootSource(meta.source);
+  refuseSelectedRoots(header);
+  refuseNonRootSource(header.source);
   // The thread records a provider where the trajectory names one (the writer puts it in the header of the rollout
   // it produces) or where the kept rollout names one as Codex's startup backfill reads it (`providerOf`: the
   // header's, displaced by each decodable settings event's).
@@ -1198,8 +1198,9 @@ function refuseUnmeasuredResume(
   );
 }
 
-/** What the switch is judged against at a turn: the replay, the window's kind, the live body's opening, the history as sent, and the prompt copy of the thread's instructions. */
+/** What the switch is judged against at a turn: the laid header's base-instructions provenance, the replay, the window's kind, the live body's opening, the history as sent, and the prompt copy of the thread's instructions. */
 interface SwitchTurn {
+  readonly provenance: BaseInstructionsProvenance | undefined;
   readonly replay: Reconstruction;
   readonly window: Window;
   readonly opening: Opening;
@@ -1213,8 +1214,6 @@ interface SwitchTurn {
 // declaration (measured: a legacy window under the lite route announces, a window opened anew there reasserts its
 // base); the settings the replay restored are the thread's previous turn's.
 function switchFor(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
   profile: Profile,
   turn: SwitchTurn,
   model: string,
@@ -1225,10 +1224,9 @@ function switchFor(
     opening.declaration !== undefined && (turn.window !== "legacy" || !replay.reference);
 
   return switchedBlock(
-    document,
-    trajectory,
     profile,
     {
+      provenance: turn.provenance,
       incremental,
       stored: replay.world,
       reference: replay.reference,
@@ -1338,8 +1336,8 @@ export function deriveRequest(
   const builder = new ItemBuilder(filled, { id: threadId, steps: trajectory.steps, context });
   // The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
   // `last_token_info_from_rollout`, session/mod.rs L2043-2070), so a rolled-back turn's reasoning counts for nothing.
-  const meta = laidMetaOf(kept, filled);
-  const laid: Laid = { plan, trajectory, builder, kept, meta, profile: filled, model: named };
+  const { payload: header, baseInstructions } = laidHeaders(kept, filled, baseText).leaf.laid;
+  const laid: Laid = { plan, trajectory, builder, header, profile: filled, model: named };
   const replay = replayOf(laid);
   const recordedUnder = kept?.rollout.meta.payload.id;
   const resumed = resumeState(
@@ -1362,14 +1360,19 @@ export function deriveRequest(
   // An incremental window of the lite route carries the persisted pair as history and compares its stored
   // catalog; every other window takes the prefix.
   const carried = opening.declaration !== undefined && window === "incremental";
-  const text = instructionsOf(document, trajectory, opening, baseText);
+  const text = instructionsOf(baseInstructions?.provenance, opening, baseText);
   const stored = replay.world;
-  refuseUnmeasuredResume(trajectory, kept, meta, filled, config, model);
+  refuseUnmeasuredResume(trajectory, kept, header, filled, config, model);
   const switched = switchFor(
-    document,
-    trajectory,
     filled,
-    { replay, window, opening, history, prompt: text.prompt },
+    {
+      provenance: baseInstructions?.provenance,
+      replay,
+      window,
+      opening,
+      history,
+      prompt: text.prompt,
+    },
     model,
     asked,
   );
@@ -1396,7 +1399,7 @@ export function deriveRequest(
   ]);
   const body = requestBody(settled.wire, input, {
     ids: turnIds(threadId, minted, replay),
-    identity: threadIdentity(meta),
+    identity: threadIdentity(header),
     home: placement.home,
     model,
     compaction: asked.type === "compact",

@@ -5,13 +5,12 @@
 // head of the first context's developer item otherwise; a pre-turn compaction carries none, the turn after it
 // announces. The settings the thread ran under come from the replay (replay.ts, `previous_turn_settings`).
 
-import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import type { SessionDocument, Turn } from "../../contract/records/records.ts";
+import type { Turn } from "../../contract/records/records.ts";
 import { type BaseInstructionsProvenance, MODEL_SWITCH_KIND } from "../harness/records.ts";
 import type { OriginatedItem } from "../request/wire.ts";
-import { keptExtension, trimTrailingWhiteSpace, trimWhiteSpace } from "../store/util.ts";
+import { trimTrailingWhiteSpace, trimWhiteSpace } from "../store/util.ts";
 import { exemplarCompHash } from "./laid.ts";
 import { isModelSwitchText, MODEL_SWITCH_MARKERS, type PreviousTurnSettings } from "./replay.ts";
 import { type Block, retainsFragment } from "./updates.ts";
@@ -80,14 +79,6 @@ function modelSwitchBlock(resumed: Resumed, model: string): Block | undefined {
   };
 }
 
-/** The provenance the kept header records for its base instructions, where it keeps one (`BaseInstructions`, the session meta's). */
-export function headerProvenance(
-  document: SessionDocument,
-  id: string,
-): BaseInstructionsProvenance | undefined {
-  return keptExtension(document, id)?.rollout.meta.payload.base_instructions?.provenance;
-}
-
 // Where a checklist-tool section opened at `index` ends (the next `#` or `##` heading, else the text's end), or
 // none where the line opens no such section; `## Planning` opens one only where its body names the tool.
 function checklistSectionEnd(lines: readonly string[], index: number): number | undefined {
@@ -149,15 +140,14 @@ export function withoutUpdatePlanInstructions(instructions: string): string {
 
 // With no settings restored, Codex takes the header's provenance model for the previous one where the thread's
 // prompt copy differs from the asked model's rendered instructions (`world_state.rs`), each already without the
-// checklist-tool guidance: a header Codex wrote under a model's own text, resumed on a thread whose text moved. A
-// written header carries no provenance, so only a kept one reaches here.
+// checklist-tool guidance: a header Codex wrote under a model's own text, resumed on a thread whose text moved.
+// The written header's provenance is the laid header's (the kept one's, or the exemplar's shape around a text the
+// kept header lacks; write.ts laidHeader).
 function provenanceModel(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
+  provenance: BaseInstructionsProvenance | undefined,
   prompt: string,
   asked: string,
 ): string | undefined {
-  const provenance = headerProvenance(document, trajectory.trajectory_id);
   if (provenance?.type !== "model") return undefined;
 
   return prompt === asked ? undefined : provenance.model;
@@ -186,13 +176,11 @@ function announcedAgainst(
 // turn.rs; which window held the count no profile tells). Either runs under both announcement modes and is
 // refused by name, no profile carrying the previous model's request.
 function refuseCompactionUnderPrevious(
-  settings: PreviousTurnSettings | undefined,
+  settings: PreviousTurnSettings,
   model: string,
   compHash: string | undefined,
   turn: Turn,
 ): void {
-  if (settings === undefined) return;
-
   if (settings.compHash !== undefined && compHash !== undefined && settings.compHash !== compHash) {
     throw new Error(
       `the thread's last turn ran under the compaction compatibility hash ${settings.compHash} and the model ${model} carries ${compHash}; ` +
@@ -207,8 +195,9 @@ function refuseCompactionUnderPrevious(
   }
 }
 
-/** What the switch is judged on: the model section's mode (incremental or ordinary), the stored world and whether a context reference stands, the surviving history, the replay's settings, the thread's prompt copy, and the asked base text. */
+/** What the switch is judged on: the laid header's provenance, the model section's mode, the stored world and whether a context reference stands, the surviving history, the replay's settings, the prompt copy, and the asked base text. */
 interface SwitchSources {
+  readonly provenance: BaseInstructionsProvenance | undefined;
   readonly incremental: boolean;
   readonly stored: JsonObject | undefined;
   readonly reference: boolean;
@@ -228,15 +217,20 @@ interface SwitchSources {
  *   world under a switch, by the settings' reading or the announced one (storedWorldRefusal), each by name
  */
 export function switchedBlock(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
   profile: Profile,
   sources: SwitchSources,
   model: string,
   turn: Turn,
 ): Block | undefined {
   const { settings, base } = sources;
-  refuseCompactionUnderPrevious(settings, model, exemplarCompHash(profile), turn);
+  // Codex compares the two hashes only where both stand (turn.rs L1772-1799), so the asked model's, which the
+  // turn context exemplar alone carries, is read only where the restored previous settings carry one (a kept
+  // turn context's, a fresh one's from the exemplar, a compaction's); an exemplar without a payload then refuses
+  // here even where the write copies a kept context, since the derive has no other source for it.
+  if (settings !== undefined) {
+    const compHash = settings.compHash === undefined ? undefined : exemplarCompHash(profile);
+    refuseCompactionUnderPrevious(settings, model, compHash, turn);
+  }
   if (sources.stored !== undefined && settings !== undefined && settings.model !== model) {
     throw storedWorldRefusal(SETTINGS_READING, settings.model, model);
   }
@@ -245,7 +239,7 @@ export function switchedBlock(
     sources.stored,
     sources.reference,
     sources.history,
-    settings?.model ?? provenanceModel(document, trajectory, sources.prompt, base),
+    settings?.model ?? provenanceModel(sources.provenance, sources.prompt, base),
   );
 
   return modelSwitchBlock(
