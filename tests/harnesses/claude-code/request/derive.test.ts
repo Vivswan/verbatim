@@ -98,6 +98,7 @@ import {
   kept,
   LAB_SKILLS,
   LISTING_ATTACHMENTS,
+  NOTE_ROW,
   NOTIFICATION_REMINDER_OPENING,
   OWN_ROWS_SESSION_ID,
   ownRowsWithResultOpener,
@@ -128,6 +129,7 @@ import {
   withRowsBeforeCompaction,
   withScratch,
   withSteps,
+  withStepsBefore,
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
@@ -2292,6 +2294,11 @@ test("the per-turn control a profile's system message carries goes on the system
 const AUTO_MODE_NOTE =
   "While auto mode is active:\n\nStop and ask the user when a rule blocks the work.";
 
+// The texts of every message of the request, joined.
+function requestText(request: Request): string {
+  return (request.messages ?? []).flatMap(texts).join("\n");
+}
+
 test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
   "the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, not with a compaction prompt, which carries the date alone, nor on one more turn of a session with the row: %s",
   async (note) => {
@@ -2314,7 +2321,9 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       expect(opening[0]).toStartWith(PIECES.environment);
       expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
-      // The carried rows sit before the boundary, so the listings and the model piece lead the system turn again.
+      // The carried rows sit after the last response and before the boundary, which is not read: they ride as the
+      // compaction's tail (Composer#addCompaction), so the note row's own rendering heads the system turn, and the
+      // listings, the model piece, and the note go out again after it.
       const reopened = deriveRequest(
         withRowsBeforeCompaction(await readSession(FULL_SESSION), CARRIED_ROWS),
         underSessionModel(noted),
@@ -2323,7 +2332,9 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
         fixtureValues(fixturePlacement, {}),
       );
       expect(texts(reopened.messages?.at(-1))).toHaveLength(1);
-      expect(texts(reopened.messages?.at(-1))[0]).toStartWith(PIECES.model);
+      expect(texts(reopened.messages?.at(-1))[0]).toStartWith(
+        `${PIECES.autoMode}\n\n${PIECES.model}`,
+      );
       expect(texts(reopened.messages?.at(-1))[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
       const compact = deriveRequest(
@@ -2342,7 +2353,9 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
         fixturePlacement,
         fixtureValues(fixturePlacement, {}),
       );
-      expect((continuing.messages ?? []).flatMap(texts).join("\n")).not.toContain(note);
+      // The turn's own system turn carries no note; the row's rendering, the fixture profile's note whichever one
+      // the profile here shows, stands before the last response.
+      expect(texts(continuing.messages?.at(-1)).join("\n\n")).not.toContain(note);
     });
   },
 );
@@ -2389,6 +2402,51 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
       fixtureValues(fixturePlacement, {}),
     );
     expect(texts(continuing.messages?.at(-1))).toEqual([PIECES.budget]);
+  });
+});
+
+// The row the harness carries over its own compaction (`carried`, kept unrendered) counts for nothing: the next turn
+// sends the note again with a rendered row of its own, after the model row and before the budget (a build at
+// 2.1.358 under claude-fable-5-1, the after-compaction suite's fourth turn); a rendered row since the boundary, as
+// the row helpers plant the note's, withdraws it, and the carried row itself renders nothing.
+test("a user turn after the harness's own boundary sends the note again over the unrendered auto_mode row the compaction carries, between the listings and the budget; a rendered row since the boundary withdraws it", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const noteFirst = systemTurnsProfile([
+      ...CONTEXT_PIECES,
+      PIECES.autoMode,
+      PIECES.budget,
+      PIECES.date,
+    ]);
+    const stored = await readSession(AFTER_COMPACTION_SESSION);
+    const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+    const afterSummary = steps.findIndex((step) => step.compaction !== undefined) + 1;
+    const carried = withStepsBefore(
+      stored,
+      [attachmentStep("carried", { ...NOTE_ROW, carried: true })],
+      afterSummary,
+    );
+    const rendered = withRowsBefore(stored, [NOTE_ROW], afterSummary);
+    const request = (document: SessionDocument): Request =>
+      deriveRequest(
+        document,
+        underSessionModel(noteFirst),
+        { type: "user", text: "Next." },
+        fixturePlacement,
+        fixtureValues(fixturePlacement, {}),
+      );
+    const system = (derived: Request): string => texts(derived.messages?.at(-1)).join("\n\n");
+
+    const overCarried = request(carried);
+    expect(system(overCarried)).toEndWith(
+      `${PIECES.skills}\n\n${PIECES.autoMode}\n\n${PIECES.budget}\n\n${PIECES.date}`,
+    );
+    expect(requestText(overCarried)).toIncludeRepeated(PIECES.autoMode, 1);
+    const overRendered = request(rendered);
+    expect(system(overRendered)).toEndWith(
+      `${PIECES.skills}\n\n${PIECES.budget}\n\n${PIECES.date}`,
+    );
+    expect(requestText(overRendered)).toIncludeRepeated(PIECES.autoMode, 1);
   });
 });
 

@@ -992,6 +992,11 @@ function renderedAtRequest(step: Step): RenderedAtRequest | undefined {
   return undefined;
 }
 
+/** Whether a system step carries content of its own: a rendered attachment row's parts, which go out as its row says; none on a row the harness kept unrendered, which `renderedAtRequest` renders where it renders the kind, and which the derive's note rule reads as announcing nothing. */
+export function hasOwnContent(step: Step): boolean {
+  return (step.content?.length ?? 0) > 0;
+}
+
 /** The effort the written rows of each step record, one entry per step in trajectory order, the last row's where several; none for a step that writes no response row, read off the rows as the writer plans them (session/write.ts). */
 export type StepEfforts = readonly (string | undefined)[];
 
@@ -1416,9 +1421,8 @@ class Composer {
 
     const record = recordOf(step);
     const notice = isNoticeStep(step, record) ? noticeText(step, record) : undefined;
-    const content = step.content ?? [];
     const placement = placementOf(step);
-    if (content.length === 0 && notice === undefined) {
+    if (!hasOwnContent(step) && notice === undefined) {
       this.#addUnrendered(step, stepId);
       return;
     }

@@ -688,14 +688,15 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     expect(reopened(seatedRows)).toThrow("names the MCP server example, none of whose tools");
     expect(since(seatedRows)).not.toThrow();
     rmSync(servedFile);
-    // The agents and skills listings and the note follow their rows since the boundary the same way.
+    // The agents and skills listings and the note follow their rows since the boundary the same way, the note's
+    // rendered row standing once as its own text.
     const carriedSince = texts(
       since([...listingRows(SESSION_COMMIT_LINE), NOTE_ROW])().messages?.at(-1),
     ).join("\n\n");
     expect(carriedSince).toContain(PIECES.deferred);
     expect(carriedSince).not.toContain(PIECES.agents);
     expect(carriedSince).not.toContain(PIECES.skills);
-    expect(carriedSince).not.toContain(PIECES.autoMode);
+    expect(carriedSince).toIncludeRepeated(PIECES.autoMode, 1);
     // A gone server's loaded tool refuses on that turn the same way, wherever the rows sit.
     expect(() =>
       deriveRequest(

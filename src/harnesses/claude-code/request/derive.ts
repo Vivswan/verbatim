@@ -166,6 +166,7 @@ import {
   type HistoryComposition,
   type HistoryFacts,
   type HistoryPlace,
+  hasOwnContent,
   headerEntrypoint,
   isPersonsTurn,
   type Layout,
@@ -501,10 +502,12 @@ type SkillsAnnouncement =
 /**
  * What a continuing turn announces of the context its rows have not (GAPS `model-switch`, `listings`), a piece per
  * row: the model piece under another string, the deferred names no delta row listed, the agents and skills listings
- * and the auto-mode note where no row of theirs stands, and the attribution where no row holds the string's lines;
- * the listed deferred tools and agent types the placement lacks, which it withdraws (GAPS `listing-withdrawal`); and
- * the ToolSearch-loaded MCP tools whose server the config file no longer names, by name with letter case aside,
- * which the withdrawal's notice names (GAPS `mcp-row-tool`).
+ * where no row of theirs stands, the auto-mode note where no rendered row of it stands, and the attribution where no
+ * row holds the string's lines.
+ *
+ * With them, what the turn withdraws: the listed deferred tools and agent types the placement lacks (GAPS
+ * `listing-withdrawal`), and the ToolSearch-loaded MCP tools whose server the config file no longer names, by name
+ * with letter case aside, which the withdrawal's notice names (GAPS `mcp-row-tool`).
  */
 interface Announced {
   readonly model: boolean;
@@ -748,12 +751,17 @@ function modelSwitched(steps: readonly Step[], model: string): boolean {
 //  - the model piece: under another string than the latest model row names (GAPS `model-switch`), or after a
 //    boundary with no model row after the last person's turn since it
 //  - the deferred listing: cut to the names no delta row listed, whole with none (a switch drew the four Task tools)
-//  - the agents and skills listings and the auto-mode note: where no row of theirs stands
+//  - the agents and skills listings: where no row of theirs stands
+//  - the auto-mode note: where no rendered row of it stands (its step's own content); the row the harness carries
+//    over its own compaction is unrendered, and the next turn sends the note again with a rendered row of its own,
+//    after the model row and before the budget (a 2.1.358 build under claude-fable-5-1, the after-compaction suite's
+//    fourth turn); a hand-authored bare row since a boundary left it re-sent too
 //  - the attribution: as `attributionAnnouncement` reads the latest attribution row (its commit line names the
 //    model, so a switch draws the reminder again)
 // A listed deferred tool or agent type the placement lacks is withdrawn, the names in code-unit order whatever the
 // rows' (two planted in reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`). The rows since the boundary
-// are read once, by kind, the model row's place against the last person's turn by step.
+// are read once, by kind; the model row's place against the last person's turn and the note row's rendering (its
+// step's own content, `hasOwnContent`) are read by step.
 function announcedOf(
   inputs: TurnInputs,
   agentTypes: readonly string[],
@@ -776,6 +784,7 @@ function announcedOf(
   const compacted = compactedOf(inputs);
   const afterTurn = since.slice(since.findLastIndex(isPersonsTurn) + 1);
   const modelAfresh = compacted && attachmentsOf(afterTurn, MODEL_ROW_KIND).length === 0;
+  const rendered = since.filter(hasOwnContent);
   const attributionRow = ofKind(ATTRIBUTION_ROW_KIND).at(-1);
 
   return {
@@ -786,7 +795,7 @@ function announcedOf(
     removedServerTools: loaded.stale.map((tool) => tool.name).sort(compareListedNames),
     agents: agentDeltas.length === 0,
     skills: skillsAnnouncementOf(ofKind(SKILL_LISTING_KIND), inputs),
-    autoMode: ofKind(AUTO_MODE_KIND).length === 0,
+    autoMode: attachmentsOf(rendered, AUTO_MODE_KIND).length === 0,
     attribution: attributionAnnouncement(attribution, attributionRow),
   };
 }
@@ -1427,8 +1436,8 @@ function openingAttachments(
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
     task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
-  // The budget rides with every turn of the person's, the note with an opening, or on a later turn where no row
-  // of it stands since the last boundary.
+  // The budget rides with every turn of the person's, the note with an opening, or on a later turn where no
+  // rendered row of it stands since the last boundary (`announcedOf`).
   const noteDue = situation === "opening" || announced?.autoMode === true;
   const perTurnRows = pieces
     .filter((piece) => piece.kind === "budget" || (piece.kind === "autoMode" && noteDue))

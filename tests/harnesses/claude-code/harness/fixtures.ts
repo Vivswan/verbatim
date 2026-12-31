@@ -440,7 +440,7 @@ export const DELTA_ROW: JsonObject = {
   removedNames: [],
 };
 
-/** The auto-mode note's row, under bypass. */
+/** The auto-mode note's row, under bypass; the row helpers plant it rendered with the fixture profile's note, as the harness writes it at an opening and on the turn after its own compaction, since the derive reads its rendering. */
 export const NOTE_ROW: JsonObject = { type: "auto_mode", bypass: true };
 
 /** The rows a session the harness wrote under the hand-authored profiles carries, which announce nothing on resume under the session's own string. */
@@ -892,16 +892,37 @@ function stepsOf(document: SessionDocument): readonly Step[] {
   return document.trajectory.trajectories[0]?.steps ?? [];
 }
 
-/** `document` with `rows` as unrendered attachment steps inserted before the step at `index`, in order, each row's uuid counted on from the steps already there, so nested calls never repeat one. */
+/** `document` with `inserted` before the step at `index`, in order: the step form of the row helpers below, for a step planted otherwise than `rowStep` plants its row (a note row unrendered, another row rendered). */
+export function withStepsBefore(
+  document: SessionDocument,
+  inserted: readonly Step[],
+  index: number,
+): SessionDocument {
+  return withSteps(document, stepsOf(document).toSpliced(index, 0, ...inserted));
+}
+
+/** `document` with `rows` as attachment steps (`rowStep`) inserted before the step at `index`, in order, each row's uuid counted on from the steps already there, so nested calls never repeat one. */
 export function withRowsBefore(
   document: SessionDocument,
   rows: readonly JsonObject[],
   index: number,
 ): SessionDocument {
-  const steps = stepsOf(document);
-  const inserted = rows.map((row, at) => attachmentStep(`row-${steps.length + at}`, row));
+  const { length } = stepsOf(document);
 
-  return withSteps(document, steps.toSpliced(index, 0, ...inserted));
+  return withStepsBefore(
+    document,
+    rows.map((row, at) => rowStep(`row-${length + at}`, row)),
+    index,
+  );
+}
+
+// The step of a row planted as the harness writes it: the note's row rendered with the fixture profile's note on
+// the system side, since the derive reads its rendering; every other row unrendered, since the derive reads its
+// presence. A compaction's own unrendered note row is planted through `attachmentStep` and `withStepsBefore`.
+function rowStep(uuid: string, row: JsonObject): Step {
+  return row.type === NOTE_ROW.type
+    ? attachmentStep(uuid, row, PIECES.autoMode, "system")
+    : attachmentStep(uuid, row);
 }
 
 /**
@@ -1043,12 +1064,12 @@ export function placementsUnder(scratch: string): {
   };
 }
 
-/** `document` with `rows` as unrendered attachment steps before its last step, in order, each row's uuid counted on from the steps already there, so nested calls never repeat one. */
+/** `document` with `rows` as attachment steps (`rowStep`) before its last step, in order, each row's uuid counted on from the steps already there, so nested calls never repeat one. */
 export function withRows(document: SessionDocument, rows: readonly JsonObject[]): SessionDocument {
   return withRowsBefore(document, rows, stepsOf(document).length - 1);
 }
 
-/** `document` with `rows` as unrendered attachment steps before its compaction boundary, where a session the harness wrote carries them; refused without one. */
+/** `document` with `rows` as attachment steps (`rowStep`) before its compaction boundary, where a session the harness wrote carries them; refused without one. */
 export function withRowsBeforeCompaction(
   document: SessionDocument,
   rows: readonly JsonObject[],
