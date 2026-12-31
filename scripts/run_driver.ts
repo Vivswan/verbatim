@@ -13,7 +13,7 @@ import type { InsideInput, InsideResult, SandboxPaths } from "../src/sandbox/pro
 import { insideResultOf } from "../src/sandbox/process/run.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
-import { isPresent } from "../src/shared/fs.ts";
+import { isMissing, isPresent } from "../src/shared/fs.ts";
 import { textTurn } from "../tests/harnesses/example/harness/fixtures.ts";
 
 const USAGE = "usage: bun run driver <dist directory>";
@@ -59,12 +59,12 @@ async function failureOf(
   resultPath: string,
   exitCode: number | null,
 ): Promise<string | undefined> {
-  if (!isPresent(resultPath)) return `the driver wrote no result (exit ${exitCode})`;
-
   let result: InsideResult;
   try {
     result = insideResultOf(JSON.parse(readFileSync(resultPath, "utf8")), input.fence);
   } catch (error) {
+    if (isMissing(error)) return `the driver wrote no result (exit ${exitCode})`;
+
     return `${resultPath}: ${messageOf(error)}`;
   }
   if (result.outcome !== "ran") return `the turn ${result.outcome}: ${result.failure}`;

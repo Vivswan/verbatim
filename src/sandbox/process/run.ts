@@ -237,13 +237,17 @@ export function insideResultOf(value: unknown, fence: Fence): InsideResult {
 }
 
 async function readResult(path: string, collected: Collected, fence: Fence): Promise<InsideResult> {
-  if (!existsSync(path)) {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+
     throw new Error(
       `the fenced run wrote no result (exit ${collected.code}): ${firstLine(collected.stderr)}`,
     );
   }
 
-  const text = await readFile(path, "utf8");
   try {
     return insideResultOf(JSON.parse(text), fence);
   } catch (error) {
