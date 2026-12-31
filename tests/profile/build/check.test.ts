@@ -597,7 +597,7 @@ function censused(
   return withUnverified(reminded("notes.txt", leaf), listed);
 }
 
-test("an undeclared-site row one build alone lists at a leaf the other measured as varying is no drift either way; one at a leaf neither measured, or an unverified row of another kind on one side, is drift at its place; the rows' order is none", () => {
+test("an undeclared-site row one build alone lists at a leaf the other measured as varying is no drift either way; one at a leaf neither measured, or an unverified row of another kind on one side, is drift at its place; the rows' order is none; a request leaf's drift is matched by its request and leaf apart", () => {
   const reminders = { unstableSpan: claudeCodeSpans };
   const paths = (stored: Profile, rebuilt: Profile): string[] =>
     profileDrift(stored, rebuilt, reminders).entries.map((entry) => entry.path);
@@ -647,6 +647,29 @@ test("an undeclared-site row one build alone lists at a leaf the other measured 
   expect(paths(paired(censused(true, false, underMember)), paired(censused(false, false)))).toEqual(
     ["gaps.unverified[1]"],
   );
+  // A request leaf's drift is matched by its request and leaf apart: member `a`'s leaf `body.body.note` is no
+  // `body.note` of member `a.body`, though the two print alike, so an unowned `body.note` sets the second aside
+  // and leaves the first as drift at its path.
+  const nested = (note: string, memberNote: string): Profile => {
+    const base = censused(false, false);
+
+    return {
+      ...base,
+      request: {
+        ...base.request,
+        members: {
+          a: live({ model: "{model}", body: { note } }),
+          "a.body": live({ model: "{model}", note: memberNote }),
+        },
+      },
+      sessions: { ...base.sessions, members: { a: "session-a", "a.body": "session-a-body" } },
+      unstable_leaves: ["body.note"],
+    };
+  };
+  expect(paths(nested("one", "x"), nested("two", "x"))).toEqual([
+    "request.members.a.body.body.note",
+  ]);
+  expect(paths(nested("one", "x"), nested("one", "y"))).toEqual([]);
   const other: Gap = { kind: "compaction", note: "fresh: the suite has no compact step" };
   const listed = censused(true, false);
   const rows = listed.gaps.unverified;

@@ -110,21 +110,6 @@ function requestOf(keys: readonly (string | number)[]): RequestKeys | undefined 
   return fixed === undefined ? undefined : [fixed];
 }
 
-// Every live request both profiles hold: the fixed ones, and each member either names, once.
-function requestsOf(sides: Sides): RequestKeys[] {
-  const names = new Set([
-    ...Object.keys(sides.stored.request[MEMBERS]),
-    ...Object.keys(sides.rebuilt.request[MEMBERS]),
-  ]);
-
-  return [
-    ...FIXED.map((kind): RequestKeys => [kind]),
-    ...[...names].map(
-      (name): RequestKeys => [MEMBERS, memberNameOf(name, "the profile's request.members")],
-    ),
-  ];
-}
-
 // A live request in a profile, under the same keys as its session.
 function requestValue(profile: Profile, keys: RequestKeys): LiveRequest | null | undefined {
   if (keys[0] === MEMBERS) return ownValue(profile.request[MEMBERS], keys[1]);
@@ -201,11 +186,6 @@ function unownedLeaves(profile: Profile, varied: readonly string[] = []): string
   return difference([...profile.unstable_leaves, ...varied], profile.owned_leaves);
 }
 
-// The leaves under every live request both profiles hold, as the lists spell a leaf once for all.
-function requestPaths(requests: readonly RequestKeys[], leaves: readonly string[]): string[] {
-  return requests.flatMap((keys) => leaves.map((leaf) => ["request", ...keys, leaf].join(".")));
-}
-
 // The wire leaves either profile names and the rebuild's two runs varied in, owned by the grammar or not, as the
 // census left them unread at each build: one build's two runs may agree where another's did not.
 function measuredLeaves(sides: Sides): Set<string> {
@@ -216,27 +196,24 @@ function measuredLeaves(sides: Sides): Set<string> {
   ]);
 }
 
-// How a request leaf was measured, by the builds' lists: one build's two runs may agree where another's did not, so a
-// leaf either side measured is measured, and one side's unowned reading sets the leaf aside whatever the other owned.
+// How a request leaf was measured, by the builds' lists, which name a wire leaf once for every live request: the
+// leaf is matched under its request, read apart from the printed path (two requests' paths may print alike where a
+// member's name holds a dot). One build's two runs may agree where another's did not, so a leaf either side measured
+// is measured, and one side's unowned reading sets the leaf aside whatever the other owned.
 // A leaf the plug-in's rules declare joins the owned matcher at every read, under the unowned precedence above; a
 // build lists it only where its runs disagreed there.
-function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
+function leafMeasures(sides: Sides): (leaf: string) => LeafMeasure {
   const { stored, rebuilt, varied } = sides;
-  const requests = requestsOf(sides);
-  const unowned = leafMatcher(
-    requestPaths(requests, [...unownedLeaves(stored), ...unownedLeaves(rebuilt, varied)]),
-  );
-  const owned = leafMatcher(
-    requestPaths(requests, [
-      ...stored.owned_leaves,
-      ...rebuilt.owned_leaves,
-      ...declaredPaths(sides.namer),
-    ]),
-  );
+  const unowned = leafMatcher([...unownedLeaves(stored), ...unownedLeaves(rebuilt, varied)]);
+  const owned = leafMatcher([
+    ...stored.owned_leaves,
+    ...rebuilt.owned_leaves,
+    ...declaredPaths(sides.namer),
+  ]);
 
-  return (path) => {
-    if (unowned(path)) return "unowned";
-    if (owned(path)) return "owned";
+  return (leaf) => {
+    if (unowned(leaf)) return "unowned";
+    if (owned(leaf)) return "owned";
 
     return "unlisted";
   };
@@ -277,7 +254,7 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
 
     const leaf = pathOf(entry.keys.slice(1 + keys.length));
 
-    return leafMeasured(before, after, keys, sides, measure(entry.path), leaf);
+    return leafMeasured(before, after, keys, sides, measure(leaf), leaf);
   };
 }
 
