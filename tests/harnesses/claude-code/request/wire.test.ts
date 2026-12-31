@@ -7,18 +7,19 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { deleteInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit, partition } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
-import type {
-  ApiRequestBlobRow,
-  ApiRequestRow,
-  AttachmentRow,
-  Block,
-  Row,
-  StoreRow,
+import {
+  type ApiRequestBlobRow,
+  type ApiRequestRow,
+  type AttachmentRow,
+  type Block,
+  COMPACT_BOUNDARY,
+  type Row,
+  type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import {
@@ -29,10 +30,15 @@ import {
   type TurnAttachment,
   turnControlOf,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
-import { recordOf as storeRecordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import {
+  callIdsOf,
+  resultIdsOf,
+  recordOf as storeRecordOf,
+} from "../../../../src/harnesses/claude-code/store/retained.ts";
 import type {
   Placement,
   SessionDocument,
@@ -41,15 +47,20 @@ import type {
 import { LONG_STEPS } from "../../../../src/profile/probe/suite/long.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
+import type { SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Request } from "../../../../src/request/records.ts";
+import type { Message, Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
+  AGENT_ID,
   attachmentStep,
+  boundaryStep,
   COMPACTION_PROMPT,
+  COMPACTION_PROMPT_BARE,
   conversation,
   derive,
+  FIXTURE_FINAL,
   FORKED_SESSION,
   FULL_SESSION,
   FULL_TREE,
@@ -100,11 +111,6 @@ import {
 const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
 
 import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
-
-// The compaction prompt as a one-turn history gets it: without the sentence on the summarization request
-// itself, which the harness adds at two user turns or more.
-const COMPACTION_PROMPT_ONE_TURN =
-  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
 
 test("an action no content part names still sends its tool_use, as the writer stores it", async () => {
   const foreign = foreignDocument();
@@ -375,7 +381,7 @@ test("a call without a result goes without its tool_use block; the compaction af
 
 // Measured on five compactions: the long member's final response stays out of the compaction request and the prompt
 // joins the last results; a user turn after the last call sends the whole history and the prompt on its own.
-test("the compaction request leaves out the response after the last call's results unless a user turn followed that call", async () => {
+test("in a history without a launch, the compaction request leaves out the response after the last call's results unless a user turn followed that call", async () => {
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);
     const tidy = derive(
@@ -389,7 +395,7 @@ test("the compaction request leaves out the response after the last call's resul
     expect(
       last?.parts.map((part) => (part.type === "tool_result" ? part.call_id : part.type)),
     ).toEqual(["call-5", "call-6", "text"]);
-    expect(texts(last).at(-1)).toBe(COMPACTION_PROMPT_ONE_TURN);
+    expect(texts(last).at(-1)).toBe(COMPACTION_PROMPT_BARE);
     expect(texts(tidy.messages?.at(-1))[0]).toStartWith("Today's date is");
     expect(JSON.stringify(tidy.messages)).not.toContain("The notes are tidy.");
 
@@ -407,6 +413,520 @@ test("the compaction request leaves out the response after the last call's resul
     expect(JSON.stringify(continued.messages)).toContain("The notes are tidy.");
     expect(texts(continued.messages?.at(-3))).toEqual(["Done."]);
   });
+});
+
+function read(id: string): Action {
+  return toolAction(id, "read_file", { path: "notes.txt" }, "alpha\n");
+}
+
+// The id of the one call a fixture row makes or answers, none for any other row.
+function callIdOfRow(row: StoreRow): string | undefined {
+  return callIdsOf(row)[0] ?? resultIdsOf(row)[0];
+}
+
+// `rows` with the call and result rows of `call` moved to just before the first row `before` matches; a pair or a
+// destination the rows lack fails the test rather than leaving the launch where it was.
+function movedBefore(
+  rows: readonly StoreRow[],
+  call: string,
+  before: (row: StoreRow) => boolean,
+): StoreRow[] {
+  const [pair, rest] = partition(rows, (row) => callIdOfRow(row) === call);
+  const at = rest.findIndex(before);
+  if (pair.length !== 2 || at === -1) {
+    throw new Error(`the fixture lost the rows of ${call} or the move's destination`);
+  }
+
+  return rest.toSpliced(at, 0, ...pair);
+}
+
+// `rows` chained in file order: each row with a uuid hangs from the one before it, a boundary row logically.
+function relinked(rows: readonly StoreRow[]): StoreRow[] {
+  let parent: string | null = null;
+
+  return rows.map((row) => {
+    if (typeof row.uuid !== "string") return row;
+    const linked: StoreRow =
+      row.subtype === COMPACT_BOUNDARY
+        ? { ...row, parentUuid: null, logicalParentUuid: parent }
+        : { ...row, parentUuid: parent };
+    parent = row.uuid;
+
+    return linked;
+  });
+}
+
+// A fixture row cloned as row `n` of the rows a case appends, before or after a boundary: a fresh uuid and time,
+// `fields` over it.
+function clonedRow(row: StoreRow, n: number, fields: Record<string, unknown>): StoreRow {
+  return {
+    ...row,
+    ...fields,
+    uuid: `00000000-0000-4000-8000-0000000009${String(n).padStart(2, "0")}`,
+    timestamp: `2026-03-04T09:00:${String(10 + n).padStart(2, "0")}.000Z`,
+  };
+}
+
+// The fixture's rows through its summary, the boundary preserving the rows `preserved` names (all of its own under
+// "all"), then a turn of a prompt, a clean Bash call with its result, and a response, as a session the harness
+// continued after its own compaction.
+function continuedAfterBoundary(
+  rows: readonly StoreRow[],
+  preserved: readonly string[] | "all",
+): StoreRow[] {
+  const summary = rows.findIndex((row) => row.isCompactSummary === true);
+  const prompt = rows.find(
+    (row) =>
+      row.type === "user" &&
+      row.isCompactSummary !== true &&
+      typeof (row.message as JsonObject).content === "string",
+  );
+  const call = rows.find((row) => row.type === "assistant" && callIdOfRow(row) === "toolu_003");
+  const result = rows.find((row) => row.type === "user" && callIdOfRow(row) === "toolu_003");
+  const text = rows.find(
+    (row) => row.type === "assistant" && String((row.message as JsonObject).id) === "msg_006",
+  );
+  if (summary === -1 || !prompt || !call || !result || !text) {
+    throw new Error("the fixture lost the summary or a row the test clones");
+  }
+  const kept = rows.slice(0, summary + 1).map((row) => {
+    if (row.subtype !== COMPACT_BOUNDARY || preserved === "all") return row;
+    const metadata = row.compactMetadata as JsonObject;
+    const uuids = preserved.map((tail) => `00000000-0000-4000-8000-0000000000${tail}`);
+
+    return {
+      ...row,
+      compactMetadata: {
+        ...metadata,
+        preservedMessages: {
+          ...(metadata.preservedMessages as JsonObject),
+          uuids,
+          allUuids: uuids,
+        },
+      },
+    };
+  });
+  const callClone = clonedRow(call, 2, {
+    message: {
+      ...(call.message as JsonObject),
+      id: "msg_901",
+      content: [
+        {
+          type: "tool_use",
+          id: "toolu_901",
+          name: "Bash",
+          input: { command: "wc -l notes.txt", description: "Count the lines" },
+        },
+      ],
+    },
+  });
+
+  return [
+    ...kept,
+    clonedRow(prompt, 1, { message: { role: "user", content: "Continue." } }),
+    callClone,
+    clonedRow(result, 3, {
+      message: {
+        role: "user",
+        content: [
+          {
+            tool_use_id: "toolu_901",
+            type: "tool_result",
+            content: "1 notes.txt",
+            is_error: false,
+          },
+        ],
+      },
+      toolUseResult: { stdout: "1 notes.txt", stderr: "", interrupted: false, isImage: false },
+      sourceToolAssistantUUID: callClone.uuid,
+    }),
+    clonedRow(text, 4, {
+      message: {
+        ...(text.message as JsonObject),
+        id: "msg_902",
+        content: [{ type: "text", text: "Listed." }],
+      },
+    }),
+  ];
+}
+
+// The fixture's rows before its first response, then one response of two rows: its thinking row and its final
+// text row cloned under one message id, the shape the harness writes a response with a thinking block in.
+function oneResponseOfTwoRows(rows: readonly StoreRow[]): StoreRow[] {
+  const first = rows.findIndex((row) => row.type === "assistant");
+  const thinking = rows.find((row) => {
+    const message = row.message as JsonObject;
+    return row.type === "assistant" && (message.content as JsonObject[])[0]?.type === "thinking";
+  });
+  const text = rows.find(
+    (row) => row.type === "assistant" && String((row.message as JsonObject).id) === "msg_006",
+  );
+  if (first === -1 || !thinking || !text)
+    throw new Error("the fixture lost a response row the test clones");
+
+  return [
+    ...rows.slice(0, first),
+    clonedRow(thinking, 5, { message: { ...(thinking.message as JsonObject), id: "msg_903" } }),
+    clonedRow(text, 6, {
+      message: { ...(text.message as JsonObject), id: "msg_903" },
+      apiBlockIndex: 1,
+    }),
+  ];
+}
+
+// `rows` with the launch's call joined to the Bash response before it as a second block, the harness's shape for
+// two calls in one response: call, call, result, result, then the text.
+function parallelBatch(rows: readonly StoreRow[]): StoreRow[] {
+  const bashCall = rows.find((row) => row.type === "assistant" && callIdOfRow(row) === "toolu_003");
+  const agentCall = rows.find(
+    (row) => row.type === "assistant" && callIdOfRow(row) === "toolu_004",
+  );
+  const bashResult = rows.find((row) => row.type === "user" && callIdOfRow(row) === "toolu_003");
+  const agentResult = rows.find((row) => row.type === "user" && callIdOfRow(row) === "toolu_004");
+  if (!bashCall || !agentCall || !bashResult || !agentResult) {
+    throw new Error("the fixture lost a row of its Bash or Agent round");
+  }
+  const joined: StoreRow = {
+    ...agentCall,
+    message: { ...(agentCall.message as JsonObject), id: (bashCall.message as JsonObject).id },
+    apiBlockIndex: 1,
+  };
+  const batch = new Set([bashCall, agentCall, bashResult, agentResult]);
+  const at = rows.indexOf(bashCall);
+  const rest = rows.filter((row) => !batch.has(row));
+
+  return rest.toSpliced(at, 0, bashCall, joined, bashResult, agentResult);
+}
+
+// The fixture's rows before its compaction boundary, the launch's result row carrying `result` as its toolUseResult.
+function beforeBoundary(
+  rows: readonly StoreRow[],
+  result: JsonValue = {
+    isAsync: true,
+    status: "async_launched",
+    agentId: AGENT_ID,
+    description: "Count the notes",
+  },
+): StoreRow[] {
+  const boundary = rows.findIndex((row) => row.subtype === COMPACT_BOUNDARY);
+  if (boundary === -1) throw new Error("the fixture lost its compaction boundary");
+
+  return rows
+    .slice(0, boundary)
+    .map((row) =>
+      row.type === "user" && callIdOfRow(row) === "toolu_004"
+        ? { ...row, toolUseResult: result }
+        : row,
+    );
+}
+
+// The fixture's rows before its boundary, then the person's next prompt left unanswered.
+function trailingPrompt(rows: readonly StoreRow[]): StoreRow[] {
+  const before = beforeBoundary(rows);
+  const prompt = before.find(
+    (row) => row.type === "user" && typeof (row.message as JsonObject).content === "string",
+  );
+  if (!prompt) throw new Error("the fixture lost its prompt rows");
+
+  return [...before, clonedRow(prompt, 7, { message: { role: "user", content: "Thanks." } })];
+}
+
+// The full fixture's rows, `edit` applied and the chain relinked, written under `home` and read back as the harness
+// reads them, so every result row keeps the fields the reader retains and the writer keeps.
+async function fixtureSession(
+  home: string,
+  edit: (rows: readonly StoreRow[]) => readonly StoreRow[],
+): Promise<SessionDocument> {
+  const all = await rowsOf<StoreRow>(FULL_SESSION);
+  const path = sessionPath(home, WORKSPACE, SESSION_ID);
+  await writeRows(path, relinked(edit(all)));
+
+  return readSession(path);
+}
+
+// What the compaction prompt's message joined: nothing, the results before it, or the person's unanswered prompt.
+function joinedAs(prompt: Message | undefined): "alone" | "results" | "prompt" {
+  if (prompt?.parts.some((part) => part.type === "tool_result")) return "results";
+
+  return texts(prompt).length > 1 ? "prompt" : "alone";
+}
+
+// The part types of the message right before `prompt` among `messages`.
+function partsBefore(messages: readonly Message[], prompt: Message | undefined): readonly string[] {
+  const before = prompt === undefined ? undefined : messages[messages.indexOf(prompt) - 1];
+
+  return (before?.parts ?? []).map((part) => part.type);
+}
+
+// The shapes the gaps rows `compaction-tail` and `compaction-prompt` were measured on, each pinned to the live
+// outcome: whether the final response stays, what the prompt joins, and whether the sentence is on.
+test("a compaction keeps the response after a background launch's result and sends the prompt alone; the sentence on the request itself comes after a second response, never on a prompt that joins a message", async () => {
+  interface Case {
+    /** The shape, as the failure names it. */
+    readonly name: string;
+
+    /** The session, laid under the case's scratch home where the fixture's rows make it. */
+    readonly document: (home: string) => Promise<SessionDocument>;
+
+    /** Whether the session is the fixture's, placed at the fixture's workspace. */
+    readonly fixture: boolean;
+
+    /** The last response's text, whose presence `kept` pins. */
+    readonly final: string;
+
+    /** Whether the last response stays in the request. */
+    readonly kept: boolean;
+
+    /** What the prompt joins: nothing, the results before it, or the person's unanswered prompt. */
+    readonly prompt: "alone" | "results" | "prompt";
+
+    /** Whether the prompt carries the sentence on the request itself. */
+    readonly sentence: boolean;
+
+    /** The slots the derive runs under, the probe's by default. */
+    readonly slots?: SlotValues;
+
+    /** The origin the prompt's message carries, where a case pins it. */
+    readonly origin?: Message["origin"];
+
+    /** The parts of the response before the prompt, where a case pins them. */
+    readonly parts?: readonly string[];
+  }
+  const fixture = (edit: (rows: readonly StoreRow[]) => readonly StoreRow[]) => (home: string) =>
+    fixtureSession(home, edit);
+  // The launch's output edited after the read: the writer then drops the row's structured result, status included.
+  const editedLaunch = async (home: string): Promise<SessionDocument> => {
+    const read = await fixtureSession(home, (rows) => beforeBoundary(rows));
+    const steps = read.trajectory.trajectories[0]?.steps ?? [];
+    const at = steps.findIndex((step) =>
+      (step.actions ?? []).some((action) => action.name === "Agent"),
+    );
+    if (at === -1) throw new Error("the fixture lost its Agent call");
+
+    return setInUnsafe(
+      read,
+      ["trajectory", "trajectories", 0, "steps", at, "actions", 0, "output", 0, "text"],
+      "Edited.",
+    );
+  };
+  const suite = (id: string, steps: readonly Step[]) => () =>
+    Promise.resolve(suiteDocument(id, steps));
+  const cases: readonly Case[] = [
+    {
+      name: "a launch's result last",
+      document: fixture((rows) => beforeBoundary(rows)),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: true,
+      prompt: "alone",
+      sentence: true,
+    },
+    {
+      name: "the status alone names a launch",
+      document: fixture((rows) => beforeBoundary(rows, { status: "async_launched" })),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: true,
+      prompt: "alone",
+      sentence: true,
+    },
+    {
+      name: "isAsync alone names none",
+      document: fixture((rows) => beforeBoundary(rows, { isAsync: true })),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: false,
+      prompt: "results",
+      sentence: false,
+      // The result's message names its step once the prompt joins it, as the result alone names its call.
+      origin: { from: "step", step: 13 },
+    },
+    {
+      name: "the result's text alone names none",
+      document: fixture((rows) =>
+        beforeBoundary(rows, { agentId: AGENT_ID, description: "Count the notes" }),
+      ),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: false,
+      prompt: "results",
+      sentence: false,
+    },
+    {
+      name: "a launch's result edited after the read names none",
+      document: editedLaunch,
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: false,
+      prompt: "results",
+      sentence: false,
+    },
+    {
+      name: "a launch mid-turn, a plain call last",
+      document: fixture((rows) =>
+        movedBefore(beforeBoundary(rows), "toolu_004", (row) => callIdOfRow(row) === "toolu_003"),
+      ),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: true,
+      prompt: "alone",
+      sentence: true,
+    },
+    {
+      name: "a launch on an earlier turn",
+      document: fixture((rows) =>
+        movedBefore(
+          beforeBoundary(rows),
+          "toolu_004",
+          (row) => row.type === "assistant" && String((row.message as JsonObject).id) === "msg_002",
+        ),
+      ),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: true,
+      prompt: "alone",
+      sentence: true,
+    },
+    {
+      name: "a launch before an unpreserved boundary",
+      document: fixture((rows) => continuedAfterBoundary(rows, [])),
+      fixture: true,
+      final: "Listed.",
+      kept: false,
+      prompt: "results",
+      sentence: false,
+    },
+    {
+      name: "a launch preserved across a boundary",
+      document: fixture((rows) => continuedAfterBoundary(rows, "all")),
+      fixture: true,
+      final: "Listed.",
+      kept: true,
+      prompt: "alone",
+      sentence: true,
+    },
+    {
+      name: "a launch's sibling preserved, the launch not",
+      document: fixture((rows) => continuedAfterBoundary(parallelBatch(rows), ["17"])),
+      fixture: true,
+      final: "Listed.",
+      kept: false,
+      prompt: "results",
+      sentence: false,
+    },
+    {
+      name: "a launch and its sibling both preserved",
+      document: fixture((rows) =>
+        continuedAfterBoundary(parallelBatch(rows), ["16", "17", "18", "19", "20"]),
+      ),
+      fixture: true,
+      final: "Listed.",
+      kept: true,
+      prompt: "alone",
+      sentence: true,
+    },
+    {
+      name: "a launch, then an unanswered prompt",
+      document: fixture(trailingPrompt),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: true,
+      prompt: "prompt",
+      sentence: false,
+    },
+    {
+      name: "a plain tail, two prompts",
+      document: suite("probe-plain-tail", [
+        userStep("Read it."),
+        agentStep("Reading.", [read("c1")]),
+        agentStep("Read."),
+        userStep("List them."),
+        agentStep("Listing.", [read("c2")]),
+        agentStep("Listed."),
+      ]),
+      fixture: false,
+      final: "Listed.",
+      kept: false,
+      prompt: "results",
+      sentence: false,
+    },
+    {
+      name: "one response of two rows",
+      document: fixture(oneResponseOfTwoRows),
+      fixture: true,
+      final: FIXTURE_FINAL,
+      kept: true,
+      prompt: "alone",
+      sentence: false,
+      slots: { model: SESSION_MODEL },
+      parts: ["reasoning", "text"],
+    },
+    {
+      name: "one response since the boundary",
+      document: suite("probe-one-response", [
+        userStep("Say hi."),
+        agentStep("Hi."),
+        boundaryStep(),
+        userStep("Continue."),
+        agentStep("Continuing."),
+      ]),
+      fixture: false,
+      final: "Continuing.",
+      kept: true,
+      prompt: "alone",
+      sentence: false,
+    },
+    {
+      name: "two prompts, no tools",
+      document: suite("probe-two-prompts", [
+        userStep("Say hi."),
+        agentStep("Hi."),
+        userStep("Again."),
+        agentStep("Hi again."),
+      ]),
+      fixture: false,
+      final: "Hi again.",
+      kept: true,
+      prompt: "alone",
+      sentence: true,
+    },
+    {
+      name: "an unanswered prompt last",
+      document: suite("probe-unanswered", [
+        userStep("Say hi."),
+        agentStep("Hi."),
+        userStep("Again."),
+        agentStep("Hi again."),
+        userStep("Thanks."),
+      ]),
+      fixture: false,
+      final: "Hi again.",
+      kept: true,
+      prompt: "prompt",
+      sentence: false,
+    },
+  ];
+  for (const { name, document, fixture: real, final, slots, origin, parts, ...expected } of cases) {
+    await withScratch(async (home) => {
+      const { placement, fixturePlacement } = placementsUnder(home);
+      const where = real ? fixturePlacement : placement;
+      const messages =
+        derive(await document(home), { type: "compact" }, where, slots ?? {}).messages ?? [];
+      const prompt = messages.findLast((message) => texts(message).at(-1)?.startsWith("CRITICAL"));
+      const text = texts(prompt).at(-1);
+      expect([COMPACTION_PROMPT, COMPACTION_PROMPT_BARE], name).toContain(text ?? "");
+      expect(prompt?.extras?.role ?? prompt?.role, name).toBe("user");
+
+      const outcome = {
+        kept: JSON.stringify(messages).includes(final),
+        prompt: joinedAs(prompt),
+        sentence: text === COMPACTION_PROMPT,
+      };
+      expect(outcome, name).toEqual(expected);
+      if (origin !== undefined) expect(prompt?.origin, name).toEqual(origin);
+      if (parts !== undefined) expect(partsBefore(messages, prompt), name).toEqual(parts);
+    });
+  }
 });
 
 // A session the harness wrote: `call` answered, the budget row it persisted after the result, then its response.

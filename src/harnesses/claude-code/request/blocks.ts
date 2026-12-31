@@ -1081,15 +1081,32 @@ function calledTool(rows: readonly StoreRow[], callId: string): string | undefin
   return undefined;
 }
 
+// A written result row marking an async launch: the writer keeps the marker only while the result's content hashes
+// the same, so an edited output launches nothing. The status alone marks one (fenced compactions: `isAsync` alone
+// and the result's text did not).
+function isLaunchRow(row: StoreRow): boolean {
+  return (
+    row.type === "user" &&
+    isJsonObject(row.toolUseResult) &&
+    row.toolUseResult.status === ASYNC_LAUNCHED
+  );
+}
+
+/** The result rows a background launch left its status on, by uuid, among `rows` as the write lays them; a compaction's request keeps its whole history over one since the last boundary (GAPS `compaction-tail`). */
+export function launchedRows(rows: readonly StoreRow[]): ReadonlySet<string> {
+  return new Set(
+    rows.filter(isLaunchRow).flatMap((row) => (typeof row.uuid === "string" ? [row.uuid] : [])),
+  );
+}
+
 // The background agents the written file launched and never heard back from: each result row of an Agent call
 // whose `toolUseResult` marks an async launch, in file order (the harness listed two agents by their result rows,
-// reversed against their calls), less those a user row's text names in a task notification. The writer keeps the
-// marker only while the result's content hashes the same, so an edited output launches nothing. The whole file is
+// reversed against their calls), less those a user row's text names in a task notification. The whole file is
 // read: the harness announced a launch from before its own compaction boundary.
 function unfinishedAgents(rows: readonly StoreRow[]): LaunchedAgent[] {
   const launched = rows.flatMap((row): LaunchedAgent[] => {
-    const result = row.type === "user" ? row.toolUseResult : undefined;
-    if (!isJsonObject(result) || result.status !== ASYNC_LAUNCHED) return [];
+    if (!isLaunchRow(row)) return [];
+    const result = row.toolUseResult as JsonObject;
     // The result row as the store classifies one: its head run of results answers the calls.
     const [callId] = resultIdsOf(row);
     if (callId === undefined || calledTool(rows, callId) !== AGENT_TOOL) return [];

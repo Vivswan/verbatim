@@ -16,7 +16,7 @@
 
 import { constants } from "node:buffer";
 import { createHash } from "node:crypto";
-import { partition } from "es-toolkit";
+import { once, partition } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
 import type {
@@ -91,6 +91,7 @@ const BATCHING_REMINDER_KIND = "batching_reminder_sent";
 // The note a compaction leaves per file read before it: the one reminder the harness joins to a note before it with
 // the seam newline (the after-compaction suite; a session with two such rows before a session_context row).
 const FILE_REFERENCE_KIND = "compact_file_reference";
+
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
 // A queued command the harness kept unrendered renders at request time under the heading its nested flag picks: a
 // command the harness queued itself, or one the person typed while the model worked (GAPS attachment-meta).
@@ -262,7 +263,15 @@ interface ItemFields {
 
 /** A row's message or a response, which the harness normalizes into the messages. */
 interface MessageItem extends ItemFields {
-  readonly kind: "user" | "results" | "assistant";
+  readonly kind: "user" | "assistant";
+}
+
+/** The results answering a response's calls, as one user message. */
+interface ResultsItem extends ItemFields {
+  readonly kind: "results";
+
+  /** The rows among them holding a background launch's result, which keep a compaction's whole history while a boundary keeps them (GAPS `compaction-tail`). */
+  readonly launches: readonly string[];
 }
 
 /** An attachment on its row's side, with what only an attachment can be. */
@@ -277,7 +286,7 @@ interface AttachmentItem extends ItemFields {
 }
 
 /** One piece of the conversation in chain order. */
-type Item = MessageItem | AttachmentItem;
+type Item = MessageItem | ResultsItem | AttachmentItem;
 
 /** One message as the harness normalized it, with the rows behind it. */
 interface Composed {
@@ -1001,24 +1010,28 @@ class Composer {
   readonly #layout: Layout;
   readonly #tools: Tools;
   readonly #answers: ReadonlyMap<string, Block>;
+  readonly #launches: ReadonlySet<string>;
   readonly #controls: TurnControls | undefined;
   #dropped: ComposedMessage[] = [];
   #items: Item[] = [];
+
+  // Read once the steps are all added, the pieces then standing as a compaction turn reads them.
+  readonly #compactionHistory = once((): readonly Item[] => this.#compactionOf(this.#items));
 
   constructor(
     blobs: Blobs,
     trajectory: TrajectoryWithSteps,
     layout: Layout,
     tools: Tools,
-    answers: ReadonlyMap<string, Block>,
-    controls: TurnControls | undefined,
+    options: ComposeOptions,
   ) {
     this.#blobs = blobs;
     this.#trajectory = trajectory;
     this.#layout = layout;
     this.#tools = tools;
-    this.#answers = answers;
-    this.#controls = controls;
+    this.#answers = options.answers ?? new Map();
+    this.#launches = options.launches ?? new Set();
+    this.#controls = options.controls;
   }
 
   add(step: Step, index: number): void {
@@ -1037,9 +1050,16 @@ class Composer {
     }
   }
 
-  /** The history's user turns, the summary after a compaction among them, the harness's own command rows too (whether it counts those is unmeasured, GAPS `compaction-prompt`). */
-  get prompts(): number {
-    return this.#items.filter((item) => item.kind === "user" && !item.meta).length;
+  /** What the history a compaction sends shows, its calls paired as the harness sends them: whether it ends in a response, and how many responses it holds. */
+  get facts(): HistoryFacts {
+    const sent = paired(this.#compactionHistory()).filter(
+      (item) => item.kind !== "attachment" && !sendsNothing(item),
+    );
+
+    return {
+      answered: sent.at(-1)?.kind === "assistant",
+      responses: sent.filter((item) => item.kind === "assistant").length,
+    };
   }
 
   // Whether the history's tail awaits a response: the last row that sends as a user message after the last
@@ -1166,19 +1186,24 @@ class Composer {
     return [...this.#history(turn), ...response, ...queued, text, ...attachments];
   }
 
+  #history(turn: TurnItems): readonly Item[] {
+    return turn.kind === "compaction" ? this.#compactionHistory() : this.#items;
+  }
+
   // What a compaction summarizes: the history less the response after the last call's results when no prompt of the
-  // person's followed that call, so the prompt joins the results' message (five fenced compactions, the build's two
-  // and three probes); a user turn after the last call, or no call at all, sends the whole history.
-  #history(turn: TurnItems): Item[] {
-    if (turn.kind !== "compaction") return this.#items;
-
-    const lastCall = this.#items.findLastIndex((item) => item.called);
-    const after = this.#items.slice(lastCall + 1);
+  // person's followed that call, so the prompt joins the results' message; a background launch's result among the
+  // pieces, a user turn after the last call, or no call at all, sends the whole history (GAPS `compaction-tail`).
+  #compactionOf(items: readonly Item[]): readonly Item[] {
+    const lastCall = items.findLastIndex((item) => item.called);
+    const after = items.slice(lastCall + 1);
     const response = after.findIndex((item) => item.kind === "assistant");
-    if (lastCall === -1 || response === -1) return this.#items;
-    if (after.some((item) => item.kind === "user" && item.awaited)) return this.#items;
+    if (lastCall === -1 || response === -1) return items;
+    if (items.some((item) => item.kind === "results" && item.launches.length > 0)) {
+      return items;
+    }
+    if (after.some((item) => item.kind === "user" && item.awaited)) return items;
 
-    return this.#items.toSpliced(lastCall + 1 + response, 1);
+    return items.toSpliced(lastCall + 1 + response, 1);
   }
 
   // A piece of step `step`: an attachment with its blocks' part origins and the flags only an attachment carries,
@@ -1200,13 +1225,13 @@ class Composer {
     blocks?: readonly Block[],
   ): MessageItem;
   #item(
-    kind: Item["kind"],
+    kind: MessageItem["kind"] | "attachment",
     side: RenderedRole,
     step: Step,
     stepId: number,
     awaited: boolean,
     blocks: readonly Block[] = blocksOf(step.content ?? [], this.#blobs),
-  ): Item {
+  ): MessageItem | AttachmentItem {
     const fields: ItemFields = {
       side,
       blocks,
@@ -1251,6 +1276,7 @@ class Composer {
         this.#answers.get(action.action_id) ??
         resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
     );
+    const rows = answered.flatMap((action) => rowUuids(action));
     this.#items.push({
       kind: "results",
       side: null,
@@ -1258,10 +1284,11 @@ class Composer {
       origin: responseOrigin(stepId, results),
       blockOrigins: results.map(() => undefined),
       owner: true,
-      rows: answered.flatMap((action) => rowUuids(action)),
+      rows,
       awaited: true,
       meta: false,
       called: false,
+      launches: rows.filter((uuid) => this.#launches.has(uuid)),
       tail: false,
       stop: false,
     });
@@ -1336,7 +1363,13 @@ class Composer {
     const { preserved, anchor } = compactMetadataOf(step);
     this.#dropped.push(...this.#controlled(compose(this.#items, this.#layout, this.#tools)));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
-    const kept = this.#items.filter((item) => item.rows.some((uuid) => preserved.has(uuid)));
+    // A results piece kept by one of its rows keeps the launch rows the boundary kept, not a sibling it left behind.
+    const kept = this.#items.flatMap((item): Item[] => {
+      if (!item.rows.some((uuid) => preserved.has(uuid))) return [];
+      if (item.kind !== "results") return [item];
+
+      return [{ ...item, launches: item.launches.filter((uuid) => preserved.has(uuid)) }];
+    });
     // A result the boundary did not keep stays behind with its response, and the turn read from its row's other
     // blocks with it: the harness sends nothing before its boundary that the boundary does not name.
     const tail = this.#items
@@ -1441,9 +1474,13 @@ export interface Composition {
   readonly firstText: string;
 }
 
-/** What the history shows before a turn is added: its user turns, which the compaction prompt's wording follows. */
+/** What the history a compaction sends shows before its prompt is added, which the prompt's wording follows (GAPS `compaction-prompt`). */
 export interface HistoryFacts {
-  readonly prompts: number;
+  /** Whether it ends in a response, so the prompt is a message of its own. */
+  readonly answered: boolean;
+
+  /** How many responses it holds. */
+  readonly responses: number;
 }
 
 /** What a composition carries beyond the history's steps: each absent, the steps compose alone. */
@@ -1453,6 +1490,9 @@ export interface ComposeOptions {
 
   /** By call id, the block the harness answers a call with on resume, the first result row in the written file for it (GAPS forked-chain); the derive alone has any, and the writer composes each step's own. */
   readonly answers?: ReadonlyMap<string, Block>;
+
+  /** The result rows a background launch left its status on, by uuid, read off the written rows (GAPS `compaction-tail`); the derive alone has any. */
+  readonly launches?: ReadonlySet<string>;
 
   /** The per-turn control, placed where the layout sends one. */
   readonly controls?: TurnControls;
@@ -1466,11 +1506,10 @@ export function composeMessages(
   tools: Tools,
   options: ComposeOptions = {},
 ): Composition {
-  const { turnOf, answers = new Map(), controls } = options;
-  const composer = new Composer(blobs, trajectory, layout, tools, answers, controls);
+  const composer = new Composer(blobs, trajectory, layout, tools, options);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
-  return composer.finish(turnOf?.({ prompts: composer.prompts }));
+  return composer.finish(options.turnOf?.(composer.facts));
 }
 
 /** The forms the harness sent a composed message in, as its request index hashes them: as a later request sends it, its control under `CONTROL_KEY`, and, where it appended blocks once (the batching reminder's text), with them after the content. */

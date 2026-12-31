@@ -53,15 +53,18 @@ import {
   attributionAgain,
   beforeCompaction,
   bodyEffortOf,
+  boundaryStep,
   CARRIED_ROWS,
   COMPACT_CONTROL,
   COMPACTION_PROMPT,
+  COMPACTION_PROMPT_BARE,
   CONTEXT_PIECES,
   CONTROL,
   chained,
   controlsOf,
   conversation,
   derive,
+  FIXTURE_FINAL,
   FULL_SESSION,
   FULL_SLOTS,
   FULL_TREE,
@@ -321,7 +324,7 @@ test("every message and system block names what it renders: a written session's 
   });
 });
 
-test("a compaction turn leaves out the response after the last call's results and appends the prompt to that results message; a waiting user message takes the prompt too", async () => {
+test("a compaction turn after a background launch keeps the response after the last results and sends the prompt alone with the sentence; a waiting user message takes the prompt, bare", async () => {
   await withScratch(async (home) => {
     const document = await readSession(await beforeCompaction(home));
     const request = derive(
@@ -330,15 +333,13 @@ test("a compaction turn leaves out the response after the last call's results an
       { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
-    // The fixture's last turn ends in a call, its results, and a response: the response stays out of the request
-    // and the prompt joins the results' message, as the harness's compaction leaves the newest round aside.
-    const messages = request.messages ?? [];
-    const last = messages.at(-1);
-    expect(last?.role).toBe("user");
-    // The result's message names its call alone while it is that one block; with the prompt in it, the step.
-    expect(last?.origin).toEqual({ from: "step", step: 13 });
-    expect(texts(last).at(-1)).toBe(COMPACTION_PROMPT);
-    expect(JSON.stringify(messages)).not.toContain("The folder is missing");
+    // The fixture's last turn ends in a launch's result and a response: both stay, and the prompt follows them.
+    const [response, prompt] = (request.messages ?? []).slice(-2);
+    expect(texts(response)).toEqual([FIXTURE_FINAL]);
+    expect(prompt?.parts.map((part) => part.type)).toEqual(["text"]);
+    expect(prompt?.extras?.role ?? prompt?.role).toBe("user");
+    expect(prompt?.origin).toEqual({ from: "turn" });
+    expect(texts(prompt)).toEqual([COMPACTION_PROMPT]);
   });
   const foreign = foreignDocument();
   await withScratch((home) => {
@@ -349,7 +350,7 @@ test("a compaction turn leaves out the response after the last call's results an
       {},
     );
     const [waiting, date] = (request.messages ?? []).slice(-2);
-    expect(texts(waiting).slice(-2)).toEqual(["Thanks.\n", COMPACTION_PROMPT]);
+    expect(texts(waiting).slice(-2)).toEqual(["Thanks.\n", COMPACTION_PROMPT_BARE]);
     expect(texts(date)).toEqual([`Today's date is ${FULL_SLOTS.date}.`]);
     expect(JSON.stringify(request.messages)).not.toContain("No response requested.");
   });
@@ -1195,7 +1196,7 @@ test("a compact turn on a session the harness never opened carries the instructi
       {},
     );
     const [prompt, date] = (request.messages ?? []).slice(-2);
-    expect(texts(prompt).at(-1)).toBe(COMPACTION_PROMPT);
+    expect(texts(prompt).at(-1)).toBe(COMPACTION_PROMPT_BARE);
     expect(date).toMatchObject({ extras: { role: "system" } });
     expect(texts(date)).toEqual([`Today's date is ${localDate()}.`]);
     expect(texts(prompt)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
@@ -1555,17 +1556,7 @@ function afterBoundary(responses: number, after = 1): SessionDocument {
   const steps: Step[] = [
     userStep("Count."),
     ...Array.from({ length: responses }, (_, at) => agentStep(`Row ${at + 1}.`)),
-    {
-      source: "system",
-      compaction: {
-        trigger: "compaction",
-        boundary: "replace",
-        summary: "Summary: counted.",
-        tokens_before: 5000,
-        tokens_after: 300,
-      },
-      content: [{ type: "text", text: "Context compacted." }],
-    },
+    boundaryStep(),
     ...Array.from({ length: after }, (_, at) => agentStep(`After ${at + 1}.`)),
   ];
 

@@ -1044,11 +1044,18 @@ export const COMPACT_CONTROL = { effort: "low" };
 export const LAB_SKILLS = `${PIECES.skills}\n- workflow-authoring: Reference for writing a Workflow tool script.`;
 
 /**
- * The fixture's compaction prompt as the probe's two-turn compaction carries it, with the sentence on the
- * summarization request itself, which the harness adds at two user turns or more.
+ * The fixture's compaction prompt as the probe's compaction carries it, with the sentence on the summarization
+ * request itself, which the harness adds when the history as sent ends in a response and holds two or more.
  */
 export const COMPACTION_PROMPT =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
+
+/** The same prompt bare, as a history that ends unanswered or holds one response gets it. */
+export const COMPACTION_PROMPT_BARE =
+  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
+
+/** The full fixture's final response, which a background launch's result keeps in the compaction request. */
+export const FIXTURE_FINAL = "The folder is missing; the count is delegated.";
 
 /** The bytes of the image fixture the person's prompts name. */
 export const PNG = Buffer.from("png");
@@ -1122,6 +1129,21 @@ export function derive(
 /** A session document of the probe suite's shape under `id`, holding `steps` as its one trajectory. */
 export function suiteDocument(id: string, steps: readonly Step[]): SessionDocument {
   return { trajectory: suiteDoc(id, steps), blobs: new Map() };
+}
+
+/** A compaction boundary step with every field the store's walk requires, preserving no row. */
+export function boundaryStep(): Step {
+  return {
+    source: "system",
+    compaction: {
+      trigger: "compaction",
+      boundary: "replace",
+      summary: "Summary: counted.",
+      tokens_before: 5000,
+      tokens_after: 300,
+    },
+    content: [{ type: "text", text: "Context compacted." }],
+  };
 }
 
 /**

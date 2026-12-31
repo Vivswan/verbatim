@@ -83,6 +83,7 @@ import {
   gitStatusText,
   instructionsText,
   type LaunchEnvironment,
+  launchedRows,
   memoryPath,
   memoryText,
   type ResumedInstructions,
@@ -143,6 +144,7 @@ import {
   type ComposedMessage,
   composeMessages,
   effectiveEffort,
+  type HistoryFacts,
   isPersonsTurn,
   type Layout,
   layoutOf,
@@ -326,11 +328,10 @@ const WORKFLOW_SKILL = "workflow-authoring";
 // The one tool the todo switch lists when the tasks variable is off, in place of the four Task tools.
 const TODO_TOOL_NAMES = ["TodoWrite"];
 
-// The sentence the compaction prompt's sixth item ends with when the history holds two user turns or more (five
-// such compactions measured, none of seven with one): the probe's compaction had two, so the clone carries it.
-const MULTI_TURN_NOTE = / This summarization request itself [^\n]*/;
-
-const MULTI_TURN = 2;
+// The sentence the compaction prompt's sixth item ends with when the history as sent ends in a response and holds
+// two responses or more (GAPS `compaction-prompt`): the probe's compaction held more, so the clone carries it.
+const REQUEST_SENTENCE = / This summarization request itself [^\n]*/;
+const SENTENCE_RESPONSES = 2;
 
 /** How the harness meets a turn: a session it has not written yet or one verbatim wrote, the first turn after its own compaction, or one more turn. */
 type Situation = "opening" | "reopening" | "continuing";
@@ -1228,14 +1229,16 @@ function openingAttachments(
   ];
 }
 
-function promptText(exemplars: LiveRequests, prompts: number): string {
+function promptText(exemplars: LiveRequests, history: HistoryFacts): string {
   const last = bodyMessages(exemplars.compact?.body ?? {}).at(-1);
   const block = last?.content.at(-1);
   if (last?.role !== "user" || block?.type !== TEXT || typeof block.text !== "string") {
     throw new Error("the profile's compaction request does not end in the compaction prompt");
   }
 
-  return prompts < MULTI_TURN ? block.text.replace(MULTI_TURN_NOTE, "") : block.text;
+  const carries = history.answered && history.responses >= SENTENCE_RESPONSES;
+
+  return carries ? block.text : block.text.replace(REQUEST_SENTENCE, "");
 }
 
 // The names the profile's deferred-tools piece lists, none where it has no such piece.
@@ -1398,7 +1401,7 @@ function compactionAttachments(
 // listings recomputed for the placement; a compaction on a session the harness opens attaches the instruction files
 // and the git status before the prompt and the turn's own pieces after it, the date and the auto-mode note where the
 // model draws one (the e2e's written members), nothing on one it wrote.
-function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
+function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
   const { turn, situation, document, trajectory, exemplars, messages, placement } = inputs;
   const { settings, pieces, deferred } = inputs;
 
@@ -1407,7 +1410,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   if (turn.type === "compact") {
     return {
       kind: "compaction",
-      text: promptText(exemplars, prompts),
+      text: promptText(exemplars, history),
       attachments: compactionAttachments(situation, pieces, placement, inputs.slots),
     };
   }
@@ -1881,8 +1884,9 @@ export function deriveRequest(
     layout,
     available,
     {
-      turnOf: (history) => turnItemsOf(inputs, history.prompts),
+      turnOf: (history) => turnItemsOf(inputs, history),
       answers,
+      launches: launchedRows(written.rows),
       controls,
     },
   );

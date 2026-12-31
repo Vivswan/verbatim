@@ -626,9 +626,9 @@ test("lost-block-rows: a response less its text is one fresh row with the thinki
   });
 });
 
-// The harness's manual compaction request leaves out the last response, which it preserves verbatim after the
-// summary; the derived compaction request does too.
-test("compaction-tail: the derived compaction request leaves out the last response before the prompt", async () => {
+// The fixture's last turn ends in a background launch's result, which keeps the last response in the harness's
+// manual compaction request (GAPS compaction-tail); the derived compaction request keeps it too, before the prompt.
+test("compaction-tail: the derived compaction request keeps the last response after a background launch, before the prompt", async () => {
   const before = edited<Step[]>(fixture(), ["trajectories", 0, "steps"], (steps) =>
     steps.slice(0, LAST_RESPONSE + 1),
   );
@@ -645,7 +645,7 @@ test("compaction-tail: the derived compaction request leaves out the last respon
       message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
     );
 
-    expect(texts).not.toContain(LAST_RESPONSE_TEXT);
+    expect(texts.at(-2)).toBe(LAST_RESPONSE_TEXT);
     expect(texts.at(-1)).toStartWith("CRITICAL: Respond with TEXT ONLY.");
   });
 });
