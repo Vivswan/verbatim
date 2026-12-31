@@ -8,8 +8,8 @@ import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
-import { walk } from "../session/unsupported.ts";
 import { admit, mint, write } from "../session/write.ts";
+import { walk } from "../walk/walk.ts";
 import { CODEX_VERSION, HARNESS_NAME, OPENAI_PROVIDER } from "./records.ts";
 
 /** codex-cli, speaking the Responses dialect. */

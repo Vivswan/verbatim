@@ -1,6 +1,6 @@
 // The words and the tables of the codex walk: the reason each rule gives (in the words the refusal carries), the
-// keys each line kind keeps, and the types the rules share. A leaf of the walk, so the step rules (walk-steps.ts)
-// and the admission (unsupported.ts) read one declaration.
+// keys each line kind keeps, and the types the rules share. A leaf of the walk, so the step rules (steps.ts)
+// and the admission (walk.ts) read one declaration.
 
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";

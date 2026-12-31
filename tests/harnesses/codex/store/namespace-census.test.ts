@@ -10,7 +10,7 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { foldEmptied } from "../../../../src/harnesses/contract/walk.ts";
@@ -26,7 +26,7 @@ import {
 import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
 import { readFixtureDocument, replacing, stepsOf, withHome } from "../harness/fixtures.ts";
-import { runCase } from "../session/differential.ts";
+import { runCase } from "../walk/differential.ts";
 
 // Where each shape's holder sits on the fixtures: a step with metrics and a model, the compaction step for a
 // compaction, the step with a call for an action, the root for the trajectory and the agent.

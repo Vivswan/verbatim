@@ -66,8 +66,8 @@ import {
   usageOf,
   uuidSpelled,
 } from "../store/util.ts";
+import { type Admission, admission, unwritableCompactions } from "../walk/walk.ts";
 import { baseInstructionsOf } from "./assignments.ts";
-import { type Admission, admission, unwritableCompactions } from "./unsupported.ts";
 
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";

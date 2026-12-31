@@ -56,7 +56,7 @@ import {
   writeInto,
   writeRollout,
 } from "../harness/fixtures.ts";
-import { runCase } from "../session/differential.ts";
+import { runCase } from "../walk/differential.ts";
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 

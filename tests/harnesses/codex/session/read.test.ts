@@ -35,8 +35,8 @@ import {
   type TurnContextLine,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { walk } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { walk } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { type SessionDocument, versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { planted } from "../../census/record-contract.ts";

@@ -1,7 +1,7 @@
 // The codex walk over a step: its retained records (held to the shape the reader wrote, else set aside), its parts
 // and images, its calls and their outputs, its line times, its usage, and the response and turn rules, ending in
 // `checkStep` and the source and base-part rules that read a step back; the agent, the kept rollout, the ids, the
-// header, and the admission that ties the passes together stay in unsupported.ts.
+// header, and the admission that ties the passes together stay in walk.ts.
 
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
@@ -32,6 +32,18 @@ import type {
   PartExtension,
   StepExtension,
 } from "../harness/records.ts";
+import {
+  type Assignments,
+  assignmentsOf,
+  blockCandidate,
+  type Holder,
+  ITEM_INDEX,
+  ITEM_SHIFT,
+  keptItemsOf,
+  UNEXPRESSED_ITEM,
+  unrecorded,
+  withoutRecordKey,
+} from "../session/assignments.ts";
 import { inputTexts, isCallKind, messageRole, planItems, slotTime } from "../store/plan.ts";
 import { actionFault, type RecordKind, recordFault } from "../store/record-schema.ts";
 import {
@@ -50,18 +62,6 @@ import {
   searchOutputReading,
   stampedByCodex,
 } from "../store/util.ts";
-import {
-  type Assignments,
-  assignmentsOf,
-  blockCandidate,
-  type Holder,
-  ITEM_INDEX,
-  ITEM_SHIFT,
-  keptItemsOf,
-  UNEXPRESSED_ITEM,
-  unrecorded,
-  withoutRecordKey,
-} from "./assignments.ts";
 import {
   ACTION_KEYS_ONLY,
   ALL_REFUSED,
@@ -135,7 +135,7 @@ import {
   WEB_SEARCH_OUTPUT,
   ZERO_COUNT,
   ZERO_ONLY,
-} from "./walk-reasons.ts";
+} from "./reasons.ts";
 
 // A holder as the rules read it: itself while its record is one the reader wrote (the schema's shape, and the
 // fit `fits` names for the holder's place), else without the record, the fault noted against the copy.

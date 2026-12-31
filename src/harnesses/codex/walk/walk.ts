@@ -58,6 +58,7 @@ import type {
   TrajectoryExtension,
 } from "../harness/records.ts";
 import { ENCODING, HARNESS_NAME, PAGINATED } from "../harness/records.ts";
+import { keptItemsOf, unrecorded, withoutRecordKey } from "../session/assignments.ts";
 import { keptSummaryOf } from "../store/items.ts";
 import {
   attachedUsageLines,
@@ -87,7 +88,6 @@ import {
   threadIdOf,
   uuidSpelled,
 } from "../store/util.ts";
-import { keptItemsOf, unrecorded, withoutRecordKey } from "./assignments.ts";
 import {
   AGENT_MODEL_ONLY,
   ALL_REFUSED,
@@ -122,7 +122,7 @@ import {
   USAGE_ATTACHES,
   USAGE_BEFORE_TURN,
   type WalkedStep,
-} from "./walk-reasons.ts";
+} from "./reasons.ts";
 import {
   admitAssignments,
   apart,
@@ -143,7 +143,7 @@ import {
   markGivenBack,
   readBackSource,
   writtenBaseText,
-} from "./walk-steps.ts";
+} from "./steps.ts";
 
 // The agent's model: whole when the document writes no line that names it, when nothing in it has a field, or
 // when its name or provider JSON would spell otherwise (the turn contexts and session_meta cannot name it), else
@@ -222,7 +222,7 @@ function checkStart(
   const given = root.steps[first.position];
   for (const { time, from } of first.candidates) {
     // A kept line's own timestamp stands: the record walk refused a record with a line Codex could not have
-    // stamped (walk-steps.ts, RECORD_LINE_UNSTAMPED); the write instant always does.
+    // stamped (steps.ts, RECORD_LINE_UNSTAMPED); the write instant always does.
     if (from.kind === "kept" || from.kind === "now") return;
 
     const refusal = startRefusal(time);

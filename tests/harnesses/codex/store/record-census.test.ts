@@ -12,13 +12,13 @@ import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import extension from "../../../../src/harnesses/codex/store/extension.schema.json" with {
   type: "json",
 };
 import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" with {
   type: "json",
 };
+import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";

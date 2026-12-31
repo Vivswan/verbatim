@@ -28,7 +28,6 @@ import type {
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { planItems } from "../../../../src/harnesses/codex/store/plan.ts";
 import {
@@ -39,6 +38,7 @@ import {
   parseRolloutName,
   renderRolloutName,
 } from "../../../../src/harnesses/codex/store/util.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk.ts";

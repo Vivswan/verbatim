@@ -25,8 +25,8 @@ import type {
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { planted } from "../../census/record-contract.ts";

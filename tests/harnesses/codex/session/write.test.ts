@@ -33,9 +33,9 @@ import type {
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf, threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UNSPELLED_ID, UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
@@ -73,7 +73,7 @@ import {
   writeInto,
   writeRollout,
 } from "../harness/fixtures.ts";
-import { runCase } from "./differential.ts";
+import { runCase } from "../walk/differential.ts";
 
 test.each(ROLLOUTS)(
   "to(from(%s)) is the same bytes when the target workspace is the recorded cwd",

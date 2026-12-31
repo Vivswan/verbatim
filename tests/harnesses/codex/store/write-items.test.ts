@@ -21,11 +21,11 @@ import type {
 import { admittedBase } from "../../../../src/harnesses/codex/session/assignments.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { messageKeptAcrossCompaction } from "../../../../src/harnesses/codex/store/items.ts";
 import { injectedKinds } from "../../../../src/harnesses/codex/store/plan.ts";
 import { extensionOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   SESSION_DERIVED,
