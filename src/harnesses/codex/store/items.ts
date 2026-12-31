@@ -172,12 +172,20 @@ export function exemplarOf(profile: Profile, key: string): JsonObject {
   return structuredClone(exemplar);
 }
 
-function exemplarItem(profile: Profile, key: string): JsonObject {
-  const payload = exemplarOf(profile, `${ITEM_EXEMPLAR}.${key}`).payload;
-  if (!isJsonObject(payload))
-    throw new Error(`exemplar "${ITEM_EXEMPLAR}.${key}" has no payload object`);
+/**
+ * The payload object of the profile's exemplar of one line kind, cloned.
+ *
+ * @throws {Error} the profile has no exemplar of that kind, or its payload is no object
+ */
+export function exemplarPayload(profile: Profile, key: string): Record<string, JsonValue> {
+  const exemplar = exemplarOf(profile, key);
+  if (!isJsonObject(exemplar.payload)) throw new Error(`exemplar "${key}" has no payload object`);
 
-  return payload;
+  return { ...exemplar.payload };
+}
+
+function exemplarItem(profile: Profile, key: string): JsonObject {
+  return exemplarPayload(profile, `${ITEM_EXEMPLAR}.${key}`);
 }
 
 // A message whose content the ATIF decides: the exemplar's shape for the role without the passthrough (an

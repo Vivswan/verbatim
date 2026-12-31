@@ -63,7 +63,7 @@ import {
 } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
-import { type ContextLine, type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
+import { type ContextLine, writtenProvider } from "../harness/records.ts";
 import { launchedProvider } from "../launch/launch.ts";
 import { zoneRule } from "../launch/zone.ts";
 import {
@@ -81,7 +81,7 @@ import {
   refuseSelectedRoots,
   restoredDynamicTools,
 } from "../resumed/home.ts";
-import { replayOf } from "../resumed/laid.ts";
+import { type Laid, type LaidMeta, laidMetaOf, replayOf } from "../resumed/laid.ts";
 import type { Reconstruction } from "../resumed/replay.ts";
 import {
   headerProvenance,
@@ -267,8 +267,6 @@ const RULES = rulesOf({ slots: DECLARED_SLOTS, slotSite, slotRules: OWN_SLOT_RUL
 
 const ORIGINATOR_KEY = "originator";
 
-const SESSION_META_EXEMPLAR = "session_meta";
-
 const REASONING_EFFORT_KEY = "reasoning_effort";
 
 // The turn metadata payload's own fields, in the order Codex serializes them (`CodexTurnMetadataPayload`,
@@ -428,24 +426,10 @@ function withField(object: JsonObject, key: string, value: JsonValue | undefined
   ]);
 }
 
-// The session_meta the writer lays for the thread: the kept rollout's, a fresh thread's the exemplar's (write.ts,
-// `freshMeta`).
-function laidMeta(
-  kept: TrajectoryExtension | undefined,
-  profile: Profile,
-): Readonly<Record<string, unknown>> {
-  if (kept !== undefined) return { ...kept.rollout.meta.payload };
-
-  const exemplar = exemplarOf(profile, SESSION_META_EXEMPLAR).payload;
-
-  return isJsonObject(exemplar) ? exemplar : {};
-}
-
 /**
  * The identity Codex restores the thread from its session_meta on resume, each field as the record names it.
  *
- * @param kept - the rollout the document kept, whose session_meta the writer keeps; a fresh thread's is the
- * exemplar's, as the writer lays it
+ * @param meta - the session_meta the writer lays: the kept rollout's, a fresh thread's the exemplar's
  */
 // On resume Codex reads the thread's originator (`effective_originator` in `thread_manager.rs`;
 // `get_session_originator` reads an empty one as none, so the process default stands, which the profile's live
@@ -454,11 +438,7 @@ function laidMeta(
 // parent (`get_resumed_parent_thread_id`). Not modelled: the app-server's service name map and the environment
 // override around the originator, and a fork header without the ordinal reading it from `history_base` (GAPS
 // `identity`).
-export function threadIdentity(
-  kept: TrajectoryExtension | undefined,
-  profile: Profile,
-): ThreadIdentity {
-  const meta = laidMeta(kept, profile);
+export function threadIdentity(meta: LaidMeta): ThreadIdentity {
   const { originator, thread_source: threadSource, forked_from_ordinal_exclusive: ordinal } = meta;
   // A thread id as `ThreadId` displays it: the hyphenated lower-case spelling of any form its parser takes.
   const forkedFrom = uuidSpelled(meta.forked_from_id);
@@ -1192,11 +1172,12 @@ function laidProvider(trajectory: TrajectoryWithSteps): string {
 }
 
 // What the resumed home and thread bring that the fence's never did stops every turn kind, a compaction too: the
-// dynamic tools and the capability roots the thread restores, and one of the launcher's own config.toml keys set
-// away from the laid value.
+// dynamic tools and the capability roots the thread restores, a sub-agent or internal source, and one of the
+// launcher's own config.toml keys set away from the laid value.
 function refuseUnmeasuredResume(
   trajectory: TrajectoryWithSteps,
   kept: ReturnType<typeof keptExtension>,
+  meta: LaidMeta,
   profile: Profile,
   config: ReturnType<typeof homeConfig>,
   model: string,
@@ -1205,7 +1186,7 @@ function refuseUnmeasuredResume(
     restoredDynamicTools(trajectory.steps, kept, profile, trajectory.trajectory_id),
   );
   refuseSelectedRoots(kept);
-  refuseNonRootSource(laidMeta(kept, profile).source);
+  refuseNonRootSource(meta.source);
   // The thread records a provider where the trajectory names one (the writer puts it in the header of the rollout
   // it produces) or where the kept rollout names one as Codex's startup backfill reads it (`providerOf`: the
   // header's, displaced by each decodable settings event's).
@@ -1357,7 +1338,9 @@ export function deriveRequest(
   const builder = new ItemBuilder(filled, { id: threadId, steps: trajectory.steps, context });
   // The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
   // `last_token_info_from_rollout`, session/mod.rs L2043-2070), so a rolled-back turn's reasoning counts for nothing.
-  const replay = replayOf({ plan, trajectory, builder, kept, profile: filled, model: named });
+  const meta = laidMetaOf(kept, filled);
+  const laid: Laid = { plan, trajectory, builder, kept, meta, profile: filled, model: named };
+  const replay = replayOf(laid);
   const recordedUnder = kept?.rollout.meta.payload.id;
   const resumed = resumeState(
     trajectory,
@@ -1381,7 +1364,7 @@ export function deriveRequest(
   const carried = opening.declaration !== undefined && window === "incremental";
   const text = instructionsOf(document, trajectory, opening, baseText);
   const stored = replay.world;
-  refuseUnmeasuredResume(trajectory, kept, filled, config, model);
+  refuseUnmeasuredResume(trajectory, kept, meta, filled, config, model);
   const switched = switchFor(
     document,
     trajectory,
@@ -1413,7 +1396,7 @@ export function deriveRequest(
   ]);
   const body = requestBody(settled.wire, input, {
     ids: turnIds(threadId, minted, replay),
-    identity: threadIdentity(kept, filled),
+    identity: threadIdentity(meta),
     home: placement.home,
     model,
     compaction: asked.type === "compact",

@@ -3174,6 +3174,21 @@ test("a resumed thread's thread_source, fork and parent follow its session_meta 
   }
 });
 
+// The writer lays a fresh thread's header from the session_meta exemplar's payload and refuses an exemplar without
+// one (exemplarPayload); the derivation reads the same header once for the identity, the source and the replay
+// mode, so it refuses the same way instead of deriving a request for a session the writer cannot produce.
+test("a fresh thread under a profile whose session_meta exemplar has no payload object refuses as the writer does", async () => {
+  const document = freshDocument(FRESH_THREAD, "codex", "m", "openai");
+  const profile: Profile = {
+    ...PROFILE_OPENAI,
+    exemplars: { ...PROFILE_OPENAI.exemplars, session_meta: {} },
+  };
+
+  await expect(
+    requestFor(document, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).rejects.toThrow('exemplar "session_meta" has no payload object');
+});
+
 // Codex reads the home's installation_id as a UUID in any spelling its parser takes and posts the canonical one,
 // writing a fresh v4 over a malformed or empty file (`resolve_installation_id`,
 // runtime-agent-instance/src/installation_id.rs); the header carries the same id where the probe's head carried

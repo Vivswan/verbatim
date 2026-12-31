@@ -42,7 +42,7 @@ import {
   type TokenUsage,
   writtenProvider,
 } from "../harness/records.ts";
-import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
+import { type BuiltItem, exemplarPayload, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { byPlace, type Key } from "../store/ordinals.ts";
 import {
   type AdmittedStep,
@@ -620,13 +620,6 @@ function settleWindows(sorted: readonly Placed[], pass: FinalPass): void {
     });
     previous = String(payload.window_id);
   }
-}
-
-function exemplarPayload(profile: Profile, key: string): Record<string, JsonValue> {
-  const exemplar = exemplarOf(profile, key);
-  if (!isJsonObject(exemplar.payload)) throw new Error(`exemplar "${key}" has no payload object`);
-
-  return { ...exemplar.payload };
 }
 
 function freshMeta(profile: Profile): Record<string, JsonValue> {

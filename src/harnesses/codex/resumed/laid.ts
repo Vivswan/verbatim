@@ -22,6 +22,7 @@ import { keptEntriesOf, retainingIds } from "../session/write.ts";
 import {
   type BuiltItem,
   exemplarOf,
+  exemplarPayload,
   type ItemBuilder,
   isBaseFragmentItem,
   type ReplacementHistory,
@@ -49,12 +50,16 @@ import {
 /** The step id of each step of the trajectory, read once for the whole walk. */
 type StepIds = ReadonlyMap<Step, number>;
 
-/** What the replay's lines are built from: the plan, the trajectory as admitted with its built items, the kept record, the profile's exemplars, and the model the writer settles the turn contexts to. */
+/** A thread's session_meta as the writer lays it: the kept header's fields, or the exemplar's payload. */
+export type LaidMeta = Readonly<Record<string, unknown>>;
+
+/** What the replay's lines are built from: the plan, the trajectory as admitted with its built items, the kept record, the session_meta laid for the thread, the profile's exemplars, and the model the writer settles the turn contexts to. */
 export interface Laid {
   readonly plan: Plan;
   readonly trajectory: AdmittedTrajectory;
   readonly builder: ItemBuilder;
   readonly kept: TrajectoryExtension | undefined;
+  readonly meta: LaidMeta;
   readonly profile: Profile;
   readonly model: string | undefined;
 }
@@ -481,19 +486,18 @@ function replayItemsOf(laid: Laid): ReplayItem[] {
   return laid.plan.lines.map((line, index) => replayLine(line, index, laying));
 }
 
-// The mode a fresh header is written under: the session_meta exemplar's (write.ts freshMeta).
-function exemplarMode(profile: Profile): JsonValue | undefined {
-  const header = exemplarOf(profile, "session_meta").payload;
-
-  return isJsonObject(header) ? header.history_mode : undefined;
+/**
+ * The session_meta the writer lays for the thread, read once for its identity, its source and the replay mode:
+ * the kept rollout's header, a fresh thread's the exemplar's payload (write.ts freshMeta), refused as the writer
+ * refuses an exemplar without one.
+ */
+export function laidMetaOf(kept: TrajectoryExtension | undefined, profile: Profile): LaidMeta {
+  return kept === undefined
+    ? exemplarPayload(profile, "session_meta")
+    : { ...kept.rollout.meta.payload };
 }
 
 /** Codex's reading of the file the write lays, under the mode its header names: a kept header's own, legacy where it names none (`ThreadHistoryMode`'s default), the exemplar's for a fresh header. */
 export function replayOf(laid: Laid): Reconstruction {
-  const mode =
-    laid.kept === undefined
-      ? exemplarMode(laid.profile)
-      : laid.kept.rollout.meta.payload.history_mode;
-
-  return reconstructRollout(replayItemsOf(laid), mode === PAGINATED);
+  return reconstructRollout(replayItemsOf(laid), laid.meta.history_mode === PAGINATED);
 }
