@@ -12,12 +12,12 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath, trajectoryKeys, withoutFields } from "../../contract/paths.ts";
+import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
-  foldEmptied,
   refuseField,
   refuseWhole,
   type UnsupportedField,
+  withoutFolded,
 } from "../../contract/walk.ts";
 import {
   isChainKind,
@@ -315,10 +315,7 @@ export function reducedOf(
   out: Out,
 ): ReadonlyMap<TrajectoryWithSteps, TrajectoryWithSteps> {
   const { recordGone } = refusedOf(out);
-  const left = withoutFields(
-    document,
-    foldEmptied(document, out).map((field) => field.path),
-  );
+  const left = withoutFolded(document, out);
   // The drops keep the surviving trajectories in order, so the k-th survivor here is the k-th record left there.
   const survivors = document.trajectories.filter(
     (_trajectory, index) => !recordGone(index, trajectoryKeys(document, index)),

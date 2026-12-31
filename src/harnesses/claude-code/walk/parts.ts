@@ -8,6 +8,7 @@ import type { Action, ContentPart, MediaPart, Step } from "../../../atif/documen
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldKeys, fieldPath, pathUnder } from "../../contract/paths.ts";
 import {
+  knownRecord,
   refuseField,
   refuseKeys,
   refuseNamespaceKeys,
@@ -96,8 +97,7 @@ function checkMarker(
     return false;
   }
 
-  refuseKeys(out, part, KEPT.marker, at, NO_FIELD);
-  refuseNamespaces(out, part, at);
+  knownRecord(out, part, at, { kept: KEPT.marker, noField: NO_FIELD });
 
   return true;
 }
@@ -131,8 +131,7 @@ function checkData(
     refuseField(out, [...at, "data", "content"], RESULT_CONTENT);
   }
 
-  refuseKeys(out, part, KEPT.data, at, NO_FIELD);
-  refuseNamespaces(out, part, at);
+  knownRecord(out, part, at, { kept: KEPT.data, noField: NO_FIELD });
 
   return true;
 }
@@ -155,8 +154,10 @@ function checkPartKind(
   { actions, named, walk }: PartContext,
 ): boolean {
   if (part.type === "text") {
-    refuseKeys(out, part, KEPT.text, at, NO_FIELD);
-  } else if (part.type === "reasoning") {
+    knownRecord(out, part, at, { kept: KEPT.text, noField: NO_FIELD });
+    return true;
+  }
+  if (part.type === "reasoning") {
     if (part.reasoning.text === undefined) {
       refuseField(out, at, EMPTY_REASONING);
       return false;

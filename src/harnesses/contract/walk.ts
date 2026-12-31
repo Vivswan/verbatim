@@ -4,6 +4,7 @@
 // imports this module and never the other way.
 
 import { isDeepStrictEqual } from "node:util";
+import { deleteInUnsafe } from "@thi.ng/paths";
 import { difference, isEmptyObject, omit, pick, remove, uniq } from "es-toolkit";
 import { rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import {
@@ -46,6 +47,7 @@ import {
   TRAJECTORY_ID,
   trajectoryKeys,
   valueAt,
+  withoutFields,
 } from "./paths.ts";
 
 const MAX_PASSES = 100;
@@ -113,11 +115,14 @@ export const SESSION_DERIVED = sessionFieldsOf("file");
 /** The session record's fields a store carries only where its writer says so, refused by path otherwise. */
 export const SESSION_STORE_FIELDS = sessionFieldsOf("store");
 
+/** The key under verbatim's namespace the reader keeps its record at: every store's one place for it. */
+const RECORD_KEY = "record";
+
 /** The keys from a holder to the record the reader kept on it: under verbatim's namespace, every store's one place for it. */
 export const RECORD_KEYS: readonly FieldKey[] = [
   "extensions",
   VERBATIM_EXTENSION_NAMESPACE,
-  "record",
+  RECORD_KEY,
 ];
 
 const DERIVED =
@@ -212,6 +217,53 @@ export interface UnsupportedField {
   readonly path: string;
   readonly why: string;
 }
+
+/** A mark the reader writes under verbatim's namespace with a value of its own: the harness mark (the plug-in's name and the rows' version), or one with a fixed value (a system text's injected kind). */
+export type Mark =
+  | { readonly kind: "harness"; readonly name: string; readonly words: MarkWords }
+  | {
+      readonly kind: "own";
+      readonly name: string;
+      readonly value: JsonObject;
+      readonly words: MarkWords;
+    };
+
+/** What a store's reader writes of a record it knows: the keys it carries (`kept`, the rest refused with `noField`), under verbatim's namespace the keys it wrote there (`namespace`), and the marks it writes with values of its own (`marks`). */
+export interface KnownRecordRule {
+  readonly kept: readonly string[];
+  readonly noField: string;
+  readonly namespace?: { readonly written: readonly string[]; readonly words: NamespaceWords };
+  readonly marks?: readonly Mark[];
+}
+
+/** How a store reads the record its reader kept at the `record` key under verbatim's namespace. */
+export interface RecordKeyRule {
+  readonly at: "record";
+  /** When a record is there: `defined`, the key's value is not undefined; `own`, the key exists. */
+  readonly present: "defined" | "own";
+  /** What a faulty record leaves of the holder: `key`, the holder with the record key alone removed; `none`, the holder as given. */
+  readonly strip: "key" | "none";
+  /** Why the record goes whole, given the record and the holder's keys; nothing where it stands. */
+  readonly fault: (record: unknown, at: readonly FieldKey[]) => string | undefined;
+}
+
+/** A holder after its record key was stripped: its own fields, the extensions map no longer promising the key. */
+export type Stripped<Holder extends Extensible> = Omit<Holder, "extensions"> & Extensible;
+
+/** The holder a refused record leaves under `strip`: as given under `none`, stripped under `key`. */
+export type Left<
+  Holder extends Extensible,
+  Strip extends RecordKeyRule["strip"],
+> = Strip extends "none" ? Holder : Stripped<Holder>;
+
+/** A retained record judged: absent or standing with the record as read, the holder as given; or refused with why, the holder as the rule's strip leaves it (`Refused`). */
+export type JudgedRecord<Holder, Refused = Holder> =
+  | { readonly kind: "absent"; readonly holder: Holder }
+  | { readonly kind: "standing"; readonly holder: Holder; readonly record: unknown }
+  | { readonly kind: "refused"; readonly holder: Refused; readonly fault: string };
+
+/** The sweep half of a store's rule for verbatim's namespace: whether its reader writes a payload at a holder, given the holder's keys from `trajectories` down; the visit half is the namespace words a known record carries (KnownRecordRule). */
+export type SweepNamespace = (holder: readonly FieldKey[]) => boolean;
 
 // One reason of a fold: the keys under the folded field it was named at (none at the field itself), and why.
 interface FoldReason {
@@ -412,6 +464,76 @@ export function checkHarnessMark(
     return;
   }
   refuseKeys(out, mark.value, HARNESS_MARK_KEYS, mark.here, words.key);
+}
+
+/**
+ * A record the store knows, its findings named in the one order every store's walk gives them: the keys past
+ * `kept` by path, each foreign namespace, under verbatim's namespace the keys past the written ones, then each
+ * mark in the rule's order. A site whose rules fall in another order, or with a rule between, keeps its own calls.
+ */
+export function knownRecord(
+  out: UnsupportedField[],
+  value: Extensible,
+  at: readonly FieldKey[],
+  rule: KnownRecordRule,
+): void {
+  refuseKeys(out, value, rule.kept, at, rule.noField);
+  refuseNamespaces(out, value, at);
+  if (rule.namespace !== undefined) {
+    refuseNamespaceKeys(out, value, at, rule.namespace.written, rule.namespace.words);
+  }
+  for (const mark of rule.marks ?? []) {
+    if (mark.kind === "harness") checkHarnessMark(out, value, at, mark.name, mark.words);
+    else checkMark(out, value, at, mark.name, mark.value, mark.words);
+  }
+}
+
+/**
+ * The record under verbatim's namespace at `at`, read as `rule.present` says and judged by `rule.fault`: the
+ * holder comes back as `rule.strip` leaves it, a copy and never a mutation, and nothing is named here.
+ */
+export function judgedRecord<Holder extends Extensible, Strip extends RecordKeyRule["strip"]>(
+  owner: Holder,
+  at: readonly FieldKey[],
+  rule: RecordKeyRule & { readonly strip: Strip },
+): JudgedRecord<Holder, Left<Holder, Strip>> {
+  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  const present =
+    isJsonObject(payload) &&
+    (rule.present === "own"
+      ? Object.hasOwn(payload, RECORD_KEY)
+      : payload[RECORD_KEY] !== undefined);
+  if (!present) return { kind: "absent", holder: owner };
+
+  const record = payload[RECORD_KEY];
+  const fault = rule.fault(record, at);
+  if (fault === undefined) return { kind: "standing", holder: owner, record };
+
+  // The strip's branch is the type's: as given under none, the key removed under key.
+  const holder = (rule.strip === "none" ? owner : deleteInUnsafe(owner, RECORD_KEYS)) as Left<
+    Holder,
+    Strip
+  >;
+
+  return { kind: "refused", holder, fault };
+}
+
+// The refusal of a retained record: at the record key under the holder's namespace.
+function refuseRetained(out: UnsupportedField[], at: readonly FieldKey[], why: string): void {
+  refuseField(out, [...at, ...RECORD_KEYS], why);
+}
+
+/** judgedRecord with a refused record's fault named at the record key. */
+export function heldRecord<Holder extends Extensible, Strip extends RecordKeyRule["strip"]>(
+  out: UnsupportedField[],
+  owner: Holder,
+  at: readonly FieldKey[],
+  rule: RecordKeyRule & { readonly strip: Strip },
+): JudgedRecord<Holder, Left<Holder, Strip>> {
+  const judged = judgedRecord(owner, at, rule);
+  if (judged.kind === "refused") refuseRetained(out, at, judged.fault);
+
+  return judged;
 }
 
 /**
@@ -832,7 +954,7 @@ export function verbatimHolders(
 export function refuseUnwrittenNamespace(
   out: UnsupportedField[],
   document: AtifTrajectory,
-  written: (holder: readonly FieldKey[]) => boolean,
+  written: SweepNamespace,
 ): void {
   const skip = skipNamed(out, document);
   for (const [index, entry] of document.trajectories.entries()) {
@@ -1026,6 +1148,17 @@ export function foldEmptied(
 
     return field.whole ? [{ path, why: NOTHING_LEFT }, ...reasons] : reasons;
   });
+}
+
+/** The document as a pass's drops leave it: the fields folded (foldEmptied), then taken out by their paths. */
+export function withoutFolded(
+  document: AtifTrajectory,
+  fields: readonly UnsupportedField[],
+): AtifTrajectory {
+  return withoutFields(
+    document,
+    foldEmptied(document, fields).map((field) => field.path),
+  );
 }
 
 /**

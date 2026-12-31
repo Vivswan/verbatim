@@ -4,10 +4,22 @@
 // refused whole.
 
 import { takeWhile } from "es-toolkit";
-import type { Action, ContentPart, Step, Trajectory } from "../../../atif/document/records.ts";
+import type {
+  Action,
+  ContentPart,
+  Extensible,
+  Step,
+  Trajectory,
+} from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { type FieldKey, fieldKeys, fieldPath, strictlyUnder } from "../../contract/paths.ts";
-import { allRefused, refuseField, refuseWhole } from "../../contract/walk.ts";
+import {
+  allRefused,
+  heldRecord,
+  refuseField,
+  refuseWhole,
+  type SweepNamespace,
+} from "../../contract/walk.ts";
 import {
   COMPACT_SUMMARY_KIND,
   META_KIND,
@@ -80,14 +92,14 @@ export function recordKindOf(step: Step): RecordKind {
 
 // Whether the reader writes verbatim's namespace at a holder (its keys from `trajectories` down), so a payload
 // anywhere else is the shared rule's to refuse at the namespace.
-export function writesNamespace(holder: readonly FieldKey[]): boolean {
+export const writesNamespace: SweepNamespace = (holder) => {
   const shape = holder
     .slice(2)
     .map((key) => (typeof key === "number" ? "#" : key))
     .join(".");
 
   return WRITTEN_HOLDERS.has(shape);
-}
+};
 
 // A key under verbatim's namespace past the ones the reader writes there has no row to go to (the shared rule);
 // an empty payload is the shared leaf walk's to name.
@@ -115,27 +127,27 @@ function recordRefusal(
 
 // A step's or a call's retained record as the writer may trust it: the record as read, or nothing once it was
 // refused whole (decided gone before the walk, out of shape, or failing the rule `also` holds it to), the step
-// then written fresh from the ATIF.
+// then written fresh from the ATIF. The holder stands as given either way (the shared rule's strip `none`).
 export function retained(
   out: Out,
-  record: unknown,
+  owner: Extensible,
   kind: RecordKind,
   at: readonly FieldKey[],
   walk: Walk,
   also?: (record: RowRecord) => string | undefined,
 ): RowRecord | undefined {
-  if (record === undefined) return undefined;
-
   const { faults, agentId } = walk;
-  const why =
-    walk.verdicts.get(fieldPath(...recordKeys(at))) ??
-    recordRefusal(recordFault(kind, record, agentId), recordKeys(at), faults) ??
-    also?.(record as RowRecord);
-  if (why === undefined) return record as RowRecord;
+  const judged = heldRecord(out, owner, at, {
+    at: "record",
+    present: "defined",
+    strip: "none",
+    fault: (held) =>
+      walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+      recordRefusal(recordFault(kind, held, agentId), recordKeys(at), faults) ??
+      also?.(held as RowRecord),
+  });
 
-  refuseField(out, recordKeys(at), why);
-
-  return undefined;
+  return judged.kind === "standing" ? (judged.record as RowRecord) : undefined;
 }
 
 // A record whose rows the file will write claims their uuids; one under uuids the file already has goes whole,
@@ -180,17 +192,16 @@ export function retainedOfTrajectory(
   sidechain: boolean,
   walk: Pick<Walk, "faults" | "verdicts">,
 ): TrajectoryRecord | undefined {
-  const record = verbatimExtension("trajectory", header)?.record;
-  if (record === undefined) return undefined;
+  const judged = heldRecord(out, header, at, {
+    at: "record",
+    present: "defined",
+    strip: "none",
+    fault: (held) =>
+      walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+      recordRefusal(trajectoryRecordFault(held, sidechain), recordKeys(at), walk.faults),
+  });
 
-  const why =
-    walk.verdicts.get(fieldPath(...recordKeys(at))) ??
-    recordRefusal(trajectoryRecordFault(record, sidechain), recordKeys(at), walk.faults);
-  if (why === undefined) return record as unknown as TrajectoryRecord;
-
-  refuseField(out, recordKeys(at), why);
-
-  return undefined;
+  return judged.kind === "standing" ? (judged.record as TrajectoryRecord) : undefined;
 }
 
 // A result's content is blocks like a message's, less calls: a marker read out of a tool_result goes whole. The

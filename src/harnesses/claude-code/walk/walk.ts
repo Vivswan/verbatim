@@ -32,14 +32,11 @@ import {
 } from "../../contract/paths.ts";
 import type { SessionWalk } from "../../contract/records.ts";
 import {
-  checkHarnessMark,
+  knownRecord,
   refuseDerived,
   refuseDocumentRecords,
   refuseEncoding,
   refuseField,
-  refuseKeys,
-  refuseNamespaceKeys,
-  refuseNamespaces,
   refuseUnwrittenNamespace,
   refuseWhole,
   type Skip,
@@ -123,8 +120,7 @@ function checkEnvironment(
   derived: EnvironmentDefinition | undefined,
   at: readonly FieldKey[],
 ): void {
-  refuseKeys(out, given, KEPT.environment, at, NO_FIELD);
-  refuseNamespaces(out, given, at);
+  knownRecord(out, given, at, { kept: KEPT.environment, noField: NO_FIELD });
   for (const key of ENVIRONMENT_FIELDS) {
     if (given[key] !== undefined && given[key] !== derived?.[key]) {
       refuseField(out, [...at, key], FROM_ENVIRONMENT_ROW);
@@ -191,8 +187,7 @@ function checkDerivedHeader(
 }
 
 function checkAgent(out: Out, agent: AgentMetadata, at: readonly FieldKey[]): void {
-  refuseKeys(out, agent, KEPT.agent, at, NO_FIELD);
-  refuseNamespaces(out, agent, at);
+  knownRecord(out, agent, at, { kept: KEPT.agent, noField: NO_FIELD });
   if (agent.model !== undefined) checkModel(out, agent.model, [...at, "model"]);
 }
 
@@ -269,10 +264,12 @@ function checkTrajectory(
   const own: Out = [];
   const header = trajectory.trajectory;
   const kept = sidechain ? [...KEPT.trajectory, ...KEPT.sidechain] : KEPT.trajectory;
-  refuseKeys(own, header, kept, at, NO_FIELD);
-  refuseNamespaces(own, header, at);
-  refuseNamespaceKeys(own, header, at, NAMESPACE_KEYS.trajectory, NAMESPACE_WORDS);
-  checkHarnessMark(own, header, at, HARNESS_NAME, HARNESS_WORDS);
+  knownRecord(own, header, at, {
+    kept,
+    noField: NO_FIELD,
+    namespace: { written: NAMESPACE_KEYS.trajectory, words: NAMESPACE_WORDS },
+    marks: [{ kind: "harness", name: HARNESS_NAME, words: HARNESS_WORDS }],
+  });
   const record = retainedOfTrajectory(own, header, at, sidechain, walk);
   // The rows trailing the file are written last under the record, so their uuids are the file's before any step's;
   // one repeating a uuid goes by its path (the first never does, so the list is never emptied).

@@ -3,12 +3,14 @@
 // the encoding, the document's own records and verbatim's namespace are refused by the one rule every store calls.
 import { expect, test } from "bun:test";
 import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
-import type {
-  AtifTrajectory,
-  ExtensionRecord,
-  SessionRecord,
-  Step,
-  TrajectoryWithSteps,
+import {
+  type AtifTrajectory,
+  type Extensible,
+  type ExtensionRecord,
+  type SessionRecord,
+  type Step,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
 import { type FieldKey, fieldPath, withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
@@ -16,7 +18,12 @@ import {
   EMPTY_EXTENSIONS,
   EMPTY_NAMESPACE,
   foldEmptied,
+  heldRecord,
+  judgedRecord,
+  knownRecord,
   NON_RECORD_NAMESPACE,
+  OTHER_NAMESPACE,
+  RECORD_KEYS,
   refusalOf,
   refuseDerived,
   refuseDocumentRecords,
@@ -28,6 +35,7 @@ import {
   type UnsupportedField,
   UnsupportedFieldsError,
   unspelledIds,
+  withoutFolded,
 } from "../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { twoTrajectories } from "../../helpers/atif/lineage.ts";
@@ -1475,4 +1483,127 @@ test("refuseEncoding names a session record's fields by path and leaves its id a
     "sessions[0].session.title",
     "sessions[0].session.final_metrics.total_steps",
   ]);
+});
+
+test("knownRecord names a record's findings in one order: the keys past the kept ones, each foreign namespace, verbatim's keys past the written ones, then each mark in the rule's order", () => {
+  const at: FieldKey[] = ["trajectories", 0, "trajectory"];
+  const value = {
+    kept: 1,
+    stray: 2,
+    extensions: {
+      "com.example.one": { x: 1 },
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        written: 1,
+        extra: 2,
+        harness: { name: "other", version: "1" },
+        injected: { kind: "meta", beside: true },
+      },
+    },
+  };
+  const out: UnsupportedField[] = [];
+  knownRecord(out, value, at, {
+    kept: ["kept", "extensions"],
+    noField: "no field",
+    namespace: { written: ["written", "harness", "injected"], words: { key: "no key" } },
+    marks: [
+      {
+        kind: "harness",
+        name: "example",
+        words: { value: "another reader's mark", key: "no mark key" },
+      },
+      {
+        kind: "own",
+        name: "injected",
+        value: { kind: "meta" },
+        words: { value: "another kind", key: "no key beside the kind" },
+      },
+    ],
+  });
+
+  const namespace = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE];
+  expect(out).toEqual([
+    { path: fieldPath(...at, "stray"), why: "no field" },
+    { path: fieldPath(...at, "extensions", "com.example.one"), why: OTHER_NAMESPACE },
+    { path: fieldPath(...namespace, "extra"), why: "no key" },
+    { path: fieldPath(...namespace, "harness"), why: "another reader's mark" },
+    { path: fieldPath(...namespace, "injected", "beside"), why: "no key beside the kind" },
+  ]);
+});
+
+test("judgedRecord reads the record as present says and leaves the holder as strip says, a copy with the key alone removed or the holder as given; heldRecord names a refused record at the record key", () => {
+  const at: FieldKey[] = ["trajectories", 0, "steps", 1];
+  const holder: Extensible = {
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { kind: "row" }, tail: true } },
+  };
+  const rule = { at: "record", present: "defined", strip: "none" } as const;
+  const standing = judgedRecord(holder, at, { ...rule, fault: () => undefined });
+  expect(standing).toEqual({ kind: "standing", holder, record: { kind: "row" } });
+  expect(standing.holder).toBe(holder);
+
+  const given = judgedRecord(holder, at, {
+    ...rule,
+    fault: (record, keys) => `${JSON.stringify(record)} at ${fieldPath(...keys)}`,
+  });
+  expect(given).toEqual({
+    kind: "refused",
+    holder,
+    fault: `{"kind":"row"} at ${fieldPath(...at)}`,
+  });
+  expect(given.holder).toBe(holder);
+
+  const stripped = judgedRecord(holder, at, { ...rule, strip: "key", fault: () => "off shape" });
+  expect(stripped.holder).toEqual({
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { tail: true } },
+  });
+  expect(holder.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record).toEqual({ kind: "row" });
+  // The key alone goes, so a record that was the payload's only key leaves the payload empty, not absent.
+  const recordOnly: Extensible = {
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { kind: "row" } } },
+  };
+  expect(
+    judgedRecord(recordOnly, at, { ...rule, strip: "key", fault: () => "off shape" }).holder,
+  ).toEqual({
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} },
+  });
+
+  const keyAlone = {
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: undefined } },
+  } as unknown as Extensible;
+  expect(judgedRecord(keyAlone, at, { ...rule, fault: () => "off shape" }).kind).toBe("absent");
+  expect(
+    judgedRecord(keyAlone, at, { ...rule, present: "own", fault: () => "off shape" }).kind,
+  ).toBe("refused");
+  const bare: Extensible = { extensions: {} };
+  expect(judgedRecord(bare, at, { ...rule, present: "own", fault: () => "off shape" })).toEqual({
+    kind: "absent",
+    holder: bare,
+  });
+
+  const out: UnsupportedField[] = [];
+  expect(heldRecord(out, holder, at, { ...rule, fault: () => "off shape" }).kind).toBe("refused");
+  expect(out).toEqual([{ path: fieldPath(...at, ...RECORD_KEYS), why: "off shape" }]);
+  expect(heldRecord(out, holder, at, { ...rule, fault: () => undefined })).toEqual({
+    kind: "standing",
+    holder,
+    record: { kind: "row" },
+  });
+  expect(out).toHaveLength(1);
+});
+
+test("withoutFolded takes the container every child of which the pass named, where the paths alone would leave it empty", () => {
+  const document = twoTrajectories();
+  const fields = [
+    { path: fieldPath("trajectories", 0, "steps", 0, "content", 0), why: "no block" },
+  ];
+  const child = (left: AtifTrajectory) => (left.trajectories[0] as TrajectoryWithSteps).steps[0];
+
+  expect(child(withoutFolded(document, fields))?.content).toBeUndefined();
+  expect(
+    child(
+      withoutFields(
+        document,
+        fields.map((field) => field.path),
+      ),
+    )?.content,
+  ).toEqual([]);
 });

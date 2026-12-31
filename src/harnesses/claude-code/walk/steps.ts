@@ -9,14 +9,7 @@ import { appendedMarkers } from "../../../atif/document/model.ts";
 import type { Action, ActionPart, ContentPart, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { type FieldKey, pathUnder } from "../../contract/paths.ts";
-import {
-  allRefused,
-  refuseField,
-  refuseKeys,
-  refuseNamespaceKeys,
-  refuseNamespaces,
-  refuseWhole,
-} from "../../contract/walk.ts";
+import { allRefused, knownRecord, refuseField, refuseWhole } from "../../contract/walk.ts";
 import { readsBackAs } from "../harness/end-state.ts";
 import {
   type Attachment,
@@ -116,9 +109,11 @@ function checkAction(
   response: RowRecord | undefined,
   answeredCalls: ReadonlySet<string>,
 ): AnsweredCall {
-  refuseKeys(out, action, KEPT.action, at, NO_FIELD);
-  refuseNamespaces(out, action, at);
-  refuseNamespaceKeys(out, action, at, NAMESPACE_KEYS.action, NAMESPACE_WORDS);
+  knownRecord(out, action, at, {
+    kept: KEPT.action,
+    noField: NO_FIELD,
+    namespace: { written: NAMESPACE_KEYS.action, words: NAMESPACE_WORDS },
+  });
   if (action.arguments !== undefined && isEmptyObject(action.arguments)) {
     refuseField(out, [...at, "arguments"], EMPTY_ARGUMENTS);
   }
@@ -139,13 +134,8 @@ function checkAction(
     return { action: unanswered, entries: [] };
   }
 
-  const trusted = retained(
-    out,
-    verbatimExtension("action", action)?.record,
-    "result",
-    at,
-    walk,
-    (result) => resultLineFault(action, result, response, answeredCalls),
+  const trusted = retained(out, action, "result", at, walk, (result) =>
+    resultLineFault(action, result, response, answeredCalls),
   );
   const record = claimed(out, trusted, at, walk, action);
   if (action.errored === false) refuseField(out, [...at, "errored"], FALSE_FLAG);
@@ -169,8 +159,7 @@ export function checkModel(
   } else if (model.name === undefined) {
     refuseField(out, at, NAMELESS_MODEL);
   } else {
-    refuseKeys(out, model, KEPT.model, at, NO_FIELD);
-    refuseNamespaces(out, model, at);
+    knownRecord(out, model, at, { kept: KEPT.model, noField: NO_FIELD });
   }
 }
 
@@ -199,8 +188,7 @@ function checkMetrics(
     return;
   }
 
-  refuseKeys(out, metrics, KEPT.metrics, at, NO_FIELD);
-  refuseNamespaces(out, metrics, at);
+  knownRecord(out, metrics, at, { kept: KEPT.metrics, noField: NO_FIELD });
   for (const count of ZERO_COUNTS) {
     if (metrics[count] === 0) refuseField(out, [...at, count], ZERO_COUNT);
   }
@@ -523,8 +511,10 @@ function checkTurn(
 ): StepJudgment {
   checkTurnStep(own, step, at, record);
   if (step.compaction !== undefined && step.source === "system") {
-    refuseKeys(own, step.compaction, KEPT.compaction, [...at, "compaction"], NO_FIELD);
-    refuseNamespaces(own, step.compaction, [...at, "compaction"]);
+    knownRecord(own, step.compaction, [...at, "compaction"], {
+      kept: KEPT.compaction,
+      noField: NO_FIELD,
+    });
   }
   const left = checkTurnContent(own, step, at, walk, record, tail?.row);
   if (
@@ -581,13 +571,8 @@ function checkResponseStep(
 export function checkStep(out: Out, step: Step, at: readonly FieldKey[], walk: Walk): StepJudgment {
   const own: Out = [];
   const { faults } = walk;
-  const trusted = retained(
-    own,
-    verbatimExtension("step", step)?.record,
-    recordKindOf(step),
-    at,
-    walk,
-    (held) => rowReplaced(step, held),
+  const trusted = retained(own, step, recordKindOf(step), at, walk, (held) =>
+    rowReplaced(step, held),
   );
   const { record, noticeAt } = noticePlaced(
     own,
@@ -602,9 +587,11 @@ export function checkStep(out: Out, step: Step, at: readonly FieldKey[], walk: W
     return REFUSED_STEP;
   }
 
-  refuseKeys(own, step, KEPT.step, at, NO_FIELD);
-  refuseNamespaces(own, step, at);
-  refuseNamespaceKeys(own, step, at, NAMESPACE_KEYS.step, NAMESPACE_WORDS);
+  knownRecord(own, step, at, {
+    kept: KEPT.step,
+    noField: NO_FIELD,
+    namespace: { written: NAMESPACE_KEYS.step, words: NAMESPACE_WORDS },
+  });
   const tail = checkTail(own, step, at, walk);
   if (step.source !== "agent") {
     return checkTurn(out, own, step, at, walk, { record, tail, noticeAt });
