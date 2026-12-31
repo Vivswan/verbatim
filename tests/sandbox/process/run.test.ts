@@ -68,7 +68,7 @@ import {
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
 import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
-import { type TmpdirScope, tmpdirScope, withVariable } from "../../helpers/host/env.ts";
+import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { exampleBinary } from "../../helpers/profile/example.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
 import { CLAIM, failedAs, measuredClaim } from "./fixtures.ts";
@@ -115,28 +115,34 @@ async function sessionAfter(sandbox: Sandbox, sessionId: string): Promise<Sessio
   return document;
 }
 
-test("a user turn, its text opening with a dash: one scripted request in requests.jsonl, equal to the derived one with the placed AGENTS.md folded in, and a session one turn longer", async () => {
-  const notices: string[] = [];
-  await using sandbox = await openSandbox(options("none", notices));
-  const sessionId = await seeded(sandbox);
+test("a user turn, its text opening with a dash: one scripted request in requests.jsonl, equal to the derived one with the placed AGENTS.md folded in, a session one turn longer, and nothing left under the temp root once disposed", async () => {
+  using tmp = tmpdirScope("verbatim-run-test-");
+  {
+    const notices: string[] = [];
+    await using sandbox = await openSandbox(options("none", notices));
+    const sessionId = await seeded(sandbox);
 
-  const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
+    const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
 
-  expect(run.stderr).toBe("");
-  expect(run.exitCode).toBe(0);
-  expect(run.fence).toBe("none");
-  expect(run.check).toBeUndefined();
-  expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-  const [request] = await scriptedRequests(run.requestsLog);
-  expect(request).toEqual(
-    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, HELLO, sandboxPlacement(sandbox), {})),
-  );
-  expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
-  expect((await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps).toEqual([
-    { source: "user", content: [{ type: "text", text: "--hello: say hello." }] },
-    { source: "agent", content: [{ type: "text", text: "Hello." }], stop_reason: "end_turn" },
-  ]);
-  expect(notices).toHaveLength(1);
+    expect(run.stderr).toBe("");
+    expect(run.exitCode).toBe(0);
+    expect(run.fence).toBe("none");
+    expect(run.check).toBeUndefined();
+    expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    const [request] = await scriptedRequests(run.requestsLog);
+    expect(request).toEqual(
+      withoutOrigins(deriveRequest(sessionWith([]), PROFILE, HELLO, sandboxPlacement(sandbox), {})),
+    );
+    expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
+    expect((await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps).toEqual([
+      { source: "user", content: [{ type: "text", text: "--hello: say hello." }] },
+      { source: "agent", content: [{ type: "text", text: "Hello." }], stop_reason: "end_turn" },
+    ]);
+    expect(notices).toHaveLength(1);
+    expect(tmp.leftovers()).toHaveLength(1);
+  }
+
+  expect(tmp.leftovers()).toEqual([]);
 });
 
 test("a tool turn: the tool reads the placed file, its result opens the second request, and both requests derive exactly", async () => {
@@ -266,19 +272,24 @@ test("a resume of a session the home holds none of starts one under that id, fro
   expect(after.trajectories[0]?.steps).toHaveLength(2);
 });
 
-test("a plug-in that fails inside ends the run with exit 1 and the reason on stderr, the recorder having started", async () => {
-  await using sandbox = await openSandbox(options("none", []));
-  const broken = locate(sandbox.home, "broken");
-  mkdirSync(dirname(broken), { recursive: true });
-  writeFileSync(broken, "not a session");
+test("a plug-in that fails inside ends the run with exit 1 and the reason on stderr, the recorder having started, and nothing left under the temp root once disposed", async () => {
+  using tmp = tmpdirScope("verbatim-run-test-");
+  {
+    await using sandbox = await openSandbox(options("none", []));
+    const broken = locate(sandbox.home, "broken");
+    mkdirSync(dirname(broken), { recursive: true });
+    writeFileSync(broken, "not a session");
 
-  const run = await sandbox.run({ turn: HELLO, sessionId: "broken", turns: [] });
+    const run = await sandbox.run({ turn: HELLO, sessionId: "broken", turns: [] });
 
-  expect(run.exitCode).toBe(1);
-  expect(run.stderr).toContain("the example script exited 1");
-  expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-  expect(existsSync(run.requestsLog)).toBe(false);
-  expect(run.calls).toEqual([]);
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr).toContain("the example script exited 1");
+    expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(existsSync(run.requestsLog)).toBe(false);
+    expect(run.calls).toEqual([]);
+  }
+
+  expect(tmp.leftovers()).toEqual([]);
 });
 
 const SEED_REFUSES: Harness = {
@@ -291,41 +302,12 @@ const SEED_REFUSES: Harness = {
   },
 };
 
-const LEFTOVER_CASES: readonly [name: string, act: (tmp: TmpdirScope) => Promise<void>][] = [
-  [
-    "a successful run",
-    async (tmp) => {
-      await using sandbox = await openSandbox(options("none", []));
-      const sessionId = await seeded(sandbox);
-      await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
-
-      expect(tmp.leftovers()).toHaveLength(1);
-    },
-  ],
-  [
-    "a run whose plug-in failed inside",
-    async () => {
-      await using sandbox = await openSandbox(options("none", []));
-      const broken = locate(sandbox.home, "broken");
-      mkdirSync(dirname(broken), { recursive: true });
-      writeFileSync(broken, "not a session");
-      await sandbox.run({ turn: HELLO, sessionId: "broken", turns: [] });
-    },
-  ],
-  [
-    "a seed the plug-in refused",
-    async () => {
-      const opening = openSandbox({ ...options("none", []), harness: SEED_REFUSES });
-
-      await expect(opening).rejects.toThrow("seed refused");
-    },
-  ],
-];
-
-test.each(LEFTOVER_CASES)("after %s, nothing is left under the temp root", async (_name, act) => {
+test("a seed the plug-in refused leaves nothing under the temp root", async () => {
   using tmp = tmpdirScope("verbatim-run-test-");
-  await act(tmp);
 
+  await expect(openSandbox({ ...options("none", []), harness: SEED_REFUSES })).rejects.toThrow(
+    "seed refused",
+  );
   expect(tmp.leftovers()).toEqual([]);
 });
 
