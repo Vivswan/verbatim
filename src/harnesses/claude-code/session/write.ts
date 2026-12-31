@@ -7,12 +7,13 @@
 // laid beside the session (store/tasks.ts), so a live turn shows the list the derive shows.
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { maxBy, memoize, pickBy } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -1476,12 +1477,6 @@ function prunedIndex(
   });
 }
 
-// fs-extra's outputFileSync is these two calls behind a name, no input handled differently, so node's own stay.
-function writeText(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, text);
-}
-
 /** Writes `rows` as the store's JSON Lines, one row per line, the directory made; no string holds the file. */
 export async function writeRows(path: string, rows: readonly StoreRow[]): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
@@ -1656,7 +1651,7 @@ export async function writeSession(
   // The task store is the replay's alone: the folder an earlier write of this session laid goes once the
   // transcripts are written, then the replay's files are laid.
   rmSync(taskDirectory(target.home, sessionId), { recursive: true, force: true });
-  for (const file of tasks) writeText(file.path, file.text);
+  for (const file of tasks) outputFileSync(file.path, file.text);
 
   return {
     sessionId,

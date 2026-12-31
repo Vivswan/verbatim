@@ -9,6 +9,7 @@ import {
   serializeAtif,
   writeAtif,
 } from "../../api/entry/index.ts";
+import { errorCode } from "../../shared/fs.ts";
 import { EXIT_OK } from "../app/records.ts";
 import { action, type FlagsOf, notice } from "../app/util.ts";
 
@@ -41,7 +42,7 @@ async function toStdout(bytes: AsyncIterable<Uint8Array>): Promise<void> {
   try {
     await pipeline(bytes, process.stdout, { end: false });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+    if (errorCode(error) !== "EPIPE") throw error;
   }
 }
 

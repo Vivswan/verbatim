@@ -17,7 +17,7 @@ import {
 } from "../../harnesses/contract/records/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import { lockedFolder } from "../../sandbox/process/util.ts";
-import { isMissing, isPresent, within } from "../../shared/fs.ts";
+import { errorCode, isMissing, isPresent, within } from "../../shared/fs.ts";
 import { stagedPath } from "../../shared/temp.ts";
 import { binaryDir, type CacheRoot } from "./records.ts";
 import { versionsUnder } from "./store.ts";
@@ -52,7 +52,9 @@ function under(folder: string, path: string): string {
 }
 
 function isNotThere(error: unknown): boolean {
-  return error instanceof Error && "code" in error && NOT_THERE.has(String(error.code));
+  const code = errorCode(error);
+
+  return code !== undefined && NOT_THERE.has(code);
 }
 
 // What stands at `path`, as the kernel resolves it: its real path and its kind, or nothing where it is not there or

@@ -38,8 +38,10 @@ import { startConversation } from "../session/write.ts";
 
 const BINARY_NAME = "agy";
 
-// The switch that keeps agy from updating itself, on every run and on the host's version probe alike (GAPS `quiet`).
-const QUIET_VARIABLES: Readonly<Record<string, string>> = { AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+/** The switch that keeps agy from updating itself, on every run and on the host's version probe alike (GAPS `quiet`). */
+export const QUIET_VARIABLES: Readonly<Record<string, string>> = {
+  AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+};
 
 const ARCHIVE_BINARY_NAME = "antigravity";
 const MANIFEST_BASE_URL =

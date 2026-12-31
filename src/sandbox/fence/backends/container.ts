@@ -82,7 +82,9 @@ function bindFlags(program: FencedProgram): readonly string[] {
   ];
 }
 
-// The caller's SHELL reaches the harness as under the other fences; the image's own PATH and temp directory stay.
+// The caller's SHELL reaches the harness as under the other fences (the caller's account arrives in the input file);
+// the image's own PATH and temp directory stay. `--env NAME=value` overrides a variable the image defines; the flag
+// left out leaves the image's own standing.
 function shellFlags(): readonly string[] {
   const shell = process.env.SHELL;
 

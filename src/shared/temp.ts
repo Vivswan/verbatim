@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolvedDirectory } from "./fs.ts";
+import { errorCode, resolvedDirectory } from "./fs.ts";
 
 // The signals the handler is on for while a root or a writer is live.
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -74,7 +74,7 @@ export function isRunning(pid: number | undefined): boolean {
   try {
     process.kill(pid, 0);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    return errorCode(error) !== "ESRCH";
   }
 
   try {
@@ -95,7 +95,7 @@ function isGroupAlive(leader: number | undefined): boolean {
 
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    return errorCode(error) !== "ESRCH";
   }
 }
 

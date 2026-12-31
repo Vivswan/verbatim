@@ -41,7 +41,7 @@ import { socketPathLength } from "../src/harnesses/opencode/launch/launch.ts";
 import { THREADS_VARIABLE } from "../src/profile/build/build.ts";
 import { RUNTIME_PREFIX, runtimeParent } from "../src/sandbox/process/home.ts";
 import { messageOf } from "../src/shared/error.ts";
-import { directoryStandsAt, isMissing, resolvedDirectory } from "../src/shared/fs.ts";
+import { directoryStandsAt, errorCode, isMissing, resolvedDirectory } from "../src/shared/fs.ts";
 import { integerOf } from "../src/shared/json.ts";
 import { isRunning, tempVariables } from "../src/shared/temp.ts";
 import { CAP_SCALE, SCALE_VARIABLE, scaled } from "../tests/helpers/host/constants.ts";
@@ -322,7 +322,7 @@ function endProcess(pid: number): void {
   try {
     process.kill(pid, "SIGKILL");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    if (errorCode(error) === "ESRCH") return;
 
     throw error;
   }
@@ -397,7 +397,7 @@ function removed(dirs: readonly (readonly [what: string, dir: string])[]): void 
 // is another launcher sweeping it now, which names what it leaves), nothing standing (the path and its lock both
 // gone: nothing to clean, or another sweeper took it all meanwhile), or this sweeper's own failure, to be named.
 function failureAt(error: unknown, path: string): SweepOutcome {
-  const code = (error as NodeJS.ErrnoException).code;
+  const code = errorCode(error);
   if (code === "ELOCKED") return "deferred";
   if (!isThere(path) && !isThere(`${path}${LOCK_SUFFIX}`)) return "gone";
   if (code === "ENOENT") return "deferred";

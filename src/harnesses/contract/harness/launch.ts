@@ -7,6 +7,7 @@
 
 import { realpathSync } from "node:fs";
 import { chmod, glob, rename, rm, symlink } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isNonGlibcLinuxSync } from "detect-libc";
@@ -15,7 +16,7 @@ import { execaSync } from "execa";
 import which from "which";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
-import { EXECUTABLE_MODE, isFile, type Placed, within } from "../../../shared/fs.ts";
+import { EXECUTABLE_MODE, errorCode, isFile, type Placed, within } from "../../../shared/fs.ts";
 import { extractTarball, latestVersion, npmRegistry } from "../../../shared/npm.ts";
 import { tempRoot, tempVariables } from "../../../shared/temp.ts";
 import type { Binary, Endpoint } from "../records/records.ts";
@@ -27,6 +28,12 @@ const VERSION_TEMP_PREFIX = "verbatim-version-";
 const MUSL_SUFFIX = "-musl";
 const SYSCTL = "/usr/sbin/sysctl";
 const ROSETTA_KEY = "sysctl.proc_translated";
+const SYSTEM_ERROR = "ERR_SYSTEM_ERROR";
+const NO_RECORD = "ENOENT";
+const UNRECORDED_ACCOUNT = "unknown";
+
+/** The variable a harness reads the caller's account from: USER, or USERNAME on Windows. */
+export const USER_VARIABLE = process.platform === "win32" ? "USERNAME" : "USER";
 
 /** The npm package serving this platform, and where the binary sits in its tarball. */
 export interface PlatformPackage {
@@ -63,6 +70,52 @@ export interface NpmLaunchSpec {
 
 /** The launch methods an npm-published binary shares. */
 export type NpmLaunch = Pick<Launch, "binary" | "latest" | "fetch">;
+
+// The errno of a failed account lookup: Node wraps it as a system error with the errno under `info.code`; Bun
+// raises the errno itself.
+function lookupErrno(error: unknown): string | undefined {
+  if (errorCode(error) !== SYSTEM_ERROR) return errorCode(error);
+
+  const info = error instanceof Error && "info" in error ? error.info : undefined;
+
+  return typeof info === "object" &&
+    info !== null &&
+    "code" in info &&
+    typeof info.code === "string"
+    ? info.code
+    : undefined;
+}
+
+// The operating system's name for this process's account, read from `account` (`userInfo`); none where the account
+// has no passwd record (a numeric UID in a container). Node raises the lookup's errno wrapped: ENOENT for the
+// missing record, another for another failure, which is the caller's to see, never a blank. Bun 1.5 raises nothing
+// for the record, whatever the lookup's failure: it names the account by USER, which the caller found unset, else
+// "unknown"; it raises ENOENT bare from the home lookup alone, where HOME is unset too. An account really named
+// "unknown" reads as none here, the cost of Bun's spelling.
+function accountName(account: () => { readonly username: string }): string | undefined {
+  try {
+    const { username } = account();
+
+    return username === UNRECORDED_ACCOUNT ? undefined : username || undefined;
+  } catch (error) {
+    if (lookupErrno(error) === NO_RECORD) return undefined;
+
+    throw error;
+  }
+}
+
+/**
+ * The caller's account name as a harness reads it (agy for a repository's `{user}`, the discovery page's order):
+ * `env`'s USER (USERNAME on Windows), an empty one read as unset, else the operating system's account name; none
+ * where neither names one, which leaves a harness its own reading. Resolved on the host alone: once per run for the
+ * fence, which gets the value in its input file and resolves none of its own, and once per `{user}` the derive fills.
+ */
+export function callerUser(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  account: () => { readonly username: string } = userInfo,
+): string | undefined {
+  return env[USER_VARIABLE] || accountName(account);
+}
 
 /**
  * The endpoint's extra headers as one line per name, as a harness's header table takes them: the names lowercase in

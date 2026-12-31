@@ -2,8 +2,9 @@
 // through VERBATIM_NPM_REGISTRY for the call, a platform package laid out by hand, and the one sequence a
 // standalone binary's launch shows against it.
 import { expect } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { outputFileSync } from "fs-extra/esm";
 import { create } from "tar";
 import type { NpmLaunch } from "../../../src/harnesses/contract/harness/launch.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
@@ -26,12 +27,9 @@ export function tarballOf(root: string, names: readonly string[]): Promise<Blob>
  */
 export function platformPackage(dir: string, stub?: Stub): Promise<Blob> {
   const root = join(dir, "tarball");
-  mkdirSync(join(root, "package"), { recursive: true });
-  writeFileSync(join(root, "package", "package.json"), "{}\n");
+  outputFileSync(join(root, "package", "package.json"), "{}\n");
   if (stub !== undefined) {
-    const path = join(root, "package", stub.at);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `#!/bin/sh\n${stub.script}\n`, { mode: 0o644 });
+    outputFileSync(join(root, "package", stub.at), `#!/bin/sh\n${stub.script}\n`, { mode: 0o644 });
   }
 
   return tarballOf(root, ["package"]);

@@ -7,9 +7,9 @@
 // GAPS.md to match. The build's sandboxes run at once under the fence's cap; a build that drove them one after
 // another would pass every other test here, slower by the sum.
 import { beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempDisposableSync, renameSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, renameSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { asyncNoop, countBy, omit, takeWhile, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
@@ -98,13 +98,13 @@ import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 
 import { withVariable } from "../../helpers/host/env.ts";
+import { layUnder } from "../../helpers/host/fs.ts";
 import {
   FIRST_RESULT,
   folded,
   SECOND_RESULT,
   type ToolResult,
 } from "../../helpers/profile/batch.ts";
-
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -1849,16 +1849,10 @@ const TOY_EDITS: readonly [
 
 test("the derive digest moves with a byte of any file the entries import, transitively, a JSON import included, and with a hashed file renamed; it stands under every edit outside the closure; a renamed import or an unknown plug-in refuses", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-rules-"));
-  const plant = (src: string, files: Readonly<Record<string, string>>): void => {
-    for (const [path, body] of Object.entries(files)) {
-      mkdirSync(dirname(join(src, path)), { recursive: true });
-      writeFileSync(join(src, path), body);
-    }
-  };
   const src = join(scratch.path, "src");
-  plant(src, TOY_SOURCES);
+  layUnder(src, TOY_SOURCES);
   const elsewhere = join(scratch.path, "another", "checkout", "src");
-  plant(elsewhere, TOY_SOURCES);
+  layUnder(elsewhere, TOY_SOURCES);
 
   expect(rulesClosure(src, rulesEntries(src, "toy"))).toEqual([
     "harnesses/toy/harness/harness.ts",
@@ -1873,7 +1867,7 @@ test("the derive digest moves with a byte of any file the entries import, transi
   expect(before).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(rulesDigest("toy", elsewhere)).toBe(before);
   for (const [what, files, moves] of TOY_EDITS) {
-    plant(src, files);
+    layUnder(src, files);
     const after = rulesDigest("toy", src);
     expect(after !== before, `${what} ${moves ? "moves" : "does not move"} the digest`).toBe(moves);
     before = after;

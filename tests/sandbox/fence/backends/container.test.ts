@@ -41,8 +41,8 @@ const PULLED = `info\npull ${CONTAINER_IMAGE}\n`;
 // The image is the container's root, so a plan needs no fresh entry and no rebinds there: the tree bound at the
 // claim and the program started in it are all that changes. A configured path is bound from its real place at its
 // spelling, read-only, claim or none, since nothing of the host shows in the image but what is bound; the bundle
-// stands at its own path with or without a plan, and the program is started from it. The caller's SHELL reaches
-// the harness as under every fence, that variable alone: the image keeps its own PATH and temp directory.
+// stands at its own path with or without a plan, and the program is started from it. The caller's SHELL reaches the
+// harness as under every fence, that one alone: the image keeps its own PATH and temp directory.
 test("docker runs the program in the image with every mount at its own path, each configured path and the bundle read-only, the caller's SHELL passed, the program started from the bundle; with a plan, the tree is bound at the cwd too", () => {
   if (DOCKER === undefined) throw new Error("no docker backend");
   vi.stubEnv("SHELL", "/bin/example-shell");
@@ -92,10 +92,15 @@ test("docker runs the program in the image with every mount at its own path, eac
     ...program,
   ]);
 
+  // Without a SHELL no variable is passed at all: the image's own stand.
   delete process.env.SHELL;
-  expect(
-    DOCKER.wrap({ script: SCRIPT, args: ARGS, cwd: "/tmp/s/workspace", mounts: MOUNTS }),
-  ).not.toContain("--env");
+  const unshelled = DOCKER.wrap({
+    script: SCRIPT,
+    args: ARGS,
+    cwd: "/tmp/s/workspace",
+    mounts: MOUNTS,
+  });
+  expect(unshelled).not.toContain("--env");
 });
 
 // The runtimes refuse two binds at one target and would overlay the laid tree with the host's under the claim, so

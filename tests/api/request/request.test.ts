@@ -43,15 +43,20 @@ import {
 } from "../../../src/api/entry/index.ts";
 import {
   callerAlignmentOf,
+  callerCoordinates,
   callerOrigin,
-  callerRefusal,
+  callerPlaced,
+  callerText,
 } from "../../../src/api/request/request.ts";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory, ContentPart, Step } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
-import { droppedBefore } from "../../../src/harnesses/contract/harness/harness.ts";
+import {
+  droppedBefore,
+  ExternalRunError,
+} from "../../../src/harnesses/contract/harness/harness.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { sessionDocumentOf } from "../../../src/harnesses/contract/records/stream.ts";
 import {
@@ -994,7 +999,7 @@ test("callerOrigin reads a derive's step and part back to the caller's, through 
 });
 
 // A trajectory record, a step, and a part dropped before the refused part each move its place on the document as written.
-test("callerRefusal spells a derive refusal's path on the caller's document through what the write removed, for every class that carries one", () => {
+test("callerCoordinates spells a derive refusal's path on the caller's document through what the write removed, for every class that carries one", () => {
   const whole = coordinateDocument("probe-refusals");
   const child = childTrajectory(
     "probe-child",
@@ -1004,7 +1009,8 @@ test("callerRefusal spells a derive refusal's path on the caller's document thro
   );
   const given: AtifTrajectory = { ...whole, trajectories: [child, ...whole.trajectories] };
   const reduced = stripFields(given, ["trajectories[0]", "steps[1]", "steps[3].content[0]"]);
-  const read = (error: unknown) => callerRefusal(given, reduced.document, reduced.removed, error);
+  const read = (error: unknown) =>
+    callerCoordinates(given, reduced.document, reduced.removed, error);
   const unwritable = new UnwritableDocumentError("no row renders it", {
     harness: "example",
     path: "steps[2].content[0]",
@@ -1363,3 +1369,79 @@ test.each(["plain", "linked and `..`"] as const)(
   },
   BUILD_CAP,
 );
+
+// A rule's refusal read inside the fence spells the sandbox's homes, which are gone before a reader sees it: each
+// is respelled where it stands as a whole path or the head of one, the harness home before the user home it
+// stands under; a sibling name, a longer prefix, and a caller's path spelling a replacement pattern are untouched.
+test("callerText respells a fenced refusal's sandbox homes as the caller's within path boundaries, the harness home first", () => {
+  const sandbox = {
+    home: "/tmp/sandbox-1/user/.claude",
+    userHome: "/tmp/sandbox-1/user",
+    workspace: "/home/example/project",
+    tree: "/tmp/sandbox-1/tree",
+  };
+  const given = { ...sandbox, home: "/srv/claude-home", userHome: "/home/example" };
+  const refusal =
+    "/tmp/sandbox-1/user/.claude/settings.json sets alwaysThinkingEnabled; /tmp/sandbox-1/user/.mcp.json is read after it, under /tmp/sandbox-1/user.";
+
+  expect(callerText(refusal, sandbox, given)).toBe(
+    "/srv/claude-home/settings.json sets alwaysThinkingEnabled; /home/example/.mcp.json is read after it, under /home/example.",
+  );
+  for (const untouched of [
+    "/tmp/sandbox-1/user+2/file",
+    "/tmp/sandbox-1/user2/file",
+    "/var/tmp/sandbox-1/user/file",
+    "x/tmp/sandbox-1/user/file",
+  ]) {
+    expect(callerText(untouched, sandbox, given), untouched).toBe(untouched);
+  }
+  const dollars = { ...given, home: "/srv/a$&b/.claude", userHome: "/home/a$$b" };
+  expect(
+    callerText("/tmp/sandbox-1/user/.claude/x and /tmp/sandbox-1/user/y", sandbox, dollars),
+  ).toBe("/srv/a$&b/.claude/x and /home/a$$b/y");
+  // One home for both roots on the sandbox's side answers as the harness home.
+  const oneHome = { ...sandbox, home: sandbox.userHome };
+  expect(callerText("/tmp/sandbox-1/user/f", oneHome, given)).toBe("/srv/claude-home/f");
+  expect(callerText(refusal, given, given)).toBe(refusal);
+});
+
+// An external-run refusal the derive raised against the sandbox's placement names the caller's file, rebased by
+// segment under the harness home or the user home, the harness home first; a plain error is respelled by its words
+// with the original kept as its cause; a typed error, a file elsewhere, and a derive against the caller's own
+// placement are as given.
+test("callerPlaced respells an external-run refusal's file and a plain error's words from the sandbox's homes to the caller's", () => {
+  const sandbox = {
+    home: "/tmp/sandbox-1/user/.claude",
+    userHome: "/tmp/sandbox-1/user",
+    workspace: "/home/example/project",
+    tree: "/tmp/sandbox-1/tree",
+  };
+  const given = { ...sandbox, home: "/srv/claude-home", userHome: "/home/example" };
+  const refusal = (file: string) =>
+    new ExternalRunError({ kind: "hook", file, key: "hooks.SessionStart", effect: "x", row: "r" });
+  const fileOf = (error: unknown) => (error as ExternalRunError).run.file;
+
+  expect(
+    fileOf(callerPlaced(refusal("/tmp/sandbox-1/user/.claude/settings.json"), sandbox, given)),
+  ).toBe("/srv/claude-home/settings.json");
+  expect(fileOf(callerPlaced(refusal("/tmp/sandbox-1/user/.mcp.json"), sandbox, given))).toBe(
+    "/home/example/.mcp.json",
+  );
+  const sibling = refusal("/tmp/sandbox-1/user2/.mcp.json");
+  expect(callerPlaced(sibling, sandbox, given)).toBe(sibling);
+  const elsewhere = refusal("/home/example/project/.mcp.json");
+  expect(callerPlaced(elsewhere, sandbox, given)).toBe(elsewhere);
+  const plain = new Error("/tmp/sandbox-1/user/.claude/settings.json sets x");
+  const respelled = callerPlaced(plain, sandbox, given) as Error;
+  expect([respelled.message, respelled.cause]).toEqual([
+    "/srv/claude-home/settings.json sets x",
+    plain,
+  ]);
+  const unchanged = new Error("nothing of the sandbox");
+  expect(callerPlaced(unchanged, sandbox, given)).toBe(unchanged);
+  class Typed extends Error {}
+  const typed = new Typed("/tmp/sandbox-1/user/.claude/settings.json by a typed route");
+  expect(callerPlaced(typed, sandbox, given)).toBe(typed);
+  const own = refusal("/tmp/sandbox-1/user/.claude/settings.json");
+  expect(callerPlaced(own, sandbox, sandbox)).toBe(own);
+});

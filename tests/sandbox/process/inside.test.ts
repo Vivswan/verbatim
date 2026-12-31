@@ -4,6 +4,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { runInside } from "../../../src/sandbox/process/inside.ts";
 import { MODEL, textTurn } from "../../harnesses/example/harness/fixtures.ts";
@@ -26,6 +27,7 @@ test("an unknown harness comes back as a failure result with its reason, never a
     fence: "none",
     callsBefore: 0,
     zone: ZONE,
+    user: "example-user",
     paths: {
       root: scratch.path,
       userHome: home,
@@ -73,6 +75,7 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
       fence: "none",
       callsBefore: 0,
       zone: ZONE,
+      user: "example-user",
       paths: {
         root: scratch.path,
         userHome: home,
@@ -102,6 +105,7 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
     expect(process.env).toMatchObject({
       PATH: before.PATH,
       SHELL: "/bin/example-shell",
+      [USER_VARIABLE]: "example-user",
       HOME: home,
       XDG_CONFIG_HOME: join(home, ".config"),
       TMPDIR: temp,

@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   COMPACT_BOUNDARY,
@@ -67,6 +68,7 @@ import { layoutOf, placementLayout } from "../../../../src/sandbox/process/place
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
+import { layUnder } from "../../../helpers/host/fs.ts";
 import { git, initRepository, scratchRepositories } from "../../../helpers/host/git.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { plantLines } from "../../../helpers/sessions/claude_code.ts";
@@ -83,7 +85,6 @@ import {
   fullHomeWith,
   fullRowsAtBoundary,
   LISTING_ATTACHMENTS,
-  layFile,
   placementsUnder,
   profile,
   reminderOf,
@@ -280,13 +281,9 @@ const GONE_SUB = `Instructions no longer present: ${STORED_SUB.path}`;
 function placed(home: string, workspace: string, files: Files): Placement {
   const tree = join(home, "tree");
   mkdirSync(tree, { recursive: true });
-  for (const [path, text] of Object.entries(files)) layUnder(tree, path, text);
+  layUnder(tree, files);
 
   return { home, userHome: home, workspace, tree };
-}
-
-function layUnder(root: string, path: string, text: string): void {
-  layFile(join(root, path), text);
 }
 
 // The derive with the day and environment the rows record, so only the case's own change is announced.
@@ -379,9 +376,8 @@ function launchingWith(home: string, named: (dirs: Directories) => readonly stri
   const dirs = { alpha: join(home, "dirs", "alpha"), beta: join(home, "dirs", "beta") };
   mkdirSync(dirs.alpha, { recursive: true });
   mkdirSync(dirs.beta, { recursive: true });
-  layUnder(
-    home,
-    "settings.json",
+  outputFileSync(
+    join(home, "settings.json"),
     JSON.stringify({ permissions: { additionalDirectories: named(dirs) } }),
   );
 
@@ -832,8 +828,8 @@ test.each<{
   await withScratch(async (home) => {
     const document = await written(home, withFiles(files));
     const placement = placed(home, ELSEWHERE, tree);
-    if (memory) layUnder(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
-    if (userFile !== undefined) layUnder(home, "CLAUDE.md", userFile);
+    if (memory) outputFileSync(join(home, memoryPath(ELSEWHERE)), MEMORY_CONTENT);
+    if (userFile !== undefined) outputFileSync(join(home, "CLAUDE.md"), userFile);
 
     expect(tail(derivedAt(document, placement))).toEqual({
       user: user.map((text) =>
@@ -961,7 +957,7 @@ test("the memory file is keyed by the project slot's root: a stored AutoMem path
   await withScratch(async (home) => {
     const root = dirname(ELSEWHERE);
     const memory = join(home, memoryPath(root));
-    layUnder(home, memoryPath(root), MEMORY_CONTENT);
+    outputFileSync(join(home, memoryPath(root)), MEMORY_CONTENT);
     const stored = { path: memory, type: "AutoMem", content: STORED_MEMORY.content };
     const document = await written(home, withFiles([STORED_PROJECT, stored]));
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
@@ -993,7 +989,7 @@ test("the turn message goes out as a list of text blocks: the notice, the memory
   await withScratch(async (home) => {
     const document = await written(home, withFiles([STORED_PROJECT, STORED_MEMORY]));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    layUnder(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
+    outputFileSync(join(home, memoryPath(ELSEWHERE)), MEMORY_CONTENT);
     const here: Placement = placementsUnder(home).fixturePlacement;
     const turnOf = (request: Request): JsonValue | undefined =>
       wireMessagesOf(request).at(-2)?.content;
@@ -1058,9 +1054,8 @@ test("a fence opening the file after a byte-order mark keeps its comment, and a 
     const document = await written(home, withFiles([]));
     const body = "```\n<!-- kept: a comment in a fence -->\n```\n";
     const placement = placed(home, ELSEWHERE, { "CLAUDE.md": `\uFEFF${body}` });
-    layUnder(
-      home,
-      memoryPath(ELSEWHERE),
+    outputFileSync(
+      join(home, memoryPath(ELSEWHERE)),
       "---\n---\n# Keep\n\n- kept after an empty frontmatter.\n",
     );
     const { user } = tail(derivedAt(document, placement));
@@ -1167,7 +1162,7 @@ test("a read .claude/CLAUDE.md is quoted under the workspace with the config dir
     mkdirSync(home, { recursive: true });
     const document = await written(scratch, withFiles([STORED_DOT]));
     const placement: Placement = { home, userHome: scratch, workspace: ELSEWHERE, tree };
-    layUnder(tree, ".claude/CLAUDE.md", "# Dot project\n\nAnswer softly.\n");
+    outputFileSync(join(tree, ".claude/CLAUDE.md"), "# Dot project\n\nAnswer softly.\n");
 
     expect(tail(derivedAt(document, placement)).user[0]).toBe(
       reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`),
@@ -1179,7 +1174,7 @@ test("a read .claude/CLAUDE.md is quoted under the workspace with the config dir
 test("an opening quotes the config directory's CLAUDE.md before the workspace's under one header", async () => {
   await withScratch((home) => {
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
-    layUnder(home, "CLAUDE.md", USER_CONTENT);
+    outputFileSync(join(home, "CLAUDE.md"), USER_CONTENT);
     const opening = derive(foreignDocument(), TURN, placement, FULL_SLOTS);
     const [instructions] = turnTexts(opening);
 
@@ -1307,7 +1302,7 @@ test.each<{ name: string; type: string; laid: string | undefined }>([
     const stored = { path: join(home, under), type, content: content.trimEnd() };
     const document = await written(home, withFiles([STORED_PROJECT, stored]));
     const placement = placed(home, WORKSPACE, PROJECT_FILE);
-    if (laid !== undefined) layUnder(home, under, laid);
+    if (laid !== undefined) outputFileSync(join(home, under), laid);
     const reason =
       laid === undefined ? "is gone from its own path" : "has other content at its own path";
 
@@ -1316,7 +1311,7 @@ test.each<{ name: string; type: string; laid: string | undefined }>([
     );
     expect(() => derivedAt(document, placement)).toThrow(/GAPS resume-announcements/);
 
-    layUnder(home, under, content);
+    outputFileSync(join(home, under), content);
     expect(tail(derivedAt(document, placement))).toEqual({
       user: [UNFINISHED, "And now?"],
       system: undefined,
@@ -1386,9 +1381,8 @@ test("a reminder for a file the placement lacks is left out rather than quoted e
 test("the memory reminder quotes the first 200 lines of the memory file, frontmatter and block comments gone, and says what it cut", async () => {
   await withScratch((home) => {
     const lines = Array.from({ length: 250 }, (_line, index) => `- note ${index + 1}`);
-    layUnder(
-      home,
-      memoryPath(WORKSPACE),
+    outputFileSync(
+      join(home, memoryPath(WORKSPACE)),
       `---\ntitle: memory\n---\n<!-- a note to the maintainer -->\n# Memory\n\n${lines.join("\n")}\n`,
     );
     const request = derive(
@@ -1411,9 +1405,8 @@ test("the memory reminder quotes the first 200 lines of the memory file, frontma
 test("a block-level HTML comment leaves the instruction reminder with the blank line after it, the text after its closer kept as it is; one in a code fence, one indented, one inside a line, and one never closed stay", async () => {
   await withScratch((home) => {
     const workspace = join(home, "work");
-    layUnder(
-      workspace,
-      "CLAUDE.md",
+    outputFileSync(
+      join(workspace, "CLAUDE.md"),
       [
         "<!-- hidden -->",
         "",
@@ -1451,9 +1444,8 @@ test("a block-level HTML comment leaves the instruction reminder with the blank 
 test("a code fence closes only on its own character, at least its length, with nothing after it", async () => {
   await withScratch((home) => {
     const workspace = join(home, "work");
-    layUnder(
-      workspace,
-      "CLAUDE.md",
+    outputFileSync(
+      join(workspace, "CLAUDE.md"),
       [
         "````md",
         "```",
@@ -1491,9 +1483,8 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
       (_line, index) =>
         `- line ${String(index + 1).padStart(3, "0")} ${"abcdefghij".repeat(16)} cab\u00e9`,
     );
-    layUnder(
-      home,
-      memoryPath(WORKSPACE),
+    outputFileSync(
+      join(home, memoryPath(WORKSPACE)),
       `# Memory\n- The probe likes short answers.\n${lines.join("\n")}\n- the final line\n`,
     );
     const request = derive(
@@ -1615,7 +1606,7 @@ test("the live sandbox lays a linked worktree's memory file under the main check
     workspace: linked,
     tree: linked,
   };
-  layUnder(source.home, memoryPath(repository), "# Memory\n");
+  outputFileSync(join(source.home, memoryPath(repository)), "# Memory\n");
   await using sandbox = await makeHome(
     layoutOf(harness, source),
     harness.launch.homeUnder,
@@ -1663,8 +1654,8 @@ test("a default install's placement, the config directory at its place under the
     const home = join(userHome, ".claude");
     const workspace = join(userHome, "work");
     mkdirSync(workspace, { recursive: true });
-    layUnder(userHome, ".claude.json", JSON.stringify({ userID: "os-device" }));
-    layUnder(home, ".claude.json", JSON.stringify({ userID: "cfg-device" }));
+    outputFileSync(join(userHome, ".claude.json"), JSON.stringify({ userID: "os-device" }));
+    outputFileSync(join(home, ".claude.json"), JSON.stringify({ userID: "cfg-device" }));
 
     const rendered = JSON.stringify(
       anthropic.render(
@@ -2250,7 +2241,7 @@ test("a git reading expands a ~ in the repository's configuration under the user
       [home, "config-home-user"],
     ];
     for (const [root, name] of names) {
-      layUnder(root, "name.gitconfig", `[user]\n\tname = ${name}\n`);
+      layUnder(root, { "name.gitconfig": `[user]\n\tname = ${name}\n` });
     }
     initRepository(tree, userHome);
     appendFileSync(join(tree, ".git", "config"), "[include]\n\tpath = ~/name.gitconfig\n");

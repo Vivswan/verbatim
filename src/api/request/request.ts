@@ -12,7 +12,7 @@ import { cp, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { difference, uniq, xor } from "es-toolkit";
+import { difference, escapeRegExp, uniq, uniqBy, xor } from "es-toolkit";
 import { quote } from "shlex";
 import {
   modelOf,
@@ -102,6 +102,12 @@ import { recordedCwd, workspaceOf } from "../session/to.ts";
 
 // ajv-formats' full date format: four-digit year, the month's length, leap years.
 const isCalendarDay = addFormats(new Ajv2020()).compile({ type: "string", format: "date" });
+// What may stand right before a path in a refusal's words, and what may follow one: a path starts the text or
+// follows a character no path holds, and ends at the text's end, a separator, white space, or a sentence's own
+// punctuation; a sibling such as `user+2` or a longer prefix such as `/var/tmp/...` is left as it is.
+const PATH_LEFT = "(?<![\\w./\\\\+@~%-])";
+const PATH_RIGHT = "(?=$|[\\s/\\\\,;:'\"()\\[\\]<>]|\\.(?:\\s|$))";
+
 declare const CALENDAR_DAY: unique symbol;
 
 /** A calendar day as YYYY-MM-DD; `calendarDay` is its only source, so a request never carries a malformed one. */
@@ -578,10 +584,66 @@ function valuesIn(run: Prepared, placement: Placement, environment: SlotInputs["
   );
 }
 
+// The sandbox's two roots with the caller's, the longer first so a harness home under the user home is matched
+// whole, and one spelling once, the harness home's answer standing where both roots coincide.
+function callerRoots(placement: Placement, given: Placement): (readonly [string, string])[] {
+  const roots = (["home", "userHome"] as const).map(
+    (root) => [placement[root], given[root]] as const,
+  );
+
+  return uniqBy(roots, ([from]) => from).sort(([a], [b]) => b.length - a.length);
+}
+
+/**
+ * `text` with the sandbox placement's harness home and user home, as a refusal spelled them inside the fence,
+ * respelled as the caller's own: one pass over both roots, each matched as a whole path or the head of one
+ * (`PATH_LEFT`, `PATH_RIGHT`) and replaced as a value; the sandbox is gone before a reader sees the text.
+ */
+export function callerText(text: string, placement: Placement, given: Placement): string {
+  if (placement === given) return text;
+
+  const roots = callerRoots(placement, given);
+  const spelled = new Map(roots);
+  const pattern = new RegExp(
+    `${PATH_LEFT}(?:${roots.map(([from]) => escapeRegExp(from)).join("|")})${PATH_RIGHT}`,
+    "g",
+  );
+
+  return text.replace(pattern, (from) => spelled.get(from) ?? from);
+}
+
+/**
+ * A refusal a plug-in raised against a sandbox's placement, read back on the caller's own: an external-run refusal
+ * by its file, rebased segment by segment under the caller's home or user home; a plain error by its words, the
+ * sandbox's homes respelled as the caller's (`callerText`), the error kept as its cause; a typed refusal names
+ * document paths and is as given, as is anything under the caller's own placement.
+ */
+export function callerPlaced(error: unknown, placement: Placement, given: Placement): unknown {
+  if (placement === given) return error;
+  if (error instanceof ExternalRunError) {
+    const file = callerRoots(placement, given).reduce(
+      (path, [from, to]) => (path === error.run.file ? rebased(path, from, to) : path),
+      error.run.file,
+    );
+
+    return file === error.run.file ? error : new ExternalRunError({ ...error.run, file });
+  }
+  if (error instanceof Error && error.constructor === Error) {
+    const message = callerText(error.message, placement, given);
+
+    return message === error.message ? error : new Error(message, { cause: error });
+  }
+
+  return error;
+}
+
 // The slot values of a live turn, read inside the fence where the harness ran, so the derived half fills with what
-// the harness saw; a rule that refused there refuses the derive by its words.
-function liveValues(captured: Captured): SlotValues {
-  if ("refusal" in captured.slots) throw new Error(captured.slots.refusal);
+// the harness saw; a rule that refused there refuses the derive by its words, the sandbox's homes respelled as the
+// caller's (`callerText`).
+function liveValues(run: Prepared, captured: Captured): SlotValues {
+  if ("refusal" in captured.slots) {
+    throw new Error(callerText(captured.slots.refusal, captured.placement, run.placement));
+  }
 
   return captured.slots.values;
 }
@@ -664,11 +726,11 @@ export function callerAlignmentOf(given: AtifTrajectory, mapped: Mapped): Alignm
 }
 
 /**
- * A refusal a derive raised on the document as `written`, less what the write `removed`, spelled on the caller's
- * document, `given`: a class that carries a path is built again around the caller's spelling of it, read back
- * through the removals as every origin is; a refusal with no path and any other error are as given.
+ * A refusal's coordinates on the caller's document: a derive raised it on the document as `written`, less what
+ * the write `removed`; a class that carries a path is built again around the caller's spelling of it on `given`,
+ * read back through the removals as every origin is; a refusal with no path and any other error are as given.
  */
-export function callerRefusal(
+export function callerCoordinates(
   given: AtifTrajectory,
   written: AtifTrajectory,
   removed: Removed,
@@ -690,19 +752,21 @@ export function callerRefusal(
   return error;
 }
 
-// A refusal the derive raises against a sandbox's placement names the caller's file: the sandbox's home and user
-// home are copies of the caller's (`captureLive`), gone before the CLI prints, so a file under either is spelled
-// under the caller's own; a file under the claimed workspace is already named as the harness names it.
-function callerPlaced(error: unknown, placement: Placement, given: Placement): unknown {
-  if (!(error instanceof ExternalRunError) || placement === given) return error;
-
-  // The harness home before the user home, which may hold it: the first root that translates the file wins.
-  for (const root of ["home", "userHome"] as const) {
-    const file = rebased(error.run.file, placement[root], given[root]);
-    if (file !== error.run.file) return new ExternalRunError({ ...error.run, file });
-  }
-
-  return error;
+// A refusal raised against `placement` on the document as written, read back on the caller's own: its files and
+// words under the caller's homes (`callerPlaced`), then its document paths through what the write removed
+// (`callerCoordinates`).
+function callerRefused(
+  run: Prepared,
+  reduced: Reduced,
+  placement: Placement,
+  error: unknown,
+): unknown {
+  return callerCoordinates(
+    run.settings.session.trajectory,
+    reduced.document.trajectory,
+    reduced.removed,
+    callerPlaced(error, placement, run.placement),
+  );
 }
 
 // The profiles under the strings the plug-in names for the document, read before the derive under the own profile's
@@ -714,7 +778,7 @@ async function namedProfiles(
   placement: Placement,
   values: SlotValues,
 ): Promise<RecordedProfiles> {
-  const { document, removed } = reduced;
+  const { document } = reduced;
   let models: readonly string[];
   try {
     models = run.harness.plugin.namedModels(
@@ -725,7 +789,7 @@ async function namedProfiles(
       values,
     );
   } catch (error) {
-    throw callerRefusal(run.settings.session.trajectory, document.trajectory, removed, error);
+    throw callerRefused(run, reduced, placement, error);
   }
 
   return profilesUnder(run.harness, run.profile, run.fence, run.notice, run.provider)(models);
@@ -744,7 +808,7 @@ async function derive(
   history: History,
 ): Promise<Request> {
   const { plugin } = run.harness;
-  const { document, removed } = reduced;
+  const { document } = reduced;
   const named = await namedProfiles(run, reduced, placement, values);
   try {
     return plugin.deriveRequest(
@@ -756,12 +820,7 @@ async function derive(
       history,
     );
   } catch (error) {
-    throw callerRefusal(
-      run.settings.session.trajectory,
-      document.trajectory,
-      removed,
-      callerPlaced(error, placement, run.placement),
-    );
+    throw callerRefused(run, reduced, placement, error);
   }
 }
 
@@ -1012,7 +1071,7 @@ async function referenceFor(run: Prepared, captured: Captured): Promise<Request 
   const { reduced, placement } = captured;
   try {
     // A live map runs resumed, which prepare held the asked history to.
-    return await derive(run, reduced, placement, liveValues(captured), "resumed");
+    return await derive(run, reduced, placement, liveValues(run, captured), "resumed");
   } catch (error) {
     run.notice(
       `the derived request could not be built, so the live one is mapped by its calls and its order: ${messageOf(error)}`,
@@ -1082,7 +1141,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   const checked = underDay(run, day);
   const remainder = await afterDrop(reduced.dropped, async () => {
     // A check runs resumed, which prepare held the asked history to.
-    const values = liveValues(captured);
+    const values = liveValues(run, captured);
     const derived = await derive(checked, reduced, placement, values, "resumed");
 
     return compareRequests(

@@ -21,6 +21,7 @@ import {
   fetchRelease,
   latestRelease,
   launch,
+  QUIET_VARIABLES,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf } from "../../../helpers/host/npm.ts";
@@ -77,6 +78,7 @@ test("binary is undefined when no directory on the search path holds agy", async
 test("binaryOn's --version runs under the auto-update switch a run carries, over the parent's value", async () => {
   await withScratch(async (dir) => {
     const path = join(dir, "agy");
+    // The documented switch is spelled at the spawned executable, the one boundary a reader of the page can check.
     writeFileSync(
       path,
       '#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] || { echo "AGY_CLI_DISABLE_AUTO_UPDATE is not true" >&2; exit 5; }\necho 1.2.3\n',
@@ -143,7 +145,7 @@ test("env names HOME as the one home beside the gateway variables, the recorder'
     AGY_LLM_GATEWAY_API_KEY: RECORDER.key,
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
     AGY_LLM_GATEWAY_MODELS: "probe-model",
-    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    ...QUIET_VARIABLES,
   });
   expect(await asked("Gemini 4 Neon (High)")).toBe("Gemini 4 Neon (High)");
   expect(await asked("gemini-4-neon")).toBe("gemini-4-neon");

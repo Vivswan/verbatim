@@ -12,7 +12,7 @@ import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject, jsonFileOf } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject, jsonFileOf, loadedJson } from "../../../shared/json.ts";
 import type {
   CompactInput,
   ContinuousInput,
@@ -277,11 +277,7 @@ async function storedEntrypoint(path: string): Promise<string | undefined> {
 // on (the settings page); one it cannot read is taken as skipped too, unmeasured (the gaps row); the derive refuses
 // such a file by its path on its own side.
 function skippableSettings(file: string): JsonObject | undefined {
-  try {
-    return jsonFileOf(file);
-  } catch {
-    return undefined;
-  }
+  return loadedJson(file, file, () => true);
 }
 
 /**

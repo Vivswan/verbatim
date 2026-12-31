@@ -209,6 +209,41 @@ function codeOf(error: unknown): string {
 }
 
 /**
+ * The text the file at `path` holds as UTF-8, or nothing where `absent` takes the read's failure as no file (a
+ * missing one, unless the caller says what else counts); any other failure refuses by `named`, the path the harness
+ * names it by, with the errno or the message, the cause kept.
+ */
+export function textFileOf(
+  path: string,
+  named = path,
+  absent: (error: unknown) => boolean = isMissing,
+): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (absent(error)) return undefined;
+
+    throw new Error(`${named} cannot be read (${codeOf(error)})`, { cause: error });
+  }
+}
+
+/**
+ * The JSON object the file at `path` holds, or nothing where the harness loads nothing from it: a read `absent` takes
+ * as no file (a missing one, unless the caller says what else counts), or a text that is empty or no JSON object;
+ * any other read failure refuses by `named` (`textFileOf`). The reader for a file the harness skips when it cannot
+ * load it, where `jsonFileOf` is the one for a file it refuses.
+ */
+export function loadedJson(
+  path: string,
+  named = path,
+  absent: (error: unknown) => boolean = isMissing,
+): JsonObject | undefined {
+  const text = textFileOf(path, named, absent);
+
+  return text === undefined ? undefined : parsedObject(text);
+}
+
+/**
  * The JSON object the file at `path` holds, or nothing for a file that is not there, as a harness reads one of its
  * settings or configuration files; a refusal names the file `named`, the path the harness names it by (a laid
  * tree's file under the claimed workspace), the read path when none is given.
@@ -217,14 +252,8 @@ function codeOf(error: unknown): string {
  *   JSON object, by `named`
  */
 export function jsonFileOf(path: string, named = path): JsonObject | undefined {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-
-    throw new Error(`${named} cannot be read (${codeOf(error)})`, { cause: error });
-  }
+  const text = textFileOf(path, named);
+  if (text === undefined) return undefined;
 
   let parsed: unknown;
   try {

@@ -96,7 +96,7 @@ function notice(line: string): void {
 
 // The plug-in's own variables for a run in `sandbox`: pointed at the dead endpoint in the model's dialect, no
 // window, as a run against a real provider; the command program lays them over the sandbox's environment inside
-// the fence, so nothing of this process's configuration but PATH and SHELL reaches the binary.
+// the fence, so nothing of this process's configuration but PATH, SHELL and the caller's account reaches the binary.
 function launcherVariables(
   plugin: Harness,
   sandbox: Sandbox,

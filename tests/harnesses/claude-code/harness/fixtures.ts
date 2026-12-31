@@ -8,6 +8,7 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { Array as Arr } from "effect";
+import { outputFileSync } from "fs-extra/esm";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
@@ -808,7 +809,7 @@ export function settingsPlacement(scratch: string): SettingsPlacement {
         rmSync(file, { force: true });
         return;
       }
-      layFile(file, typeof settings === "string" ? settings : JSON.stringify(settings));
+      outputFileSync(file, typeof settings === "string" ? settings : JSON.stringify(settings));
     },
   };
 }
@@ -931,12 +932,6 @@ export function deriveUnder(
     placement,
     fixtureValues(placement, {}),
   );
-}
-
-/** `text` written at `file`, the folders above it made. */
-export function layFile(file: string, text: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, text);
 }
 
 /** `document` with `inserted` before the step at `index`, in order: the step form of the row helpers below, for a step planted otherwise than `rowStep` plants its row (a note row unrendered, another row rendered). */

@@ -9,6 +9,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
+import { callerUser } from "../../harnesses/contract/harness/launch.ts";
 import type { Binary } from "../../harnesses/contract/records/records.ts";
 import { processZone } from "../../profile/measure/slots.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
@@ -328,6 +329,7 @@ async function runOnce(
     run: input,
     callsBefore,
     zone: processZone(),
+    user: callerUser(),
   };
   const { collected, result } = await spawnInside(options, backend, paths, {
     script: SANDBOX_SCRIPTS.inside,
@@ -424,6 +426,7 @@ async function openCanonicalSandbox(
       fence: backend.name,
       paths,
       zone: processZone(),
+      user: callerUser(),
     };
     const { result } = await spawnInside(canonical, backend, paths, {
       script: SANDBOX_SCRIPTS.command,

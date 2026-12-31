@@ -4,6 +4,7 @@
 // and the step passed on the exit code alone. The verdict reads the exit, the result file, and the recorder's log.
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { callerUser } from "../src/harnesses/contract/harness/launch.ts";
 import { harness as example } from "../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/harness/records.ts";
 import { processZone } from "../src/profile/measure/slots.ts";
@@ -55,6 +56,7 @@ function inputFor(paths: SandboxPaths, dist: string): InsideInput {
     },
     callsBefore: 0,
     zone: processZone(),
+    user: callerUser(),
   };
 }
 

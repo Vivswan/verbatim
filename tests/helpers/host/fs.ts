@@ -8,19 +8,15 @@ import {
   readdirSync,
   rmdirSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { outputFileSync } from "fs-extra/esm";
 import { errorCode } from "../../../src/shared/fs.ts";
 
 /** Writes each of `files` under `root` at its relative path, the directories made as needed: the one way a test lays a placement's files. */
-// fs-extra's `outputFileSync` is these two node:fs calls; the standard library comes first.
 export function layUnder(root: string, files: Readonly<Record<string, string>>): void {
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
+  for (const [path, text] of Object.entries(files)) outputFileSync(join(root, path), text);
 }
 
 /** How a test spells a directory to the code under test; `SPELLINGS` lists them. */

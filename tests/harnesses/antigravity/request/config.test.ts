@@ -4,9 +4,9 @@
 // shapes are the hooks, MCP, plug-ins and discovery pages' (read 2026-12-31), which no probe measured; a reader that
 // read the wrong folder, file, event, manifest, or flag would pass every other test and show only as a live diff.
 import { expect, test } from "bun:test";
-import { mkdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { join, sep } from "node:path";
-import { attemptAsync } from "es-toolkit";
+import { attempt, attemptAsync } from "es-toolkit";
 import { externalRuns } from "../../../../src/harnesses/antigravity/request/config.ts";
 import {
   type ExternalRun,
@@ -473,9 +473,11 @@ test("the repository's personal customization folder names its hooks and plug-in
   });
 });
 
-// An entry's `exclude` hides a single plug-in before its manifest is read, and a manifest agy cannot load names no
-// plug-in, so a malformed manifest under an excluded or a kept name is passed over alike.
-test("a single plug-in's malformed manifest is passed over, excluded or kept", async () => {
+// An entry's `exclude` hides a single plug-in before any of its three manifest locations is read, lists nothing
+// under it, and its metadata folders are no plug-ins of their own: manifests this process cannot read are passed over under an excluded name,
+// where the same entry kept refuses by the first read. A root can read them, so the kept half is judged where the
+// read is refused.
+test("an excluded single plug-in's manifests are never read and nothing under it is listed, where the same entry kept refuses by the first read", async () => {
   await withScratch((dir) => {
     const root = join(dir, "repo");
     const placement: Placement = {
@@ -489,12 +491,164 @@ test("a single plug-in's malformed manifest is passed over, excluded or kept", a
       ".agents/plugins.json": JSON.stringify({
         entries: [{ path: "tools/broken", exclude: ["broken"] }],
       }),
-      "tools/broken/plugin.json": "{ not json",
+      "tools/broken/plugin.json": MANIFEST,
+      "tools/broken/.antigravity-plugin/plugin.json": MANIFEST,
+      "tools/broken/.gemini-plugin/plugin.json": MANIFEST,
+      "tools/broken/examples/plugin.json": MANIFEST,
     });
-    expect(externalRuns(placement)).toEqual([]);
+    const nested = join(root, "tools", "broken", ".antigravity-plugin", "plugin.json");
+    const manifests = [
+      nested,
+      join(root, "tools", "broken", ".gemini-plugin", "plugin.json"),
+      join(root, "tools", "broken", "plugin.json"),
+    ];
+    for (const manifest of manifests) chmodSync(manifest, 0o000);
+    try {
+      const denied = attempt(() => readFileSync(nested))[0] !== null;
+      expect(externalRuns(placement)).toEqual([]);
+      layUnder(root, {
+        ".agents/plugins.json": JSON.stringify({ entries: [{ path: "tools/broken" }] }),
+      });
+      if (denied)
+        expect(() => externalRuns(placement)).toThrow(`${nested} cannot be read (EACCES)`);
+      else
+        console.log(
+          "the kept half of the excluded-manifest test is not judged: this user reads a mode-000 file",
+        );
+    } finally {
+      for (const manifest of manifests) chmodSync(manifest, 0o644);
+    }
+  });
+});
+
+// An entry hidden under its own name is never located: its configured name decides before the path beside the
+// holder is probed, so a folder this process cannot search stands in the way of nothing under an excluded name,
+// where the same entry kept is refused by the probe. A root can search it, so the kept half is judged where the
+// search is refused.
+test("an excluded entry under a folder this process cannot search contributes nothing, its location never probed; kept, the probe refuses", async () => {
+  await withScratch((dir) => {
+    const root = join(dir, "repo");
+    const workspace = join(root, "services", "api");
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace,
+      tree: workspace,
+    };
+    const manifestAt = (entry: object): Record<string, string> => ({
+      "services/api/.agents/plugins.json": JSON.stringify({ entries: [entry] }),
+    });
     layUnder(root, {
-      ".agents/plugins.json": JSON.stringify({ entries: [{ path: "tools/broken" }] }),
+      ".jj/repo": "",
+      ...manifestAt({ path: "private/broken/.", exclude: ["broken"] }),
+      "services/api/private/broken/plugin.json": MANIFEST,
     });
+    const sealed = join(workspace, "private");
+    chmodSync(sealed, 0o000);
+    try {
+      const denied = attempt(() => statSync(join(sealed, "broken")))[0] !== null;
+      expect(externalRuns(placement)).toEqual([]);
+      layUnder(root, manifestAt({ path: "private/broken/." }));
+      if (denied) {
+        expect(() => externalRuns(placement)).toThrow(expect.objectContaining({ code: "EACCES" }));
+      } else {
+        console.log(
+          "the kept half of the sealed-folder test is not judged: this user searches a mode-000 folder",
+        );
+      }
+    } finally {
+      chmodSync(sealed, 0o755);
+    }
+  });
+});
+
+// A collection's children are hidden by name before anything is asked of them, so an excluded child that is a link
+// under a folder this process cannot search stands in the way of nothing, and the kept children are read; the
+// same child kept is refused where it is asked about. A root can search it, so that half is judged where the
+// search is refused.
+test("an excluded child of a collection is never asked about, so a link under a folder this process cannot search hides nothing else; kept, it refuses", async () => {
+  await withScratch((dir) => {
+    const root = join(dir, "repo");
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace: root,
+      tree: root,
+    };
+    const manifestAt = (entry: object): Record<string, string> => ({
+      ".agents/plugins.json": JSON.stringify({ entries: [entry] }),
+    });
+    layUnder(root, {
+      ".jj/repo": "",
+      ...manifestAt({ path: "tools", exclude: ["private"] }),
+      "tools/plugin.json": "not json",
+      "tools/good/plugin.json": MANIFEST,
+      "sealed/inner/plugin.json": MANIFEST,
+    });
+    symlinkSync(join(root, "sealed", "inner"), join(root, "tools", "private"));
+    const sealed = join(root, "sealed");
+    chmodSync(sealed, 0o000);
+    try {
+      const denied = attempt(() => statSync(join(sealed, "inner")))[0] !== null;
+      expect(filesOf(externalRuns(placement))).toEqual([
+        join(root, "tools", "good", "plugin.json"),
+      ]);
+      layUnder(root, manifestAt({ path: "tools" }));
+      if (denied) {
+        expect(() => externalRuns(placement)).toThrow(expect.objectContaining({ code: "EACCES" }));
+      } else {
+        console.log(
+          "the kept half of the sealed-link test is not judged: this user searches a mode-000 folder",
+        );
+      }
+    } finally {
+      chmodSync(sealed, 0o755);
+    }
+  });
+});
+
+// The standard discovery directory is `plugins/<plug-in folder>/` (the discovery page), no configured entry, so a
+// manifest-wide name hides its children one by one and never the directory itself: `plugins` names a child
+// folder, not the directory every holder reads.
+test("a manifest-wide exclusion named plugins hides a plug-in folder of that name and leaves the standard directory's other plug-ins read", async () => {
+  await withScratch((dir) => {
+    const root = join(dir, "repo");
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace: root,
+      tree: root,
+    };
+    layUnder(root, {
+      ".jj/repo": "",
+      ".agents/plugins.json": JSON.stringify({ exclude: ["plugins"] }),
+      ".agents/plugins/plugins/plugin.json": MANIFEST,
+      ".agents/plugins/good/plugin.json": MANIFEST,
+    });
+
+    expect(filesOf(externalRuns(placement))).toEqual([
+      join(root, ".agents", "plugins", "good", "plugin.json"),
+    ]);
+  });
+});
+
+// Under --check the repository is laid under a directory of the sandbox's naming while the harness sees the claim,
+// so an entry's own exclusion is judged by the name the harness sees: the laid directory's name hides nothing, and
+// the claimed directory's name hides the entry, the same answer as where the tree is the workspace.
+test("a resolved entry's own exclusion is judged by the claimed name the harness sees, never the laid directory's", async () => {
+  await withScratch((dir) => {
+    const home = join(dir, "home");
+    const workspace = join(dir, "repo");
+    const tree = join(dir, "sandbox", "workspace");
+    mkdirSync(home, { recursive: true });
+    const manifestAt = (exclude: string[]): Record<string, string> => ({
+      ".agents/plugins.json": JSON.stringify({ entries: [{ path: ".", exclude }] }),
+    });
+    layUnder(tree, { ".jj/repo": "", ...manifestAt(["workspace"]), "good/plugin.json": MANIFEST });
+    const placement: Placement = { home, userHome: home, workspace, tree };
+
+    expect(filesOf(externalRuns(placement))).toEqual([join(workspace, "good", "plugin.json")]);
+    layUnder(tree, manifestAt(["repo"]));
     expect(externalRuns(placement)).toEqual([]);
   });
 });
@@ -534,5 +688,36 @@ test("an empty home mcp_config.json, as agy writes one at its first start, names
       ".gemini/config/mcp_config.json": JSON.stringify({ mcpServers: { docs: SERVER } }),
     });
     expect(keysOf(externalRuns(placement))).toEqual([["server", "mcpServers.docs"]]);
+  });
+});
+
+// The manifest a plug-in folder holds is the first of its locations that is a file holding a JSON object, the
+// nested one first (the build-plugins page): a directory in the nested place, or a nested manifest agy cannot load,
+// leaves the root one to name the plug-in, and a collection whose own plugin.json agy cannot load is still a
+// collection, its loadable child named.
+test("a plug-in's manifest is the first loadable one of its locations, and a collection with an unloadable root manifest still lists its children", async () => {
+  await withScratch((dir) => {
+    const root = join(dir, "repo");
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace: root,
+      tree: root,
+    };
+    layUnder(root, {
+      ".jj/repo": "",
+      ".agents/plugins/alpha/.antigravity-plugin/plugin.json/inner": "",
+      ".agents/plugins/alpha/plugin.json": MANIFEST,
+      ".agents/plugins/beta/.antigravity-plugin/plugin.json": "{ not json",
+      ".agents/plugins/beta/plugin.json": "{}",
+      ".agents/plugins.json": JSON.stringify({ entries: [{ path: "tools" }] }),
+      "tools/plugin.json": "{ not json",
+      "tools/good/plugin.json": MANIFEST,
+    });
+    expect(filesOf(externalRuns(placement))).toEqual([
+      join(root, ".agents", "plugins", "alpha", "plugin.json"),
+      join(root, ".agents", "plugins", "beta", "plugin.json"),
+      join(root, "tools", "good", "plugin.json"),
+    ]);
   });
 });

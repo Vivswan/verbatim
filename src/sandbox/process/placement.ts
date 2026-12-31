@@ -23,7 +23,7 @@ import {
   type Placement,
   type PlacementRoot,
 } from "../../harnesses/contract/records/records.ts";
-import { isMissing, repositoryRoot, within } from "../../shared/fs.ts";
+import { errorCode, isMissing, repositoryRoot, within } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import type { HomeLayout, Laid, LaidCopy } from "./records.ts";
 import { listedThenMissing } from "./util.ts";
@@ -92,7 +92,8 @@ async function realpathOrNothing(path: string): Promise<string | undefined> {
   try {
     return await realpath(path);
   } catch (error) {
-    if (error instanceof Error && "code" in error && UNREACHED.has(String(error.code))) {
+    const code = errorCode(error);
+    if (code !== undefined && UNREACHED.has(code)) {
       return undefined;
     }
 

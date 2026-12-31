@@ -6,11 +6,12 @@
 // blank line of spaces, and a package with no license file each come out in the shape the file carries, and a
 // manifest naming its license in any form but a string is refused by path.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { bundles } from "../../../scripts/bundle_entries.ts";
 import { BEGIN, bundledPackages, END, withNotices } from "../../../scripts/third_party_notices.ts";
+import { layUnder } from "../../helpers/host/fs.ts";
 
 const NOTICES = join(resolve(import.meta.dir, "..", "..", ".."), "THIRD_PARTY_NOTICES.md");
 const PLANTED: Readonly<Record<string, string>> = {
@@ -132,10 +133,7 @@ function planted(
   entry: string,
 ): [root: string, Parameters<typeof bundledPackages>[0]] {
   const root = join(scratch, "my_node_modules");
-  for (const [path, content] of Object.entries(PLANTED)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
+  layUnder(root, PLANTED);
 
   return [root, [{ entrypoints: [join(root, "src", entry)], files: {}, banner: undefined }]];
 }

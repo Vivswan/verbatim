@@ -103,6 +103,7 @@ const InsideInputSchema = Schema.Struct({
   ]),
   callsBefore: Schema.Int,
   zone: Schema.String,
+  user: Schema.optional(Schema.String),
 }) satisfies Schema.Schema<InsideInput>;
 const InsideResultSchema = Schema.Union([
   RefusedSchema,
@@ -129,6 +130,7 @@ const CommandInputSchema = Schema.Struct({
   fence: FenceSchema,
   paths: PathsSchema,
   zone: Schema.String,
+  user: Schema.optional(Schema.String),
 }) satisfies Schema.Schema<CommandInput>;
 const CommandResultSchema = Schema.Union([
   RefusedSchema,
@@ -346,12 +348,13 @@ export interface CommandRun {
   readonly stderr: string;
 }
 
-/** What the outer process hands the command program, as a JSON file: the whole argv (the canonical binary first), the rest of the command, and the sandbox it runs in. */
+/** What the outer process hands the command program, as a JSON file: the whole argv (the canonical binary first), the rest of the command, the sandbox it runs in, the zone the outer process resolved, and the caller's account where it has one. */
 export interface CommandInput extends Omit<CommandRunInput, "args"> {
   readonly argv: readonly string[];
   readonly fence: Fence;
   readonly paths: SandboxPaths;
   readonly zone: string;
+  readonly user?: string;
 }
 
 /** The command ran after a passing control (absent under `none`, which makes no claim); its exit code is its own, whatever it was. */
@@ -365,7 +368,8 @@ export type CommandResult = CommandRan | InsideRefused;
 
 /**
  * What the outer process hands the inner one, as a JSON file. The zone is the IANA one the outer process resolved,
- * handed to the harness as TZ so both print one day.
+ * handed to the harness as TZ so both print one day; the user is the caller's account as it resolved it
+ * (`callerUser`), handed under the account variable, so no fence resolves its own; absent where the host has none.
  */
 export interface InsideInput {
   readonly harness: string;
@@ -378,6 +382,7 @@ export interface InsideInput {
   readonly run: RunInput | ProcessRunInput;
   readonly callsBefore: number;
   readonly zone: string;
+  readonly user?: string;
 }
 
 /** The recorder as it ran inside: its origin, its log, and the control passed before it started; absent under `none`, which makes no claim. */

@@ -10,7 +10,7 @@
 // itself outside the container; one that mounted an npm launcher's package alone would leave the platform package
 // it resolves outside; one that took any package.json above a binary as its package would mount a home; one that
 // bound the package root at its host path alone would refuse a session recorded in the checkout verbatim runs from.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -22,6 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
 import type {
   Binary,
   Placement,
@@ -399,15 +400,44 @@ test("a command result fits its fence as a run's does: a passing control under a
   expect(() => commandResultOf("", "unshare")).toThrow("not a result the fenced command writes");
 });
 
+// The caller's account crosses the process boundary in the run's input file, which the inner program lays into the
+// harness environment (`harnessEnvironment`): a hand-authored JavaScript stand-in started through `sandbox.run`
+// under a planted example account prints the account it was started with, forwarded through the example launcher's
+// stdout. No other case reaches this boundary: the command case hands the account to the command program's own
+// file, and the inside test hands it to the inner program directly.
+test("a run carries the caller's account across its input file into the harness environment, read back through the launcher's stdout", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-test-account-"));
+  const standIn = join(scratch.path, "stand-in.js");
+  writeFileSync(
+    standIn,
+    `process.stdout.write("account=" + (process.env[${JSON.stringify(USER_VARIABLE)}] ?? "") + "\\n");\n`,
+  );
+  vi.stubEnv(USER_VARIABLE, "example-user");
+  onTestFinished(() => vi.unstubAllEnvs());
+  await using sandbox = await openSandbox({
+    ...options("none", []),
+    binary: { path: standIn, version: "1" },
+  });
+
+  const run = await sandbox.run({ turn: HELLO, sessionId: "account", turns: [] });
+
+  expect(run.stdout).toContain("account=example-user");
+});
+
 test("a command of the sandbox's binary runs inside the fence after the control, the binary by its canonical path behind the link it was given, the plug-in's variables over the sandbox's environment, its exit and output on record", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-test-command-"));
   const real = join(scratch.path, "real");
   const linked = join(scratch.path, "linked");
   mkdirSync(real);
   mkdirSync(linked);
-  // A hand-authored stand-in for a harness binary: it prints the path it was started by and one plug-in variable.
+  // A hand-authored stand-in for a harness binary: it prints the path it was started by, one plug-in variable, and
+  // the caller's account as the fence laid it, which crosses the process boundary in the command's input file.
   const tool = join(real, "tool");
-  writeFileSync(tool, '#!/bin/sh\nprintf "%s %s" "$0" "$VERBATIM_OWN"\nexit 3\n', { mode: 0o755 });
+  writeFileSync(tool, '#!/bin/sh\nprintf "%s %s %s" "$0" "$VERBATIM_OWN" "$USER"\nexit 3\n', {
+    mode: 0o755,
+  });
+  vi.stubEnv(USER_VARIABLE, "example-user");
+  onTestFinished(() => vi.unstubAllEnvs());
   symlinkSync(tool, join(linked, "tool"));
   const notices: string[] = [];
   await using sandbox = await openSandbox({
@@ -424,7 +454,7 @@ test("a command of the sandbox's binary runs inside the fence after the control,
   expect(run).toMatchObject({
     fence: sandbox.fence,
     code: 3,
-    stdout: `${realpathSync(tool)} own`,
+    stdout: `${realpathSync(tool)} own example-user`,
     stderr: "",
   });
   expect(run.os).not.toBe("");

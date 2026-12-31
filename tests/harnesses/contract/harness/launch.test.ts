@@ -16,8 +16,10 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { quote } from "shlex";
 import {
+  callerUser,
   type NpmLaunchSpec,
   npmLaunch,
+  USER_VARIABLE,
 } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { onPath, tmpdirScope, withVariable } from "../../../helpers/host/env.ts";
 import { platformPackage, withRegistry } from "../../../helpers/host/npm.ts";
@@ -268,4 +270,33 @@ test("fetch refuses a platform without a package before any request, a registry 
       expect(readdirSync(into)).toEqual([]);
     }
   });
+});
+
+// The caller's account as agy reads it for `{user}` (the discovery page: USER, else the operating system's account
+// name): the fence is handed this one answer, so a check compares the folder the derive read.
+test("callerUser is USER where it is set and non-empty, else the account name, none where no record names one", () => {
+  const bare = (code: string) => (): never => {
+    throw Object.assign(new Error(`${code}: lookup failed, uv_os_homedir`), { code });
+  };
+  const wrapped = (code: string) => (): never => {
+    throw Object.assign(new Error(`A system error occurred: uv_os_get_passwd returned ${code}`), {
+      code: "ERR_SYSTEM_ERROR",
+      info: { code, errno: -1, syscall: "uv_os_get_passwd", message: "lookup failed" },
+    });
+  };
+  const named = () => ({ username: "example-account" });
+
+  expect(callerUser({ [USER_VARIABLE]: "example-user" }, named)).toBe("example-user");
+  expect(callerUser({ [USER_VARIABLE]: "" }, named)).toBe("example-account");
+  expect(callerUser({}, named)).toBe("example-account");
+  // An account with no passwd record: Node's userInfo raises ERR_SYSTEM_ERROR carrying ENOENT under info.code; Bun
+  // 1.5's names it "unknown" where HOME is set and raises ENOENT bare where HOME is unset. Another errno of the
+  // lookup, wrapped or bare, is the caller's to see.
+  expect(callerUser({}, () => ({ username: "unknown" }))).toBeUndefined();
+  expect(callerUser({}, wrapped("ENOENT"))).toBeUndefined();
+  expect(callerUser({}, bare("ENOENT"))).toBeUndefined();
+  expect(() => callerUser({}, wrapped("EMFILE"))).toThrow("uv_os_get_passwd returned EMFILE");
+  expect(() => callerUser({}, wrapped("EACCES"))).toThrow("uv_os_get_passwd returned EACCES");
+  expect(() => callerUser({}, bare("EACCES"))).toThrow("EACCES: lookup failed");
+  expect(callerUser({ [USER_VARIABLE]: "example-user" }, wrapped("EMFILE"))).toBe("example-user");
 });

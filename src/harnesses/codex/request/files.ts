@@ -4,13 +4,15 @@
 import { isUtf8 } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { messageOf } from "../../../shared/error.ts";
-import { isMissing } from "../../../shared/fs.ts";
+import { errorCode, isMissing } from "../../../shared/fs.ts";
 
 // Absent, or a directory where a file is read: Codex lists no skill for a SKILL.md that is a directory.
 const ABSENT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 
 export function isAbsent(error: unknown): boolean {
-  return ABSENT_CODES.has(String((error as NodeJS.ErrnoException).code));
+  const code = errorCode(error);
+
+  return code !== undefined && ABSENT_CODES.has(code);
 }
 
 // A file that is not there is nothing; any other failure to read it is raised, as Codex raises it.
@@ -48,9 +50,8 @@ export function strictText(
   } catch (error) {
     if (absent(error)) return undefined;
 
-    const code = (error as NodeJS.ErrnoException).code;
     throw new Error(
-      `${named} cannot be read (${code ?? messageOf(error)}), which stops Codex before any turn, so no request is sent`,
+      `${named} cannot be read (${errorCode(error) ?? messageOf(error)}), which stops Codex before any turn, so no request is sent`,
       { cause: error },
     );
   }

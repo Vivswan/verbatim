@@ -11,7 +11,8 @@
 // an example, hand-authored.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { outputFileSync } from "fs-extra/esm";
 
 /** The rewrite as a user-level configuration file holds it: `example:` becomes `https://example.com/`. */
 export const REWRITE_CONFIGURATION = '[url "https://example.com/"]\n\tinsteadOf = example:\n';
@@ -105,8 +106,7 @@ export function rewrittenRepository(
   options: { readonly file?: string; readonly commit?: boolean } = {},
 ): void {
   const configuration = join(userHome, options.file ?? ".gitconfig");
-  mkdirSync(dirname(configuration), { recursive: true });
-  writeFileSync(configuration, REWRITE_CONFIGURATION);
+  outputFileSync(configuration, REWRITE_CONFIGURATION);
   initRepository(workspace, userHome);
   git(workspace, userHome, ["remote", "add", "origin", SPELLED_ORIGIN]);
   if (options.commit !== true) return;

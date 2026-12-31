@@ -2,12 +2,13 @@
 // field it is about; and the example's own, built once into the launcher's cache (the launcher removes that
 // cache) by the caller's build, beside the suite's trajectories written as ATIF files under a work directory of
 // the fixture's own, which goes with the fixture, or with a build that failed.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import { profileBuild } from "../../../src/api/entry/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
@@ -135,8 +136,7 @@ export function exampleProfile(
 export function olderProfileFile(root: CacheRoot, overrides: Partial<ProfileFields> = {}): string {
   const older = omit(exampleProfile(overrides), ["rules_digest"]);
   const path = profilePath(root, profileKeyOf(older));
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(older));
+  outputFileSync(path, JSON.stringify(older));
 
   return path;
 }

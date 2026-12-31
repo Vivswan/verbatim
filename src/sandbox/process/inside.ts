@@ -165,7 +165,7 @@ async function drive(
     callsBefore: input.callsBefore,
   });
   const started: InsideRecorder = { url: recorder.url, log: recorder.log, check };
-  let environment = harnessEnvironment(process.env, input.paths, {}, input.zone);
+  let environment = harnessEnvironment(process.env, input.paths, {}, input.zone, input.user);
   let reading: SlotReading | undefined;
   let failure: string | undefined;
   const turns: ProcessTurn[] = [];
@@ -184,7 +184,7 @@ async function drive(
       ...(input.provider === undefined ? {} : { provider: input.provider }),
       sessionId: run.sessionId,
     });
-    environment = harnessEnvironment(process.env, input.paths, env, input.zone);
+    environment = harnessEnvironment(process.env, input.paths, env, input.zone, input.user);
     replaceEnvironment(environment);
     reading = readSlots(harness, input, environment, new Date());
 

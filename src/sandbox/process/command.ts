@@ -24,7 +24,7 @@ export async function runCommandInside(input: CommandInput): Promise<CommandResu
   if ("failure" in proof) return { outcome: "refused", os, failure: proof.failure };
 
   try {
-    const env = harnessEnvironment(process.env, input.paths, input.own, input.zone);
+    const env = harnessEnvironment(process.env, input.paths, input.own, input.zone, input.user);
     const { code, stdout, stderr } = await runCollected(input.argv, {
       cwd: input.paths.workspace,
       env,

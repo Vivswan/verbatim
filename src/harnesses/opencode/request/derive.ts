@@ -50,7 +50,7 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
-import { ancestorDirectories, within } from "../../../shared/fs.ts";
+import { ancestorDirectories, isMissing, isUnderFile, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import {
@@ -355,8 +355,7 @@ function entryAt(path: string): Stats | undefined {
   try {
     return lstatSync(path);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    if (isMissing(error) || isUnderFile(error)) return undefined;
 
     throw error;
   }

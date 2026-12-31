@@ -1,7 +1,8 @@
 // What absence is on the file system: ENOENT alone. A parent that is a file, a permission refused, or any other
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
-// The one directory predicate adds one case: a file standing where a directory was asked for (ENOTDIR) is no
-// directory there, since the callers that take a folder's contents take none from a file.
+// Three predicates, `isDirectorySync`, `isFile` and `isFileSync`, add one case: a file standing where a directory
+// was asked for (ENOTDIR) is no directory there and holds no file, since the callers that take a folder's contents
+// take none from a file; the asynchronous `isDirectory` raises it as any other failure.
 import { isUtf8 } from "node:buffer";
 import {
   constants,
@@ -101,15 +102,15 @@ export function isDirectorySync(path: string): boolean {
 }
 
 /**
- * Whether a regular file is at `path`; a missing one, or a directory, is not.
+ * Whether a regular file is at `path`; a missing one, a directory, or a name under a file is not.
  *
- * @throws {Error} the lookup failed for any reason but absence
+ * @throws {Error} the lookup failed for any reason but absence or a name under a file
  */
 export function isFileSync(path: string): boolean {
   try {
     return statSync(path).isFile();
   } catch (error) {
-    if (isMissing(error)) return false;
+    if (isMissing(error) || isUnderFile(error)) return false;
 
     throw error;
   }
@@ -401,15 +402,15 @@ export function repositoryDirectories(
 }
 
 /**
- * Whether a regular file is at `path`; a missing one, or a directory, is not.
+ * Whether a regular file is at `path`; a missing one, a directory, or a name under a file is not.
  *
- * @throws {Error} the lookup failed for any reason but absence
+ * @throws {Error} the lookup failed for any reason but absence or a name under a file
  */
 export async function isFile(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isFile();
   } catch (error) {
-    if (isMissing(error)) return false;
+    if (isMissing(error) || isUnderFile(error)) return false;
 
     throw error;
   }

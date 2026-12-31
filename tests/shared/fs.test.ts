@@ -21,6 +21,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 
 import {
   ancestorDirectories,
   claimedDirectory,
+  errorCode,
   freshDirectory,
   GIT_MARKER,
   hasLastComponent,
@@ -65,7 +66,7 @@ const ROOT_UNDER_NODE = `
   process.stdout.write(repositoryRoot(process.argv[2], markers) ?? "none");
 `;
 
-test("a missing path is absent, a present one present, and a path under a file is neither: its lookup is raised; a regular file is a file, a directory or a missing path is not", async () => {
+test("a missing path is absent, a present one present, and a path under a file raises its lookup; a regular file is a file, a directory, a missing path, or a path under a file is not; absence is ENOENT alone", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
   const file = join(scratch.path, "file");
   writeFileSync(file, "");
@@ -78,15 +79,11 @@ test("a missing path is absent, a present one present, and a path under a file i
   expect(await isFile(file)).toBe(true);
   expect(await isFile(scratch.path)).toBe(false);
   expect(await isFile(join(scratch.path, "missing"))).toBe(false);
-  await expect(isFile(join(file, "below"))).rejects.toThrow(
-    expect.objectContaining({ code: "ENOTDIR" }),
-  );
+  expect(await isFile(join(file, "below"))).toBe(false);
   expect(isFileSync(file)).toBe(true);
   expect(isFileSync(scratch.path)).toBe(false);
   expect(isFileSync(join(scratch.path, "missing"))).toBe(false);
-  expect(() => isFileSync(join(file, "below"))).toThrow(
-    expect.objectContaining({ code: "ENOTDIR" }),
-  );
+  expect(isFileSync(join(file, "below"))).toBe(false);
   expect(isMissing(Object.assign(new Error("gone"), { code: "ENOENT" }))).toBe(true);
   expect(isMissing(Object.assign(new Error("not a dir"), { code: "ENOTDIR" }))).toBe(false);
   expect(isMissing(Object.assign(new Error("denied"), { code: "EACCES" }))).toBe(false);
@@ -155,7 +152,7 @@ test("repositoryDirectories reads a permission-hidden marker as none, and ancest
     try {
       statSync(join(repo, ".git"));
     } catch (error) {
-      denied = (error as NodeJS.ErrnoException).code === "EACCES";
+      denied = errorCode(error) === "EACCES";
     }
     if (denied) expect(repositoryDirectories(workspace)).toEqual([scratch.path, repo, workspace]);
     else

@@ -2,9 +2,10 @@
 // reports there, so a rule or plugin that stopped firing is seen, where `biome ci` on a clean tree would pass it.
 // A test that plants one statement per line keeps its rows beside their rule and compares in file order, so a
 // mismatch reads as the file.
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { layUnder } from "../host/fs.ts";
 
 // The repository root, three levels up from tests/helpers/lint/.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
@@ -74,10 +75,7 @@ export function lintPlanted(
   prefix: string,
 ): BiomeDiagnostic[] {
   using scratch = mkdtempDisposableSync(join(tmpdir(), prefix));
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(scratch.path, path)), { recursive: true });
-    writeFileSync(join(scratch.path, path), content);
-  }
+  layUnder(scratch.path, files);
   // vcs is off in the scratch layer alone: the tree is no git checkout, and biome would refuse to start without
   // the ignore file the repository's layer asks for.
   writeFileSync(

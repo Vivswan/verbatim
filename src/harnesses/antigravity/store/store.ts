@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { messageOf } from "../../../shared/error.ts";
+import { errorCode } from "../../../shared/fs.ts";
 import { verifiedAt } from "../../contract/harness/harness.ts";
 import type {
   Conversation,
@@ -309,7 +310,7 @@ export function writeConversation(path: string, conversation: Conversation): voi
   try {
     closeSync(openSync(path, "wx"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+    if (errorCode(error) === "EEXIST") {
       throw new Error(`${path}: a conversation is already there; nothing is overwritten`);
     }
     throw error;

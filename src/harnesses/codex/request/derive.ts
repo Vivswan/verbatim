@@ -54,6 +54,7 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
+import { errorCode } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import {
@@ -566,7 +567,7 @@ function isHeaderValue(name: string, rendered: string): boolean {
   try {
     validateHeaderValue(name, rendered);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ERR_INVALID_CHAR") return false;
+    if (errorCode(error) === "ERR_INVALID_CHAR") return false;
     throw error;
   }
 

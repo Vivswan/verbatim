@@ -13,11 +13,15 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { attempt } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
+import { callerPlaced } from "../../../../src/api/request/request.ts";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { SETTINGS_FILE } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { shellRule } from "../../../../src/harnesses/claude-code/launch/shell.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
@@ -1455,6 +1459,31 @@ test("a fill without a shell value refuses by claude-code's own shell rule", asy
         values,
       ),
     ).toThrow(`no value for the shell slot: ${shellRule.note}`);
+  });
+});
+
+// A settings refusal the derive raises after the slot reading passed the file (a variable the settings reader
+// refuses by name) is a plain error spelling the file under the placement it read; raised against a sandbox's
+// copy of the home under --check, it is read back under the caller's own home before a reader sees it.
+test("a settings refusal raised after the slot reading is read back under the caller's home", async () => {
+  await withScratch((scratch) => {
+    const { placement } = placementsUnder(scratch);
+    outputFileSync(
+      join(scratch, SETTINGS_FILE),
+      JSON.stringify({ env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" } }),
+    );
+    const [refused] = attempt(() =>
+      derive(conversation(1), { type: "user", text: "Next." }, placement),
+    );
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).constructor).toBe(Error);
+    expect((refused as Error).message).toContain(`${join(scratch, SETTINGS_FILE)} sets`);
+
+    const caller = { ...placement, home: "/home/example/.claude", userHome: "/home/example" };
+    const spelled = callerPlaced(refused, placement, caller) as Error;
+    expect(spelled.message).toContain(`/home/example/.claude/${SETTINGS_FILE} sets`);
+    expect(spelled.message).not.toContain(scratch);
+    expect(spelled.cause).toBe(refused);
   });
 });
 
