@@ -9,7 +9,12 @@ import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/harnes
 import { processZone } from "../src/profile/measure/slots.ts";
 import { readLog } from "../src/recorder/log.ts";
 import { makeHome } from "../src/sandbox/process/home.ts";
-import type { InsideInput, InsideResult, SandboxPaths } from "../src/sandbox/process/records.ts";
+import {
+  type InsideInput,
+  type InsideResult,
+  insideInputFile,
+  type SandboxPaths,
+} from "../src/sandbox/process/records.ts";
 import { insideResultOf } from "../src/sandbox/process/run.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
@@ -61,7 +66,7 @@ async function failureOf(
 ): Promise<string | undefined> {
   let result: InsideResult;
   try {
-    result = insideResultOf(JSON.parse(readFileSync(resultPath, "utf8")), input.fence);
+    result = insideResultOf(readFileSync(resultPath, "utf8"), input.fence);
   } catch (error) {
     if (isMissing(error)) return `the driver wrote no result (exit ${exitCode})`;
 
@@ -85,7 +90,7 @@ async function turn(dist: string): Promise<string | undefined> {
   const input = inputFor(home.paths, dist);
   const inputPath = join(home.paths.root, INPUT_FILE);
   const resultPath = join(home.paths.root, RESULT_FILE);
-  writeFileSync(inputPath, JSON.stringify(input));
+  writeFileSync(inputPath, insideInputFile.write(input));
 
   const driver = join(dist, `${SANDBOX_SCRIPTS.inside}.js`);
   const run = Bun.spawnSync(["node", driver, inputPath, resultPath], {

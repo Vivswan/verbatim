@@ -150,7 +150,9 @@ async function spelledBy(
   return { binary: await source.binary(), candidates };
 }
 
-// codex prints its bundled catalog itself, under no variables of the plug-in's.
+// codex loads its bundled catalog itself, under no variables of the plug-in's: the launcher's would be the two homes
+// (HOME and CODEX_HOME, which under the default layout is the `.codex` codex finds under the sandbox's HOME anyway)
+// and a credential variable for the endpoint its config.toml names, which this command never calls.
 async function readCodex(reading: Reading): Promise<CatalogReading> {
   const binary = (await reading.installed()) ?? (await reading.fetched());
   await using sandbox = await reading.sandbox(binary, MADE_UP_MODEL);

@@ -1,7 +1,8 @@
 // The sandbox's shapes: what a run is opened with, where it lives, what one run inside it takes, and what it
-// leaves behind. The inner program's input and result are here too, since both sides of that process boundary
-// read the same two records.
+// leaves behind. The two fenced programs' inputs and results are here too, with the one decoder each side of that
+// process boundary reads its file through, since both sides read the same four records.
 
+import { Option, Schema } from "effect";
 import type { Harness } from "../../harnesses/contract/harness/harness.ts";
 import type {
   Binary,
@@ -12,7 +13,152 @@ import type {
 import type { SlotValues } from "../../profile/measure/slots.ts";
 import type { Fence } from "../../profile/store/records.ts";
 import type { Recorded, ScriptedTurn } from "../../recorder/records.ts";
+import type { Metrics } from "../../request/records.ts";
+import { EXACT, isNetworkCheck } from "../fence/control/network.ts";
 import type { FenceChoice, NetworkCheck, Rebind } from "../fence/select/records.ts";
+
+// The protocol files as JSON spells them, each held to the record it carries: a record is written as the file's
+// fields alone (a field of the caller's own, an id on a turn, say, stays on the caller's side), and a text that is
+// not JSON, or carries a key no field names or a value of another kind, is no input and no result, so a program
+// reads nothing it was not handed and the outer process takes nothing a program did not write.
+const FenceSchema = Schema.Literals([
+  "bwrap",
+  "unshare",
+  "container",
+  "none",
+]) satisfies Schema.Schema<Fence>;
+const BinarySchema = Schema.Struct({
+  path: Schema.String,
+  version: Schema.String,
+  root: Schema.optional(Schema.String),
+}) satisfies Schema.Schema<Binary>;
+const PathsSchema = Schema.Struct({
+  home: Schema.String,
+  workspace: Schema.String,
+  userHome: Schema.String,
+  tree: Schema.String,
+  root: Schema.String,
+  configDir: Schema.String,
+  tempDir: Schema.String,
+  runtimeDir: Schema.String,
+}) satisfies Schema.Schema<SandboxPaths>;
+const TurnSchema = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("user"), text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("compact") }),
+]) satisfies Schema.Schema<Turn>;
+const MetricsSchema = Schema.Struct({
+  input_tokens: Schema.Number,
+  output_tokens: Schema.Number,
+  cache_read_tokens: Schema.Number,
+  cache_write_tokens: Schema.Number,
+  reasoning_tokens: Schema.Number,
+}) satisfies Schema.Schema<Metrics>;
+const ScriptedTurnSchema = Schema.Struct({
+  text: Schema.String,
+  tool_calls: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      arguments: Schema.JsonObject,
+    }),
+  ),
+  stop: Schema.Literals(["end_turn", "tool_use", "max_tokens"]),
+  usage: MetricsSchema,
+}) satisfies Schema.Schema<ScriptedTurn>;
+const ScriptedTurnsSchema = Schema.Array(ScriptedTurnSchema);
+const SlotReadingSchema = Schema.Union([
+  Schema.Struct({ values: Schema.Record(Schema.String, Schema.String) }),
+  Schema.Struct({ refusal: Schema.String }),
+]) satisfies Schema.Schema<SlotReading>;
+// The control's reading, by the control module's own exact decoder; a declared schema writes it as it is.
+const NetworkCheckSchema = Schema.declare(isNetworkCheck);
+const ProcessTurnsSchema = Schema.optional(
+  Schema.Array(Schema.Struct({ calls: Schema.Int, sessionHome: Schema.String })),
+);
+const RecorderSchema = Schema.Struct({
+  url: Schema.String,
+  log: Schema.String,
+  check: Schema.optional(NetworkCheckSchema),
+}) satisfies Schema.Schema<InsideRecorder>;
+const RefusedSchema = Schema.Struct({
+  outcome: Schema.Literal("refused"),
+  os: Schema.String,
+  failure: Schema.String,
+}) satisfies Schema.Schema<InsideRefused>;
+const InsideInputSchema = Schema.Struct({
+  harness: Schema.String,
+  binary: BinarySchema,
+  model: Schema.String,
+  provider: Schema.optional(Schema.String),
+  fence: FenceSchema,
+  paths: PathsSchema,
+  logDirectory: Schema.String,
+  run: Schema.Union([
+    Schema.Struct({ turn: TurnSchema, sessionId: Schema.String, turns: ScriptedTurnsSchema }),
+    Schema.Struct({
+      kind: Schema.Literal("process"),
+      sessionId: Schema.String,
+      segments: Schema.Array(Schema.Struct({ text: Schema.String, turns: ScriptedTurnsSchema })),
+    }),
+  ]),
+  callsBefore: Schema.Int,
+  zone: Schema.String,
+}) satisfies Schema.Schema<InsideInput>;
+const InsideResultSchema = Schema.Union([
+  RefusedSchema,
+  Schema.Struct({
+    outcome: Schema.Literal("ran"),
+    os: Schema.String,
+    recorder: RecorderSchema,
+    slots: SlotReadingSchema,
+    turns: ProcessTurnsSchema,
+  }),
+  Schema.Struct({
+    outcome: Schema.Literal("stopped"),
+    os: Schema.String,
+    recorder: RecorderSchema,
+    failure: Schema.String,
+    slots: SlotReadingSchema,
+    turns: ProcessTurnsSchema,
+  }),
+]) satisfies Schema.Schema<InsideResult>;
+const CommandInputSchema = Schema.Struct({
+  argv: Schema.Array(Schema.String),
+  own: Schema.Record(Schema.String, Schema.String),
+  timeout: Schema.Number,
+  fence: FenceSchema,
+  paths: PathsSchema,
+  zone: Schema.String,
+}) satisfies Schema.Schema<CommandInput>;
+const CommandResultSchema = Schema.Union([
+  RefusedSchema,
+  Schema.Struct({
+    outcome: Schema.Literal("ran"),
+    os: Schema.String,
+    check: Schema.optional(NetworkCheckSchema),
+    code: Schema.Int,
+    stdout: Schema.String,
+    stderr: Schema.String,
+  }),
+]) satisfies Schema.Schema<CommandResult>;
+// The four files' codecs (`fileCodec`, below the types): a record written as the file's fields, a text read exactly.
+/** The inner program's input file. */
+export const insideInputFile: FileCodec<InsideInput> = fileCodec(InsideInputSchema);
+
+/** The inner program's result file. */
+export const insideResultFile: FileCodec<InsideResult> = fileCodec(InsideResultSchema);
+
+/** The command program's input file. */
+export const commandInputFile: FileCodec<CommandInput> = fileCodec(CommandInputSchema);
+
+/** The command program's result file. */
+export const commandResultFile: FileCodec<CommandResult> = fileCodec(CommandResultSchema);
+
+/** One protocol file of the sandbox's: the text a record is written as, the file's fields alone, and the record a text reads as, or nothing where the text is not one. */
+export interface FileCodec<Record> {
+  write(record: Record): string;
+  read(text: string): Record | undefined;
+}
 
 /** A turn's slot values as read where the harness ran, or the one refusal a rule made, carried as text so a live run stands and a derive refuses by it. */
 export type SlotReading = { readonly values: SlotValues } | { readonly refusal: string };
@@ -208,9 +354,10 @@ export interface CommandInput extends Omit<CommandRunInput, "args"> {
   readonly zone: string;
 }
 
-/** The command ran after a passing control; its exit code is its own, whatever it was. */
-export interface CommandRan extends Omit<CommandRun, "fence"> {
+/** The command ran after a passing control (absent under `none`, which makes no claim); its exit code is its own, whatever it was. */
+export interface CommandRan extends Omit<CommandRun, "fence" | "check"> {
   readonly outcome: "ran";
+  readonly check?: NetworkCheck | undefined;
 }
 
 /** What the command program writes back, as a JSON file, on every exit path of its own. */
@@ -233,11 +380,11 @@ export interface InsideInput {
   readonly zone: string;
 }
 
-/** The recorder as it ran inside: its origin, its log, and the control passed before it started. */
+/** The recorder as it ran inside: its origin, its log, and the control passed before it started; absent under `none`, which makes no claim. */
 export interface InsideRecorder {
   readonly url: string;
   readonly log: string;
-  readonly check: NetworkCheck | undefined;
+  readonly check?: NetworkCheck | undefined;
 }
 
 /** The plug-in's turn resolved; a process run's turns are each on record. */
@@ -272,3 +419,15 @@ export interface InsideRefused {
 
 /** What the inner program writes back, as a JSON file, on every exit path of its own. */
 export type InsideResult = InsideRan | InsideStopped | InsideRefused;
+
+// One file's codec from its record's schema, as JSON text: the write encodes the record through it, the file's
+// fields alone, and the read decodes the text exactly.
+function fileCodec<Record, S extends Schema.Codec<Record, unknown>>(schema: S): FileCodec<Record> {
+  const file = Schema.fromJsonString(schema);
+  const read = Schema.decodeUnknownOption(file, EXACT);
+
+  return {
+    write: Schema.encodeSync(file),
+    read: (text) => Option.getOrUndefined(read(text)),
+  };
+}

@@ -324,7 +324,7 @@ test("a seed the plug-in refused leaves nothing under the temp root", async () =
   expect(tmp.leftovers()).toEqual([]);
 });
 
-// Hand-written result records, as the inner program's file would hold them.
+// Hand-written result records, read as the inner program's file would hold them.
 const RECORDER = { url: "http://127.0.0.1:1", log: "/recorder/requests.jsonl" };
 const PASSED = { loopback: true, outbound: { reading: "unreachable", code: "ENETUNREACH" } };
 const FAILED = { loopback: true, outbound: { reading: "reachable", code: "ECONNREFUSED" } };
@@ -367,7 +367,7 @@ const MISFITS: readonly [name: string, record: unknown, fence: Fence, message: s
 ];
 
 test.each(MISFITS)("%s is refused by the outer process", (_name, record, fence, message) => {
-  expect(() => insideResultOf(record, fence)).toThrow(message);
+  expect(() => insideResultOf(JSON.stringify(record), fence)).toThrow(message);
 });
 
 const COMMAND_RAN = {
@@ -379,22 +379,24 @@ const COMMAND_RAN = {
   stderr: "",
 };
 
-test("a command result fits its fence as a run's does: a passing control under a fence, none under none, a refusal as it is, and anything else is no result", () => {
-  expect(commandResultOf(COMMAND_RAN, "unshare")).toMatchObject({ outcome: "ran", code: 3 });
-  expect(commandResultOf({ ...COMMAND_RAN, check: undefined }, "none").outcome).toBe("ran");
+test("a command result fits its fence as a run's does: a passing control under a fence, none under none, a refusal as it is, and anything else, a text that is no JSON included, is no result", () => {
+  const text = (record: unknown): string => JSON.stringify(record);
+  expect(commandResultOf(text(COMMAND_RAN), "unshare")).toMatchObject({ outcome: "ran", code: 3 });
+  expect(commandResultOf(text({ ...COMMAND_RAN, check: undefined }), "none").outcome).toBe("ran");
   expect(
-    commandResultOf({ outcome: "refused", os: "linux 6.0", failure: "no" }, "unshare"),
+    commandResultOf(text({ outcome: "refused", os: "linux 6.0", failure: "no" }), "unshare"),
   ).toMatchObject({ failure: "no" });
-  expect(() => commandResultOf({ ...COMMAND_RAN, check: undefined }, "unshare")).toThrow(
+  expect(() => commandResultOf(text({ ...COMMAND_RAN, check: undefined }), "unshare")).toThrow(
     "without the control it needs",
   );
-  expect(() => commandResultOf({ ...COMMAND_RAN, check: FAILED }, "unshare")).toThrow(
+  expect(() => commandResultOf(text({ ...COMMAND_RAN, check: FAILED }), "unshare")).toThrow(
     "without the control it needs",
   );
-  expect(() => commandResultOf(COMMAND_RAN, "none")).toThrow("carrying a control");
-  expect(() => commandResultOf({ ...COMMAND_RAN, code: "3" }, "unshare")).toThrow(
+  expect(() => commandResultOf(text(COMMAND_RAN), "none")).toThrow("carrying a control");
+  expect(() => commandResultOf(text({ ...COMMAND_RAN, code: "3" }), "unshare")).toThrow(
     "not a result the fenced command writes",
   );
+  expect(() => commandResultOf("", "unshare")).toThrow("not a result the fenced command writes");
 });
 
 test("a command of the sandbox's binary runs inside the fence after the control, the binary by its canonical path behind the link it was given, the plug-in's variables over the sandbox's environment, its exit and output on record", async () => {
@@ -432,10 +434,10 @@ test("a command of the sandbox's binary runs inside the fence after the control,
 });
 
 test("a result that fits its fence is accepted: a passing control under a fence, none under none, the reading as values or as a refusal", () => {
-  expect(insideResultOf(RAN_FENCED, "unshare").outcome).toBe("ran");
-  expect(insideResultOf(RAN_BARE, "none").outcome).toBe("ran");
+  expect(insideResultOf(JSON.stringify(RAN_FENCED), "unshare").outcome).toBe("ran");
+  expect(insideResultOf(JSON.stringify(RAN_BARE), "none").outcome).toBe("ran");
   expect(
-    insideResultOf({ ...RAN_BARE, slots: { refusal: "the rule refused" } }, "none"),
+    insideResultOf(JSON.stringify({ ...RAN_BARE, slots: { refusal: "the rule refused" } }), "none"),
   ).toMatchObject({
     slots: { refusal: "the rule refused" },
   });

@@ -32,6 +32,10 @@ const TSC = join(REPO_ROOT, "node_modules", ".bin", "tsc");
 const SHEBANG = "#!/usr/bin/env node\n";
 const VERSION = "0.0.0-built";
 const EXECUTABLE = 0o111;
+// A file in the bundle directory holding a JSON object that is no program's input, by its name relative to that
+// directory: the old programs ran on it (the inner one to an unknown harness, the command one to a type error) where
+// the codecs refuse it by name before anything runs.
+const FOREIGN_INPUT = "foreign.json";
 // What each program answers: its exit and stdout, and the text its stderr must carry; the two sandbox programs
 // each name themselves in their usage line, so a bundle that inlined the other's main would answer wrongly.
 const ANSWERS = [
@@ -50,6 +54,20 @@ const ANSWERS = [
     1,
     "",
     `usage: ${SANDBOX_SCRIPTS.command} <input.json> <result.json>`,
+  ],
+  [
+    `${SANDBOX_SCRIPTS.inside}.js`,
+    [FOREIGN_INPUT, "result.json"],
+    1,
+    "",
+    `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.inside} takes`,
+  ],
+  [
+    `${SANDBOX_SCRIPTS.command}.js`,
+    [FOREIGN_INPUT, "result.json"],
+    1,
+    "",
+    `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.command} takes`,
   ],
 ] as const;
 // A consumer of the published declarations through the exports map's types path, on the ES2025 lib with Node's
@@ -167,7 +185,10 @@ test(
     expect(`${tsc.stdout}${tsc.stderr}`).toBe("");
     expect(tsc.exitCode).toBe(0);
 
-    // An entry guard inlined into another program fires at that program's import, as the driver's once did.
+    // An entry guard inlined into another program fires at that program's import, as the driver's once did; a
+    // program handed a file that is not its input refuses it by name, through the codec the bundle carries, before
+    // anything runs.
+    writeFileSync(join(dist, FOREIGN_INPUT), "{}\n");
     for (const [script, args, code, stdout, stderr] of ANSWERS) {
       const answer = run(dist, script, args);
       expect({ code: answer.code, stdout: answer.stdout }).toEqual({ code, stdout });

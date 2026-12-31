@@ -838,7 +838,9 @@ async function harnessRun(
 }
 
 // The job's outputs once the subject is green: the version it was green at, and the directory of the binary the tier
-// resolved, which the catalog step puts on its PATH so it reads that binary and fetches none.
+// resolved, which the catalog and provider steps put on their PATH so they start from that binary: the catalog
+// readers read it where it spells the model ids, and fetch the platform package behind it where it is a launcher
+// that spells none (claude-code's).
 function publishGreen(subject: Ready): void {
   publishOutput(subject.plugin.name, subject.binary.version);
   publishOutput(`${subject.plugin.name}-binary`, dirname(subject.binary.path));

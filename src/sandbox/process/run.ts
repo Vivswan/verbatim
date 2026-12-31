@@ -9,8 +9,6 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import Ajv2020 from "ajv/dist/2020.js";
-import { Option, Schema } from "effect";
 import type { Binary } from "../../harnesses/contract/records/records.ts";
 import { processZone } from "../../profile/measure/slots.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
@@ -19,7 +17,7 @@ import { messageOf } from "../../shared/error.ts";
 import { ancestorDirectories, isFileSync, isMissing, within } from "../../shared/fs.ts";
 import { isJsonObject } from "../../shared/json.ts";
 import { IMAGE_BIN_DIRS } from "../fence/backends/container.ts";
-import { fenceHolds, parseNetworkCheck } from "../fence/control/network.ts";
+import { fenceHolds } from "../fence/control/network.ts";
 import { pickFence } from "../fence/select/pick.ts";
 import { planFor, treesFor } from "../fence/select/plan.ts";
 import type {
@@ -32,23 +30,25 @@ import type {
   RootPlan,
 } from "../fence/select/records.ts";
 import { makeHome, runtimeRoot } from "./home.ts";
-import type {
-  CommandInput,
-  CommandResult,
-  CommandRun,
-  CommandRunInput,
-  InsideInput,
-  InsideRecorder,
-  InsideResult,
-  PickedSandboxOptions,
-  ProcessRun,
-  ProcessRunInput,
-  ProcessTurn,
-  RunInput,
-  SandboxOptions,
-  SandboxPaths,
-  SandboxRun,
-  SlotReading,
+import {
+  type CommandInput,
+  type CommandResult,
+  type CommandRun,
+  type CommandRunInput,
+  commandInputFile,
+  commandResultFile,
+  type InsideInput,
+  type InsideResult,
+  insideInputFile,
+  insideResultFile,
+  type PickedSandboxOptions,
+  type ProcessRun,
+  type ProcessRunInput,
+  type ProcessTurn,
+  type RunInput,
+  type SandboxOptions,
+  type SandboxPaths,
+  type SandboxRun,
 } from "./records.ts";
 import {
   type Collected,
@@ -59,24 +59,6 @@ import {
   shippedScript,
 } from "./util.ts";
 
-// The slot reading a result carries, held by the validator: the values as a record of strings, or the refusal;
-// the compile is one-time, as the request module's calendar-day one.
-const isSlotReading = new Ajv2020({ strict: true }).compile<SlotReading>({
-  oneOf: [
-    {
-      type: "object",
-      properties: { values: { type: "object", additionalProperties: { type: "string" } } },
-      required: ["values"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: { refusal: { type: "string" } },
-      required: ["refusal"],
-      additionalProperties: false,
-    },
-  ],
-});
 const RUNS_DIR = "runs";
 const INPUT_FILE = "input.json";
 const RESULT_FILE = "result.json";
@@ -86,25 +68,6 @@ const NODE_MODULES = "node_modules";
 const BIN_LINKS = ".bin";
 const PACKAGE_MANIFEST = "package.json";
 const SCOPE_PREFIX = "@";
-
-// The command program's result as its file spells it; the control inside is the repository's own reading.
-const decodeCommandResult = Schema.decodeUnknownOption(
-  Schema.Union([
-    Schema.Struct({
-      outcome: Schema.Literal("refused"),
-      os: Schema.String,
-      failure: Schema.String,
-    }),
-    Schema.Struct({
-      outcome: Schema.Literal("ran"),
-      os: Schema.String,
-      check: Schema.optionalKey(Schema.Unknown),
-      code: Schema.Int,
-      stdout: Schema.String,
-      stderr: Schema.String,
-    }),
-  ]),
-);
 
 /** An open sandbox: its paths, the fence it runs through, and the runs it takes until disposed. */
 export interface Sandbox extends SandboxPaths, AsyncDisposable {
@@ -215,73 +178,6 @@ export function mountsFor(
   return { writable, readOnly, configured, bundle };
 }
 
-function parseRecorder(value: unknown): InsideRecorder | undefined {
-  if (!isJsonObject(value) || typeof value.url !== "string" || typeof value.log !== "string") {
-    return undefined;
-  }
-
-  if (value.check === undefined) return { url: value.url, log: value.log, check: undefined };
-
-  const check = parseNetworkCheck(value.check);
-
-  return check === undefined ? undefined : { url: value.url, log: value.log, check };
-}
-
-// The slot reading a result carries, as the inner program read it where the harness ran.
-function parseSlots(value: unknown): SlotReading | undefined {
-  return isSlotReading(value) ? value : undefined;
-}
-
-// A process run's turns as the result file carries them; none where the run took one turn; a malformed list is no result.
-function parseTurns(value: unknown): readonly ProcessTurn[] | undefined | null {
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value)) return null;
-
-  const turns: ProcessTurn[] = [];
-  for (const turn of value) {
-    if (
-      !isJsonObject(turn) ||
-      typeof turn.calls !== "number" ||
-      typeof turn.sessionHome !== "string"
-    ) {
-      return null;
-    }
-    turns.push({ calls: turn.calls, sessionHome: turn.sessionHome });
-  }
-
-  return turns;
-}
-
-function parseResult(value: unknown): InsideResult | undefined {
-  if (!isJsonObject(value) || typeof value.os !== "string") return undefined;
-
-  const { outcome, os, failure } = value;
-  const recorder = parseRecorder(value.recorder);
-  const slots = parseSlots(value.slots);
-  const turns = parseTurns(value.turns);
-  if (turns === null) return undefined;
-
-  const onRecord = turns === undefined ? {} : { turns };
-  if (outcome === "ran" && recorder !== undefined && slots !== undefined && failure === undefined) {
-    return { outcome, os, recorder, slots, ...onRecord };
-  }
-
-  if (
-    outcome === "stopped" &&
-    recorder !== undefined &&
-    slots !== undefined &&
-    typeof failure === "string"
-  ) {
-    return { outcome, os, recorder, failure, slots, ...onRecord };
-  }
-
-  if (outcome === "refused" && value.recorder === undefined && typeof failure === "string") {
-    return { outcome, os, failure };
-  }
-
-  return undefined;
-}
-
 // A control fits its fence when a fenced run carries a passing one and an unfenced run carries none.
 function fittingCheck(check: NetworkCheck | undefined, fence: Fence): void {
   if (fence === "none" && check !== undefined)
@@ -292,13 +188,13 @@ function fittingCheck(check: NetworkCheck | undefined, fence: Fence): void {
 }
 
 /**
- * The inner program's result as its file gives it back, checked against the fence the run went through: under a
- * fence the plug-in ran only after a passing control, under none it makes no claim.
+ * The inner program's result as its file's text gives it back, checked against the fence the run went through: under
+ * a fence the plug-in ran only after a passing control, under none it makes no claim.
  *
- * @throws {Error} the value is not a result, or its control does not fit the fence
+ * @throws {Error} the text is not a result, or its control does not fit the fence
  */
-export function insideResultOf(value: unknown, fence: Fence): InsideResult {
-  const result = parseResult(value);
+export function insideResultOf(text: string, fence: Fence): InsideResult {
+  const result = insideResultFile.read(text);
   if (result === undefined) throw new Error("not a result the fenced run writes");
   if (result.outcome === "refused") return result;
   fittingCheck(result.recorder.check, fence);
@@ -306,27 +202,14 @@ export function insideResultOf(value: unknown, fence: Fence): InsideResult {
   return result;
 }
 
-function parseCommandResult(value: unknown): CommandResult | undefined {
-  const decoded = decodeCommandResult(value);
-  if (Option.isNone(decoded)) return undefined;
-  const result = decoded.value;
-  if (result.outcome === "refused") return result;
-
-  const check = result.check === undefined ? undefined : parseNetworkCheck(result.check);
-  if (result.check !== undefined && check === undefined) return undefined;
-  const { check: _raw, ...ran } = result;
-
-  return { ...ran, check };
-}
-
 /**
- * The command program's result as its file gives it back, checked against the fence the command went through, as
- * the inner program's is.
+ * The command program's result as its file's text gives it back, checked against the fence the command went through,
+ * as the inner program's is.
  *
- * @throws {Error} the value is not a result, or its control does not fit the fence
+ * @throws {Error} the text is not a result, or its control does not fit the fence
  */
-export function commandResultOf(value: unknown, fence: Fence): CommandResult {
-  const result = parseCommandResult(value);
+export function commandResultOf(text: string, fence: Fence): CommandResult {
+  const result = commandResultFile.read(text);
   if (result === undefined) throw new Error("not a result the fenced command writes");
   if (result.outcome === "refused") return result;
   fittingCheck(result.check, fence);
@@ -334,12 +217,12 @@ export function commandResultOf(value: unknown, fence: Fence): CommandResult {
   return result;
 }
 
-// The result file a fenced program wrote, read through `parse`; a program that wrote none ended before its own
-// exit paths, so the outer spawn's exit and stderr are the evidence.
+// The result file a fenced program wrote, its text read through `parse`; a program that wrote none ended before
+// its own exit paths, so the outer spawn's exit and stderr are the evidence.
 async function readResult<Result>(
   path: string,
   collected: Collected,
-  parse: (value: unknown) => Result,
+  parse: (text: string) => Result,
 ): Promise<Result> {
   let text: string;
   try {
@@ -353,7 +236,7 @@ async function readResult<Result>(
   }
 
   try {
-    return parse(JSON.parse(text));
+    return parse(text);
   } catch (error) {
     const reason = messageOf(error);
     throw new Error(`${path} (exit ${collected.code}): ${reason}: ${text}`);
@@ -382,13 +265,13 @@ function planOf(
   return planned;
 }
 
-// One shipped program to spawn through the fence: the script, its input, the run directory the input and the result
-// go to, and how the result is read.
+// One shipped program to spawn through the fence: the script, its input file's text, the run directory the input
+// and the result go to, and how the result's text is read.
 interface FencedSpawn<Result> {
   readonly script: string;
-  readonly input: unknown;
+  readonly input: string;
   readonly runDir: string;
-  readonly parse: (value: unknown) => Result;
+  readonly parse: (text: string) => Result;
 }
 
 // One shipped program spawned through the fence over the sandbox's mounts, its input written to the run directory
@@ -406,7 +289,7 @@ async function spawnInside<Result>(
   await mkdir(mounts.bundle.at, { recursive: true });
   const inputPath = join(runDir, INPUT_FILE);
   const resultPath = join(runDir, RESULT_FILE);
-  await writeFile(inputPath, JSON.stringify(input));
+  await writeFile(inputPath, input);
 
   // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim.
   const plan = planOf(paths, backend, mounts);
@@ -448,9 +331,9 @@ async function runOnce(
   };
   const { collected, result } = await spawnInside(options, backend, paths, {
     script: SANDBOX_SCRIPTS.inside,
-    input: inside,
+    input: insideInputFile.write(inside),
     runDir,
-    parse: (value) => insideResultOf(value, backend.name),
+    parse: (text) => insideResultOf(text, backend.name),
   });
   if (result.outcome === "refused") throw new Error(result.failure);
 
@@ -544,15 +427,15 @@ async function openCanonicalSandbox(
     };
     const { result } = await spawnInside(canonical, backend, paths, {
       script: SANDBOX_SCRIPTS.command,
-      input: handed,
+      input: commandInputFile.write(handed),
       runDir: join(paths.root, RUNS_DIR, String(runs)),
-      parse: (value) => commandResultOf(value, backend.name),
+      parse: (text) => commandResultOf(text, backend.name),
     });
     if (result.outcome === "refused") throw new Error(result.failure);
 
     const { outcome: _outcome, ...ran } = result;
 
-    return { fence: backend.name, ...ran };
+    return { fence: backend.name, ...ran, check: ran.check };
   };
 
   return {

@@ -103,7 +103,6 @@ jobs:
             'if $latest == "true" then .[$harness].version = "latest" else . end' \
             tests/e2e/release/pins.json > "$RUNNER_TEMP/pins.json"
           mv "$RUNNER_TEMP/pins.json" tests/e2e/release/pins.json
-          echo "version=$(jq -r --arg harness "$HARNESS" '.[$harness].version' tests/e2e/release/pins.json)" >> "$GITHUB_OUTPUT"
 
       # Every job fetches the same set, the subject's binary and the sources', so one cache entry keyed by the pins
       # file as committed (hashed above, before the rewrite) serves them all; a changed pin restores the newest entry
@@ -161,7 +160,8 @@ jobs:
           bun run --silent pins:catalog "$HARNESS@$VERSION" --check --fence "$VERBATIM_E2E_FENCE"
 
       # The live request of the harness, rendered by verbatim's Anthropic dialect, at one output token, through the
-      # shipped bundle under the node the package requires, as a user runs it. The fixture carries no extension
+      # shipped bundle under the node the package requires, as a user runs it, from the binary the tier resolved and
+      # through the job's fence, as the catalog step runs. The fixture carries no extension
       # namespace and no field a store refuses, so every harness writes it as it is. The model is the request's own
       # slot, since the provider serves none the fixture names: a string the provider serves, whose profile each
       # harness's own job builds on first use (claude-code's model-catalog row in gaps/claude-code.md names the string
@@ -181,16 +181,19 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           VERSION: ${{ steps.e2e.outputs[matrix.harness] }}
-          PIN: ${{ steps.pin.outputs.version }}
+          BINARY_DIR: ${{ steps.e2e.outputs[format('{0}-binary', matrix.harness)] }}
           MODEL: claude-opus-5
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "::notice::ANTHROPIC_API_KEY is not set; the provider check stands down"
             exit 0
           fi
-          export PATH="$VERBATIM_E2E_BINARIES/$HARNESS@$PIN:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
-          node dist/cli.js request "$HARNESS@$VERSION" --atif tests/fixtures/atif/say-hello.atif.jsonl \
-            --turn "Say hello." --live --as anthropic --model "$MODEL" --fence container \
+          # The node the setup step put first, taken before the harness's directory goes ahead of it on PATH: an npm
+          # layout carries a node beside the harness, which would run the shipped bundle instead.
+          NODE=$(command -v node)
+          export PATH="$BINARY_DIR:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
+          "$NODE" dist/cli.js request "$HARNESS@$VERSION" --atif tests/fixtures/atif/say-hello.atif.jsonl \
+            --turn "Say hello." --live --as anthropic --model "$MODEL" --fence "$VERBATIM_E2E_FENCE" \
             | jq 'del(.temperature, .top_p, .top_k) | .max_tokens = 1 | .stream = false' > "$RUNNER_TEMP/request.json"
           curl --fail-with-body --silent --show-error https://api.anthropic.com/v1/messages \
             -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2026-10-21" \

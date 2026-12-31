@@ -17,13 +17,15 @@ import { messageOf } from "../../shared/error.ts";
 import { provedFence } from "../fence/control/network.ts";
 import type { NetworkCheck } from "../fence/select/records.ts";
 import { harnessEnvironment, recorderEndpoint } from "./environment.ts";
-import type {
-  InsideInput,
-  InsideRecorder,
-  InsideResult,
-  ProcessRunInput,
-  ProcessTurn,
-  SlotReading,
+import {
+  type InsideInput,
+  type InsideRecorder,
+  type InsideResult,
+  insideInputFile,
+  insideResultFile,
+  type ProcessRunInput,
+  type ProcessTurn,
+  type SlotReading,
 } from "./records.ts";
 import { answerFiles, SANDBOX_SCRIPTS } from "./util.ts";
 
@@ -231,5 +233,10 @@ export async function runInside(input: InsideInput): Promise<InsideResult> {
 }
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
-  await answerFiles(SANDBOX_SCRIPTS.inside, process.argv.slice(2), runInside);
+  await answerFiles(
+    SANDBOX_SCRIPTS.inside,
+    process.argv.slice(2),
+    { input: insideInputFile, result: insideResultFile },
+    runInside,
+  );
 }

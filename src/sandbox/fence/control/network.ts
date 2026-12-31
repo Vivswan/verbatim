@@ -3,9 +3,9 @@
 // shares that script's import.meta.url, so an entry guard here would fire at the other script's import.
 
 import { connect, createServer, type Server } from "node:net";
+import { Option, Schema } from "effect";
 import { once } from "es-toolkit";
 import type { Fence } from "../../../profile/store/records.ts";
-import { isJsonObject } from "../../../shared/json.ts";
 import type { NetworkCheck, OutboundProbe, OutboundReading } from "../select/records.ts";
 
 const LOOPBACK = "127.0.0.1";
@@ -16,6 +16,25 @@ const CONNECTED = "connected";
 const TIMEOUT = "timeout";
 const NO_ROUTE: ReadonlySet<string> = new Set(["ENETUNREACH"]);
 const ANSWERED: ReadonlySet<string> = new Set([CONNECTED, "ECONNREFUSED", "ECONNRESET"]);
+// A probe's reading is decided from its code (`outboundReadingOf`), so a check claiming a reading its code does
+// not support is not one.
+const READING_FITS_CODE = Schema.makeFilter(
+  (probe: OutboundProbe) => probe.reading === outboundReadingOf(probe.code),
+  { expected: "an outbound reading its code supports" },
+);
+// The control as JSON spells it, the check script's line or a result file's field, the reading held to its code;
+// private, so the published declarations carry no schema type (a consumer compiling them on ES2025 would fail inside
+// effect's crypto declarations): the records module takes `isNetworkCheck`.
+const NetworkCheckSchema = Schema.Struct({
+  loopback: Schema.Boolean,
+  outbound: Schema.Struct({
+    reading: Schema.Literals(["unreachable", "reachable", "undecided"]),
+    code: Schema.String,
+  }).check(READING_FITS_CODE),
+}) satisfies Schema.Schema<NetworkCheck>;
+/** How a protocol record of the sandbox's is decoded: a key no field names refuses it. */
+export const EXACT = { onExcessProperty: "error" } as const;
+const decodeNetworkCheck = Schema.decodeUnknownOption(NetworkCheckSchema, EXACT);
 
 // What the socket said: `connected`, `timeout`, or the error's code.
 function attempt(port: number, host: string): Promise<string> {
@@ -88,20 +107,14 @@ export async function provedFence(
     : { failure: `the ${fence} fence did not hold: ${describeCheck(check)}` };
 }
 
-/**
- * A check as JSON gives it back, the script's line or a result file's field, or nothing when it is not one. The
- * reading is decided from the code here, so a check claiming a reading its code does not support is not one.
- */
+/** A check as JSON gives it back, or nothing when it is not one: the shape, and the reading held to its code. */
 export function parseNetworkCheck(value: unknown): NetworkCheck | undefined {
-  if (!isJsonObject(value) || typeof value.loopback !== "boolean") return undefined;
+  return Option.getOrUndefined(decodeNetworkCheck(value));
+}
 
-  const { outbound } = value;
-  if (!isJsonObject(outbound) || typeof outbound.code !== "string") return undefined;
-
-  const reading = outboundReadingOf(outbound.code);
-  if (outbound.reading !== reading) return undefined;
-
-  return { loopback: value.loopback, outbound: { reading, code: outbound.code } };
+/** Whether a value is a check as JSON gives it back, exactly: what a result file's `check` field is held to. */
+export function isNetworkCheck(value: unknown): value is NetworkCheck {
+  return Option.isSome(decodeNetworkCheck(value));
 }
 
 /** True when the reading proves a fence: loopback answered and the outbound connection had no route. */

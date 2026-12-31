@@ -55,7 +55,7 @@ README's `models` cell and the harness's `gated-models` row on its gaps page lis
 
 A pin's strings are the harness's own catalog at the pin, never an endpoint's: claude-code, codex and antigravity pin the models their harness's own list names in service, read from that published list and never one account's; opencode pins the union of those three lists and nothing else.
 
-`bun run pins:catalog <harness>` reads each (the binary at the pin, run inside the fence `--fence` names, auto by default; the pins file for opencode) and prints the strings with the catalog's mark; `--check` holds the pins' families to the catalog's strings, order and routes; each harness's `model-catalog` row on its gaps page names the catalog and the rule.
+`bun run pins:catalog <harness>` reads each (the binary at the pin inside the fence `--fence` names, auto by default and refused where auto finds none, `--fence none` the operator's explicit unfenced run claiming no control; the pins file for opencode) and prints the strings with the catalog's mark; `--check` holds the pins' families to the catalog's strings, order and routes; each harness's `model-catalog` row names the catalog and the rule.
 
 A string's family is the request shape its fenced build shows; one with a shape no family covers opens a family of its own. Within a family the strings keep the catalog's order where it has one, else newest version first by the id's version number, ties by name (antigravity's defaults before its labeled ids), so the first member is the family's release string; the families stand by name.
 

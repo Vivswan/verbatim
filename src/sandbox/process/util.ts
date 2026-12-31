@@ -33,25 +33,40 @@ const COLLECT_OPTIONS = {
   reject: false,
 } as const;
 
+/** The two files a fenced program speaks through: what it reads its input from, and what it writes its result as. */
+export interface ProgramFiles<Input, Result> {
+  readonly input: { read(text: string): Input | undefined };
+  readonly result: { write(record: Result): string };
+}
+
 /**
- * A shipped program's main, the file protocol both fenced programs speak: the input file read as JSON, `run` applied,
- * the result written to the result file, and exit 1 with the failure on stderr where the outcome is not `ran`.
+ * A shipped program's main, the file protocol both fenced programs speak: the input file read through the program's
+ * input codec, `run` applied, the result written through its result codec, and exit 1 with the failure on stderr
+ * where the outcome is not `ran`.
  *
- * @throws {Error} the two paths are not both given
+ * @throws {Error} the two paths are not both given, or the input file is not the program's input
  */
 export async function answerFiles<
   Input,
   Result extends
     | { readonly outcome: "ran" }
     | { readonly outcome: string; readonly failure: string },
->(script: string, argv: readonly string[], run: (input: Input) => Promise<Result>): Promise<void> {
+>(
+  script: string,
+  argv: readonly string[],
+  files: ProgramFiles<Input, Result>,
+  run: (input: Input) => Promise<Result>,
+): Promise<void> {
   const [inputPath, resultPath] = argv;
   if (inputPath === undefined || resultPath === undefined) {
     throw new Error(`usage: ${script} <input.json> <result.json>`);
   }
 
-  const result = await run(JSON.parse(readFileSync(inputPath, "utf8")) as Input);
-  writeFileSync(resultPath, `${JSON.stringify(result)}\n`);
+  const input = files.input.read(readFileSync(inputPath, "utf8"));
+  if (input === undefined) throw new Error(`${inputPath} is not the input ${script} takes`);
+
+  const result = await run(input);
+  writeFileSync(resultPath, `${files.result.write(result)}\n`);
   if ("failure" in result) {
     process.stderr.write(`${result.failure}\n`);
     process.exitCode = 1;
