@@ -139,9 +139,6 @@ declare const CONCURRENCY_BRAND: unique symbol;
 // One pull per process, shared while it runs, its result kept, a failure forgotten so the next build tries again.
 const pullImageOnce = pMemoize(pullImage, { cacheKey: () => IMAGE_PULL_KEY });
 
-// The two runs a build takes, whose disagreement is the unstable spans.
-const RUNS = [1, 2] as const;
-
 // Design constants for how many sandboxes this process drives at once under one fence: one per fence-weighted
 // host thread, since a turn runs the harness and the recorder beside this process, and a container turn its
 // runtime's client and shim too; at most MOST_SANDBOXES, past which a shared host's memory runs out before its cores.
@@ -1618,10 +1615,11 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   const fenced = fenceFor(await pickFence(input.fence, input.notice), input.concurrency);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
-  const [first, second] = await settledInOrder(
-    RUNS.map((run) => captureRun(input, run, fenced, sandboxes)),
-  );
-  if (first === undefined || second === undefined) throw new Error("two probe runs are needed");
+  // The two runs a build takes, whose disagreement is the unstable spans.
+  const [first, second] = await settledInOrder([
+    captureRun(input, 1, fenced, sandboxes),
+    captureRun(input, 2, fenced, sandboxes),
+  ]);
 
   const compaction = firstCompaction(first.captures);
   const reading = wrappingOf({
