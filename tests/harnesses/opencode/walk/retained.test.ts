@@ -46,16 +46,21 @@ import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
 import { edited, planted, withoutNamespace } from "../../census/record-contract.ts";
 import { foreignDocument, WORKSPACE } from "../harness/foreign.ts";
+import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
   buildStore,
+  dataOf,
+  editStep,
   fixture,
   fixtureDocument,
   PROFILE,
   type RowsFixture,
   readStore,
   type SchemaFixture,
+  stepWithId,
   tableRows,
   withReasoningRow,
+  writtenData,
 } from "../harness/store.ts";
 
 // Most tests build or write the fixture store, so the file runs under the store cap.
@@ -105,48 +110,8 @@ function withRecord(step: Step, record: JsonObject): Step {
   return { ...step, extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...payload, record } } };
 }
 
-function stepWithId(id: string): (step: Step) => boolean {
-  return (step) => recordOf(step).id === id;
-}
-
 function rootSteps(document: SessionDocument): readonly Step[] {
   return document.trajectory.trajectories[0]?.steps ?? [];
-}
-
-function editStep(
-  document: SessionDocument,
-  pick: (step: Step) => boolean,
-  edit: (step: Step) => Step,
-): SessionDocument {
-  const [entry, ...rest] = document.trajectory.trajectories;
-  if (entry === undefined) throw new Error("the document has no trajectory");
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [
-        { ...entry, steps: entry.steps.map((step) => (pick(step) ? edit(step) : step)) },
-        ...rest,
-      ],
-    },
-  };
-}
-
-function dataOf(row: Record<string, unknown>): Record<string, unknown> {
-  return row.data as Record<string, unknown>;
-}
-
-function writtenData(
-  database: string,
-  table: string,
-  pick: (row: Record<string, unknown>) => boolean,
-) {
-  const order = table === "session_part" ? "message_id, ordinal" : "seq";
-  const row = tableRows(database, table, order).find(pick);
-  if (row === undefined) throw new Error(`no ${table} row written`);
-
-  return JSON.parse(String(row.data)) as Record<string, unknown>;
 }
 
 // The walk's one pass over the document: its paths, and the document less them, which the walk passes.
@@ -156,22 +121,6 @@ function onePass(document: SessionDocument, label: string) {
     document.trajectory,
     label,
   );
-}
-
-// The paths of the typed refusal a write gives, or a failure where it wrote.
-async function refusedPaths(document: SessionDocument, home: string): Promise<string[]> {
-  const thrown = await write(document, PROFILE, {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  }).then(
-    () => undefined,
-    (error: unknown) => error,
-  );
-  expect(thrown).toBeInstanceOf(UnsupportedFieldsError);
-
-  return (thrown as UnsupportedFieldsError).paths;
 }
 
 // The fixture rows with the first response's parts moved into its row's own content, as 2.7.0 writes a message
@@ -204,7 +153,9 @@ test("an inline item off the 2.7.0 part union takes the record whole, and the st
   const { paths, reduced } = onePass(given, "inline item off the union");
   expect(paths).toEqual([`steps[${at}].extensions`]);
   await inScratch("inline-off-union", async (root) => {
-    expect(await refusedPaths(given, join(root, "refused"))).toEqual([`steps[${at}].extensions`]);
+    expect(refusedPaths(await refusalOf(given, join(root, "refused")))).toEqual([
+      `steps[${at}].extensions`,
+    ]);
     const files = await write({ blobs: given.blobs, trajectory: reduced }, PROFILE, {
       home: join(root, "reduced"),
       userHome: join(root, "reduced"),
@@ -356,7 +307,7 @@ test("a usage on a user row, or on a running compaction row, is off the reader's
     ] as const) {
       const { paths, reduced } = onePass(given, label);
       expect(paths, label).toEqual([`steps[${at}].extensions`]);
-      expect(await refusedPaths(given, join(root, `${at}-refused`)), label).toEqual([
+      expect(refusedPaths(await refusalOf(given, join(root, `${at}-refused`))), label).toEqual([
         `steps[${at}].extensions`,
       ]);
       const files = await write({ blobs: given.blobs, trajectory: reduced }, PROFILE, {
@@ -438,7 +389,7 @@ test.each([
     expect(given.trajectory.trajectories[0]?.steps[4]?.error).toBeDefined();
     expect(onePass(given, JSON.stringify(compaction)).paths).toEqual([...expected]);
     await inScratch("compaction-empties", async (root) => {
-      expect(await refusedPaths(given, root)).toEqual([...expected]);
+      expect(refusedPaths(await refusalOf(given, root))).toEqual([...expected]);
     });
   },
 );
