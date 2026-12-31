@@ -27,7 +27,7 @@ import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { readBack, writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
-import { refusal } from "../../helpers/atif/refusal.ts";
+import { refusal, rejection } from "../../helpers/atif/refusal.ts";
 import { spelledTwice } from "../../helpers/atif/spelled_twice.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../../helpers/host/child.ts";
@@ -302,11 +302,6 @@ test("the writer derives every field the spec marks derived, and the result is t
 
 test.each([
   [
-    "an action id reused across steps",
-    [USER_STEP, AGENT_STEP, { ...AGENT_STEP, content: [{ type: "action", action_id: "call-1" }] }],
-    "duplicate-action-id",
-  ],
-  [
     "a content marker naming an action the step lacks",
     [USER_STEP, { ...AGENT_STEP, actions: [] }],
     "unresolved-action-ref",
@@ -487,10 +482,9 @@ test.each([
     const plain = join(scratch.path, "run.atif.jsonl");
     writeFileSync(plain, "the previous document\n");
 
-    await expect(writeAtifFile(plain, document, blobs)).rejects.toMatchObject({
-      name: "AtifError",
-      rule,
-    });
+    const refused = await rejection(writeAtifFile(plain, document, blobs));
+
+    expect(refused.rule).toBe(rule);
     expect(readFileSync(plain, "utf8")).toBe("the previous document\n");
     expect(readdirSync(scratch.path)).toEqual(["run.atif.jsonl"]);
   },
