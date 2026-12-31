@@ -29,6 +29,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import asciiJson from "ascii-json";
 import { mapValues, omit, partition, sortBy } from "es-toolkit";
 import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
@@ -157,9 +158,6 @@ const ENVIRONMENT_TAGS = {
 // The form the turn metadata spells the model under: the string as Codex's ASCII JSON writes it.
 const JSON_FORM = "json";
 
-// A UTF-16 code unit outside ASCII, which that JSON escapes.
-const NON_ASCII = /[\u0080-\uffff]/g;
-
 // The tags Codex XML-escapes the workspace path inside (`push_xml_escaped_text` in `environment.rs` and
 // `environment_context.rs`): the cwd line, and each root of the filesystem line; everywhere else the path is raw.
 const XML_PATH_TAGS = ["<cwd>", "<root>"] as const;
@@ -284,15 +282,6 @@ export interface TurnMetadata {
   readonly extras: readonly (readonly [string, string])[];
 }
 
-// Codex serializes the turn metadata with every non-ASCII character as its UTF-16 code units escaped
-// (`to_ascii_json_string`, `utils/string/src/json.rs`), so the string stays ASCII on the wire.
-function asciiJson(value: JsonObject): string {
-  return JSON.stringify(value).replaceAll(
-    /[\u0080-\uffff]/g,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-}
-
 // The object with each key it has that `values` names set to that value; a key it lacks is not added, and a key
 // named with no value keeps the object's own. Own keys alone: a configured key named like a prototype member
 // (`constructor`) is its own.
@@ -389,7 +378,9 @@ export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject
   const replaced = replacing(configured, compaction ? omit(inner, ["model"]) : inner);
   const written = compaction ? replaced : executed(replaced, turnMetadata, effort);
 
-  return { ...metadata, [TURN_METADATA]: asciiJson(written) };
+  // Codex writes the string through its ASCII serializer (`to_ascii_json_string`, `utils/string/src/json.rs`), so
+  // every character outside ASCII travels as its UTF-16 code units escaped.
+  return { ...metadata, [TURN_METADATA]: asciiJson.stringify(written) };
 }
 
 // An ordinary turn's execution metadata over the configured extras (`ExecutionMetadata::apply_to`): the effort in
@@ -1154,15 +1145,6 @@ function originated(parsed: Request, input: readonly OriginatedItem[]): Request 
   });
 }
 
-// A string as Codex's ASCII JSON spells it inside the turn metadata (`utils/string/src/json.rs` at rust-v0.180.0):
-// serde_json's escapes, which JSON.stringify shares, and every non-ASCII UTF-16 code unit as a lowercase `\uXXXX`;
-// measured on the binary for an accented, an astral, and a DEL character, the last kept raw.
-function asciiJsonText(value: string): string {
-  return JSON.stringify(value)
-    .slice(1, -1)
-    .replace(NON_ASCII, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
-
 /**
  * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
  * the shell, the date, and the zone after their environment context tags; the workspace path XML-escaped inside
@@ -1176,7 +1158,9 @@ export function slotSite(name: SlotName, value: string): SlotSites {
       {
         at: `body.client_metadata.${TURN_METADATA}`,
         before: '"model":"',
-        text: asciiJsonText(value),
+        // The id as the metadata's ASCII JSON spells it, without the quotes `before` opens; measured on the binary
+        // for an accented, an astral, and a DEL character, the last kept raw.
+        text: asciiJson.stringify(value).slice(1, -1),
         form: JSON_FORM,
       },
     ];

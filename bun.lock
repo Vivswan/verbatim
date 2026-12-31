@@ -27,6 +27,7 @@
         "@vercel/nft": "1.11.23",
         "ajv": "8.21.0",
         "ajv-formats": "3.0.1",
+        "ascii-json": "0.2.0",
         "commander": "15.1.0",
         "csv-stringify": "6.9.0",
         "detect-libc": "2.1.2",
@@ -631,6 +632,8 @@
     "anynum": ["anynum@1.0.1", "", {}, "sha512-N6//FLET/tXYNM/F6ABca1oH6fWB+KlTt909Le28WMDBk8oaT4vY17DCrwg2MvmuqUKt3Ni4N5dGJ/EoBgcO6A=="],
 
     "argparse": ["argparse@1.0.10", "", { "dependencies": { "sprintf-js": "~1.0.2" } }, "sha512-o5Roy6tNG4SL/FOkCAN6RzjiakZS25RLYFrcMttJqbdd8BWrnA+fGz57iN5Pb06pvBGvl5gQ0B48dJlslXvoTg=="],
+
+    "ascii-json": ["ascii-json@0.2.0", "", {}, "sha512-9gE17OUnkKbBfGAQi+L9a9lST6zKGiaZlEaLClt7vrAsl6AnNkoYe9u1rIc4eRADHickcIId9X8VhAM9gqNM7w=="],
 
     "async-function": ["async-function@1.0.0", "", {}, "sha512-hsU18Ae8CDTR6Kgu9DYf0EbCr/a5iGL0rytQDobUcdpYOKokk8LEjVphnXkDkgpi0wYVsqrXuP0bZxJaTqdgoA=="],
 

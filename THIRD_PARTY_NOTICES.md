@@ -368,6 +368,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `ajv`                                               | 8.21.0             | MIT           |
 | `ajv-formats`                                       | 3.0.1              | MIT           |
 | `anynum`                                            | 1.0.1              | MIT           |
+| `ascii-json`                                        | 0.2.0              | BSD           |
 | `async-function`                                    | 1.0.0              | MIT           |
 | `async-generator-function`                          | 1.0.0              | MIT           |
 | `balanced-match`                                    | 4.0.4              | MIT           |
@@ -2207,6 +2208,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+### ascii-json 0.2.0
+
+The package ships no license file; its `package.json` names the license BSD, and the package is published at https://www.npmjs.com/package/ascii-json/v/0.2.0.
 
 ### async-function 1.0.0
 

@@ -1,6 +1,7 @@
 {
   // The library's type declarations: tsc's own emit over the api entry's closure, against Node's types alone as the
-  // node floor is, written under the directory the build names with --declarationDir.
+  // node floor is, written under the directory the build names with --declarationDir. An ambient declaration for a
+  // package that ships none is reached by no import, so it is listed beside the entry.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": false,
@@ -9,6 +10,6 @@
     "rootDir": "src",
     "types": ["node"]
   },
-  "files": ["src/api/index.ts"],
+  "files": ["src/api/index.ts", "src/harnesses/codex/harness/ascii-json.d.ts"],
   "include": []
 }
