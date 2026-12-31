@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { omit, once } from "es-toolkit";
 import {
   type Action,
   type Step,
@@ -60,6 +60,18 @@ import {
   writeInto,
   writeRollout,
 } from "../harness/fixtures.ts";
+
+// The profile with exemplars generated over every fixture rollout, beside the fixture's own PROFILE: the two sources
+// a rendered item's keys may come from, built by the first test that reads it and shared with the rest.
+const generated = once(
+  async (): Promise<Profile> => ({
+    ...PROFILE,
+    exemplars: await exemplars({
+      sessionId: "",
+      paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
+    }),
+  }),
+);
 
 /** The ids of a file's items, in file order. */
 function itemIds(lines: readonly Line[]): string[] {
@@ -225,13 +237,6 @@ test("a kept usage record no response claimed keeps its response id, and a fresh
 // untouched message goes back byte for byte.
 test("an edited or emptied message is written from the ATIF under its retained id, its status and passthrough riding on it, while an untouched message keeps its bytes", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
-  const generated = {
-    ...PROFILE,
-    exemplars: await exemplars({
-      sessionId: "",
-      paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
-    }),
-  };
   const agentEdited = (edit: (step: Step) => Step) =>
     withSteps(document, (steps) =>
       steps.map((step) => (step.source === "agent" ? edit(step) : step)),
@@ -260,7 +265,7 @@ test("an edited or emptied message is written from the ATIF under its retained i
   await withHome(async (home) => {
     for (const [name, profile] of [
       ["fixture", PROFILE],
-      ["generated", generated],
+      ["generated", await generated()],
     ] as const) {
       const same = await writeInto(join(home, name, "1"), document, WORKSPACE, profile);
       const changed = await writeInto(join(home, name, "2"), retexted, WORKSPACE, profile);
@@ -288,13 +293,6 @@ test("an edited or emptied message is written from the ATIF under its retained i
 // passthrough described the exemplar's own content, and a user exemplar from a live rollout carries one.
 test("a fresh compaction summary message carries no passthrough from the user exemplar, while a kept summary goes back as it was", async () => {
   const document = await readFixtureDocument("compaction.jsonl");
-  const generated = {
-    ...PROFILE,
-    exemplars: await exemplars({
-      sessionId: "",
-      paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
-    }),
-  };
   const edited = replacing(document, 4, (step) => ({
     ...step,
     compaction: { summary: "Edited summary." },
@@ -306,8 +304,9 @@ test("a fresh compaction summary message carries no passthrough from the user ex
     return history?.at(-1);
   };
   await withHome(async (home) => {
-    const same = await writeInto(join(home, "1"), document, WORKSPACE, generated);
-    const changed = await writeInto(join(home, "2"), edited, WORKSPACE, generated);
+    const profile = await generated();
+    const same = await writeInto(join(home, "1"), document, WORKSPACE, profile);
+    const changed = await writeInto(join(home, "2"), edited, WORKSPACE, profile);
 
     expect(summaryOf(same.lines)).toEqual({
       type: "message",
