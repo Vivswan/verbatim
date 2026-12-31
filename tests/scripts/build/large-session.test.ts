@@ -12,7 +12,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
-  createWriteStream,
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
@@ -23,8 +22,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { sha256Urn } from "../../../src/atif/document/blobs.ts";
 import {
   ATIF_SCHEMA_VERSION,
@@ -32,13 +29,19 @@ import {
   type Step,
 } from "../../../src/atif/document/records.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
-import { projectSlug } from "../../../src/harnesses/claude-code/session/locate.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { scaled } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { buildPackage, PACKAGE_BUILD_CAP, PACKAGE_BUILD_MS } from "../../helpers/repo/build.ts";
+import {
+  GENERATED_SESSION_ID,
+  type GeneratedShape,
+  plantLines,
+  plantSession,
+  writeGeneratedSession,
+} from "../../helpers/sessions/claude_code.ts";
 
 const V8_MAX_STRING_LENGTH = 0x1fffffe8;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";
@@ -110,6 +113,29 @@ const STEPS_BACK = `
 // The lineage case reads its 629 MB prefix three times (the CLI, the source's read-back, the write-back's read) and
 // writes it twice.
 const LINEAGE_CAP = PACKAGE_BUILD_CAP + 600_000;
+// A claude-code session of many small rows and a thousand sidechains, the shape that ran a real one out of the
+// heap, at a size this test picks: about a hundred megabytes.
+const GENERATED_SHAPE: GeneratedShape = {
+  turns: 6000,
+  sidechains: 1000,
+  sidechainTurns: 3,
+  textBytes: 1024,
+};
+// The heap the CLI gets for it, in megabytes: under what holding every row of the main file beside its steps and a
+// second parse of the whole document for the writer's check took (over three times the session's bytes), over the
+// document itself.
+const GENERATED_HEAP_MB = 320;
+// The steps the generated rows fold into: the main file's two attachments, then a prompt, a response with its call,
+// and a closing response per turn, and a spawning response per sidechain; a sidechain's prompt and environment, a
+// response with its call per turn, and its closing response.
+const GENERATED_MAIN_STEPS = 2 + 3 * GENERATED_SHAPE.turns + GENERATED_SHAPE.sidechains;
+const GENERATED_SIDECHAIN_STEPS = 3 + GENERATED_SHAPE.sidechainTurns;
+// The written document's step count per trajectory, read back by the source under node.
+const STEP_COUNTS = `
+  const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/read.ts"))});
+  const { document } = await readAtifFile(process.argv[1]);
+  process.stdout.write(JSON.stringify(document.trajectories.map((entry) => entry.steps.length)));
+`;
 const USER_ROW = {
   parentUuid: null,
   isSidechain: false,
@@ -247,20 +273,6 @@ function childText(baseBytes: number): string {
   return header + codexUserLine(cut + 1, "2026-03-04T09:10:01.000Z", LINEAGE_LAST);
 }
 
-/** The session file of `sessionId` under `home`, its lines streamed so no string holds the file. */
-async function plantSession(
-  home: string,
-  sessionId: string,
-  lines: Iterable<string>,
-): Promise<string> {
-  const dir = join(home, "projects", projectSlug(WORKSPACE));
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${sessionId}.jsonl`);
-  await pipeline(Readable.from(lines), createWriteStream(path));
-
-  return path;
-}
-
 function node(args: readonly string[], env: Readonly<Record<string, string>> = {}): Run {
   const child = Bun.spawnSync(["node", ...args], {
     cwd: dist,
@@ -299,7 +311,7 @@ test(
   "the built CLI under node reads a session file past the engine's maximum string length, which node's whole-file read refuses",
   async () => {
     const home = join(scratch.path, "read-home");
-    const path = await plantSession(home, READ_SESSION_ID, paddedLines());
+    const path = await plantSession(home, WORKSPACE, READ_SESSION_ID, paddedLines());
     expect(statSync(path).size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
 
     const whole = node(["-e", WHOLE_READ, path]);
@@ -325,11 +337,49 @@ test(
   CAP,
 );
 
+// The reader held every row of the main file while it built the steps, and the writer's check parsed every spelled
+// line back into a second whole document, so a session a fraction of the heap ran out of it (the fatal
+// "Ineffective mark-compacts near heap limit"). The budget is this test's own parameter.
+test(
+  "the built CLI under node reads a generated session of a thousand sidechains under a heap budget below what the whole-file read and the second parse took, and every step reads back",
+  async () => {
+    const home = join(scratch.path, "generated-home");
+    const { path, sidechains } = await writeGeneratedSession(home, GENERATED_SHAPE);
+    const size = [path, ...sidechains].reduce((sum, file) => sum + statSync(file).size, 0);
+    expect(size).toBeGreaterThan(GENERATED_HEAP_MB * 1024 * 1024 * 0.25);
+    const out = join(scratch.path, "generated.atif.jsonl");
+
+    const read = node([
+      `--max-old-space-size=${GENERATED_HEAP_MB}`,
+      join(dist, "cli.js"),
+      "from",
+      "claude-code",
+      "--home",
+      home,
+      "--id",
+      GENERATED_SESSION_ID,
+      "--out",
+      out,
+    ]);
+    expect([read.stderr, read.code, read.stdout]).toEqual(["", 0, `${out}\n`]);
+
+    const back = node(["--input-type=module", "-e", STEP_COUNTS, out]);
+    expect([back.stderr, back.code]).toEqual(["", 0]);
+    expect(JSON.parse(back.stdout)).toEqual([
+      GENERATED_MAIN_STEPS,
+      ...Array.from({ length: GENERATED_SHAPE.sidechains }, () => GENERATED_SIDECHAIN_STEPS),
+    ]);
+
+    for (const target of [home, out]) rmSync(target, { recursive: true, force: true });
+  },
+  CAP,
+);
+
 test(
   "the built CLI under node writes a session whose retained text sums past the engine's maximum string length, which node's whole read of the output refuses, and the reader gives every step back",
   async () => {
     const home = join(scratch.path, "write-home");
-    await plantSession(home, WRITE_SESSION_ID, retainedLines());
+    await plantSession(home, WORKSPACE, WRITE_SESSION_ID, retainedLines());
     const out = join(scratch.path, "written.atif.jsonl");
 
     const written = node([
@@ -533,9 +583,8 @@ test(
   async () => {
     const home = join(scratch.path, "lineage-home");
     const day = join(home, "sessions", "2026", "03", "04");
-    mkdirSync(day, { recursive: true });
     const base = join(day, `rollout-2026-03-04T09-00-00-${LINEAGE_THREAD}.jsonl`);
-    await pipeline(Readable.from(baseLines()), createWriteStream(base));
+    await plantLines(base, baseLines());
     const baseBytes = statSync(base).size;
     expect(baseBytes).toBeGreaterThan(V8_MAX_STRING_LENGTH);
     const child = join(

@@ -17,8 +17,7 @@ import {
   RESULT_SOURCE_FIELD,
   referencesOf,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
-import { deadLines } from "../../../../src/harnesses/claude-code/store/chain.ts";
-import type { Line } from "../../../../src/harnesses/claude-code/store/rows.ts";
+import { deadLinesOf } from "../../../../src/harnesses/claude-code/store/chain.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 
 // The chain row kind that carries each block kind; a wire message a side row carries is not a row of the chain.
@@ -117,7 +116,7 @@ function linkViolations(rows: readonly Row[]): string[] {
   const known = new Set(
     rows.flatMap((row) => (isChainKind(row.type) && row.uuid !== undefined ? [row.uuid] : [])),
   );
-  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
+  const dead = deadLinesOf(rows);
   const earlier = new Set<string>();
   for (const [index, row] of rows.entries()) {
     if (!isChainKind(row.type)) continue;
@@ -183,7 +182,7 @@ function referenceViolation(
 }
 
 // The reference fields another rule owns: the chain links are the link rule's, and the source link of a result row
-// off the chain the reader takes (deadLines) is the one it was read with, which may name no row of the file, as
+// off the chain the reader takes (deadLinesOf) is the one it was read with, which may name no row of the file, as
 // its parent link may.
 function ownedElsewhere(
   field: { readonly path: string },
@@ -199,7 +198,7 @@ function ownedElsewhere(
 function referenceViolations(rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const known = namedIn(rows);
-  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
+  const dead = deadLinesOf(rows);
   for (const [index, row] of rows.entries()) {
     for (const field of referencesOf(row.type)) {
       if (ownedElsewhere(field, index + 1, dead)) continue;
@@ -272,12 +271,12 @@ function rowResultViolations(
   );
 }
 
-// A result row off the chain the reader takes (deadLines) keeps the source link it was read with, which may name
+// A result row off the chain the reader takes (deadLinesOf) keeps the source link it was read with, which may name
 // no row of the file, as it keeps its parent link; the chain's own rows name the row holding their call.
 function resultViolations(rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const calls: CallSites = new Map();
-  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
+  const dead = deadLinesOf(rows);
   let boundaries = 0;
   for (const [index, row] of rows.entries()) {
     if (isBoundary(row)) boundaries += 1;
@@ -371,7 +370,7 @@ function number(value: unknown): number {
 function contentViolations(steps: readonly Step[], rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const responses: Row[][] = [];
-  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
+  const dead = deadLinesOf(rows);
   for (const [index, row] of rows.entries()) {
     if (row.type !== "assistant" || isSyntheticRow(row) || dead.has(index + 1)) continue;
 

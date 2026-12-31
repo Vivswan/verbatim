@@ -33,6 +33,7 @@ import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { asWritten } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
@@ -48,7 +49,6 @@ import {
   foreignDocument,
   fullHomeWith,
   MIXED_STRINGS_SESSION,
-  metaPathOf,
   OWN_ROWS_HOME,
   OWN_ROWS_SESSION,
   oneBlockResponses,

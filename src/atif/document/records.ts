@@ -600,6 +600,22 @@ export interface ManifestTrajectory extends Partial<Omit<Trajectory, "agent">> {
   readonly agent?: Partial<AgentMetadata>;
 }
 
+/**
+ * The fields of a trajectory record the writer's manifest previews, beside the agent's name and its model's name:
+ * the one list the writer builds a preview from and a check of its document holds a record to.
+ */
+export const MANIFEST_TRAJECTORY_FIELDS = [
+  "parent_trajectory_id",
+  "parent_reason",
+  "parent_step_id",
+  "parent_steps_excluded",
+  "status",
+  "start_time",
+  "end_time",
+  "step_count",
+  "first_step_id",
+] as const satisfies readonly (keyof ManifestTrajectory)[];
+
 /** A trajectory entry of the manifest. */
 export interface ManifestTrajectoryRecord {
   readonly type: "trajectory";

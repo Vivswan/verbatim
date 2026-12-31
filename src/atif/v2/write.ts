@@ -14,6 +14,7 @@ import {
   type AtifReadResult,
   type AtifText,
   type AtifTrajectory,
+  MANIFEST_TRAJECTORY_FIELDS,
   type ManifestTrajectory,
   type SessionRecord,
   type Step,
@@ -22,7 +23,7 @@ import {
 } from "../document/records.ts";
 import type { Mutable } from "../document/util.ts";
 import { hydrate } from "./hydrate.ts";
-import { lineReader, validateLines } from "./read.ts";
+import { lineReader, validateLines, writeCheck } from "./read.ts";
 
 const ARCHIVE_SUFFIX = ".atif.tar.zst";
 // Key orders from the schema's property lists; a key outside its list follows in insertion order.
@@ -160,22 +161,14 @@ function givenRecords(document: AtifTrajectory): Spelled[] {
 
 // The preview the spec asks for on batch writes: lineage, agent name and model, status, counts, and times.
 function manifestTrajectory(entry: TrajectoryWithSteps): JsonObject {
-  const { trajectory } = entry;
+  const trajectory: TrajectoryRecord["trajectory"] = {
+    ...entry.trajectory,
+    step_count: entry.steps.length,
+  };
   const agent: Mutable<ManifestTrajectory["agent"]> = { name: trajectory.agent.name };
   if (trajectory.agent.model?.name !== undefined)
     agent.model = { name: trajectory.agent.model.name };
-  const preview: ManifestTrajectory = {
-    parent_trajectory_id: trajectory.parent_trajectory_id,
-    parent_reason: trajectory.parent_reason,
-    parent_step_id: trajectory.parent_step_id,
-    parent_steps_excluded: trajectory.parent_steps_excluded,
-    status: trajectory.status,
-    start_time: trajectory.start_time,
-    end_time: trajectory.end_time,
-    agent,
-    step_count: entry.steps.length,
-    first_step_id: trajectory.first_step_id,
-  };
+  const preview: ManifestTrajectory = { ...pick(trajectory, MANIFEST_TRAJECTORY_FIELDS), agent };
 
   return ordered(
     {
@@ -235,23 +228,17 @@ function stringifyRecord(record: Spelled): string {
   );
 }
 
-/** What one pass of the records through the reader gives: the document as a file of them reads, and their UTF-8 size. */
-interface Checked extends AtifReadResult {
-  readonly byteLength: number;
-}
-
-// Every line through the reader, the read-back a file gets, before any byte leaves; the byte count sizes tar's
+// Every line through `take`, the read-back a file gets, before any byte leaves; the byte count given sizes tar's
 // document entry, so the writer's second pass runs the same framing over the same records.
-function checked(records: readonly Spelled[]): Checked {
-  const reader = lineReader();
+function taken(records: readonly Spelled[], take: (line: string) => void): number {
   let byteLength = 0;
 
   for (const line of framed(records, stringifyRecord)) {
     byteLength += Buffer.byteLength(line);
-    reader.take(line.slice(0, -1));
+    take(line.slice(0, -1));
   }
 
-  return { ...reader.finish(), byteLength };
+  return byteLength;
 }
 
 /**
@@ -266,15 +253,20 @@ export function readBack(document: AtifTrajectory): AtifReadResult {
   // does in a file: the derivation reads into the records (a step's lists, an agent's name) and would fail on a
   // malformed one before the reader saw it. The rules over the whole document wait for the derived lineage.
   validateLines(givenRecords(document).values().map(stringifyRecord));
-  const { document: read, warnings } = checked(givenRecords(hydrate(document)));
+  const reader = lineReader();
+  taken(givenRecords(hydrate(document)), (line) => reader.take(line));
 
-  return { document: read, warnings };
+  return reader.finish();
 }
 
-// The reader's refusal in the writer's words: the document is not written.
+// The check's refusal in the writer's words: the document is not written.
 function checkedForWrite(records: readonly Spelled[]): number {
   try {
-    return checked(records).byteLength;
+    const check = writeCheck();
+    const byteLength = taken(records, (line) => check.take(line));
+    check.finish();
+
+    return byteLength;
   } catch (error) {
     if (!(error instanceof AtifError)) throw error;
     throw new AtifError(

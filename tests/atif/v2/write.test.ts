@@ -31,6 +31,7 @@ import { refusal } from "../../helpers/atif/refusal.ts";
 import { spelledTwice } from "../../helpers/atif/spelled_twice.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../../helpers/host/child.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 import {
   byteNamesTaken,
   listed,
@@ -135,14 +136,23 @@ const PNG = new TextEncoder().encode("example image bytes");
 // the writer holding a copy.
 const PROBE_STEPS = 320;
 const PROBE_TEXT_BYTES = 100 * 1024;
-const WRITE_PROBE = `
+// The check parses every spelled line back and held each parsed step until the last line, a second document beside
+// the first, so a document half the heap ran out of it. The budget is this test's own parameter, in megabytes, and
+// the document's text is half of it: the two copies and the runtime passed it, one copy and the runtime fit.
+const BUDGET_STEPS = 1280;
+const BUDGET_HEAP_MB = 256;
+
+// The probe's document under node, the shipped runtime: `steps` steps of `textBytes` of text each, bound to
+// `document`, the writer imported as `writeAtifFile` and `writeAtifV2`, the output path as `path`.
+function probeDocument(steps: number, textBytes: number): string {
+  return `
   const [, path] = process.argv;
   const { writeAtifFile, writeAtifV2 } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/write.ts"))});
-  const steps = Array.from({ length: ${PROBE_STEPS} }, (_, index) => ({
+  const steps = Array.from({ length: ${steps} }, (_, index) => ({
     source: "user",
     start_time: "2026-03-04T09:00:00Z",
     end_time: "2026-03-04T09:00:00Z",
-    content: [{ type: "text", text: Buffer.alloc(${PROBE_TEXT_BYTES}, 97 + (index % 26)).toString("latin1") }],
+    content: [{ type: "text", text: Buffer.alloc(${textBytes}, 97 + (index % 26)).toString("latin1") }],
   }));
   const document = {
     meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
@@ -150,6 +160,10 @@ const WRITE_PROBE = `
     trajectories: [{ type: "trajectory", trajectory_id: "root", trajectory: { agent: { name: "probe" } }, steps }],
     extensions: [],
   };
+`;
+}
+
+const WRITE_PROBE = `${probeDocument(PROBE_STEPS, PROBE_TEXT_BYTES)}
   const heapUsed = () => {
     gc();
     return process.memoryUsage().heapUsed;
@@ -162,6 +176,9 @@ const WRITE_PROBE = `
   const held = [...text].join("");
   const whole = heapUsed() - before;
   process.stdout.write(JSON.stringify({ made, written, whole, length: held.length }));
+`;
+const BUDGET_PROBE = `${probeDocument(BUDGET_STEPS, PROBE_TEXT_BYTES)}
+  await writeAtifFile(path, document);
 `;
 // A child under node, the shipped runtime, writing a document whose last record pauses on the pass that writes, so
 // a signal finds the write in flight: ready is reported, then the pause it lands in.
@@ -617,6 +634,30 @@ test("the writer holds the records' shells, not the text: a 32 MB document spell
   expect(growth.written).toBeLessThan(size / 4);
   expect(growth.whole).toBeGreaterThanOrEqual(size);
 }, 60_000);
+
+test(
+  "the writer checks and writes a document whose text is half the heap budget, which the check's second copy of every step ran out of",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const path = join(scratch.path, "budget.atif.jsonl");
+
+    const child = Bun.spawnSync(
+      [
+        "node",
+        `--max-old-space-size=${BUDGET_HEAP_MB}`,
+        "--input-type=module",
+        "-e",
+        BUDGET_PROBE,
+        path,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+
+    expect([child.stderr.toString(), child.exitCode]).toEqual(["", 0]);
+    expect(statSync(path).size).toBeGreaterThan(BUDGET_HEAP_MB * 1024 * 1024 * 0.4);
+  },
+  scaled(60_000),
+);
 
 // A Delta child with no steps of its own inherits up to its parent_step_id, which may itself be derived; a
 // grandchild resolving through it needs the hydrated child, or the first write lacks the grandchild's

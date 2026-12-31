@@ -126,9 +126,13 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
 }
 
 // The effort the session's last response row carries: a resume carries it forward as the binary's own setting, so
-// the new turn's control is the session's, not the fence's default (GAPS `per-turn-control`).
+// the new turn's control is the session's, not the fence's default (GAPS `per-turn-control`). The rows stream by,
+// one at a time, and the last effort read stands.
 async function storedEffort(path: string): Promise<string | undefined> {
-  return lastPerTurnEffort((await readRows(path)).map(({ row }) => row));
+  let effort: string | undefined;
+  for await (const { row } of readRows(path)) effort = lastPerTurnEffort([row]) ?? effort;
+
+  return effort;
 }
 
 /** The arguments of one headless turn: a resume at the session's own effort when the session exists, a start under the id when it does not. */

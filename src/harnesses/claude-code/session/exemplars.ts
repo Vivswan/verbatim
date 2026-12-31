@@ -174,7 +174,7 @@ function blanked(row: Record<string, unknown>): Record<string, unknown> {
 async function sessionRows(files: SessionFiles): Promise<Row[]> {
   const rows: Row[] = [];
   for (const path of files.paths.filter((path) => path.endsWith(SESSION_SUFFIX))) {
-    rows.push(...(await readRows(path)).map((line) => line.row));
+    rows.push(...(await Array.fromAsync(readRows(path))).map((line) => line.row));
   }
 
   return rows;

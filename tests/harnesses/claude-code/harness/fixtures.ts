@@ -42,6 +42,7 @@ import type { Message, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
 import { fixtureProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
+import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..", "..", "fixtures", "sessions", "claude-code");
@@ -403,7 +404,7 @@ export async function withScratch<T>(body: (dir: string) => T | Promise<T>): Pro
 
 /** The rows of a session file, through the store's own reader, so a row the store would refuse fails the test. */
 export async function rowsOf<T>(path: string): Promise<T[]> {
-  return (await readRows(path)).map(({ row }) => row as unknown as T);
+  return (await Array.fromAsync(readRows(path))).map(({ row }) => row as unknown as T);
 }
 
 /** Writes `document` with every string its request index records read under `profile`, as a single-string session is written. */
@@ -497,11 +498,6 @@ export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
 
     return linked;
   });
-}
-
-/** The meta file beside a sidechain transcript, by the harness's naming. */
-export function metaPathOf(transcript: string): string {
-  return transcript.replace(SESSION_FILE_SUFFIX, ".meta.json");
 }
 
 /** A transcript of the full fixture's home: the session's own file, or its sidechain's. */

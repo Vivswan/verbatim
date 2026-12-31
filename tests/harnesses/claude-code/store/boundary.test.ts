@@ -3072,8 +3072,8 @@ test("the rows read in small pieces are the rows read whole, a line longer than 
     row({ uuid: UUIDS[1], parentUuid: UUIDS[0], message: { role: "user", content: "again" } }),
   ];
   await withSession(lines, async (path) => {
-    const whole = await readRows(path);
-    const pieces = await readRows(path, 7);
+    const whole = await Array.fromAsync(readRows(path));
+    const pieces = await Array.fromAsync(readRows(path, 7));
     expect(whole.length).toBe(2);
     expect(pieces).toEqual(whole);
     expect(pieces.map((line) => line.line)).toEqual([1, 2]);
@@ -3164,7 +3164,7 @@ const RSS_PROBE = `
   const before = process.memoryUsage().rss;
   const held = mode === "whole"
     ? require("node:fs").readFileSync(file, "utf8")
-    : await (await import(${JSON.stringify(resolve(import.meta.dir, "../../../../src/harnesses/claude-code/store/rows.ts"))})).readRows(file);
+    : await Array.fromAsync((await import(${JSON.stringify(resolve(import.meta.dir, "../../../../src/harnesses/claude-code/store/rows.ts"))})).readRows(file));
   Bun.gc(true);
   const after = process.memoryUsage().rss;
   process.stdout.write(JSON.stringify({ rows: held.length, growth: after - before }));

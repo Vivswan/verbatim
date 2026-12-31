@@ -3,12 +3,13 @@
 // a tool result folds into the action it answers (the blocks a result row holds after its results are the turn
 // after it); the side rows between chain rows, and the chain rows off that chain, ride on the entry of the chain
 // row that followed them, and the rows that trail the last one ride on the trajectory. Sidechain files beside the
-// session become sibling trajectories.
+// session become sibling trajectories. Each file is read twice, a row at a time: the first pass indexes the chain
+// (store/chain.ts) and reads the file's identities, the second builds the steps. What stays in memory is the
+// document: the steps with their parts, each step's record (its rows less their content), and the side rows whole.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { omit } from "es-toolkit";
-import { some } from "es-toolkit/map";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import {
   type Action,
@@ -39,7 +40,6 @@ import {
   type Attachment,
   type AttachmentRow,
   type Block,
-  type ChainRow,
   COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
@@ -62,7 +62,7 @@ import {
   type UserRow,
 } from "../harness/records.ts";
 
-import { deadLines } from "../store/chain.ts";
+import { ChainIndex } from "../store/chain.ts";
 import { resultDigest } from "../store/hash.ts";
 import {
   fragmentFormsOf,
@@ -106,15 +106,27 @@ interface ResultDraft {
   readonly time: string;
 }
 
+/** What the step takes from a response row: its block index, and the response fields the row with the highest index gives the step. */
+interface ResponseRow {
+  readonly index: number;
+  readonly messageId: string;
+  readonly model: string;
+  readonly stopReason: string | null;
+  readonly usage: JsonObject;
+}
+
 /** One model response as its rows arrive: each row's parts by its block index, results by call id. */
 interface AgentDraft {
   readonly kind: "agent";
-  readonly first: AssistantRow;
+  /** The draft's place among the drafts, by which the last draft making a call is told. */
+  readonly position: number;
+  /** The first row's timestamp, the step's start. */
+  readonly start: string;
   readonly entries: RowEntry[];
   readonly runs: Map<number, readonly ReadPart[]>;
   readonly results: Map<string, ResultDraft>;
   /** The row with the highest block index so far: the one that saw the response end. */
-  last: AssistantRow;
+  last: ResponseRow;
   end: string;
 }
 
@@ -196,8 +208,8 @@ function recordOf(step: Step): RowRecord {
 }
 
 // A zero cache or reasoning count is the count's absence; leaving it out keeps a step equal to one that never had it.
-function metricsOf(row: AssistantRow): StepMetrics {
-  const usage = anthropic.parseUsage(row.message.usage);
+function metricsOf(last: ResponseRow): StepMetrics {
+  const usage = anthropic.parseUsage(last.usage);
   const { cache_read_tokens, cache_write_tokens, reasoning_tokens } = usage;
 
   return {
@@ -206,7 +218,17 @@ function metricsOf(row: AssistantRow): StepMetrics {
     ...(cache_read_tokens === 0 ? {} : { cache_read_tokens }),
     ...(cache_write_tokens === 0 ? {} : { cache_write_tokens }),
     ...(reasoning_tokens === 0 ? {} : { reasoning_tokens }),
-    response_id: row.message.id,
+    response_id: last.messageId,
+  };
+}
+
+function responseRowOf(row: AssistantRow): ResponseRow {
+  return {
+    index: row.apiBlockIndex ?? 0,
+    messageId: row.message.id,
+    model: row.message.model,
+    stopReason: row.message.stop_reason,
+    usage: row.message.usage,
   };
 }
 
@@ -235,28 +257,31 @@ function stepOfAgent(draft: AgentDraft): Step {
     if (action !== undefined) actions.push(action);
   }
 
-  const last = draft.last.message;
+  const { last } = draft;
 
   return {
     source: "agent",
-    start_time: draft.first.timestamp,
+    start_time: draft.start,
     end_time: draft.end,
     model: { name: last.model },
-    ...(last.stop_reason === null
+    ...(last.stopReason === null
       ? {}
-      : { stop_reason: stopReasonOf(last.stop_reason, actions.length > 0) }),
-    metrics: metricsOf(draft.last),
+      : { stop_reason: stopReasonOf(last.stopReason, actions.length > 0) }),
+    metrics: metricsOf(last),
     content,
     ...(actions.length === 0 ? {} : { actions }),
     extensions: recordExtension({ entries: draft.entries }),
   };
 }
 
-/** Folds a file's rows into steps, in file order; `dead` names the lines of the chain rows off the chain (deadLines), which ride like side rows. */
+/** Folds a file's rows into steps, in file order; `dead` names the lines of the chain rows off the chain (ChainIndex.deadLines), which ride like side rows. */
 class Builder {
   readonly #file: string;
   readonly #dead: ReadonlySet<number>;
   readonly #drafts: Draft[] = [];
+  /** A response's draft by its message id, and the last draft making a call by the call's id. */
+  readonly #byMessage = new Map<string, AgentDraft>();
+  readonly #byCall = new Map<string, AgentDraft>();
   readonly #blobs = new Map<Sha256Urn, Uint8Array>();
   #pending: StoreRow[] = [];
   #shape: ApiRequestShapeRow | undefined;
@@ -451,7 +476,7 @@ class Builder {
     const id = block.tool_use_id;
     if (typeof id !== "string") throw new StoreError(where, "tool result names no tool_use_id");
 
-    const draft = this.#agentDraftWithAction(id);
+    const draft = this.#byCall.get(id);
     if (draft === undefined) throw new StoreError(where, `tool result for unknown call ${id}`);
 
     const earlier = draft.results.get(id);
@@ -464,12 +489,16 @@ class Builder {
     throw new StoreError(where, `two result rows of the chain answer call ${id}`);
   }
 
-  #agentDraftWithAction(id: string): AgentDraft | undefined {
-    return this.#drafts.findLast(
-      (draft): draft is AgentDraft =>
-        draft.kind === "agent" &&
-        some(draft.runs, (run) => run.some(({ action }) => action?.action_id === id)),
-    );
+  // The last draft making a call, as the drafts stand in the file, whatever order its rows came in.
+  #indexCalls(draft: AgentDraft, reads: readonly ReadPart[]): void {
+    for (const { action } of reads) {
+      if (action === undefined) continue;
+
+      const holder = this.#byCall.get(action.action_id);
+      if (holder === undefined || holder.position <= draft.position) {
+        this.#byCall.set(action.action_id, draft);
+      }
+    }
   }
 
   // A row holds one block in the measured store and several under a write path no probe drives (GAPS
@@ -484,8 +513,9 @@ class Builder {
     const reads = partsOfContent(row.message.content);
     this.#take(reads);
     const entry = this.#entry(withoutContent(row), line);
-    const draft = this.#agentDraftOf(row.message.id);
-    const index = row.apiBlockIndex ?? 0;
+    const draft = this.#byMessage.get(row.message.id);
+    const seen = responseRowOf(row);
+    const { index } = seen;
     if (draft?.runs.has(index)) {
       throw new StoreError(
         whereOf(this.#file, line, row),
@@ -496,27 +526,25 @@ class Builder {
     if (draft !== undefined) {
       draft.entries.push(entry);
       draft.runs.set(index, reads);
-      if (index >= (draft.last.apiBlockIndex ?? 0)) draft.last = row;
+      this.#indexCalls(draft, reads);
+      if (index >= draft.last.index) draft.last = seen;
       draft.end = row.timestamp;
       return;
     }
 
-    this.#drafts.push({
+    const opened: AgentDraft = {
       kind: "agent",
-      first: row,
+      position: this.#drafts.length,
+      start: row.timestamp,
       entries: [entry],
       runs: new Map([[index, reads]]),
       results: new Map(),
-      last: row,
+      last: seen,
       end: row.timestamp,
-    });
-  }
-
-  #agentDraftOf(messageId: string): AgentDraft | undefined {
-    return this.#drafts.findLast(
-      (draft): draft is AgentDraft =>
-        draft.kind === "agent" && draft.first.message.id === messageId,
-    );
+    };
+    this.#drafts.push(opened);
+    this.#byMessage.set(row.message.id, opened);
+    this.#indexCalls(opened, reads);
   }
 
   // A response the harness made up itself is text no model wrote (GAPS synthetic-row): the harness's own step,
@@ -664,17 +692,59 @@ interface ReadTrajectory {
   readonly versions: readonly string[];
 }
 
-// The versions a file's chain rows say they were written by, each once, in the order first seen: a session
-// resumed by another binary holds rows of both.
-function versionsOf(lines: readonly Line[]): string[] {
-  const stamps = lines.flatMap(({ row }) => (isChainRow(row) ? [row.version] : []));
-
-  return [...new Set(stamps)];
+/** What the first chain row names: the session, and the version the file's rows were written by. */
+interface FirstRow {
+  readonly sessionId: string;
+  readonly version: string;
 }
 
-function trajectoryOf(source: Source, lines: readonly Line[]): ReadTrajectory {
-  const builder = new Builder(source.path, deadLines(lines));
-  for (const line of lines) builder.add(line);
+/**
+ * What the first pass over a file gives: the chain index, the versions its chain rows say they were written by
+ * (each once, in the order first seen: a session resumed by another binary holds rows of both), what the first
+ * chain row names, the first agent id a chain row carries, and the line of the last row, where the second pass
+ * stops.
+ */
+interface Scan {
+  readonly index: ChainIndex;
+  readonly versions: readonly string[];
+  readonly first: FirstRow | undefined;
+  readonly agentId: string | undefined;
+  readonly lastLine: number;
+}
+
+/** The action a sidechain's meta names, at the step of the main trajectory making it. */
+interface Spawning {
+  readonly action: Action;
+  readonly stepId: number;
+}
+
+async function scanRows(file: string): Promise<Scan> {
+  const index = new ChainIndex();
+  const versions = new Set<string>();
+  let first: FirstRow | undefined;
+  let agentId: string | undefined;
+  let lastLine = 0;
+  for await (const line of readRows(file)) {
+    lastLine = line.line;
+    index.add(line);
+    if (!isChainRow(line.row)) continue;
+
+    versions.add(line.row.version);
+    first ??= { sessionId: line.row.sessionId, version: line.row.version };
+    if (typeof line.row.agentId === "string") agentId ??= line.row.agentId;
+  }
+
+  return { index, versions: [...versions], first, agentId, lastLine };
+}
+
+async function trajectoryOf(source: Source, scan: Scan): Promise<ReadTrajectory> {
+  const builder = new Builder(source.path, scan.index.deadLines());
+  // A row appended since the first pass is left for the next read, so both passes see one file.
+  for await (const line of readRows(source.path)) {
+    if (line.line > scan.lastLine) break;
+
+    builder.add(line);
+  }
 
   const built = builder.finish();
 
@@ -687,17 +757,8 @@ function trajectoryOf(source: Source, lines: readonly Line[]): ReadTrajectory {
       steps: built.steps,
     },
     blobs: built.blobs,
-    versions: versionsOf(lines),
+    versions: scan.versions,
   };
-}
-
-// The first chain row names the session and the version its rows were written by.
-function firstChainRow(lines: readonly Line[]): ChainRow | undefined {
-  for (const { row } of lines) {
-    if (isChainRow(row)) return row;
-  }
-
-  return undefined;
 }
 
 function sidechainFiles(dir: string): string[] {
@@ -736,49 +797,42 @@ function metaOf(file: string, version: string): SubagentMeta | undefined {
   return parsed as SubagentMeta;
 }
 
-function spawningStep(
-  main: TrajectoryWithSteps,
-  callId: string | undefined,
-): { action: Action; stepId: number } | undefined {
-  if (callId === undefined) return undefined;
-
+// The main trajectory's actions by id, each at the first step making it: where a sidechain's meta names its call.
+function spawningOf(main: TrajectoryWithSteps): ReadonlyMap<string, Spawning> {
+  const spawning = new Map<string, Spawning>();
   for (const [index, step] of main.steps.entries()) {
-    const action = step.actions?.find((candidate) => candidate.action_id === callId);
-    if (action !== undefined) return { action, stepId: index + 1 };
+    for (const action of step.actions ?? []) {
+      if (!spawning.has(action.action_id)) {
+        spawning.set(action.action_id, { action, stepId: index + 1 });
+      }
+    }
   }
 
-  return undefined;
-}
-
-function agentIdOf(file: string, lines: readonly Line[]): string {
-  for (const { row } of lines) {
-    if (isChainRow(row) && typeof row.agentId === "string") return row.agentId;
-  }
-
-  return basename(file).replace(SESSION_FILE_SUFFIX, "");
+  return spawning;
 }
 
 async function sidechainTrajectory(
   file: string,
   sessionPath: string,
-  main: TrajectoryWithSteps,
+  sessionId: string,
+  spawning: ReadonlyMap<string, Spawning>,
   sessionVersion: string,
 ): Promise<ReadTrajectory> {
-  const lines = await readRows(file);
-  const version = firstChainRow(lines)?.version ?? sessionVersion;
+  const scan = await scanRows(file);
+  const version = scan.first?.version ?? sessionVersion;
   const meta = metaOf(file, version);
-  const spawning = spawningStep(main, meta?.toolUseId);
+  const spawned = meta?.toolUseId === undefined ? undefined : spawning.get(meta.toolUseId);
 
   return trajectoryOf(
     {
       file: relative(dirname(sessionPath), file),
       path: file,
-      sessionId: main.trajectory_id,
-      trajectoryId: agentIdOf(file, lines),
+      sessionId,
+      trajectoryId: scan.agentId ?? basename(file).replace(SESSION_FILE_SUFFIX, ""),
       version,
-      parent: { action: spawning?.action, stepId: spawning?.stepId, meta },
+      parent: { action: spawned?.action, stepId: spawned?.stepId, meta },
     },
-    lines,
+    scan,
   );
 }
 
@@ -788,20 +842,21 @@ async function sidechainTrajectory(
  * @throws {StoreError} a row is out of its kind's shape, or a result answers no call
  */
 export async function readSession(path: string): Promise<SessionDocument> {
-  const lines = await readRows(path);
-  const first = firstChainRow(lines);
+  const scan = await scanRows(path);
+  const { first } = scan;
   if (first === undefined) {
     throw new StoreError({ file: path, line: 1 }, "session file has no chain rows");
   }
 
   const sessionId = first.sessionId;
-  const main = trajectoryOf(
+  const main = await trajectoryOf(
     { file: basename(path), path, sessionId, trajectoryId: sessionId, version: first.version },
-    lines,
+    scan,
   );
+  const spawning = spawningOf(main.trajectory);
   const sidechains: ReadTrajectory[] = [];
   for (const file of sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR))) {
-    sidechains.push(await sidechainTrajectory(file, path, main.trajectory, first.version));
+    sidechains.push(await sidechainTrajectory(file, path, sessionId, spawning, first.version));
   }
   // The session record declares nothing the file derives: its start, end, and rollup come from the trajectories
   // that name the session, the sidechains included; this plug-in's rows carry no field of it.

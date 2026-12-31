@@ -97,13 +97,12 @@ export function lastPerTurnEffort(rows: Iterable<StoreRow>): string | undefined 
 }
 
 /**
- * Every row of a session file, in file order, read line by line (a session file can outgrow one string); blank
- * lines are skipped.
+ * The rows of a session file, in file order, each given as its line is read (a session file can outgrow one string,
+ * and a reader that keeps none holds no more than one row); blank lines are skipped.
  *
  * @throws {StoreError} a line is not JSON, or not a row of a kind the store has in that kind's shape
  */
-export async function readRows(file: string, highWaterMark = CHUNK_BYTES): Promise<Line[]> {
-  const lines: Line[] = [];
+export async function* readRows(file: string, highWaterMark = CHUNK_BYTES): AsyncGenerator<Line> {
   let line = 0;
   for await (const raw of fileLines(file, highWaterMark)) {
     line += 1;
@@ -117,8 +116,6 @@ export async function readRows(file: string, highWaterMark = CHUNK_BYTES): Promi
       throw new StoreError(where, `not JSON: ${messageOf(error)}`);
     }
 
-    lines.push({ row: rowOf(value, where), line });
+    yield { row: rowOf(value, where), line };
   }
-
-  return lines;
 }

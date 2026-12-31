@@ -44,7 +44,6 @@ import {
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
   type RenderedFragment,
-  type Row,
   type RowEntry,
   type RowRecord,
   referencesOf,
@@ -63,7 +62,7 @@ import {
   type TurnControls,
   turnControlOf,
 } from "../request/wire.ts";
-import { deadLines } from "../store/chain.ts";
+import { deadLinesOf } from "../store/chain.ts";
 import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
 import {
   blockIdentities,
@@ -99,7 +98,7 @@ import {
   tailOf,
   turnRowOf,
 } from "../store/retained.ts";
-import { type Line, lastPerTurnEffort } from "../store/rows.ts";
+import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
 import { isSidechainOf } from "./identities.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
@@ -1224,9 +1223,8 @@ function reselected(
 // Whether a spelling of the file's rows leaves off the chain the harness reads (store/chain.ts) exactly the rows
 // the document holds off it, `dead`: the rows the reader carried, which the reread must carry again.
 function readsAsIntended(rows: readonly StoreRow[], dead: ReadonlySet<string>): boolean {
-  const lines = rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[];
   const off = new Set(
-    [...deadLines(lines)].flatMap((line) => {
+    [...deadLinesOf(rows)].flatMap((line) => {
       const uuid = rows[line - 1]?.uuid;
 
       return typeof uuid === "string" ? [uuid] : [];
@@ -1273,9 +1271,9 @@ function settled(
 // conversation than the one written, in silence; so the first row out of place refuses by name, before anything
 // is written.
 function checkResume(rows: readonly StoreRow[], dead: ReadonlySet<string>): void {
-  const lines = rows.map((row, index) => ({ row: row as Row, line: index + 1 }));
-  const off = deadLines(lines);
-  for (const { row, line } of lines) {
+  const off = deadLinesOf(rows);
+  for (const [at, row] of rows.entries()) {
+    const line = at + 1;
     if (!isChainKind(row.type)) continue;
 
     const carried = dead.has(String(row.uuid));

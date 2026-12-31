@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { buffer } from "node:stream/consumers";
+import { pick } from "es-toolkit";
 import pointer from "json-pointer";
 import { messageOf } from "../../shared/error.ts";
 import { beside } from "../../shared/fs.ts";
@@ -40,6 +41,7 @@ import {
   type DocumentMeta,
   type ExtensionRecord,
   type Finding,
+  MANIFEST_TRAJECTORY_FIELDS,
   type ManifestTrajectoryRecord,
   type MetaRecord,
   type SessionRecord,
@@ -75,6 +77,18 @@ const TIMESTAMP_KEYS = new Set(["start_time", "end_time"]);
 // How far two floats may sit apart and agree: the conformance comparator's tolerances.
 const RELATIVE_TOLERANCE = 1e-9;
 const ABSOLUTE_TOLERANCE = 1e-12;
+// What the rules over the whole document read of a step, its actions, and its compaction: the ids and event lists
+// the step index is built from, and a compaction's range bounds. Of a trajectory record they read what the writer's
+// manifest preview carries (MANIFEST_TRAJECTORY_FIELDS, the model by its name alone). A text, an argument, an
+// output, a metric, or a payload is read by none of them.
+const STEP_CHECKED = ["source", "event_ids"] as const;
+const ACTION_CHECKED = ["action_id", "name", "parent_action_id", "event_ids"] as const;
+const COMPACTION_CHECKED = [
+  "event_id_start",
+  "event_id_end",
+  "step_id_start",
+  "step_id_end",
+] as const;
 
 /**
  * A file as read: the document and warnings, the format it was detected as, and the media it references by
@@ -88,6 +102,18 @@ export interface AtifFile extends AtifReadResult {
 interface Timed {
   readonly start_time?: Timestamp;
   readonly end_time?: Timestamp;
+}
+
+/**
+ * What the reader holds of each record past its own rules, for the rules it runs over the whole document: the
+ * record as given, for the document the reader gives back, or what those rules alone read (stepChecked,
+ * trajectoryChecked, no extension record), for the writer's check, which gives no document back and so holds no
+ * second copy of the text.
+ */
+interface Held {
+  readonly step: (step: Step) => Step;
+  readonly trajectory: (record: TrajectoryRecord) => TrajectoryRecord;
+  readonly extension: (record: ExtensionRecord) => ExtensionRecord | undefined;
 }
 
 /**
@@ -106,6 +132,7 @@ interface TrajectoryState {
 }
 
 interface ReaderState {
+  readonly held: Held;
   meta: DocumentMeta | undefined;
   manifest: DocumentManifest | undefined;
   readonly sessions: Map<string, SessionRecord>;
@@ -153,6 +180,32 @@ interface Holders {
 interface Walk {
   readonly place: PreviewPlace;
   readonly hold: Hold;
+}
+
+// A step as the whole-document rules read it: its ids and event lists, its compaction's range bounds.
+function stepChecked(step: Step): Step {
+  return {
+    ...pick(step, STEP_CHECKED),
+    ...(step.actions === undefined
+      ? {}
+      : { actions: step.actions.map((action) => pick(action, ACTION_CHECKED)) }),
+    ...(step.compaction === undefined
+      ? {}
+      : { compaction: pick(step.compaction, COMPACTION_CHECKED) }),
+  };
+}
+
+// A trajectory record as the whole-document rules and the writer's manifest preview read it.
+function trajectoryChecked(record: TrajectoryRecord): TrajectoryRecord {
+  const { name, model } = record.trajectory.agent;
+
+  return {
+    ...record,
+    trajectory: {
+      ...pick(record.trajectory, MANIFEST_TRAJECTORY_FIELDS),
+      agent: { name, ...(model?.name === undefined ? {} : { model: { name: model.name } }) },
+    },
+  };
 }
 
 function splitLines(text: string): string[] {
@@ -315,7 +368,7 @@ function takeTrajectory(state: ReaderState, record: TrajectoryRecord, line: numb
   if (record.session_id !== undefined) state.sessionsOnTrajectories.add(record.session_id);
   warnChronology(state, record.trajectory, `trajectory "${id}"`, line);
   state.trajectories.set(id, {
-    record,
+    record: state.held.trajectory(record),
     line,
     firstStepId: first_step_id ?? (delta ? undefined : 1),
     steps: [],
@@ -442,7 +495,7 @@ function takeStep(state: ReaderState, record: StepRecord, line: number): void {
   }
   if (start !== undefined) trajectory.lastStepStart = start;
 
-  trajectory.steps.push(step);
+  trajectory.steps.push(state.held.step(step));
   trajectory.stepLines.push(line);
 }
 
@@ -460,9 +513,11 @@ function route(state: ReaderState, record: AtifRecord, line: number): void {
     case "step":
       takeStep(state, record, line);
       return;
-    case "extension":
-      state.extensions.push(record);
+    case "extension": {
+      const kept = state.held.extension(record);
+      if (kept !== undefined) state.extensions.push(kept);
       return;
+    }
   }
 }
 
@@ -990,9 +1045,32 @@ export interface LineReader {
   finish(): AtifReadResult;
 }
 
-/** A reader of one ATIF v2.0 trajectories document, fed its lines one at a time. */
-export function lineReader(): LineReader {
+/**
+ * The writer's check of the document it spells, fed its lines one at a time: every rule the reader holds a
+ * document to, `finish` giving the warnings once the last line is in, and never a document. The records are held
+ * as those rules and the writer's own manifest preview read them, so a manifest from elsewhere, naming a field the
+ * check does not hold, is not what this checks.
+ */
+export interface WriteCheck {
+  /**
+   * Takes the next line, without its newline; the first may carry the byte order mark.
+   *
+   * @throws {AtifError} the line breaks a record rule, or a rule against the lines before it
+   */
+  take(raw: string): void;
+
+  /**
+   * The warnings the lines drew.
+   *
+   * @throws {AtifError} no line was taken, or a rule over the whole document breaks
+   */
+  finish(): readonly Finding[];
+}
+
+// The reader's state machine, holding of each record what `held` says.
+function reader(held: Held): LineReader {
   const state: ReaderState = {
+    held,
     meta: undefined,
     manifest: undefined,
     sessions: new Map(),
@@ -1030,6 +1108,26 @@ export function lineReader(): LineReader {
       return { document: finish(state), warnings: state.warnings };
     },
   };
+}
+
+/** A reader of one ATIF v2.0 trajectories document, fed its lines one at a time; every record held as given. */
+export function lineReader(): LineReader {
+  return reader({
+    step: (step) => step,
+    trajectory: (record) => record,
+    extension: (record) => record,
+  });
+}
+
+/** The writer's check (WriteCheck) of the document it spells, holding of each record what the rules read and no extension record. */
+export function writeCheck(): WriteCheck {
+  const inner = reader({
+    step: stepChecked,
+    trajectory: trajectoryChecked,
+    extension: () => undefined,
+  });
+
+  return { take: (raw) => inner.take(raw), finish: () => inner.finish().warnings };
 }
 
 /**

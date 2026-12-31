@@ -373,7 +373,7 @@ test("to refuses by name a recorded model string with no profile and no binary, 
 
   await writeProfile(cache.root, { ...authored, model: "example-model" });
   const written = await to({ harness: settled, atif, home });
-  const rows = (await readRows(written.paths[0] ?? "")).map(({ row }) => row);
+  const rows = (await Array.fromAsync(readRows(written.paths[0] ?? ""))).map(({ row }) => row);
   expect(
     rows.flatMap((row) => (row.type === "api-request" ? [(row as ApiRequestRow).id] : [])),
   ).toEqual(["rrrrrrrr-0000-4000-8000-000000000901", "rrrrrrrr-0000-4000-8000-000000000902"]);

@@ -26,6 +26,7 @@ import {
   recordOfTrajectory,
 } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
+import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
@@ -33,7 +34,6 @@ import {
   FORKED_SKILL_AGENT_ID,
   FULL_SESSION,
   fullHomeWith,
-  metaPathOf,
   OWN_ROWS_SESSION,
   oneBlockSession,
   SESSION_ID,
