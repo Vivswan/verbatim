@@ -9,6 +9,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
@@ -119,20 +120,20 @@ function holdersOf(document: SessionDocument): Holder[] {
   });
 }
 
-/** The keys of an item line's metadata, and of a history metadata entry, the final pass settles, whatever they said. */
-const SETTLED_HISTORY_KEYS = ["history_sequence", "sampled_through_sequence", "client_authored"];
+// The final pass settles an item line's sequence numbers and carries its authorship as read.
+const SETTLED_LINE_KEYS = ["history_sequence", "sampled_through_sequence"];
 
-// A value as the read back shows it, less the keys the writer settles there: an item line's and a history
-// metadata entry's sequence numbers and authorship are the final pass's (numberHistory), not their own.
+// A history entry's authorship is settled too: a rebuilt history takes the kept entry's flag, else false.
+const SETTLED_HISTORY_KEYS = [...SETTLED_LINE_KEYS, "client_authored"];
+
+// A value as the read back shows it, less the keys the writer settles there (numberHistory): an item line's and a
+// history metadata entry's sequence numbers are the final pass's, and a history entry's authorship too.
 function unsettled(value: unknown, keys: readonly FieldKey[]): unknown {
-  const metadata =
-    keys.includes("replacement_history_metadata") ||
-    (keys.at(-1) === "metadata" && keys.includes("line"));
-  if (!metadata || !isJsonObject(value)) return value;
+  const history = keys.includes("replacement_history_metadata");
+  const line = keys.at(-1) === "metadata" && keys.includes("line");
+  if ((!history && !line) || !isJsonObject(value)) return value;
 
-  return Object.fromEntries(
-    Object.entries(value).filter(([key]) => !SETTLED_HISTORY_KEYS.includes(key)),
-  );
+  return omit(value, history ? SETTLED_HISTORY_KEYS : SETTLED_LINE_KEYS);
 }
 
 // The holder's keys on the document read back: the rollout record at the index the reading gives it.
