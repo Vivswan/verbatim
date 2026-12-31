@@ -5,6 +5,7 @@ import {
   gapKinds,
   type HarnessRef,
   harnesses,
+  type InexactProfile,
   type ProfileBuildOutcome,
   parseHarnessRef,
   printProfileKey,
@@ -63,14 +64,25 @@ async function installedRefs(): Promise<HarnessRef[]> {
   );
 }
 
+// The open rows' kinds, named under their history where every row keeps one history off and the other is derivable
+// (a process body stands, so the plug-in derives both); rows of both histories, or a profile with no process body
+// (the plug-in derives the resumed history alone), name none.
+function offWords(profile: InexactProfile): string {
+  const { open } = profile.gaps;
+  const [{ history }, ...rest] = open;
+  const one = history !== "both" && rest.every((gap) => gap.history === history);
+  const named = profile.request.process !== null && one;
+
+  return `derived off${named ? ` under ${history}` : ""}: open gaps ${gapKinds(open).join(", ")}`;
+}
+
 // Whether the profile serves the derived request, as README's harness table says it: served, or off with the open
-// kinds; then, where the profile's version is not the verified one, the verified version, so the caller learns the
-// version the derive is measured at from this line and no page.
+// kinds under the one history they keep off (offWords); then, where the profile's version is not the verified one,
+// the verified version, so the caller learns the version the derive is measured at from this line and no page.
 function derivedWords(outcome: ProfileBuildOutcome): string {
   const { name, version } = outcome.key.harness;
-  const derived = outcome.profile.derived_exact
-    ? "derived served"
-    : `derived off: open gaps ${gapKinds(outcome.profile.gaps.open).join(", ")}`;
+  const { profile } = outcome;
+  const derived = profile.derived_exact ? "derived served" : offWords(profile);
   const verified = verifiedClauseFor({ name, verifiedVersion: outcome.verified }, version);
 
   return verified === undefined ? derived : `${derived}; ${verified}`;

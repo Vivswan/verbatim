@@ -1089,6 +1089,37 @@ test(
   REPOSITORY_CAP,
 );
 
+// One process from the first step carried the opening's rows with the first person's turn, the git status among them
+// (GAPS `continuous-history`, `git-status`): the history's first turn, composed at a later turn under the continuous
+// history, reads the status the opening read, the same row the resumed opening carries, and the later turn none.
+test(
+  "under the continuous history the history's first turn carries the opening's git status, the row the resumed opening carries, and the later turn carries none",
+  async () => {
+    await withScratch((scratch) => {
+      const placement = oneCommitRepository(scratch);
+      const document = suiteDocument("continuous-git", [userStep("First"), agentStep("Ok")]);
+      const turn = { type: "user", text: "Next." } as const;
+      const resumed = derive(document, turn, placement, {});
+      const continuous = derive(document, turn, placement, {}, "continuous");
+      const statusIn = (messages: readonly Message[]): string[] =>
+        messages
+          .flatMap((message) => texts(message))
+          .filter((text) => text.includes("# gitStatus"));
+
+      const [resumedStatus, ...moreResumed] = statusIn(resumed.messages ?? []);
+      expect(moreResumed).toEqual([]);
+      expect(resumedStatus).toContain("Current branch: main");
+      // The first person's turn is the first message, its reminders among its blocks; the context system turn
+      // follows it, the environment piece reading the repository; the response and the new turn come after.
+      const [first, context, ...later] = continuous.messages ?? [];
+      expect(statusIn(first === undefined ? [] : [first])).toEqual([resumedStatus ?? ""]);
+      expect(texts(context)[0]).toContain(" - Is a git repository: true");
+      expect(statusIn(later)).toEqual([]);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
 // A detached checkout names `HEAD`, a clean tree `(clean)`, a user no configuration names no line, and no remote
 // `main`; an unborn branch names itself over no commits, and a status past 2,000 characters is cut with the note.
 test(

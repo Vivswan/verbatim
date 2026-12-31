@@ -420,7 +420,7 @@ function withMember(profile: Profile, session: string, carried = session): Profi
   };
 }
 
-test("a member's live request masks the session it continued like the two fixed requests: two builds' member sessions are no drift, a member request naming the turn's session is drift at its own path", () => {
+test("a member's live request masks the session it continued like the three fixed requests: two builds' member sessions are no drift, a member request naming the turn's session is drift at its own path", () => {
   const one = withMember(twoSessions(ONE, TWO), THREE);
   expect(profileDrift(one, withMember(twoSessions(FOUR, FOUR), FOUR), example).entries).toEqual([]);
   expect(

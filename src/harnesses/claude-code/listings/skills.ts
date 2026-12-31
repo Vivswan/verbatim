@@ -5,11 +5,12 @@
 // placed, since those are the version's own. Every rule here is what the 2.1.353 binary showed on a placement
 // authored for it; the skills page states fewer of them.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
-import { isDirectorySync } from "../../../shared/fs.ts";
+import { firstLine } from "../../../sandbox/process/util.ts";
+import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
@@ -59,18 +60,9 @@ function oneLine(text: string): string {
   return text.replace(LINE_BREAK, " ").trim();
 }
 
-function firstLine(body: string): string {
-  return (
-    body
-      .split("\n")
-      .find((line) => line.trim() !== "")
-      ?.trim() ?? ""
-  );
-}
-
 // The body's first non-empty line stands in for a missing description, its heading mark gone and cut to the cap.
 function fallbackDescription(body: string): string {
-  const line = firstLine(body).replace(HEADING_MARK, "");
+  const line = firstLine(body).trim().replace(HEADING_MARK, "");
 
   return line.length > FALLBACK_CAP
     ? `${line.slice(0, FALLBACK_CAP - FALLBACK_TAIL.length)}${FALLBACK_TAIL}`
@@ -143,8 +135,7 @@ function skillsIn(root: string): Skill[] {
   for (const name of readdirSync(root)) {
     const file = join(root, name, SKILL_FILE);
     if (isReservedFolder(name)) continue;
-    if (statSync(join(root, name), { throwIfNoEntry: false })?.isDirectory() !== true) continue;
-    if (!existsSync(file)) continue;
+    if (!isDirectorySync(join(root, name)) || !isFileSync(file)) continue;
 
     const skill = skillOfText(readFileSync(file, "utf8"), name);
     if (skill.listed) skills.push(skill);

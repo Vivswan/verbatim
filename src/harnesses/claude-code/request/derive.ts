@@ -513,6 +513,7 @@ interface TurnPieces {
 
   /** The bundled skills the settings hide from any skills listing a turn sends, the Workflow tool's under the switch off (measured at an opening and on a continuing turn announcing the listing, where the tool itself stays). */
   readonly hiddenSkills: readonly string[];
+  /** The git status row the turn carries, decided by the situation and the rows since a boundary (`gitStatusAt`); none for a turn that sends none. */
   readonly gitStatus: readonly TurnAttachment[];
 }
 
@@ -1771,7 +1772,13 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     worktree: inputs.slots.worktree === "true",
     directories: settings.directories,
   };
-  const turnPieces = (task: string | undefined, announced: Announced | undefined): TurnPieces => ({
+  // The status row as the turn at that place would carry it, by the one rule the resumed turn reads (`gitStatusAt`):
+  // the first person's turn opens, so it reads the start; a later one continues, so none.
+  const turnPieces = (
+    task: string | undefined,
+    announced: Announced | undefined,
+    situation: Situation,
+  ): TurnPieces => ({
     task,
     listing: deferred.listing,
     agents,
@@ -1780,10 +1787,9 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     project: projectRootOf(inputs.slots, placement),
     launch,
     reminders,
-    hiddenSkills: settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL],
+    hiddenSkills: hiddenSkillsOf(settings),
     added: inputs.added,
-    // The git status row rides with the opening alone, so no git runs for a later row.
-    gitStatus: [],
+    gitStatus: gitStatusAt({ ...inputs, situation }),
   });
   // The reminder's text where it fired at the place, with the tasks on file there (GAPS `task-list`); a fire the
   // profile has no text for under a settings file's switch refuses, as at the turn.
@@ -1805,18 +1811,19 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     return taskTextAt(trajectory, text, at === "turn" ? index : index + 1);
   };
 
+  // The rows of a person's turn at a place, its situation named once for the attachments and the pieces alike.
+  const turnRows = (
+    situation: Situation,
+    task: string | undefined,
+    announced: Announced | undefined,
+  ): TurnAttachment[] =>
+    openingAttachments(situation, pieces, placement, turnPieces(task, announced, situation));
+
   return (place) => {
     if (place.at === "results") return resultRowsAt(inputs, budget, taskAt(place), place);
-    if (place.index === first) {
-      return openingAttachments("opening", pieces, placement, turnPieces(undefined, undefined));
-    }
+    if (place.index === first) return turnRows("opening", undefined, undefined);
 
-    return openingAttachments(
-      "continuing",
-      pieces,
-      placement,
-      turnPieces(taskAt(place), NOTHING_ANNOUNCED),
-    );
+    return turnRows("continuing", taskAt(place), NOTHING_ANNOUNCED);
   };
 }
 

@@ -541,8 +541,10 @@ test.concurrent(
     expect(profile.derived_exact).toBe(false);
     expect(profile.unstable_leaves).toEqual([MINTED_LEAF]);
     expect(profile.owned_leaves).toEqual([MINTED_LEAF]);
+    // Every turn the build derives: the probe suites' under the resumed history, the continuous run's under its own,
+    // then the writer's members'.
     expect(profile.gaps.open.map((gap) => `${gap.kind}: ${gap.note}`)).toEqual(
-      [...PROBE_TURNS, ...WRITER_TURNS].map(
+      [...PROBE_TURNS, ...PROCESS_TURNS, ...WRITER_TURNS].map(
         (label) => `metadata: ${label}: derived differs from live at ${STAMPED_LEAF}`,
       ),
     );
@@ -1668,6 +1670,11 @@ const RULE_EDITS: readonly [
   ["a byte of the derive", { "harnesses/plug/request/derive.ts": "export const a = 2;\n" }, true],
   ["a byte of the writer", { "harnesses/plug/session/write.ts": "export const w = 2;\n" }, true],
   ["a store schema arriving", { "harnesses/plug/store/record.schema.json": "{}\n" }, true],
+  [
+    "a listing module arriving",
+    { "harnesses/plug/listings/agents.ts": "export const g = 1;\n" },
+    true,
+  ],
   ["a byte of a shared renderer", { "request/anthropic.ts": "export const r = 2;\n" }, true],
   ["a rule file arriving", { "harnesses/plug/request/blocks.ts": "export const b = 1;\n" }, true],
   [
@@ -1682,7 +1689,7 @@ const RULE_EDITS: readonly [
   ],
 ];
 
-test("rulesDigest moves with a byte, a file, or a schema under the plug-in's request/, session/, or store/ and under the shared renderers, not with launch/, a README, or where the tree sits", () => {
+test("rulesDigest moves with a byte, a file, or a schema under the plug-in's request/, session/, store/, or listings/ and under the shared renderers, not with launch/, a README, or where the tree sits", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-rules-"));
   const planted: Record<string, string> = {
     "harnesses/plug/request/derive.ts": "export const a = 1;\n",

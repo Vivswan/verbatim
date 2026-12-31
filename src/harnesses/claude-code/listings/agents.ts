@@ -1,14 +1,16 @@
 // The agent listing Claude Code puts in its system turn, computed from the placement as the harness computes it:
-// the workspace's `.claude/agents/*.md`, then the config directory's `agents/*.md`, a name listed once under its
-// first root, merged with the agents the binary itself bundles and sorted by name with letter case aside. Each
+// the `.md` files under the workspace's `.claude/agents/` at any depth, then the config directory's `agents/`, a
+// name listed once under its first root, merged with the agents the binary itself bundles and sorted by name with
+// letter case aside. Each
 // entry is the frontmatter's name and description, then the tools it may use: its allow list, else everything but
 // its deny list, else everything. Every rule here is what the 2.1.353 binary showed on a placement authored for it;
 // the sub-agents page names the files and the fields and not the rendering.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { type Dirent, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { partitionWhen } from "@thi.ng/transducers";
 import { differenceBy, uniqBy } from "es-toolkit";
-import { isDirectorySync } from "../../../shared/fs.ts";
+import { isDirectorySync, isFileSync, pathsUnder } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
@@ -68,20 +70,25 @@ export function agentOfText(text: string, fallback: string): Agent {
   return { name, line: `${ENTRY_PREFIX}${name}: ${description} (Tools: ${toolsText(fields)})` };
 }
 
-// A regular file at the folder's path lists nothing, as a missing folder does.
+// The agent files under a root at any depth, in path order (the sub-agents page, "choose the subagent scope":
+// both roots are read recursively, a subfolder changing nothing of an agent's identity; measured on 2.1.358 with a
+// file under a subfolder of the workspace's root). A regular file at the root's path lists nothing, as a missing
+// root does.
 function agentsIn(root: string): Agent[] {
   if (!isDirectorySync(root)) return [];
 
-  const agents: Agent[] = [];
-  for (const file of readdirSync(root)) {
-    const path = join(root, file);
-    if (!file.endsWith(AGENT_SUFFIX)) continue;
-    if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true) continue;
+  // A link to a file counts as the file it reaches (measured on 2.1.358 against the recorder: a linked agent file
+  // stood in the listing).
+  const named = (entry: Dirent): boolean =>
+    entry.name.endsWith(AGENT_SUFFIX) && isFileSync(join(entry.parentPath, entry.name));
+  const agents = pathsUnder(root, named).map((file) =>
+    agentOfText(readFileSync(join(root, file), "utf8"), basename(file, AGENT_SUFFIX)),
+  );
 
-    agents.push(agentOfText(readFileSync(path, "utf8"), basename(file, AGENT_SUFFIX)));
-  }
-
-  return agents;
+  // A name defined twice under one root keeps its last definition in path order (measured on 2.1.358 with five
+  // pairs: z.md over sub/z.md, sub/a.md over a.md, m.md over aaa/m.md, zzz/n.md over n.md, sub/p.md over
+  // sub/deep/p.md); the page says one of the two loads and names no winner.
+  return uniqBy(agents.toReversed(), (agent) => agent.name).toReversed();
 }
 
 /** The agents the placement holds as the harness lists them: the workspace's, then the config directory's, a name listed once under its first root. */
@@ -95,17 +102,15 @@ export function placementAgents(placement: Placement): Agent[] {
   );
 }
 
-// An entry runs from its dash to the next entry's: a description over several lines stays with its agent.
+// An entry runs from its dash to the next entry's: a description over several lines stays with its agent, and
+// lines before the first dash form a nameless entry.
 function entriesOf(lines: readonly string[]): Agent[] {
-  const entries: Agent[] = [];
-  for (const line of lines) {
-    const name = ENTRY.exec(line)?.groups?.name;
-    const last = entries.at(-1);
-    if (name !== undefined || last === undefined) entries.push({ name: name ?? "", line });
-    else entries[entries.length - 1] = { ...last, line: `${last.line}\n${line}` };
-  }
+  const named = (line: string): string | undefined => ENTRY.exec(line)?.groups?.name;
 
-  return entries;
+  return [...partitionWhen((line: string) => named(line) !== undefined, lines)].map((entry) => ({
+    name: named(entry[0] ?? "") ?? "",
+    line: entry.join("\n"),
+  }));
 }
 
 /** The listing in a system turn's text: where it starts, its entries, and the lines after it; none without the header. */

@@ -1,8 +1,9 @@
 // The derive rules' identity: a digest of the sources a derived request follows, which every profile records as
 // `rules_digest`, so an edited rule rebuilds a stored profile on first use or refuses it (build.ts, staleDigests).
 // The sources are the plug-in's request/ (the derive), its session/ and store/ (the writer, whose rows the harness
-// reads back into the request), and the dialect renderers under src/request/, shared by every plug-in; launch/
-// shapes the live run alone and stays out. A checkout hashes the files beside this module. The bundle ships no
+// reads back into the request), its listings/ where it has one (what the opening lists from the placement's files),
+// and the dialect renderers under src/request/, shared by every plug-in; launch/ shapes the live run alone and
+// stays out. A checkout hashes the files beside this module. The bundle ships no
 // sources, so scripts/bundle_entries.ts stamps the same digests into this module's place at build time, by the
 // same functions over the same folders. The cases sit beside the probe digest's in tests/profile/build/build.test.ts.
 import { createHash } from "node:crypto";
@@ -19,12 +20,14 @@ const SHARED_RENDERERS = "request";
 
 /**
  * The folders under `src` plug-in `name`'s derived request follows, as src/ spells them: its request/ and session/,
- * its store/ where it has one, and the renderers under src/request/.
+ * its store/ and listings/ where it has them, and the renderers under src/request/.
  */
 export function rulesFolders(src: string, name: string): readonly string[] {
   const plugin = `harnesses/${name}`;
   const folders = [`${plugin}/request`, `${plugin}/session`];
-  if (isPresent(join(src, plugin, "store"))) folders.push(`${plugin}/store`);
+  for (const own of ["store", "listings"]) {
+    if (isPresent(join(src, plugin, own))) folders.push(`${plugin}/${own}`);
+  }
   folders.push(SHARED_RENDERERS);
 
   return folders;

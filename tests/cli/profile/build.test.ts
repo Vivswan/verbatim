@@ -6,7 +6,13 @@ import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
-import { cacheRoot, profilePath } from "../../../src/profile/store/records.ts";
+import {
+  cacheRoot,
+  type OpenHistory,
+  type Profile,
+  profileOf,
+  profilePath,
+} from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
@@ -226,6 +232,25 @@ test("a present profile's line says derived served or off with its open kinds, t
   await writeProfile(root, exampleProfile({ harness: verified }, ["system", "tools"]));
   await writeProfile(root, exampleProfile({ harness: other }, ["system"]));
   await writeProfile(root, exampleProfile({ harness: other, model: "a-model" }));
+  // Open under one history alone where a process body stands (the plug-in derives both histories): the line names
+  // that history (GAPS continuous-history); with no process body the resumed rows are the only derive there is.
+  const under = (model: string, histories: readonly OpenHistory[], process: boolean): Profile => {
+    const { derived_exact: _exact, gaps, ...fields } = exampleProfile({ harness: other, model });
+    // A process body stands with the session its process wrote, as the store pairs them.
+    const request = { ...fields.request, process: process ? fields.request.turn : null };
+    const sessions = { ...fields.sessions, process: process ? fields.sessions.turn : null };
+    const open = histories.map((history, at) => ({
+      kind: at === 0 ? "messages" : "tools",
+      note: `user turn ${at + 2} (${history} history): differs`,
+      history,
+    }));
+
+    return profileOf({ ...fields, request, sessions }, { ...gaps, open });
+  };
+  await writeProfile(root, under("c-model", ["continuous"], true));
+  await writeProfile(root, under("r-model", ["resumed"], true));
+  await writeProfile(root, under("p-model", ["resumed"], false));
+  await writeProfile(root, under("m-model", ["resumed", "continuous"], true));
 
   const atVerified = await verbatimWith(env, "profile", "build", "example@1.0.0");
   const atOther = await verbatimWith(
@@ -237,6 +262,14 @@ test("a present profile's line says derived served or off with its open kinds, t
     "",
     "--model",
     "a-model",
+    "--model",
+    "c-model",
+    "--model",
+    "r-model",
+    "--model",
+    "p-model",
+    "--model",
+    "m-model",
   );
 
   expect(atVerified.code).toBe(0);
@@ -246,7 +279,11 @@ test("a present profile's line says derived served or off with its open kinds, t
   expect(atOther.code).toBe(0);
   expect(atOther.stdout).toBe(
     `example@2.0.0 --model probe-model: profile present at ${profilePath(root, { harness: other, model: "probe-model" })}; derived off: open gaps system; the verified version is example@1.0.0\n` +
-      `example@2.0.0 --model a-model: profile present at ${profilePath(root, { harness: other, model: "a-model" })}; derived served; the verified version is example@1.0.0\n`,
+      `example@2.0.0 --model a-model: profile present at ${profilePath(root, { harness: other, model: "a-model" })}; derived served; the verified version is example@1.0.0\n` +
+      `example@2.0.0 --model c-model: profile present at ${profilePath(root, { harness: other, model: "c-model" })}; derived off under continuous: open gaps messages; the verified version is example@1.0.0\n` +
+      `example@2.0.0 --model r-model: profile present at ${profilePath(root, { harness: other, model: "r-model" })}; derived off under resumed: open gaps messages; the verified version is example@1.0.0\n` +
+      `example@2.0.0 --model p-model: profile present at ${profilePath(root, { harness: other, model: "p-model" })}; derived off: open gaps messages; the verified version is example@1.0.0\n` +
+      `example@2.0.0 --model m-model: profile present at ${profilePath(root, { harness: other, model: "m-model" })}; derived off: open gaps messages, tools; the verified version is example@1.0.0\n`,
   );
   expect(atOther.stderr).toBe("");
 });

@@ -3,8 +3,8 @@
 // listing cloned whole would be right only for a placement with no agents of its own. The rules pinned here are
 // what 2.1.353 printed for a placement authored to show each one.
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   agentListingOf,
   agentOfText,
@@ -68,22 +68,110 @@ test("the placement's agents come workspace first, then config directory, a name
       "notes.txt",
       "name: skipped\ndescription: Not an agent file",
     );
+    // Both roots are read at any depth (the sub-agents page, "choose the subagent scope"; measured on 2.1.358).
+    agent(
+      join(workspace, ".claude", "agents", "review"),
+      "nested.md",
+      "name: nested\ndescription: Under a subfolder of the workspace's agents",
+    );
+    // A link to an agent file elsewhere lists as the file it reaches.
+    agent(
+      join(scratch, "elsewhere"),
+      "linked.md",
+      "name: linked\ndescription: Reached through a link",
+    );
+    symlinkSync(join(scratch, "elsewhere", "linked.md"), join(home, "agents", "linked.md"));
     const placement = { home, userHome: home, workspace, tree: workspace };
 
-    expect(placementAgents(placement).map((entry) => entry.name)).toEqual(["both", "homeagent"]);
+    expect(placementAgents(placement).map((entry) => entry.name)).toEqual([
+      "both",
+      "nested",
+      "homeagent",
+      "linked",
+    ]);
     expect(agentListingOf(CLONED, placement)).toEqual({
       text: [
         "# Environment",
         "Available agent types for the Agent tool:\n- both: The workspace copy (Tools: All tools)\n" +
           "- claude: Catch-all for any task. (Tools: *)\n- Explore: Read-only search agent. (Tools: All tools except Agent, Edit)\n" +
-          "- general-purpose: General-purpose agent. (Tools: *)\n- homeagent: Under the config directory (Tools: All tools)",
+          "- general-purpose: General-purpose agent. (Tools: *)\n- homeagent: Under the config directory (Tools: All tools)\n" +
+          "- linked: Reached through a link (Tools: All tools)\n" +
+          "- nested: Under a subfolder of the workspace's agents (Tools: All tools)",
         "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe",
       ].join("\n\n"),
-      types: ["both", "claude", "Explore", "general-purpose", "homeagent"],
+      types: ["both", "claude", "Explore", "general-purpose", "homeagent", "linked", "nested"],
     });
     expect(agentListingOf("No listing here.", placement)).toEqual({
       text: "No listing here.",
       types: [],
+    });
+  });
+});
+
+// Which of two definitions of one name under one root the harness keeps, measured on 2.1.358 against the recorder
+// with these five pairs: the later one in path order, whatever its depth; across roots the first root still wins.
+test("a name defined twice under one root keeps its last definition in path order, at any depth; across roots the first root wins", async () => {
+  await withScratch((scratch) => {
+    const home = join(scratch, "home");
+    const workspace = join(scratch, "work");
+    const root = join(workspace, ".claude", "agents");
+    const pairs: [name: string, files: [path: string, description: string][]][] = [
+      [
+        "z",
+        [
+          ["z.md", "outer-z"],
+          ["sub/z.md", "inner-z"],
+        ],
+      ],
+      [
+        "a",
+        [
+          ["a.md", "outer-a"],
+          ["sub/a.md", "inner-a"],
+        ],
+      ],
+      [
+        "m",
+        [
+          ["m.md", "outer-m"],
+          ["aaa/m.md", "inner-m"],
+        ],
+      ],
+      [
+        "n",
+        [
+          ["n.md", "outer-n"],
+          ["zzz/n.md", "inner-n"],
+        ],
+      ],
+      [
+        "p",
+        [
+          ["sub/p.md", "shallow-p"],
+          ["sub/deep/p.md", "deep-p"],
+        ],
+      ],
+    ];
+    for (const [name, files] of pairs) {
+      for (const [path, description] of files) {
+        agent(
+          join(root, dirname(path)),
+          basename(path),
+          `name: ${name}\ndescription: ${description}`,
+        );
+      }
+    }
+    agent(join(home, "agents"), "z.md", "name: z\ndescription: home-z");
+    const placement = { home, userHome: home, workspace, tree: workspace };
+
+    expect(
+      Object.fromEntries(placementAgents(placement).map((entry) => [entry.name, entry.line])),
+    ).toEqual({
+      z: "- z: outer-z (Tools: All tools)",
+      a: "- a: inner-a (Tools: All tools)",
+      m: "- m: outer-m (Tools: All tools)",
+      n: "- n: inner-n (Tools: All tools)",
+      p: "- p: shallow-p (Tools: All tools)",
     });
   });
 });
