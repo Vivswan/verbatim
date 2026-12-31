@@ -61,7 +61,7 @@ import { projectSlug, sessionIdOf } from "../session/locate.ts";
 import { mainFileRows } from "../session/write.ts";
 import { responseBlocks } from "../store/parts.ts";
 import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
-import { lastPerTurnEffort } from "../store/rows.ts";
+import { lastRowEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
 import {
@@ -1580,7 +1580,7 @@ export function deriveRequest(
   };
   const control = turnControlOf(body);
   const { efforts } = written;
-  const effort = effectiveEffort(settings, efforts, lastPerTurnEffort(written.rows), body, control);
+  const effort = effectiveEffort(settings, efforts, lastRowEffort(written.rows), body, control);
   const controls: TurnControls | undefined =
     control === undefined ? undefined : { control, efforts, fallback: effort.fallback };
   // The body's own control follows the new turn's effort (a session at xhigh under the fence's high drew xhigh

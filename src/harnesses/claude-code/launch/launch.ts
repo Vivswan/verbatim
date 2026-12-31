@@ -17,7 +17,7 @@ import { isDefaultLayout, unlimited } from "../../contract/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
 import { jsonFileOf } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
-import { lastPerTurnEffort, readRows } from "../store/rows.ts";
+import { lastRowEffort, readRows } from "../store/rows.ts";
 
 const BINARY_NAME = "claude";
 const PLATFORM_PACKAGE_PREFIX = "@anthropic-ai/claude-code-";
@@ -213,7 +213,7 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
 // one at a time, and the last effort read stands.
 async function storedEffort(path: string): Promise<string | undefined> {
   let effort: string | undefined;
-  for await (const { row } of readRows(path)) effort = lastPerTurnEffort([row]) ?? effort;
+  for await (const { row } of readRows(path)) effort = lastRowEffort([row]) ?? effort;
 
   return effort;
 }

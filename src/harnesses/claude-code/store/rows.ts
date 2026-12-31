@@ -82,15 +82,16 @@ export function rowOf(value: unknown, where: Where): Row {
 }
 
 /**
- * The effort the last response row among `rows` carries as `perTurnEffort`, the field the harness reads a turn's
- * effort back from (GAPS `per-turn-control`); none where no row carries it. The launcher and the derive read it
- * through this one function, so a response whose rows disagree reads the same on both sides.
+ * The effort the last response row among `rows` records, as the harness reads a turn's effort back (GAPS
+ * `per-turn-control`), or none when no row records one. The launcher and the derive share this one reading.
  */
-export function lastPerTurnEffort(rows: Iterable<StoreRow>): string | undefined {
+export function lastRowEffort(rows: Iterable<StoreRow>): string | undefined {
   let effort: string | undefined;
   for (const row of rows) {
-    if (row.type === "assistant" && typeof row.perTurnEffort === "string")
-      effort = row.perTurnEffort;
+    if (row.type !== "assistant") continue;
+
+    const own = "perTurnEffort" in row ? row.perTurnEffort : row.effort;
+    if (typeof own === "string") effort = own;
   }
 
   return effort;

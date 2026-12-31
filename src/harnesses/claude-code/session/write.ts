@@ -100,7 +100,7 @@ import {
   tailOf,
   turnRowOf,
 } from "../store/retained.ts";
-import { lastPerTurnEffort } from "../store/rows.ts";
+import { lastRowEffort } from "../store/rows.ts";
 import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
 import { isSidechainOf } from "./identities.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
@@ -1300,7 +1300,7 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): FileRo
     (step, index) => {
       clock = chain.timestamp;
       const groups = stepRows(step, context, chain);
-      efforts[index] = lastPerTurnEffort(groups.flatMap((group) => [...liveChainRows(group)]));
+      efforts[index] = lastRowEffort(groups.flatMap((group) => [...liveChainRows(group)]));
 
       return groups;
     },
@@ -1347,7 +1347,7 @@ function composedUnder(
       : {
           control,
           efforts: file.efforts,
-          fallback: lastPerTurnEffort(file.rows) ?? control.effort,
+          fallback: lastRowEffort(file.rows) ?? control.effort,
         };
   const composed = composeMessages(trajectory, blobs, layoutOf(bodyMessages(body)), "all", {
     controls,

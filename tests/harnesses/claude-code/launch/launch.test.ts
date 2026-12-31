@@ -249,30 +249,45 @@ test("latest is npm's tag for this platform's package, whose tarball at that ver
 });
 
 // The harness reads a turn's effort back from the session's rows (GAPS `per-turn-control`), so a resume carries the
-// session's own setting forward: the last response row's `perTurnEffort` goes to the binary as `--effort`, and the
-// new turn's control in the fence is the one the session's own harness would send.
-test("a resume passes the session's last stored perTurnEffort as --effort; a session whose rows lack the field, or none, passes no effort", async () => {
+// session's own setting forward: the last response row's effort, its `perTurnEffort` where the row carries the key
+// (a null one none), else its `effort`, goes to the binary as `--effort`, and the new turn's control in the fence is
+// the one the session's own harness would send.
+test("a resume passes the session's last recorded effort as --effort: a row's perTurnEffort where it carries the key, else its effort; a null perTurnEffort, or neither field, passes none", async () => {
   await withScratch(async (home) => {
     const id = "55555555-5555-4555-8555-555555555555";
     const path = sessionPath(home, WORKSPACE, id);
-    const rows = await rowsOf<StoreRow & { perTurnEffort?: string }>(FULL_SESSION);
-    const responses = rows.filter((row) => row.type === "assistant");
-    const atEfforts = (efforts: readonly (string | undefined)[]): StoreRow[] => {
-      responses.forEach((row, at) => {
-        const effort = efforts[at];
-        if (effort === undefined) delete row.perTurnEffort;
-        else row.perTurnEffort = effort;
+    const rows = await rowsOf<StoreRow>(FULL_SESSION);
+    const last = rows.findLast((row) => row.type === "assistant");
+    // The fixture's response rows carry `effort: high` and no `perTurnEffort`; every response row's two fields
+    // become `fields`, the last response row's `lastFields`.
+    const shaped = (
+      fields: Readonly<Record<string, unknown>>,
+      lastFields: Readonly<Record<string, unknown>> = fields,
+    ): StoreRow[] =>
+      rows.map((row) => {
+        if (row.type !== "assistant") return row;
+        const { effort: _effort, perTurnEffort: _perTurnEffort, ...bare } = row;
+
+        return { ...bare, ...(row === last ? lastFields : fields) };
       });
+    const argsOf = async (shape: readonly StoreRow[]): Promise<string[]> => {
+      await writeRows(path, shape);
 
-      return rows;
+      return turnArgs({ home, workspace: WORKSPACE, sessionId: id, text: "hello" }, {});
     };
+    const resumed = ["--resume", id, "--", "hello"];
+    const withEffort = (level: string): string[] => ["--effort", level, ...resumed];
 
-    const turn = { home, workspace: WORKSPACE, sessionId: id, text: "hello" };
-    await writeRows(path, atEfforts(["high", "high", "xhigh"]));
-    const resumed = await turnArgs(turn, {});
-    expect(resumed.slice(-6)).toEqual(["--effort", "xhigh", "--resume", id, "--", "hello"]);
-
-    await writeRows(path, atEfforts([]));
-    expect(await turnArgs(turn, {})).not.toContain("--effort");
+    const lastRow = shaped(
+      { effort: "high", perTurnEffort: "high" },
+      { effort: "high", perTurnEffort: "xhigh" },
+    );
+    expect((await argsOf(lastRow)).slice(-6)).toEqual(withEffort("xhigh"));
+    expect((await argsOf(shaped({ effort: "high" }))).slice(-6)).toEqual(withEffort("high"));
+    for (const none of [shaped({ effort: "high", perTurnEffort: null }), shaped({})]) {
+      const args = await argsOf(none);
+      expect(args).not.toContain("--effort");
+      expect(args.slice(-4)).toEqual(resumed);
+    }
   });
 });

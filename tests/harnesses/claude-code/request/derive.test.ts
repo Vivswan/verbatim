@@ -22,7 +22,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
-import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
+import { lastRowEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
   SessionDocument,
@@ -1636,7 +1636,8 @@ test("the per-turn control a profile's system message carries goes on the system
       origin: { from: "injected", kind: "output-config" },
     });
 
-    // After the harness's own compaction the summary is the first message and a preserved response follows it.
+    // After the harness's own compaction the summary is the first message and a preserved response follows it;
+    // the fixture's rows record high through `effort`, so the control carries the session's own over the profile's.
     const reopened = deriveRequest(
       await readSession(FULL_SESSION),
       controlled,
@@ -1647,7 +1648,7 @@ test("the per-turn control a profile's system message carries goes on the system
     expect(texts(reopened.messages?.[0])[0]).toStartWith("This session is being continued");
     expect(wireRoles(reopened).slice(0, 3)).toEqual(["user", "system", "assistant"]);
     const reopenedControls = controlsOf(reopened);
-    expect(reopenedControls[1]).toEqual(CONTROL);
+    expect(reopenedControls[1]).toEqual({ effort: "high" });
     expect(reopenedControls.filter((control) => control !== undefined)).toHaveLength(1);
     expect(reopened.messages?.[1]?.parts).toEqual([]);
 
@@ -1939,7 +1940,7 @@ test("an unrendered auto_mode_rules row goes out first in its message under the 
   });
 });
 
-// The `perTurnEffort` the launcher reads off the session as `profile` writes `document` under `home`.
+// The last recorded effort the launcher reads off the session as `profile` writes `document` under `home`.
 async function writtenEffort(
   document: SessionDocument,
   profile: Profile,
@@ -1952,7 +1953,7 @@ async function writtenEffort(
     tree: WORKSPACE,
   });
 
-  return lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
+  return lastRowEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
 }
 
 // `document` with every retained record's entries reversed, so a record's array order no longer agrees with its
@@ -1980,14 +1981,15 @@ function appended(document: SessionDocument, steps: readonly Step[]): SessionDoc
 }
 
 // The per-turn control's value follows the session's own rows (hand-authored sessions at xhigh checked under the
-// fence's high on 2.1.353): a turn's effort is the `perTurnEffort` of the rows the writer gives the response that
-// answered it, the new turn's the session's last, which the launcher passes as `--effort` off the written file (the
-// profile's where the session has none); the control goes on the system message after a user message whose effort
+// fence's high on 2.1.353): a turn's effort is the last effort the rows the writer gives the response that answered
+// it record (response-rows.test.ts pins which field a row records it in), the new turn's the session's last, which
+// the launcher passes as `--effort` off the written file (the profile's where the session has none); the control
+// goes on the system message after a user message whose effort
 // differs from the one before, a system message with no content inserted where none follows, the first message's
 // always; the body's own control follows the session's effort too. The written file is the control: the launcher
 // reads it, so the derive's effort and the file's last must agree, a fresh response (the exemplar's rows) and an
 // unanswered prompt (no response row) included.
-test("the per-turn control takes each turn's perTurnEffort as the writer's rows carry it: a control where a turn's differs, inserted empty where none follows, the written file's last on the new turn and the body", async () => {
+test("the per-turn control takes each turn's effort as the writer's rows record it: a control where a turn's differs, inserted empty where none follows, the written file's last on the new turn and the body", async () => {
   await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
     const fixture = profile();
@@ -2032,8 +2034,9 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
     expect(await written(fresh, "written-b")).toBe("medium");
 
     // A response whose two rows carry high (the first in the file) then xhigh, read by a reader that lists its
-    // record's entries last row first, with no later response carrying the field: the writer restores the rows
-    // in file order, so the session's effort is xhigh, the derive's and the file's alike.
+    // record's entries last row first, the other responses' rows recording high through `effort`: the writer
+    // restores the rows in file order, so that turn's control says xhigh (reversed, its last row would say high and
+    // no control would change) and the session's effort is the later rows' high, the derive's and the file's alike.
     type Indexed = StoreRow & { message?: { id?: string }; apiBlockIndex?: number };
     const perRow = await rowsOf<Indexed>(FULL_SESSION);
     const twoRows = perRow.filter((row) => row.type === "assistant").map((row) => row.message?.id);
@@ -2050,9 +2053,13 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
     );
     const reversedDocument = withReversedEntries(await readSession(reversedPath));
     const reversedRequest = deriveRequest(reversedDocument, atMedium, turn, fixturePlacement, {});
-    expect(bodyEffortOf(reversedRequest)).toBe("xhigh");
-    expect(controlsSet(reversedRequest)).toEqual([{ effort: "xhigh" }]);
-    expect(await written(reversedDocument, "written-d")).toBe("xhigh");
+    expect(controlsSet(reversedRequest)).toEqual([
+      { effort: "high" },
+      { effort: "xhigh" },
+      { effort: "high" },
+    ]);
+    expect(bodyEffortOf(reversedRequest)).toBe("high");
+    expect(await written(reversedDocument, "written-d")).toBe("high");
 
     // The same reversed record with a text block appended to the response whose call a result answers: the rows
     // are rendered anew from the first file row, so they keep their place before the result and the written

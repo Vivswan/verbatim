@@ -27,14 +27,16 @@ import {
   type Row,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
-import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
+import { lastRowEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { anthropic } from "../../../../src/request/anthropic.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { asWritten } from "../../contract/derived.ts";
@@ -90,6 +92,40 @@ const LAYOUT =
   "the instructions attachment renders its parts in its record's fragments, a text per bare string and a block per block of its kind, which the parts left do not fill";
 const RENDERED_UNFILLED =
   "the fragments render parts the step leaves none for, so the row writes unrendered";
+
+// The control a 5-5 string's build shows on its system message, at the string's default.
+const CONTROL = { effort: "medium" };
+
+/** A response row's two effort fields as one shape sets them, and the effort the rows then record: none where the harness falls back to its default. */
+interface EffortShape {
+  readonly name: string;
+  readonly row: (row: StoreRow) => StoreRow;
+  readonly records: string | undefined;
+}
+
+// The per-turn effort as the harness reads it back from a response's rows, measured on 2.1.353 under
+// claude-sonnet-5-5 (default medium): the row's `perTurnEffort` where it carries the key, a null one recording none,
+// else its `effort`. Rows at high with no `perTurnEffort` drew high at the first message's control, low beside high
+// drew low, null beside high drew the default. The full fixture's response rows carry `effort: high` and no
+// `perTurnEffort`.
+const EFFORT_SHAPES: readonly EffortShape[] = [
+  { name: "effort high alone", row: (row) => row, records: "high" },
+  {
+    name: "perTurnEffort low beside effort high",
+    row: (row) => ({ ...row, perTurnEffort: "low" }),
+    records: "low",
+  },
+  {
+    name: "perTurnEffort low alone",
+    row: ({ effort: _effort, ...row }) => ({ ...row, perTurnEffort: "low" }),
+    records: "low",
+  },
+  {
+    name: "perTurnEffort null beside effort high",
+    row: (row) => ({ ...row, perTurnEffort: null }),
+    records: undefined,
+  },
+];
 
 // What the store cannot keep of a foreign document: the agent's identity becomes this harness's.
 function asThisStoreKeepsIt(document: AtifTrajectory): AtifTrajectory {
@@ -2426,11 +2462,69 @@ test("the derive reads a turn's effort off the harness's own response row as the
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const launcher = lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
+    const launcher = lastRowEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
     const derive = mainFileRows(read, profile(), {
       home: join(home, "derive"),
       workspace: WORKSPACE,
     }).efforts.findLast((effort) => effort !== undefined);
     expect([launcher, derive]).toEqual(["xhigh", "xhigh"]);
+  });
+});
+
+// Every turn of the session at one effort, so one control alone goes out (after the summary, the fixture being
+// compacted) and the new turn and the body follow the session's; a shape recording none reads as the profile's own,
+// the message's control and the body's own key each, and the written file the launcher reads records none.
+test("a turn's effort is the response rows' perTurnEffort where the key is there, else their effort: the derive's control and body and the written file's last agree on every shape", async () => {
+  await withScratch(async (home) => {
+    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const turn = { type: "user", text: "Thanks." } as const;
+    const controlled = profileWithControl(CONTROL);
+    const bodyControl = controlled.request.turn.body.output_config;
+    const own = isJsonObject(bodyControl) ? bodyControl.effort : undefined;
+    const rows = await rowsOf<StoreRow>(FULL_SESSION);
+    const readings: {
+      name: string;
+      controls: JsonValue[];
+      body: JsonValue | undefined;
+      written: string | undefined;
+    }[] = [];
+
+    for (const [at, shape] of EFFORT_SHAPES.entries()) {
+      const shaped = rows.map((row) => (row.type === "assistant" ? shape.row(row) : row));
+      const read = await readSession(
+        await fullHomeWith(join(home, `stored-${at}`), "main", shaped),
+      );
+
+      const rendered = anthropic.render(
+        deriveRequest(read, controlled, turn, placement, {}),
+      ) as JsonObject;
+      const controls = (rendered.messages as JsonObject[]).flatMap((message) =>
+        message.output_config === undefined ? [] : [message.output_config],
+      );
+
+      const target = join(home, `written-${at}`);
+      const written = await writeChecked(read, controlled, {
+        home: target,
+        osHome: target,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      });
+
+      readings.push({
+        name: shape.name,
+        controls,
+        body: (rendered.output_config as JsonObject).effort,
+        written: lastRowEffort(await rowsOf<StoreRow>(written.paths[0] ?? "")),
+      });
+    }
+
+    expect(readings).toEqual(
+      EFFORT_SHAPES.map((shape) => ({
+        name: shape.name,
+        controls: [{ effort: shape.records ?? CONTROL.effort }],
+        body: shape.records ?? own,
+        written: shape.records,
+      })),
+    );
   });
 });

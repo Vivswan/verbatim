@@ -862,7 +862,7 @@ function renderedAtRequest(step: Step): RenderedAtRequest | undefined {
   return undefined;
 }
 
-/** The `perTurnEffort` the written rows of each step carry, one entry per step in trajectory order, the last row's where several; none for a step that writes no response row, read off the rows as the writer plans them (session/write.ts). */
+/** The effort the written rows of each step record, one entry per step in trajectory order, the last row's where several; none for a step that writes no response row, read off the rows as the writer plans them (session/write.ts). */
 export type StepEfforts = readonly (string | undefined)[];
 
 /** What places the per-turn control on the composed messages: the profile's control object, each step's stored effort, and the effort of a turn whose rows carry none (the session's own, else the profile's). */
@@ -881,10 +881,10 @@ export function turnControlOf(body: JsonObject): JsonObject | undefined {
   return isJsonObject(control) ? control : undefined;
 }
 
-// A response's stored `perTurnEffort`, off the rows the step the message renders would be written with: the field
-// the harness reads a turn's effort back from (hand-authored sessions at xhigh under the fence's high drew it at the
-// first system message; a session with the field only on the request index drew nothing); none for a response the
-// derive puts in or rows without it.
+// A response's stored effort, off the rows the step the message renders would be written with: the fields the
+// harness reads a turn's effort back from (hand-authored sessions at xhigh under the fence's high drew it at the
+// first system message, rows at high with no `perTurnEffort` drew high under sonnet-5-5's medium; a session with
+// the field only on the request index drew nothing); none for a response the derive puts in or rows recording none.
 function storedEffort(
   trajectory: TrajectoryWithSteps,
   origin: Origin,
