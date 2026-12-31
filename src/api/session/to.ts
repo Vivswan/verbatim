@@ -60,6 +60,13 @@ export interface ToResult {
   readonly dropped: readonly UnsupportedField[];
 }
 
+/** The cwd the trajectory's first environment records, which the session claims; none where it records none or an empty one. */
+export function recordedCwd(document: AtifTrajectory): string | undefined {
+  const cwd = rootTrajectory(document).trajectory.environments?.[0]?.cwd;
+
+  return cwd === undefined || cwd === "" ? undefined : cwd;
+}
+
 /**
  * The workspace the written session claims, and the one a store judges the document against under `to` and under
  * `request` alike: the trajectory's first environment's cwd as recorded (an empty one records nothing), else the
@@ -67,8 +74,8 @@ export interface ToResult {
  * caller names. Nothing is resolved here; each command resolves the directory it selected.
  */
 export function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
-  const cwd = rootTrajectory(document).trajectory.environments?.[0]?.cwd;
-  if (cwd !== undefined && cwd !== "") return { path: cwd, source: "trajectory" };
+  const cwd = recordedCwd(document);
+  if (cwd !== undefined) return { path: cwd, source: "trajectory" };
   if (given !== undefined) return { path: given, source: "given" };
 
   return { path: process.cwd(), source: "process" };

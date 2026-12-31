@@ -98,7 +98,7 @@ import {
   SILENT,
 } from "../profile/harnesses.ts";
 import { sessionOf } from "../session/atif.ts";
-import { workspaceOf } from "../session/to.ts";
+import { recordedCwd, workspaceOf } from "../session/to.ts";
 
 // ajv-formats' full date format: four-digit year, the month's length, leap years.
 const isCalendarDay = addFormats(new Ajv2020()).compile({ type: "string", format: "date" });
@@ -229,6 +229,7 @@ interface Settings {
   readonly home: string | undefined;
   readonly userHome: string | undefined;
   readonly workspace: string | undefined;
+  readonly claim: string | undefined;
   readonly drop: boolean;
   readonly keep: string | undefined;
 }
@@ -417,6 +418,10 @@ async function settingsOf(
   // An empty model name is none.
   const model = (options.model || undefined) ?? modelOf(session.trajectory);
   if (model === undefined) throw new MissingModelError();
+  // The cwd the trajectory records is the session's claim, as `to` claims it (with none, the workspace claims its
+  // tree, the caller's directory or the temp one, settled at the placement); read before the roots, so a document
+  // with no trajectory is refused before a root that is not there.
+  const claim = recordedCwd(session.trajectory);
   // The roots the caller named are settled after the document and before the profile, and held as the kernel
   // resolves them, so what is laid, judged, and copied lands in the directory checked.
   const home = resolvedRoot(options.home, "harness home");
@@ -432,6 +437,7 @@ async function settingsOf(
     home,
     userHome,
     workspace,
+    claim,
     drop: options.dropUnsupported === true,
     keep,
   };
@@ -445,14 +451,6 @@ function dateOf(options: RequestOptions): CalendarDay | undefined {
 // A live request's kept directory; a derived one writes no session, so it keeps none.
 function keptOf(options: RequestOptions): string | undefined {
   return options.live === true ? options.keepSession : undefined;
-}
-
-// The cwd the trajectory records, which the session claims as `to` claims it; with none, the workspace claims its
-// tree, the caller's directory or the temp one.
-function claimOf(settings: Settings): string | undefined {
-  const claimed = workspaceOf(settings.workspace, settings.session.trajectory);
-
-  return claimed.source === "trajectory" ? claimed.path : undefined;
 }
 
 // Whether a directory a caller could name stands at `path`: one this process cannot look up (a parent it may not
@@ -471,10 +469,8 @@ async function standsHere(path: string): Promise<boolean> {
 // reads them, its argument quoted for a shell. A recorded cwd absent here draws nothing: the empty workspace is
 // the placement there is.
 async function noticeRecordedCwd(settings: Settings, notice: Notice): Promise<void> {
-  if (settings.workspace !== undefined) return;
-
-  const claim = claimOf(settings);
-  if (claim === undefined || !(await standsHere(claim))) return;
+  const { claim } = settings;
+  if (settings.workspace !== undefined || claim === undefined || !(await standsHere(claim))) return;
 
   notice(
     `the trajectory records ${claim} as its working directory, a directory on this host; its files enter the request only through --workspace ${quote(claim)}`,
@@ -533,7 +529,7 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
     await placementOf(
       harness.plugin,
       { home: given.home, userHome: given.userHome, workspace: given.workspace },
-      claimOf(given),
+      given.claim,
     ),
   );
   // The kept directory is made once the placement has accepted every root the caller named (a root that is a
@@ -810,7 +806,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   const under = profilesUnder(harness, profile, fence, notice, run.provider);
   await fetchForFence(fence, notice);
   const binary = await binaryFor(harness, notice);
-  const claim = claimOf(settings);
+  const { claim } = settings;
   const files = await placementLayout(plugin, given);
   // The fence is asked for the workspace the session claims when the trajectory records one or the caller named
   // the directory; a temp tree claims nothing, so the run sits in the sandbox's own.

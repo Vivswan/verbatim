@@ -927,8 +927,9 @@ test.each([
   },
 );
 
-// The same error from `request`: --model passes over the model lookup, and the derivation then asks for the root
-// trajectory, so a document with no trajectory exits 1 with the shared message through the one command runner.
+// The same error from `request`: --model passes over the model lookup, and the settings then read the trajectory's
+// recorded cwd (recordedCwd) before any root resolves, so a document with no trajectory exits 1 with the shared
+// message through the one command runner.
 test("request on a document with no trajectory exits 1 with the unwritable message, --model given", async () => {
   const given = (await readAtifFile(fx.atif("fresh"))).document;
   const path = join(fx.work, "request-no-trajectory.atif.jsonl");
@@ -968,6 +969,21 @@ test("request on a document with no trajectory exits 1 with the unwritable messa
     "/help",
   );
   expect([local.code, local.stdout, local.stderr]).toEqual([1, "", expected]);
+  // The document is judged before the roots the caller named are resolved: a workspace not there is the later
+  // refusal, so the same document with --model and a missing workspace still exits 1 with the document's message.
+  const missing = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    path,
+    "--model",
+    "m",
+    "--turn",
+    "hi",
+    "--workspace",
+    join(fx.work, "missing-workspace"),
+  );
+  expect([missing.code, missing.stdout, missing.stderr]).toEqual([1, "", expected]);
 });
 
 // One rule across the two commands: the refusal prints the same lines under each command's label, exits 1 with
