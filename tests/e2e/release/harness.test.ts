@@ -16,7 +16,7 @@
 // source's alike. The reason goes to the summary, and to the log: a source's and a skip's on stderr, a failing
 // subject's through bun's own failure output.
 //
-// The five variables that shape a run are read once in tests/e2e/helpers/tier.ts; what a run makes otherwise lives
+// The six variables that shape a run are read once in tests/e2e/helpers/tier.ts; what a run makes otherwise lives
 // under the launcher's scratch HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts
 // refuses any other HOME).
 
@@ -96,6 +96,8 @@ import {
   neutralRequest,
   type Run,
   refusal,
+  requestArgs,
+  requestCheck,
   undroppedSuite,
   verbatimIn,
 } from "../helpers/request.ts";
@@ -375,23 +377,6 @@ function printedRequest(outcome: Collected): Printed {
   return {
     failure: `verbatim request exited 0 without printing a neutral request:\n${outcome.stdout}`,
   };
-}
-
-// The arguments every `request` mode shares: the document, the turn, and the drop on the way in of what the store
-// refuses, as `to` did.
-function requestArgs(ref: string, atif: string, turn: readonly string[]): string[] {
-  return [ref, "--atif", atif, ...turn, "--drop-unsupported"];
-}
-
-// `request --check` on a document for a turn, inside the fence.
-function requestCheck(
-  cli: Run,
-  ref: string,
-  atif: string,
-  turn: readonly string[],
-  fence: Profile["fence"],
-): Promise<Collected> {
-  return cli("request", ...requestArgs(ref, atif, turn), "--fence", fence, "--check");
 }
 
 // The derived request is made only from an exact profile, since the CLI refuses it otherwise, and needs no fence;
@@ -736,7 +721,8 @@ async function crossSessions(
   return verdicts;
 }
 
-// The member the listed strings' checks run on, the long one, as the probe round trips carried it.
+// The long member as the probe round trips carried it, which the placement runs take; a listed string's run takes
+// the suite's own LONG.
 function checkedMember(carried: readonly Carried[]): Carried {
   const member = carried.find((entry) => entry.file.entry.name === LONG.name);
   if (member === undefined) throw new Error(`the suite has no member named ${LONG.name}`);

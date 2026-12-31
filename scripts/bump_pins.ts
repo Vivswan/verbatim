@@ -10,6 +10,7 @@
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
+import { union, uniq } from "es-toolkit";
 import { applyEdits, modify } from "jsonc-parser";
 import type { InlineCode, List, ListItem } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -121,7 +122,7 @@ function readingsIn(directory: string): Readings {
 // when every job the pin names was green at one version.
 function held(expected: number, versions: readonly string[]): string | undefined {
   const green = versions.filter((version) => version !== "");
-  const distinct = [...new Set(green)].sort((a, b) => a.localeCompare(b));
+  const distinct = uniq(green).sort((a, b) => a.localeCompare(b));
   if (versions.length !== expected) return `${versions.length} of ${expected} jobs reported`;
   if (green.length < versions.length) {
     return `${green.length} of ${versions.length} jobs green at the newest release`;
@@ -139,7 +140,7 @@ function held(expected: number, versions: readonly string[]): string | undefined
 function resolvedIn(directory: string, pins: readonly Pin[]): [string, string][] {
   const expected = new Map(pins.map((pin) => [pin.plugin.name, 1 + pinnedModels(pin).length]));
   const readings = readingsIn(directory);
-  const names = [...new Set([...expected.keys(), ...readings.keys()])].sort((a, b) =>
+  const names = union([...expected.keys()], [...readings.keys()]).sort((a, b) =>
     a.localeCompare(b),
   );
   const resolved: [string, string][] = [];

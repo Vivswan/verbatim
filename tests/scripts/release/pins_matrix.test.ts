@@ -8,8 +8,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { parse } from "yaml";
+import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import { PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
@@ -17,7 +18,6 @@ import { CLI_CAP } from "../../helpers/host/constants.ts";
 // Every case runs the script as a bun child, which loads the registry and every plug-in.
 setDefaultTimeout(CLI_CAP);
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "pins_matrix.ts");
 const PINS_PATH = "tests/e2e/release/pins.json";
 const WORKFLOW = join(REPO_ROOT, ".github", "workflows", "release-gate.yml");

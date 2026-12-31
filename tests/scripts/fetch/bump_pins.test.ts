@@ -18,8 +18,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { identity } from "es-toolkit";
+import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
@@ -31,7 +32,6 @@ import { listedVersion } from "../../helpers/repo/readme.ts";
 // Every case runs the bump as a child, which formats each written file through biome, one process per file.
 setDefaultTimeout(CLI_CAP);
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "bump_pins.ts");
 const PINS_PATH = "tests/e2e/release/pins.json";
 const README_PATH = "README.md";

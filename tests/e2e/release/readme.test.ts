@@ -13,7 +13,8 @@
 // in the test's name either way. The six variables that shape a run are read once in tests/e2e/helpers/tier.ts.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import { fenced } from "../../../scripts/markdown.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import {
@@ -41,7 +42,6 @@ import {
   tierFence,
 } from "../helpers/tier.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const README = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
 const FENCE = await tierFence();
 const BUILD_TIMEOUT_MS = scaled(30 * 60 * 1000);

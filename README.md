@@ -261,7 +261,7 @@ The `request` cell above follows that measurement: the release tier builds each 
 
 The reverse, a cell saying off while every profile is exact, is held by a whole run of the tier, which has every profile at once.
 
-The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/release/pins.json): for each, the gate requires the derived request's query, headers, and body to equal the live request's on the probe suite, inside the fence, at the verified version.
+The `models` cell lists the strings the tiers build beyond the probe name (tests/e2e/release/pins.json). The release gate builds each family's `release` string; the nightly run, and a push to main whose pins file no green catalog build has seen, build every listed string. Under each, the derived request's query, headers, and body must equal the live request's on the probe suite, inside the fence, at the verified version.
 
 Any other string builds its own profile on first use where its version is installed (`profile build --model` builds it ahead, a named version fetched for the build). Derived `request` under a history is refused until no open row of that profile names it; `--live` and `--check` run either way.
 
