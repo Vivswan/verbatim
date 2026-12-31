@@ -2216,6 +2216,67 @@ function liveExemplarOf(exemplars: LiveRequests, turn: Turn): LiveRequest {
   return turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
 }
 
+/**
+ * What the rendering reads beside the turn's inputs. `file` is the session's own file with its efforts, which the
+ * body's control reads (`inputs.written` is its rows alone); `toolSearch` is off under an inline resume, which
+ * strips the callers from the messages and a beta from the head.
+ */
+interface StagedTurn {
+  readonly inputs: TurnInputs;
+  readonly live: LiveRequest;
+  readonly file: FileRows;
+  readonly tools: JsonValue | undefined;
+  readonly toolSearch: boolean;
+  readonly snapshot: Snapshot | undefined;
+  readonly answers: ReadonlyMap<string, Block>;
+}
+
+function requestOf(staged: StagedTurn, profile: Profile): Request {
+  const { inputs, live, file, toolSearch, snapshot, answers } = staged;
+  const { turn, model, placement, settings, deferred, layout, document } = inputs;
+  const main = inputs.trajectory;
+  const { body } = live;
+
+  const { shaped, controls } = withOwnControl(body, file, settings);
+  const tools = toolsOf(staged.tools, inputs);
+  const available = toolSetOf(tools, deferred);
+
+  const composition = composeMessages(
+    withOwnThinking(main, model),
+    document.blobs,
+    layout,
+    available,
+    {
+      turnOf: (history) => turnItemsOf(inputs, history),
+      answers,
+      launches: launchedRows(file.rows),
+      controls,
+      history: compositionOf(inputs),
+    },
+  );
+  const messages = withTurnBreakpoint(
+    toolSearch ? composition.messages : withoutCallers(composition.messages),
+    turn,
+  );
+  const { system, replayed } = withPrompt(
+    withBillingSuffix(shaped.system, composition.firstText),
+    snapshot,
+  );
+
+  const sessionId = sessionIdOf(main.trajectory_id);
+  const wire: JsonObject = {
+    ...shaped,
+    ...(system === undefined ? {} : { system }),
+    ...(tools === undefined ? {} : { tools }),
+    model,
+    metadata: metadataOf(metadataValuesOf(main, body, placement), sessionId, settings.deviceId),
+    messages: messages.map(asSent),
+  };
+  const parsed = anthropic.parse(wire, profile.harness, headOf(live, sessionId, toolSearch));
+
+  return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0, replayed));
+}
+
 function composeRequest(
   document: SessionDocument,
   profile: Profile,
@@ -2238,8 +2299,8 @@ function composeRequest(
   const snapshot = snapshotOf(main, settings.mcpServers);
   refuseUnseenServers(settings.mcpServers, snapshot, since);
   const exemplars = exemplarsOf(profile, opened, turn);
-  // The live request of the turn's kind: its body is cloned below, and its head goes out as measured, less the
-  // advanced-tool-use beta under a resume with tool search off (`headOf`).
+  // The live request of the turn's kind: its body is cloned in the rendering (`requestOf`), and its head goes out
+  // as measured, less the advanced-tool-use beta under a resume with tool search off (`headOf`).
   const live = liveExemplarOf(exemplars, turn);
   const { body } = live;
   const model = String(body.model ?? profile.model);
@@ -2281,44 +2342,17 @@ function composeRequest(
     written: written.rows,
     fires: taskFiresOf(main, document.blobs, opened === "first-step"),
   };
-  const { shaped, controls } = withOwnControl(body, written, settings);
-  const tools = toolsOf(resume.tools, inputs);
-  const available = toolSetOf(tools, deferred);
-  const composition = composeMessages(
-    withOwnThinking(main, model),
-    document.blobs,
-    layout,
-    available,
-    {
-      turnOf: (history) => turnItemsOf(inputs, history),
-      answers,
-      launches: launchedRows(written.rows),
-      controls,
-      history: compositionOf(inputs),
-    },
-  );
-  const messages = withTurnBreakpoint(
-    inline === undefined ? composition.messages : withoutCallers(composition.messages),
-    turn,
-  );
-  const { system, replayed } = withPrompt(
-    withBillingSuffix(shaped.system, composition.firstText),
-    snapshot,
-  );
-  const sessionId = sessionIdOf(main.trajectory_id);
-  const wire: JsonObject = {
-    ...shaped,
-    ...(system === undefined ? {} : { system }),
-    ...(tools === undefined ? {} : { tools }),
-    model,
-    metadata: metadataOf(metadataValuesOf(main, body, placement), sessionId, settings.deviceId),
-    messages: messages.map(asSent),
-  };
-  const parsed = anthropic.parse(
-    wire,
-    profile.harness,
-    headOf(live, sessionId, inline === undefined),
-  );
 
-  return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0, replayed));
+  return requestOf(
+    {
+      inputs,
+      live,
+      file: written,
+      tools: resume.tools,
+      toolSearch: inline === undefined,
+      snapshot,
+      answers,
+    },
+    profile,
+  );
 }
