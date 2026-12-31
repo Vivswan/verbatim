@@ -132,7 +132,7 @@ A real one carries the whole system prompt, every tool, and every header as the 
 
 `--live` runs the harness binary against the recorder under the fence `--fence` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice).
 
-The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites, slot rules, declared leaves, or derive rules is refused, naming what changed and the rebuilding `profile build`.
+The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites, slot rules, declared leaves, or derive rules, or a file of another build's shape, is rebuilt on first use with the binary installed, and refused without it, naming what changed and the rebuilding `profile build`.
 
 A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then takes the first fence passing that placement control too.
 

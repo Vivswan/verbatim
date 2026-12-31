@@ -8,11 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { maxBy } from "es-toolkit";
 import { parse } from "yaml";
-import {
-  rulesDigest,
-  rulesDigestOver,
-  rulesFolders,
-} from "../../../src/harnesses/contract/harness/rules.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
@@ -57,10 +53,12 @@ const SOURCES = ["src", "scripts", "tests/helpers", "package.json"];
 // The example's probe source, which two copies edit.
 const PROBE_SOURCE = "src/harnesses/example/launch/probe.ts";
 
-// The probe source's first line is a comment: the edit that must leave the key as it is.
+// The probe source's first line is a comment: the edit that moves the rules digest alone, the probe source being in
+// the plug-in's import closure, with the probe digest standing.
 const COMMENT_EDIT = ["// The example's probe:", "// The example harness's probe:"] as const;
 
-// "Say hello." is a user step's text: the edit that must move the probe digest.
+// "Say hello." is a user step's text: the edit that moves the probe digest, and the rules digest with it, the probe
+// source being in the plug-in's import closure.
 const STEP_EDIT = ["Say hello.", "Say hi."] as const;
 
 // The example's derive rule the fourth copy edits: the request it sends, a file the rules digest reads as bytes.
@@ -83,6 +81,17 @@ const KEY_CAP = 512;
 
 // The fence the gate builds in.
 const FENCE = "container";
+
+// A module codex's derive imports from outside the rule folders, and the edit to it: the notice's text.
+const RESUMED_SOURCE = "src/harnesses/codex/resumed/updates.ts";
+const RESUMED_EDIT = [
+  "No selected-environment skills are currently available.",
+  "No selected-environment skills are available right now.",
+] as const;
+
+// A module outside every derive's closure, the CLI's, and the edit to it: a word of its description.
+const CLI_SOURCE = "src/cli/app/program.ts";
+const CLI_EDIT = ["show it as a person reads it", "show it as a reader reads it"] as const;
 
 // A string with a slash, a space and brackets, so the key's model part is the encoded file name, not the string.
 const MODEL = "anthropic/claude-opus-5 [1m]";
@@ -138,11 +147,9 @@ function copiedSources(
   return copy;
 }
 
-/** The rules digest of the example as the sources under `copy` stand. */
+/** The derive digest of the example as the sources under `copy` stand. */
 function copiedRules(copy: string): string {
-  const src = join(copy, "src");
-
-  return rulesDigestOver(src, rulesFolders(src, example.name));
+  return rulesDigest(example.name, join(copy, "src"));
 }
 
 /** A refusal as the script prints its own, exit 1 and the line under its name. */
@@ -151,7 +158,7 @@ function refused(message: string): Collected {
 }
 
 test(
-  "the key is both digests with the runner, fence, harness, pin, model and route, the path the profile's file; a probe step or rule edit moves the key, a probe comment does not; a declared provider keys by model@provider, an empty one as none",
+  "the key is both digests with the runner, fence, harness, pin, model and route, the path the profile's file; a probe step moves the probe digest, a probe comment or a rule the rules digest; a provider keys by model@provider, an empty one as none",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
     const copies = {
@@ -210,11 +217,19 @@ path=${path}
       stderr: "",
     });
     expect(copied).toEqual(committed);
-    expect(commented).toEqual(committed);
+    expect(copiedRules(copies.commented)).not.toBe(rules);
+    expect(commented).toEqual({
+      code: 0,
+      stdout: `key=${named}-${probeDigest(example, MODEL)}-${copiedRules(copies.commented)}
+path=${path}
+`,
+      stderr: "",
+    });
     expect(steppedDigest).not.toBe(probeDigest(example, MODEL));
+    expect(copiedRules(copies.stepped)).not.toBe(rules);
     expect(stepped).toEqual({
       code: 0,
-      stdout: `key=${named}-${steppedDigest}-${rules}
+      stdout: `key=${named}-${steppedDigest}-${copiedRules(copies.stepped)}
 path=${path}
 `,
       stderr: "",
@@ -238,6 +253,30 @@ path=${profilePath(cacheRoot({ XDG_CACHE_HOME: cache }), { harness, model: MODEL
   },
   COPY_RUNS_CAP,
 );
+
+// The derive digest covers what a derive imports beyond the rule folders: codex's derive reaches resumed/updates.ts
+// for the notice it composes, so an edit there changed derive output under a standing key before the closure digest.
+test("a codex key moves with an edit to a module its derive imports from outside the rule folders, and stands under an edit outside every closure", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
+  const copies = {
+    resumed: copiedSources(scratch.path, "resumed", [[RESUMED_SOURCE, ...RESUMED_EDIT]]),
+    aside: copiedSources(scratch.path, "aside", [[CLI_SOURCE, ...CLI_EDIT]]),
+  };
+  const file = join(REPO_ROOT, PINS_PATH);
+  const env = { ...RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache") };
+
+  const [committed, resumed, aside] = await Promise.all([
+    key(REPO_ROOT, env, file, "codex", PROBE_MODEL, FENCE),
+    key(copies.resumed, env, file, "codex", PROBE_MODEL, FENCE),
+    key(copies.aside, env, file, "codex", PROBE_MODEL, FENCE),
+  ]);
+
+  expect(committed.code).toBe(0);
+  expect(aside).toEqual(committed);
+  expect(resumed.code).toBe(0);
+  expect(resumed.stdout.split("\n")[1]).toBe(committed.stdout.split("\n")[1]);
+  expect(resumed.stdout).not.toBe(committed.stdout);
+});
 
 test("every pinned cell's key stays under actions/cache's cap: the longest cell of each harness, run under the longest runner spelling", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));

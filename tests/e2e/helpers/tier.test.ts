@@ -144,7 +144,7 @@ test(
     );
     expect(probe.code).not.toBe(0);
     expect(probe.stderr).toContain(
-      `VERBATIM_E2E_PROVIDER names ${provider} with no listed string's run`,
+      `VERBATIM_E2E_PROVIDER: the probe name's run is the launcher's own; no provider ${provider} beside it`,
     );
     expect(orphan.code).not.toBe(0);
     expect(orphan.stderr).toContain(

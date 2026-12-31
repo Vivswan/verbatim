@@ -12,6 +12,7 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import { cartesianProduct, countBy, findKey, identity } from "es-toolkit";
 import pointer from "json-pointer";
+import { declaredProvider } from "../../../src/api/profile/harnesses.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import {
@@ -172,6 +173,28 @@ export function pinForRun(pins: readonly Pin[], name: string, model: string, fil
   listedRun(pin, model, file);
 
   return pin;
+}
+
+/**
+ * The provider identity a run `model` of `pin` is under: none for the launcher's own route (`provider` absent or
+ * empty), else one the plug-in declares. The probe name's run is the launcher's own alone, so a provider beside it
+ * refuses. The tier and the release gate's cache key read a route by this one rule, each naming its own diagnostic.
+ *
+ * @throws {Error} a provider named beside the probe name, or one the plug-in does not declare
+ */
+export function routeOfRun(
+  pin: Pin,
+  model: string,
+  provider: string | undefined,
+): string | undefined {
+  if (provider === undefined || provider === "") return undefined;
+  if (model === PROBE_MODEL) {
+    throw new Error(
+      `the probe name's run is the launcher's own; no provider ${provider} beside it`,
+    );
+  }
+
+  return declaredProvider(pin.plugin, provider);
 }
 
 // The first schema error as the file's reader reads it: the probe name's exclusion by the rule, every other at its path.

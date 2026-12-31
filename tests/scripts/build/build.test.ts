@@ -147,6 +147,9 @@ test(
           new RegExp(`"?${RegExp.escape(plugin.name)}"?:\\s*"${rulesDigest(plugin.name)}"`),
         );
       }
+      // The stamp stands in the rules module's place, so bun's import scanner, which a checkout reads the derive
+      // closure with through the Bun global, ships in neither output: Node 24 runs them with no Bun at all.
+      expect(text).not.toMatch(/\bBun\b|Transpiler/);
     }
 
     // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,

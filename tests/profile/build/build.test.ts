@@ -9,7 +9,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, renameSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { asyncNoop, countBy, omit, takeWhile, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
@@ -18,10 +18,11 @@ import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import {
+  rulesClosure,
   rulesDigest,
-  rulesDigestOver,
-  rulesFolders,
+  rulesEntries,
 } from "../../../src/harnesses/contract/harness/rules.ts";
 import type {
   Binary,
@@ -119,6 +120,7 @@ import {
   UNDECLARED_NAMER,
 } from "./minting.ts";
 
+const SRC = resolve(import.meta.dir, "..", "..", "..", "src");
 // The members by their root id: the document a writer gets after a drop is a copy, so identity names nothing.
 const SUITE_NAMES = new Map(
   SUITE_TRAJECTORIES.map((entry) => [entry.trajectory.trajectories[0]?.trajectory_id, entry.name]),
@@ -1768,77 +1770,151 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
   );
 });
 
-// The rules digest decides a rebuild too, so it covers the sources the derived request follows and nothing else: a
-// stored verdict would otherwise stand through an edit of the derive, the writer, or the renderer every plug-in
-// shares, and a README or launch edit would rebuild every profile for nothing. Two checkouts of the same sources
-// agree wherever each sits on disk, so a profile built in one is current in the other.
-const RULE_EDITS: readonly [
+// The derive digest covers what a derive imports, read from the plug-in's harness.ts and the measure and probe
+// modules by bun's import scanner: a module a derive reaches outside the request, session and store folders (codex's
+// resumed/ catalog, claude-code's shell slot, the slot filling every derive shares) once changed derive output under
+// a standing digest. The scratch tree plants one plug-in, and each edit says whether the digest moves.
+const TOY_DERIVE =
+  'import type { Shape } from "./types.ts";\nimport { fill } from "../../../profile/measure/slots.ts";\nimport { render } from "../../../request/anthropic.ts";\nexport const derive: Shape = [fill, render];\n';
+const TOY_SOURCES: Readonly<Record<string, string>> = {
+  "harnesses/toy/harness/harness.ts":
+    'import { launch } from "../launch/launch.ts";\nimport { derive } from "../request/derive.ts";\nimport schema from "../store/record.schema.json" with { type: "json" };\nexport const toy = [derive, launch, schema];\n',
+  "harnesses/toy/request/derive.ts": TOY_DERIVE,
+  "harnesses/toy/request/types.ts": "export type Shape = unknown[];\n",
+  "harnesses/toy/request/README.md": "# request\n",
+  "harnesses/toy/launch/launch.ts": "export const launch = 1;\n",
+  "harnesses/toy/store/record.schema.json": "{}\n",
+  "harnesses/toy/session/write.ts": "export const w = 1;\n",
+  "profile/measure/slots.ts": "export const fill = 1;\n",
+  "profile/probe/suite/fresh.ts": "export const fresh = 1;\n",
+  "request/anthropic.ts": "export const render = 1;\n",
+  "cli/app/program.ts": "export const program = 1;\n",
+};
+const TOY_EDITS: readonly [
   what: string,
   files: Readonly<Record<string, string>>,
   moves: boolean,
 ][] = [
-  ["a launch file", { "harnesses/plug/launch/launch.ts": "export const l = 2;\n" }, false],
-  ["a README beside the derive", { "harnesses/plug/request/README.md": "# the request\n" }, false],
-  ["a byte of the derive", { "harnesses/plug/request/derive.ts": "export const a = 2;\n" }, true],
-  ["a byte of the writer", { "harnesses/plug/session/write.ts": "export const w = 2;\n" }, true],
-  ["a store schema arriving", { "harnesses/plug/store/record.schema.json": "{}\n" }, true],
   [
-    "a listing module arriving",
-    { "harnesses/plug/listings/agents.ts": "export const g = 1;\n" },
-    true,
-  ],
-  ["a byte of a shared renderer", { "request/anthropic.ts": "export const r = 2;\n" }, true],
-  ["a rule file arriving", { "harnesses/plug/request/blocks.ts": "export const b = 1;\n" }, true],
-  [
-    "a rule file under a nested folder",
-    { "harnesses/plug/request/wire/leaf.ts": "export const n = 1;\n" },
+    "a byte of the derive",
+    { "harnesses/toy/request/derive.ts": TOY_DERIVE.replace("[fill, render]", "[render, fill]") },
     true,
   ],
   [
-    "a rule file under a folder named like one",
-    { "harnesses/plug/request/odd.ts/inner.ts": "export const o = 1;\n" },
+    "a byte of the launch harness.ts imports",
+    { "harnesses/toy/launch/launch.ts": "export const launch = 2;\n" },
+    true,
+  ],
+  [
+    "a byte of the store schema harness.ts imports",
+    { "harnesses/toy/store/record.schema.json": '{"a":1}\n' },
+    true,
+  ],
+  ["a byte of the shared renderer", { "request/anthropic.ts": "export const render = 2;\n" }, true],
+  ["a byte of the slot filling", { "profile/measure/slots.ts": "export const fill = 2;\n" }, true],
+  [
+    "a byte of a probe suite",
+    { "profile/probe/suite/fresh.ts": "export const fresh = 2;\n" },
+    true,
+  ],
+  [
+    "a byte of a type-only import",
+    { "harnesses/toy/request/types.ts": "export type Shape = readonly unknown[];\n" },
+    false,
+  ],
+  [
+    "a byte of a writer nothing imports",
+    { "harnesses/toy/session/write.ts": "export const w = 2;\n" },
+    false,
+  ],
+  ["a README", { "harnesses/toy/request/README.md": "# the request\n" }, false],
+  ["a byte of the CLI", { "cli/app/program.ts": "export const program = 2;\n" }, false],
+  [
+    "a module arriving unimported",
+    { "harnesses/toy/request/aside.ts": "export const aside = 1;\n" },
+    false,
+  ],
+  [
+    "the derive importing it",
+    { "harnesses/toy/request/derive.ts": `${TOY_DERIVE}import { aside } from "./aside.ts";\n` },
+    true,
+  ],
+  [
+    "a byte of the module now imported",
+    { "harnesses/toy/request/aside.ts": "export const aside = 2;\n" },
     true,
   ],
 ];
 
-test("rulesDigest moves with a byte, a file, or a schema under the plug-in's request/, session/, store/, or listings/ and under the shared renderers, not with launch/, a README, or where the tree sits", () => {
+test("the derive digest moves with a byte of any file the entries import, transitively, a JSON import included, and with a hashed file renamed; it stands under every edit outside the closure; a renamed import or an unknown plug-in refuses", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-rules-"));
-  const planted: Record<string, string> = {
-    "harnesses/plug/request/derive.ts": "export const a = 1;\n",
-    "harnesses/plug/request/README.md": "# request\n",
-    "harnesses/plug/session/write.ts": "export const w = 1;\n",
-    "harnesses/plug/launch/launch.ts": "export const l = 1;\n",
-    "request/anthropic.ts": "export const r = 1;\n",
-  };
   const plant = (src: string, files: Readonly<Record<string, string>>): void => {
-    for (const [path, text] of Object.entries(files)) {
+    for (const [path, body] of Object.entries(files)) {
       mkdirSync(dirname(join(src, path)), { recursive: true });
-      writeFileSync(join(src, path), text);
+      writeFileSync(join(src, path), body);
     }
   };
-  const digestOf = (src: string): string => rulesDigestOver(src, rulesFolders(src, "plug"));
   const src = join(scratch.path, "src");
-  plant(src, planted);
+  plant(src, TOY_SOURCES);
   const elsewhere = join(scratch.path, "another", "checkout", "src");
-  plant(elsewhere, planted);
+  plant(elsewhere, TOY_SOURCES);
 
-  let before = digestOf(src);
+  expect(rulesClosure(src, rulesEntries(src, "toy"))).toEqual([
+    "harnesses/toy/harness/harness.ts",
+    "harnesses/toy/launch/launch.ts",
+    "harnesses/toy/request/derive.ts",
+    "harnesses/toy/store/record.schema.json",
+    "profile/measure/slots.ts",
+    "profile/probe/suite/fresh.ts",
+    "request/anthropic.ts",
+  ]);
+  let before = rulesDigest("toy", src);
   expect(before).toMatch(/^sha256:[0-9a-f]{64}$/);
-  expect(digestOf(elsewhere)).toBe(before);
-  for (const [what, files, moves] of RULE_EDITS) {
+  expect(rulesDigest("toy", elsewhere)).toBe(before);
+  for (const [what, files, moves] of TOY_EDITS) {
     plant(src, files);
-    const after = digestOf(src);
+    const after = rulesDigest("toy", src);
     expect(after !== before, `${what} ${moves ? "moves" : "does not move"} the digest`).toBe(moves);
     before = after;
   }
+  renameSync(join(src, "profile/probe/suite/fresh.ts"), join(src, "profile/probe/suite/first.ts"));
+  expect(rulesDigest("toy", src)).not.toBe(before);
   renameSync(
-    join(src, "harnesses/plug/request/blocks.ts"),
-    join(src, "harnesses/plug/request/parts.ts"),
+    join(src, "harnesses/toy/launch/launch.ts"),
+    join(src, "harnesses/toy/launch/start.ts"),
   );
-  expect(digestOf(src)).not.toBe(before);
-  expect(() => rulesDigestOver(src, ["harnesses/other/request"])).toThrow(
-    "harnesses/other/request",
+  expect(() => rulesDigest("toy", src)).toThrow(
+    "harnesses/toy/harness/harness.ts imports ../launch/launch.ts, which is no file",
   );
+  expect(() => rulesEntries(src, "other")).toThrow("harnesses/other/harness/harness.ts");
+});
+
+// The named gaps of the folder rule: each a module a derive imports from outside request/, session/ and store/.
+test("the derive closure of each shipped plug-in reaches its harness records, the slot filling and its dialect's renderer, codex's its resumed modules, claude-code's its shell slot, and none the CLI", () => {
+  const closures = new Map(
+    HARNESSES.map((plugin) => [plugin.name, rulesClosure(SRC, rulesEntries(SRC, plugin.name))]),
+  );
+
+  for (const plugin of HARNESSES) {
+    const files = closures.get(plugin.name) ?? [];
+    expect(files, plugin.name).toContain(`harnesses/${plugin.name}/harness/records.ts`);
+    expect(files, plugin.name).toContain("profile/measure/slots.ts");
+    expect(files, plugin.name).toContain(`request/${plugin.dialect(PROBE_MODEL)}.ts`);
+    expect(
+      files.some((file) => file.startsWith("cli/")),
+      plugin.name,
+    ).toBe(false);
+  }
+  expect(closures.get("codex")).toEqual(
+    expect.arrayContaining([
+      "harnesses/codex/resumed/updates.ts",
+      "harnesses/codex/resumed/catalog.ts",
+      "harnesses/codex/harness/end-state.ts",
+      "request/openai-responses.ts",
+    ]),
+  );
+  expect(closures.get("claude-code")).toContain("harnesses/claude-code/launch/shell.ts");
+  expect(closures.get("claude-code")).toContain("request/anthropic.ts");
 });
 
 // The claude-code harness prints its environment, git and the shell among it, in the turn's body alone, so the

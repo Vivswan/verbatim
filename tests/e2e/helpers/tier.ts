@@ -17,7 +17,6 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCommand } from "commander";
 import { once } from "es-toolkit";
-import { declaredProvider } from "../../../src/api/profile/harnesses.ts";
 import { fenceOption } from "../../../src/cli/app/util.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { type Binary, printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
@@ -34,6 +33,7 @@ import {
   pinnedHarness,
   pinnedModels,
   pinsOf,
+  routeOfRun,
 } from "../../helpers/repo/pins.ts";
 import { disposition, resolveBinary, unfetchedTest } from "./binary.ts";
 
@@ -86,23 +86,23 @@ function modelOf(model: string | undefined, subject: Pin | undefined): string | 
   }
 }
 
-// A provider's run is one listed string's under one of its harness's declared identities: the probe name's run is
-// the harness's own under the launcher's route alone, so a provider named beside it, or with no string's run,
-// refuses at load; the identity itself is held to the plug-in's declarations as `profile build --provider` holds it.
+// A provider's run is one listed string's under one of its harness's declared identities, so a provider with no
+// string's run refuses at load; the route itself (the probe name's run is the launcher's own alone, the identity held
+// to the plug-in's declarations) is the rule the release gate's cache key reads too, routeOfRun.
 function providerOf(
   provider: string | undefined,
   subject: Pin | undefined,
   model: string | undefined,
 ): string | undefined {
   if (provider === undefined || provider === "") return undefined;
-  if (subject === undefined || model === undefined || model === PROBE_MODEL) {
+  if (subject === undefined || model === undefined) {
     throw new Error(
       `${CELL_VARIABLES.provider} names ${provider} with no listed string's run; a provider's run is one string's under one harness`,
     );
   }
 
   try {
-    return declaredProvider(subject.plugin, provider);
+    return routeOfRun(subject, model, provider);
   } catch (error) {
     throw new Error(`${CELL_VARIABLES.provider}: ${messageOf(error)}`, { cause: error });
   }

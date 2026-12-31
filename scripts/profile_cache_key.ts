@@ -8,14 +8,14 @@
 // probeDigest (src/profile/build/build.ts) hashes, under the model: the probe suites, the dialect, the suite
 // trajectories and members, the slot rules' identity, the unstable-span leaves, the declared providers and the
 // continuous-history derivations.
-// rulesDigest (src/harnesses/contract/harness/rules.ts) hashes the bytes of the plug-in's derive rule files, comments included.
+// rulesDigest (src/harnesses/contract/harness/rules.ts) hashes the bytes of every source the plug-in's harness.ts
+// and the measure and probe modules import, comments included.
 // The key carries both since one alone restores a profile the build refuses as stale, and a hit never re-saves.
 // The fence is in the key since a profile records the fence it was built in.
 // The model is in the key since each matrix job builds one model's profile.
 // The runner is the two variables GitHub sets on every runner, as the binaries cache names it.
 import { readFileSync } from "node:fs";
 import { Argument, Command } from "commander";
-import { declaredProvider } from "../src/api/profile/harnesses.ts";
 import { rulesDigest } from "../src/harnesses/contract/harness/rules.ts";
 import { printHarnessRef } from "../src/harnesses/contract/records/records.ts";
 import { probeDigest } from "../src/profile/build/build.ts";
@@ -23,12 +23,11 @@ import {
   cacheRoot,
   type Fence,
   keyFileName,
-  PROBE_MODEL,
   type ProfileKey,
   profilePath,
 } from "../src/profile/store/records.ts";
 import { messageOf } from "../src/shared/error.ts";
-import { type Pin, pinForRun, pinsOf } from "../tests/helpers/repo/pins.ts";
+import { type Pin, pinForRun, pinsOf, routeOfRun } from "../tests/helpers/repo/pins.ts";
 
 const PREFIX = "profile";
 // The fences the tier builds in: a profile built in none could have reached the network, and auto names none.
@@ -64,18 +63,11 @@ function pinOfFile(file: string, harness: string, model: string): Pin {
   }
 }
 
-// The provider identity the job's route is, held to the plug-in's declarations as `profile build --provider` holds
-// it; the launcher's own route where the argument is absent or empty (the e2e job passes its variable as given).
-// The probe name's run is the launcher's own alone, the rule the tier reads its variables by (tests/e2e/helpers/tier.ts),
-// so a provider beside it refuses.
+// The provider identity the job's route is, by the rule the tier reads its variables by (routeOfRun): the launcher's
+// own route where the argument is absent or empty (the e2e job passes its variable as given).
 function routeOf(pin: Pin, model: string, provider: string | undefined): string | undefined {
-  if (provider === undefined || provider === "") return undefined;
-  if (model === PROBE_MODEL) {
-    fail(`the probe name's run is the launcher's own; no provider ${provider} beside it`);
-  }
-
   try {
-    return declaredProvider(pin.plugin, provider);
+    return routeOfRun(pin, model, provider);
   } catch (error) {
     fail(messageOf(error));
   }
