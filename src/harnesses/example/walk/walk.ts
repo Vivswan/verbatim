@@ -2,9 +2,9 @@
 // document as the ATIF writer spells it, so the one field it cannot give back is a compaction's count.
 
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
-import type { SessionWalk } from "../../contract/harness.ts";
-import { trajectoryKeys } from "../../contract/paths.ts";
-import { refuseField, type UnsupportedField } from "../../contract/walk.ts";
+import type { SessionWalk } from "../../contract/harness/harness.ts";
+import { trajectoryKeys } from "../../contract/walk/paths.ts";
+import { refuseField, type UnsupportedField } from "../../contract/walk/walk.ts";
 
 const NO_COUNT = "the example's compaction holds what replaced the history, never a count";
 

@@ -11,7 +11,7 @@ import { parse as parseYaml } from "yaml";
 import { messageOf } from "../../../shared/error.ts";
 import { GIT_MARKER, type RepositoryMarker, repositoryDirectories } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { claimedPath, type HomePath, type Placement } from "../../contract/records.ts";
+import { claimedPath, type HomePath, type Placement } from "../../contract/records/records.ts";
 
 /** The rule files a directory holds at its top, in the order agy lists them. */
 export const RULE_FILES: readonly string[] = ["AGENTS.md", "GEMINI.md"];

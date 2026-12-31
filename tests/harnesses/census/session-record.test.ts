@@ -18,14 +18,14 @@ import { harness as antigravity } from "../../../src/harnesses/antigravity/harne
 import { readTrajectory as readAntigravity } from "../../../src/harnesses/antigravity/session/read.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
-import { type Harness, writeLessRefused } from "../../../src/harnesses/contract/harness.ts";
-import { rootIndex } from "../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
+import { type Harness, writeLessRefused } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { SessionDocument } from "../../../src/harnesses/contract/records/records.ts";
+import { rootIndex } from "../../../src/harnesses/contract/walk/paths.ts";
 import {
   SESSION_STORE_FIELDS,
   type SessionStoreField,
   UnsupportedFieldsError,
-} from "../../../src/harnesses/contract/walk.ts";
+} from "../../../src/harnesses/contract/walk/walk.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { documentRead } from "../../helpers/atif/stream.ts";

@@ -1,7 +1,7 @@
 // The Codex plug-in as the registry lists it: the six names joined under the one name the CLI uses.
 
-import type { Harness } from "../../contract/harness.ts";
-import { streamingRead } from "../../contract/stream.ts";
+import type { Harness } from "../../contract/harness/harness.ts";
+import { streamingRead } from "../../contract/records/stream.ts";
 import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";

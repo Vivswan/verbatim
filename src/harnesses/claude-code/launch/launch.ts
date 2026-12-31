@@ -19,12 +19,12 @@ import type {
   EnvInput,
   Launch,
   ResumeInput,
-} from "../../contract/harness.ts";
+} from "../../contract/harness/harness.ts";
 
-import { unlimited } from "../../contract/harness.ts";
-import { headerLines, hostPlatform, npmLaunch } from "../../contract/launch.ts";
-import type { Endpoint, Roots } from "../../contract/records.ts";
-import { isDefaultLayout } from "../../contract/records.ts";
+import { unlimited } from "../../contract/harness/harness.ts";
+import { headerLines, hostPlatform, npmLaunch } from "../../contract/harness/launch.ts";
+import type { Endpoint, Roots } from "../../contract/records/records.ts";
+import { isDefaultLayout } from "../../contract/records/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
 
 import { jsonFileOf } from "../request/settings.ts";

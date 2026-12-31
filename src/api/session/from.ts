@@ -2,9 +2,13 @@
 // not a version's, so the plug-in alone reads it: no binary is needed, and a version in the reference is not
 // consulted.
 import type { StreamedTrajectory } from "../../atif/document/records.ts";
-import { versionNotice } from "../../harnesses/contract/harness.ts";
-import type { HarnessRef, SessionStream, SessionTail } from "../../harnesses/contract/records.ts";
-import { harnessNamed } from "../../harnesses/contract/registry.ts";
+import { versionNotice } from "../../harnesses/contract/harness/harness.ts";
+import { harnessNamed } from "../../harnesses/contract/harness/registry.ts";
+import type {
+  HarnessRef,
+  SessionStream,
+  SessionTail,
+} from "../../harnesses/contract/records/records.ts";
 import { isMissing, resolvedDirectory } from "../../shared/fs.ts";
 import { type Notice, SILENT } from "../profile/harnesses.ts";
 

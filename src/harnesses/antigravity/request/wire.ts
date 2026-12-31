@@ -25,8 +25,8 @@ import {
 import { joinedText, type StampedText, stampedPart, stampedText } from "../../../request/util.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
-import { fieldPath } from "../../contract/paths.ts";
-import { RECORD_KEYS } from "../../contract/walk.ts";
+import { fieldPath } from "../../contract/walk/paths.ts";
+import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,

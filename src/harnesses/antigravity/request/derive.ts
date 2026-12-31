@@ -29,7 +29,7 @@ import {
 } from "../../../request/records.ts";
 import { joinedText, splitExtras } from "../../../request/util.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   COMPACT_TURN,
   compactCommandOf,

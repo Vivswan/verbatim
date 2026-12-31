@@ -6,7 +6,7 @@
 
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import { deepestError } from "../../../shared/ajv.ts";
-import { type LeafWalk, refuseLeaves, type UnsupportedField } from "../../contract/walk.ts";
+import { type LeafWalk, refuseLeaves, type UnsupportedField } from "../../contract/walk/walk.ts";
 import { ENCODING } from "../harness/records.ts";
 import extension from "./extension.schema.json" with { type: "json" };
 import rollout from "./rollout.schema.json" with { type: "json" };

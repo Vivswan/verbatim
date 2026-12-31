@@ -6,7 +6,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import type { SessionFiles } from "../../contract/records.ts";
+import type { SessionFiles } from "../../contract/records/records.ts";
 import type { MessageType } from "../harness/records.ts";
 import { openStoreCopy } from "./util.ts";
 

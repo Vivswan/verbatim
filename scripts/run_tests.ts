@@ -31,7 +31,7 @@ import { join, resolve, sep } from "node:path";
 import type { Subprocess } from "bun";
 import { lockSync } from "proper-lockfile";
 import which from "which";
-import { HARNESSES } from "../src/harnesses/contract/registry.ts";
+import { HARNESSES } from "../src/harnesses/contract/harness/registry.ts";
 import { THREADS_VARIABLE } from "../src/profile/build/build.ts";
 import { integerOf } from "../src/shared/json.ts";
 import { CAP_SCALE, SCALE_VARIABLE, scaled } from "../tests/helpers/host/constants.ts";

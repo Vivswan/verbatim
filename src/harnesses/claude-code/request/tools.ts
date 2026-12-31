@@ -14,7 +14,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import type { LiveRequests } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { Turn } from "../../contract/records.ts";
+import type { Turn } from "../../contract/records/records.ts";
 import { compareListedNames, INLINE_TOOLS_MEMBER } from "../harness/records.ts";
 import { resultPlanOf } from "../store/retained.ts";
 import {

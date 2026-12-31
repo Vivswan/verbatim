@@ -12,13 +12,13 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
+import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/walk/paths.ts";
 import {
   refuseField,
   refuseWhole,
   type UnsupportedField,
   withoutFolded,
-} from "../../contract/walk.ts";
+} from "../../contract/walk/walk.ts";
 import {
   isChainKind,
   type RowRecord,

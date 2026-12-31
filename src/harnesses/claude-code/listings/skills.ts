@@ -11,7 +11,7 @@ import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
 import { firstLine } from "../../../sandbox/process/util.ts";
 import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
-import type { Placement } from "../../contract/records.ts";
+import type { Placement } from "../../contract/records/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
 import { isSetWord } from "../request/settings.ts";

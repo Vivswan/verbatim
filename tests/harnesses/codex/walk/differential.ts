@@ -17,9 +17,9 @@ import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
-import { reduceSession } from "../../../../src/harnesses/contract/harness.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
+import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";

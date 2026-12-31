@@ -24,7 +24,7 @@ import {
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
-import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
+import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
 import {

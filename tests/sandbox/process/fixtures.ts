@@ -6,7 +6,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import type { Binary } from "../../../src/harnesses/contract/records.ts";
+import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { AUTO_ORDER, firstWorking } from "../../../src/sandbox/fence/select/pick.ts";
 import type {
   FailedFence,

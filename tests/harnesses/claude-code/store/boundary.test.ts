@@ -53,14 +53,14 @@ import {
   TRAILING_DUPLICATE,
 } from "../../../../src/harnesses/claude-code/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
-import { versionNotice } from "../../../../src/harnesses/contract/harness.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import { versionNotice } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
   SessionFiles,
-} from "../../../../src/harnesses/contract/records.ts";
-import { refusalOf } from "../../../../src/harnesses/contract/walk.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { refusalOf } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { scaled } from "../../../helpers/host/constants.ts";

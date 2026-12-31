@@ -55,19 +55,19 @@ import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" 
 };
 import { threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   type FieldKey,
   fieldKeys,
   fieldPath,
   schemaAt,
   withoutFields,
-} from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   DERIVED_HEADER,
   foldEmptied,
   SESSION_DERIVED,
-} from "../../../../src/harnesses/contract/walk.ts";
+} from "../../../../src/harnesses/contract/walk/walk.ts";
 import { compact } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import {

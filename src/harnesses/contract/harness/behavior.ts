@@ -5,7 +5,7 @@
 // for the new line. The writer and the derive serve the current line alone and ask no behavior.
 
 import { gt, lt, parse, Range, satisfies, truncate } from "semver";
-import { messageOf } from "../../shared/error.ts";
+import { messageOf } from "../../../shared/error.ts";
 
 // The behaviors declared on each line `lineOf` made, filled as the behavior files load: the line is the registry
 // the guards walk, so a reader cannot ask a behavior they do not see.

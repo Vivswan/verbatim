@@ -23,14 +23,14 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import type { SessionWalk } from "../../contract/harness.ts";
+import type { SessionWalk } from "../../contract/harness/harness.ts";
 import {
   documentKeys,
   type FieldKey,
   fieldPath,
   rootIndex,
   trajectoryKeys,
-} from "../../contract/paths.ts";
+} from "../../contract/walk/paths.ts";
 import {
   knownRecord,
   refuseDerived,
@@ -44,7 +44,7 @@ import {
   UNSPELLED_ID,
   type UnsupportedField,
   unspelledIds,
-} from "../../contract/walk.ts";
+} from "../../contract/walk/walk.ts";
 import {
   type ApiRequestShapeRow,
   type Attachment,

@@ -12,12 +12,12 @@ import { stripVTControlCharacters } from "node:util";
 import { isNonGlibcLinuxSync } from "detect-libc";
 import { execaSync } from "execa";
 import which from "which";
-import { type Collected, runCollected } from "../../sandbox/process/util.ts";
-import { EXECUTABLE_MODE, isFile } from "../../shared/fs.ts";
-import { extractTarball, latestVersion, npmRegistry } from "../../shared/npm.ts";
-import { tempRoot, tempVariables } from "../../shared/temp.ts";
+import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
+import { EXECUTABLE_MODE, isFile } from "../../../shared/fs.ts";
+import { extractTarball, latestVersion, npmRegistry } from "../../../shared/npm.ts";
+import { tempRoot, tempVariables } from "../../../shared/temp.ts";
+import type { Binary, Endpoint } from "../records/records.ts";
 import type { Launch } from "./harness.ts";
-import type { Binary, Endpoint } from "./records.ts";
 
 const PACKAGE_DIR = "package";
 const VERSION_FLAG = "--version";

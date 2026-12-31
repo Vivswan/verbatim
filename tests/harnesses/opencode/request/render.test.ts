@@ -12,7 +12,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";

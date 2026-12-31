@@ -26,7 +26,7 @@ import {
 import { instantOf } from "../../../atif/document/util.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import type { SessionWalk } from "../../contract/harness.ts";
+import type { SessionWalk } from "../../contract/harness/harness.ts";
 import {
   atOrUnder,
   type FieldKey,
@@ -35,7 +35,7 @@ import {
   strictlyUnder,
   trajectoryKeys,
   withoutFields,
-} from "../../contract/paths.ts";
+} from "../../contract/walk/paths.ts";
 import {
   allRefused,
   knownRecord,
@@ -49,7 +49,7 @@ import {
   unspelledIds,
   withoutFolded,
   withoutRecord,
-} from "../../contract/walk.ts";
+} from "../../contract/walk/walk.ts";
 import { type TurnEnd, turnEndOf } from "../harness/end-state.ts";
 import type {
   ActionExtension,

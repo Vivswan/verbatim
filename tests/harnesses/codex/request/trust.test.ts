@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { trustLookup } from "../../../../src/harnesses/codex/request/trust.ts";
-import type { Placement } from "../../../../src/harnesses/contract/records.ts";
+import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { layRepositories, withPlacement } from "./helpers.ts";
 
 // A worktree registration under `main` for `checkout`, sound on its own: `gitdir` names the checkout's `.git`,

@@ -6,15 +6,15 @@
 
 import { join, relative, resolve, sep } from "node:path";
 import { trimEnd } from "es-toolkit";
-import type { Blobs } from "../../atif/document/blobs.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
   AtifTrajectory,
   SessionRecord,
   StreamedTrajectory,
   StreamTail,
-} from "../../atif/document/records.ts";
-import type { Credential } from "../../request/records.ts";
-import { within } from "../../shared/fs.ts";
+} from "../../../atif/document/records.ts";
+import type { Credential } from "../../../request/records.ts";
+import { within } from "../../../shared/fs.ts";
 
 const REF_GRAMMAR =
   /^(?<name>[a-z][a-z0-9-]*)(?:@(?<version>[A-Za-z0-9]+(?:[.+-][A-Za-z0-9]+)*))?$/;

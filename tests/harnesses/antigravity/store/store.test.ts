@@ -13,7 +13,7 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
-import { verifiedAt } from "../../../../src/harnesses/contract/harness.ts";
+import { verifiedAt } from "../../../../src/harnesses/contract/harness/harness.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { CONVERSATION, fixtureDb, withScratch } from "../harness/shared.ts";
 

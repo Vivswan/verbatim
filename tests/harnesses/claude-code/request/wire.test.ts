@@ -43,7 +43,7 @@ import type {
   Placement,
   SessionDocument,
   Turn,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { LONG_STEPS } from "../../../../src/profile/probe/suite/long.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";

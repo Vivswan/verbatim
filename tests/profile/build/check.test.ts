@@ -3,8 +3,8 @@
 // every healthy check of such a harness, and a changed prompt not counted would let the harness move unseen.
 import { beforeAll, expect, test } from "bun:test";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
-import type { Binary } from "../../../src/harnesses/contract/records.ts";
-import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
+import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";

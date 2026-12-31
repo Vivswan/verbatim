@@ -12,14 +12,14 @@ import type {
   Trajectory,
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { type FieldKey, fieldKeys, fieldPath, strictlyUnder } from "../../contract/paths.ts";
+import { type FieldKey, fieldKeys, fieldPath, strictlyUnder } from "../../contract/walk/paths.ts";
 import {
   allRefused,
   heldRecord,
   refuseField,
   refuseWhole,
   type SweepNamespace,
-} from "../../contract/walk.ts";
+} from "../../contract/walk/walk.ts";
 import {
   COMPACT_SUMMARY_KIND,
   META_KIND,

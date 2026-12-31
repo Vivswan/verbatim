@@ -15,7 +15,7 @@ import {
   type HarnessRef,
   parseHarnessRef,
   printHarnessRef,
-} from "../../harnesses/contract/records.ts";
+} from "../../harnesses/contract/records/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import { deepestError } from "../../shared/ajv.ts";
 import { isMissing } from "../../shared/fs.ts";

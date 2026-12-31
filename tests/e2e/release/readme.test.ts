@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import { fenced } from "../../../scripts/markdown.ts";
-import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { PROBE_MODEL, type Profile, printProfileKey } from "../../../src/profile/store/records.ts";
 import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";

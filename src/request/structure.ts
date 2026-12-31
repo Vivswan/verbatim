@@ -2,7 +2,7 @@
 // target reads as one merged, every call answered and, toward Anthropic and chat, answered in the message right
 // after its turn, Anthropic's system turns in place, its ending a user turn and its list within its limit. Each
 // pass lists what it drops or moves by the caller's path through the ledger the translation hands it.
-import { type FieldKey, fieldPath } from "../harnesses/contract/paths.ts";
+import { type FieldKey, fieldPath } from "../harnesses/contract/walk/paths.ts";
 import {
   callsOrigin,
   type DialectName,

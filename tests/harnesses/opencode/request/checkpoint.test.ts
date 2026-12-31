@@ -18,7 +18,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { compactionOutcome } from "../../../../src/harnesses/opencode/harness/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";

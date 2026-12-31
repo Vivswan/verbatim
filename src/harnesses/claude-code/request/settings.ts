@@ -21,7 +21,7 @@ import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isMissing, walkedPath, within } from "../../../shared/fs.ts";
 import { childrenOf, isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { laidPath, type Placement } from "../../contract/records.ts";
+import { laidPath, type Placement } from "../../contract/records/records.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
 import { errorFault, faultText, spelledField } from "../store/schema.ts";
 

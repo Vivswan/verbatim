@@ -7,7 +7,7 @@
 // answers, and the one system block the profile's prompt, which `request --map` and `--check` read.
 import { expect, test } from "bun:test";
 import type { Step } from "../../../../src/atif/document/records.ts";
-import type { Placement, Turn } from "../../../../src/harnesses/contract/records.ts";
+import type { Placement, Turn } from "../../../../src/harnesses/contract/records/records.ts";
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
 import { deriveRequest, messagesFor } from "../../../../src/harnesses/example/request/request.ts";
 import type { Message, Origin, Part } from "../../../../src/request/records.ts";

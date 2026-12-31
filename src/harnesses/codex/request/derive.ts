@@ -54,7 +54,7 @@ import {
 } from "../../../request/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import { type ContextLine, type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
 import { launchedProvider } from "../launch/launch.ts";

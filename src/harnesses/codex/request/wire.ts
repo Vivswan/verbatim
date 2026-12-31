@@ -8,7 +8,7 @@ import { omit } from "es-toolkit";
 import { v7 } from "uuid";
 import type { Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { Turn } from "../../contract/records.ts";
+import type { Turn } from "../../contract/records/records.ts";
 import { COMMAND_SESSIONS_KIND, type InjectedKind, PASSTHROUGH_KEY } from "../harness/records.ts";
 
 export const MESSAGE_ID = "msg";

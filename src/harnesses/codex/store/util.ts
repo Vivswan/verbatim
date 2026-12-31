@@ -19,8 +19,8 @@ import {
 import { instantOf, parseTimestamp } from "../../../atif/document/util.ts";
 import { isMissing, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { SessionDocument } from "../../contract/records.ts";
-import { encodable } from "../../contract/walk.ts";
+import type { SessionDocument } from "../../contract/records/records.ts";
+import { encodable } from "../../contract/walk/walk.ts";
 import {
   type ActionIdField,
   type ActionRule,

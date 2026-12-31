@@ -13,8 +13,8 @@ import { omit } from "es-toolkit";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
-import type { Harness } from "../../../src/harnesses/contract/harness.ts";
-import type { SlotInputs } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { SlotInputs } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import {

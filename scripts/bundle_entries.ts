@@ -3,13 +3,13 @@
 // bundles the same entries in memory to list the packages they inline. The two roots, src/cli.ts and src/index.ts,
 // exist in memory alone: Bun names every output [dir]/[name].js under root, so the bin lands at dist/cli.js and the
 // library at dist/index.js beside it, while the sandbox's scripts keep the paths src/sandbox/process/util.ts resolves.
-// The derive digests exist in memory too, in the place of src/harnesses/contract/rules.ts: the bundle ships no
+// The derive digests exist in memory too, in the place of src/harnesses/contract/harness/rules.ts: the bundle ships no
 // sources to hash, so the build stamps the digests this checkout computes.
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BuildConfig } from "bun";
-import { HARNESSES } from "../src/harnesses/contract/registry.ts";
-import { rulesDigest } from "../src/harnesses/contract/rules.ts";
+import { HARNESSES } from "../src/harnesses/contract/harness/registry.ts";
+import { rulesDigest } from "../src/harnesses/contract/harness/rules.ts";
 import { EXAMPLE_SCRIPT } from "../src/harnesses/example/harness/records.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 
@@ -26,7 +26,7 @@ export const LIBRARY = "index";
 
 const CLI_ENTRY = join(SRC, `${CLI}.ts`);
 const LIBRARY_ENTRY = join(SRC, `${LIBRARY}.ts`);
-const RULES_MODULE = join(SRC, "harnesses", "contract", "rules.ts");
+const RULES_MODULE = join(SRC, "harnesses", "contract", "harness", "rules.ts");
 
 /** What resolves into a bundle, node's target and the esm format: the build and the notices' inventory share it. */
 export const BUNDLE_TARGET: Pick<BuildConfig, "target" | "format"> = {

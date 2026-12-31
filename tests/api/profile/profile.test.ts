@@ -11,7 +11,7 @@ import {
   type ResolvedHarness,
   resolveHarness,
 } from "../../../src/api/entry/index.ts";
-import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { profilePath } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";

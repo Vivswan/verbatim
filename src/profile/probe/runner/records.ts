@@ -2,7 +2,11 @@
 // harness supplies its own suites, with its own tool names and files, so they are data and this file holds their
 // shape.
 
-import type { Placement, PlacementPath, Turn } from "../../../harnesses/contract/records.ts";
+import type {
+  Placement,
+  PlacementPath,
+  Turn,
+} from "../../../harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 
 /** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */

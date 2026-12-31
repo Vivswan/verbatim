@@ -3,15 +3,15 @@
 // paths, and the drop that takes the named fields off.
 
 import { attempt, isEmptyObject, uniqBy } from "es-toolkit";
-import { rootTrajectory } from "../../atif/document/model.ts";
-import type { AtifTrajectory } from "../../atif/document/records.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
+import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import {
   DOCUMENT,
   type SchemaKind,
   TRAJECTORY_RECORD,
   typedAt,
-} from "../../atif/schema/position.ts";
-import { isJsonObject } from "../../shared/json.ts";
+} from "../../../atif/schema/position.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 
 // A path into the document names a field from the root trajectory record down: a key per `.`, an index per `[n]`,
 // a key no identifier spells (an extension namespace) per `["..."]` in JSON; another trajectory record whole, or a

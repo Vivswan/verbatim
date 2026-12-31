@@ -24,8 +24,8 @@ import {
 } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { sideRowsOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
-import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import {

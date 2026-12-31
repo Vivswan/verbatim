@@ -14,7 +14,10 @@ import {
   declaredHashes,
   namespacesListing,
 } from "../../../../src/harnesses/codex/resumed/catalog.ts";
-import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type {
+  Placement,
+  SessionDocument,
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { planted, without } from "../../census/record-contract.ts";

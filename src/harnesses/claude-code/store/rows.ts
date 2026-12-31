@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { fileLines } from "../../../shared/lines.ts";
-import { verifiedAt } from "../../contract/harness.ts";
+import { verifiedAt } from "../../contract/harness/harness.ts";
 import {
   type ChainKind,
   type ChainRow,

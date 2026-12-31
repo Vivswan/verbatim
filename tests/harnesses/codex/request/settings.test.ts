@@ -18,7 +18,7 @@ import type {
   Placement,
   SessionDocument,
   Turn,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { structuralDiff } from "../../../../src/profile/measure/diff.ts";
 import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";

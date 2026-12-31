@@ -6,7 +6,7 @@
 import { join } from "node:path";
 import { memberNameOf } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { type HomePath, isDefaultLayout, type Placement } from "../../contract/records.ts";
+import { type HomePath, isDefaultLayout, type Placement } from "../../contract/records/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The harness's name in the CLI and the registry. */

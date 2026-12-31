@@ -10,8 +10,8 @@ import {
   type AtifTrajectory,
   type Step,
 } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { rulesDigest } from "../../../../src/harnesses/contract/rules.ts";
+import { rulesDigest } from "../../../../src/harnesses/contract/harness/rules.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,

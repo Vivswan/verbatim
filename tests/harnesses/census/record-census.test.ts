@@ -3,7 +3,7 @@
 // that replace the object leave no such key, so a refusal there is an unrelated descendant that covers nothing. A
 // namespace entry, a quoted key under an extensions map, is covered the same way once its path is read as keys.
 import { expect, test } from "bun:test";
-import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
+import { fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
 import { covered } from "./record-census.ts";
 
 const OBJECT = ["steps", 0] as const;

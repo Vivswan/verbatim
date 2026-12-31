@@ -2,8 +2,13 @@
 // leaves behind. The inner program's input and result are here too, since both sides of that process boundary
 // read the same two records.
 
-import type { Harness } from "../../harnesses/contract/harness.ts";
-import type { Binary, Placement, PlacementPath, Turn } from "../../harnesses/contract/records.ts";
+import type { Harness } from "../../harnesses/contract/harness/harness.ts";
+import type {
+  Binary,
+  Placement,
+  PlacementPath,
+  Turn,
+} from "../../harnesses/contract/records/records.ts";
 import type { SlotValues } from "../../profile/measure/slots.ts";
 import type { Fence } from "../../profile/store/records.ts";
 import type { Recorded, ScriptedTurn } from "../../recorder/records.ts";

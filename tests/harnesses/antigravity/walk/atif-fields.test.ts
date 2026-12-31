@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { CARRIED, KNOWN, WRITERS_OWN } from "../../../../src/harnesses/antigravity/walk/walk.ts";
-import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk.ts";
+import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";

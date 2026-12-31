@@ -33,8 +33,12 @@ import {
 import { endAfter } from "../../../atif/v2/hydrate.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import type { SessionDocument, SessionStream, SessionTail } from "../../contract/records.ts";
-import { sessionDocumentOf } from "../../contract/stream.ts";
+import type {
+  SessionDocument,
+  SessionStream,
+  SessionTail,
+} from "../../contract/records/records.ts";
+import { sessionDocumentOf } from "../../contract/records/stream.ts";
 import { stopReasonOf } from "../harness/end-state.ts";
 import {
   type ApiRequestShapeRow,

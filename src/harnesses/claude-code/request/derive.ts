@@ -56,7 +56,7 @@ import {
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   type Block,
   compareListedNames,

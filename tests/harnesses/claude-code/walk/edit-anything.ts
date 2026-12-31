@@ -22,9 +22,9 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { foldEmptied } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { foldEmptied } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import {
   derivedOf,

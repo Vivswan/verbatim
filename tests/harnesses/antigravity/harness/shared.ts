@@ -19,7 +19,10 @@ import type {
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
-import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type {
+  Placement,
+  SessionDocument,
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";

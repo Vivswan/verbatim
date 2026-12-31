@@ -18,8 +18,11 @@ import type {
 import { serializeAtifStream, writeAtifStream } from "../../../src/atif/v2/stage.ts";
 import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { readSession } from "../../../src/harnesses/claude-code/session/read.ts";
-import type { SessionDocument, SessionStream } from "../../../src/harnesses/contract/records.ts";
-import { sessionDocumentOf, streamOf } from "../../../src/harnesses/contract/stream.ts";
+import type {
+  SessionDocument,
+  SessionStream,
+} from "../../../src/harnesses/contract/records/records.ts";
+import { sessionDocumentOf, streamOf } from "../../../src/harnesses/contract/records/stream.ts";
 import { FULL_SESSION } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
 import { refusal, rejection } from "../../helpers/atif/refusal.ts";

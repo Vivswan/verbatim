@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { directoryStandsAt, repositoryDirectories, within } from "../../../shared/fs.ts";
-import { claimedPath, laidPath, type Placement } from "../../contract/records.ts";
+import { claimedPath, laidPath, type Placement } from "../../contract/records/records.ts";
 
 // The most a `.git` file, a worktree's `gitdir` or `commondir` may hold for the trust root walk to read it
 // (`MAX_GIT_METADATA_FILE_BYTES` in `git-utils/src/trust.rs`).

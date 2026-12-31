@@ -20,7 +20,11 @@ import type { Profile } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
-import { admitByWalk, type ProfilesUnder, type RecordedProfiles } from "../../contract/harness.ts";
+import {
+  admitByWalk,
+  type ProfilesUnder,
+  type RecordedProfiles,
+} from "../../contract/harness/harness.ts";
 import {
   type HarnessRef,
   type Placement,
@@ -28,7 +32,7 @@ import {
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
-} from "../../contract/records.ts";
+} from "../../contract/records/records.ts";
 import { rowStopReasonOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ApiRequestRow,

@@ -2,14 +2,14 @@
 // in memory, for every operation that reads a session whole, and a document given back as the one-shot stream a
 // plug-in that reads its files whole offers.
 
-import { numberedAlike } from "../../atif/document/model.ts";
+import { numberedAlike } from "../../../atif/document/model.ts";
 import type {
   Step,
   StreamedTrajectory,
   Trajectory,
   TrajectoryWithSteps,
-} from "../../atif/document/records.ts";
-import type { SessionStore } from "./harness.ts";
+} from "../../../atif/document/records.ts";
+import type { SessionStore } from "../harness/harness.ts";
 import type { SessionDocument, SessionStream, SessionTail } from "./records.ts";
 
 /** A trajectory's steps drawn whole, with the header the stream gives back after them. */

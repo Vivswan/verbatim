@@ -15,7 +15,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { toString as textOf } from "mdast-util-to-string";
 import { gfmTable } from "micromark-extension-gfm-table";
-import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { printKeyModel, printProfileKey } from "../../../src/profile/store/records.ts";
 import type { Span } from "../../../src/request/records.ts";

@@ -22,7 +22,7 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { HomePath, Placement, Turn } from "../../../src/harnesses/contract/records.ts";
+import type { HomePath, Placement, Turn } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
 import { systemText } from "../../../src/request/records.ts";

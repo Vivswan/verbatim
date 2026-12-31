@@ -17,7 +17,7 @@ import {
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { profile, WORKSPACE, writeChecked } from "./fixtures.ts";
 import { recordOf, withAction, withRecord, withRow } from "./refusal-cases.ts";

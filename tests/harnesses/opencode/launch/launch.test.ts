@@ -27,8 +27,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
-import type { Binary } from "../../../../src/harnesses/contract/records.ts";
+import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
+import type { Binary } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   type MessageModel,

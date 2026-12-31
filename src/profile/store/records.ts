@@ -6,7 +6,7 @@
 import { isAbsolute, join } from "node:path";
 import { uniq } from "es-toolkit";
 import { quote } from "shlex";
-import { printHarnessRef } from "../../harnesses/contract/records.ts";
+import { printHarnessRef } from "../../harnesses/contract/records/records.ts";
 import type {
   HarnessId,
   Head,
@@ -49,7 +49,7 @@ export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
 /**
  * A digest a profile is built under and serves derived under: `probe` over the probe suites, their trajectories,
  * the slot rules, and the leaves the plug-in declares, its grammar's and its launcher's (build.ts, probeDigest);
- * `rules` over the sources the derived request follows (contract/rules.ts).
+ * `rules` over the sources the derived request follows (contract/harness/rules.ts).
  */
 export type DigestKind = "probe" | "rules";
 

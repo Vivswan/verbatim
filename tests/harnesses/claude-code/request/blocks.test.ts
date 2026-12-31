@@ -26,7 +26,7 @@ import type {
   Placement,
   SessionDocument,
   Turn,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { fillSpliced } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";

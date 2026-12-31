@@ -10,7 +10,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
-import type { Binary } from "../../harnesses/contract/records.ts";
+import type { Binary } from "../../harnesses/contract/records/records.ts";
 import { processZone } from "../../profile/measure/slots.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
 import { readLog } from "../../recorder/log.ts";

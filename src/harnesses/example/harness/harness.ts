@@ -1,7 +1,7 @@
 // The example plug-in as the registry lists it: the six names assembled into one Harness.
 
-import type { Harness } from "../../contract/harness.ts";
-import { streamingRead } from "../../contract/stream.ts";
+import type { Harness } from "../../contract/harness/harness.ts";
+import { streamingRead } from "../../contract/records/stream.ts";
 import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";

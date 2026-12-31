@@ -16,13 +16,13 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { writeLessRefused } from "../../../../src/harnesses/contract/harness.ts";
-import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { writeLessRefused } from "../../../../src/harnesses/contract/harness/harness.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   RECORD_KEYS,
   type UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/walk.ts";
+} from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { WITHIN_MODEL_SWITCH } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";

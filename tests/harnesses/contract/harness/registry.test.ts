@@ -30,7 +30,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { compare, gt, inc, lt, Range, SemVer, satisfies, truncate } from "semver";
 import {
@@ -38,21 +38,20 @@ import {
   behavior,
   type Line,
   lineOf,
-} from "../../../src/harnesses/contract/behavior.ts";
-import type { Harness } from "../../../src/harnesses/contract/harness.ts";
-import type { Owned } from "../../../src/harnesses/contract/records.ts";
-
-import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
-import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import { leafCoverage } from "../../../src/profile/measure/unstable.ts";
-import type { LiveRequest } from "../../../src/profile/store/records.ts";
-import { memberNameOf } from "../../../src/profile/store/records.ts";
-import { KEY_HEADERS, type KeyHeader } from "../../../src/request/records.ts";
-import { messageOf } from "../../../src/shared/error.ts";
-import { pathsUnder } from "../../../src/shared/fs.ts";
-import { documentRead } from "../../helpers/atif/stream.ts";
-import { REAL_ENDPOINT } from "../../helpers/launch/endpoints.ts";
-import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
+} from "../../../../src/harnesses/contract/harness/behavior.ts";
+import type { Harness } from "../../../../src/harnesses/contract/harness/harness.ts";
+import { HARNESSES, harnessNamed } from "../../../../src/harnesses/contract/harness/registry.ts";
+import type { Owned } from "../../../../src/harnesses/contract/records/records.ts";
+import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
+import { leafCoverage } from "../../../../src/profile/measure/unstable.ts";
+import type { LiveRequest } from "../../../../src/profile/store/records.ts";
+import { memberNameOf } from "../../../../src/profile/store/records.ts";
+import { KEY_HEADERS, type KeyHeader } from "../../../../src/request/records.ts";
+import { messageOf } from "../../../../src/shared/error.ts";
+import { pathsUnder } from "../../../../src/shared/fs.ts";
+import { documentRead } from "../../../helpers/atif/stream.ts";
+import { REAL_ENDPOINT } from "../../../helpers/launch/endpoints.ts";
+import { authoredProfilePaths } from "../../../helpers/profile/fixtures.ts";
 import {
   gapRows,
   gapsPage,
@@ -65,15 +64,15 @@ import {
   settledSpans,
   type VersionReading,
   verifiedVersion,
-} from "../../helpers/repo/gaps_rows.ts";
+} from "../../../helpers/repo/gaps_rows.ts";
 
-import { type ModelsReading, type Pin, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
-import { harnessTable, listedModels, listedVersion } from "../../helpers/repo/readme.ts";
-import { exampleProfile, sessionWith } from "../example/harness/fixtures.ts";
+import { type ModelsReading, type Pin, pinnedModels, pinsOf } from "../../../helpers/repo/pins.ts";
+import { harnessTable, listedModels, listedVersion } from "../../../helpers/repo/readme.ts";
+import { exampleProfile, sessionWith } from "../../example/harness/fixtures.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "../../..");
+const REPO_ROOT = resolve(import.meta.dir, "../../../..");
 const SRC = join(REPO_ROOT, "src");
-const REGISTRY = "harnesses/contract/registry.ts";
+const REGISTRY = "harnesses/contract/harness/registry.ts";
 const CAMEL_BOUNDARY = /([a-z0-9])([A-Z])/g;
 const STATIC_NAMES: readonly {
   readonly name: string;
@@ -356,7 +355,7 @@ test("every spelling is seen, a cross-harness mention included; unrelated names,
 
   mkdirSync(join(root.path, "sandbox"));
   mkdirSync(join(root.path, "harnesses", "codex"), { recursive: true });
-  mkdirSync(join(root.path, "harnesses", "contract"));
+  mkdirSync(join(root.path, dirname(REGISTRY)), { recursive: true });
   writeFileSync(join(root.path, "sandbox", "home.ts"), "const home = env.CODEX_HOME;\n");
   writeFileSync(
     join(root.path, "sandbox", "run.ts"),
@@ -372,7 +371,7 @@ test("every spelling is seen, a cross-harness mention included; unrelated names,
   );
   writeFileSync(
     join(root.path, REGISTRY),
-    'import { harness as codex } from "./codex/harness.ts";\n',
+    'import { harness as codex } from "../../codex/harness.ts";\n',
   );
   writeFileSync(
     join(root.path, "harnesses", "codex", "descriptor.json"),

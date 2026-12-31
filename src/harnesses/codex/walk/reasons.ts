@@ -4,7 +4,7 @@
 
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Step } from "../../../atif/document/records.ts";
-import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/walk.ts";
+import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/walk/walk.ts";
 import type { AdmittedAction, ItemPart } from "../store/plan.ts";
 import type { KeptNameFate } from "../store/util.ts";
 

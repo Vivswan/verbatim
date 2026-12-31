@@ -16,20 +16,20 @@ import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
-import type { Harness } from "../../../src/harnesses/contract/harness.ts";
-import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import {
+  rulesDigest,
+  rulesDigestOver,
+  rulesFolders,
+} from "../../../src/harnesses/contract/harness/rules.ts";
 import type {
   Binary,
   Placement,
   SessionDocument,
   Turn,
-} from "../../../src/harnesses/contract/records.ts";
-import {
-  rulesDigest,
-  rulesDigestOver,
-  rulesFolders,
-} from "../../../src/harnesses/contract/rules.ts";
-import { UnsupportedFieldsError } from "../../../src/harnesses/contract/walk.ts";
+} from "../../../src/harnesses/contract/records/records.ts";
+import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
+import { UnsupportedFieldsError } from "../../../src/harnesses/contract/walk/walk.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,

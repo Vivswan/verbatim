@@ -17,16 +17,16 @@ import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cartesianProduct, omit } from "es-toolkit";
-import { ATIF_SPEC_CACHE } from "../../../scripts/fetch_atif_conformance.ts";
-import { HARNESS_GROUPS } from "../../../scripts/run_tests.ts";
-import { workspaceOf } from "../../../src/api/session/to.ts";
-import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
-import { AtifError } from "../../../src/atif/document/records.ts";
-import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
-import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
-import { readTrajectory as readAntigravity } from "../../../src/harnesses/antigravity/session/read.ts";
-import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
-import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
+import { ATIF_SPEC_CACHE } from "../../../../scripts/fetch_atif_conformance.ts";
+import { HARNESS_GROUPS } from "../../../../scripts/run_tests.ts";
+import { workspaceOf } from "../../../../src/api/session/to.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import { AtifError } from "../../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { harness as antigravity } from "../../../../src/harnesses/antigravity/harness/harness.ts";
+import { readTrajectory as readAntigravity } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { harness as claudeCode } from "../../../../src/harnesses/claude-code/harness/harness.ts";
+import { harness as codex } from "../../../../src/harnesses/codex/harness/harness.ts";
 import {
   droppedBefore,
   type Harness,
@@ -34,17 +34,17 @@ import {
   reduceSession,
   writeLessRefused,
   writeSession,
-} from "../../../src/harnesses/contract/harness.ts";
-import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
-import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
-import type { Profile } from "../../../src/profile/store/records.ts";
-import { messageOf } from "../../../src/shared/error.ts";
-import { type Case, caseFile, conformanceCases } from "../../helpers/atif/conformance.ts";
-import { conversionDefects } from "../../helpers/atif/read_back.ts";
-import { documentRead } from "../../helpers/atif/stream.ts";
-import { asWritten } from "../../helpers/contract/derived.ts";
-import { STORE_CAP } from "../../helpers/host/constants.ts";
-import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
+} from "../../../../src/harnesses/contract/harness/harness.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { harness as opencode } from "../../../../src/harnesses/opencode/harness/harness.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
+import { messageOf } from "../../../../src/shared/error.ts";
+import { type Case, caseFile, conformanceCases } from "../../../helpers/atif/conformance.ts";
+import { conversionDefects } from "../../../helpers/atif/read_back.ts";
+import { documentRead } from "../../../helpers/atif/stream.ts";
+import { asWritten } from "../../../helpers/contract/derived.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { fixtureProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   type ConformanceSummary,
   conformanceBullets,
@@ -55,11 +55,11 @@ import {
   ownFieldsOf,
   SPAN_MARK,
   summarizeDropped,
-} from "../../helpers/repo/gaps_rows.ts";
-import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
-import { fixture as claudeCodeFixture } from "../claude-code/harness/refusal-cases.ts";
-import { readFixtureDocument } from "../codex/harness/fixtures.ts";
-import { fixtureDocument } from "../opencode/harness/store.ts";
+} from "../../../helpers/repo/gaps_rows.ts";
+import { fixtureDb, withScratch } from "../../antigravity/harness/shared.ts";
+import { fixture as claudeCodeFixture } from "../../claude-code/harness/refusal-cases.ts";
+import { readFixtureDocument } from "../../codex/harness/fixtures.ts";
+import { fixtureDocument } from "../../opencode/harness/store.ts";
 
 // The workspace a written session claims when the fixture's trajectory names no cwd.
 const WORKSPACE = "/home/example/project";

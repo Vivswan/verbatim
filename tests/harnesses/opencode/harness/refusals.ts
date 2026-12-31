@@ -13,8 +13,8 @@ import {
   type AtifTrajectory,
   type Step,
 } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { WORKSPACE } from "./foreign.ts";
 import { PROFILE } from "./store.ts";

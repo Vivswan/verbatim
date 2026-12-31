@@ -11,7 +11,7 @@ import { parseAtifV2 } from "../../../atif/v2/read.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import type { SessionDocument } from "../../contract/records.ts";
+import type { SessionDocument } from "../../contract/records/records.ts";
 import { type SessionFile, storedTrajectory } from "../harness/records.ts";
 import { type FileParts, type FileShape, fileShape } from "./file-shape.ts";
 import { locate } from "./locate.ts";

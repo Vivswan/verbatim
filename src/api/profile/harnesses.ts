@@ -12,9 +12,13 @@ import {
   type Harness as Plugin,
   type ProfilesUnder,
   verifiedClause,
-} from "../../harnesses/contract/harness.ts";
-import { type Binary, type HarnessRef, printHarnessRef } from "../../harnesses/contract/records.ts";
-import { HARNESSES, harnessNamed } from "../../harnesses/contract/registry.ts";
+} from "../../harnesses/contract/harness/harness.ts";
+import { HARNESSES, harnessNamed } from "../../harnesses/contract/harness/registry.ts";
+import {
+  type Binary,
+  type HarnessRef,
+  printHarnessRef,
+} from "../../harnesses/contract/records/records.ts";
 import { buildProfile, staleDigests } from "../../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../../profile/store/binaries.ts";
 import {

@@ -15,7 +15,7 @@ import type {
   ContentPart,
   Step,
 } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { AGENT_ID, SESSION_ID, WORKSPACE } from "../harness/fixtures.ts";

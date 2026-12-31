@@ -7,7 +7,7 @@ import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
-import { versionNotice } from "../../../../src/harnesses/contract/harness.ts";
+import { versionNotice } from "../../../../src/harnesses/contract/harness/harness.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { OPENCODE_VERSION } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";

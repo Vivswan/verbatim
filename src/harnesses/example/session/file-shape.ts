@@ -3,7 +3,7 @@
 // its shape, its range closing this one's; the reader asks by the file's stamp and refuses below the floor.
 
 import Ajv2020, { type SchemaObject } from "ajv/dist/2020.js";
-import { behavior } from "../../contract/behavior.ts";
+import { behavior } from "../../contract/harness/behavior.ts";
 import { line } from "../harness/lines.ts";
 
 /** What a stored blob's key opens with; the rest is the hex digest its bytes must hash to. */

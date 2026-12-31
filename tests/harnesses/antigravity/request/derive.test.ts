@@ -31,8 +31,11 @@ import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/w
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
-import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
+import type {
+  Placement,
+  SessionDocument,
+} from "../../../../src/harnesses/contract/records/records.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import {
   fillSlots,
   findSlots,

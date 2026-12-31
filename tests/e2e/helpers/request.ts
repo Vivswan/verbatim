@@ -5,7 +5,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { parseCommandString } from "execa";
 import { EXIT_DRIFT, EXIT_OK } from "../../../src/cli/app/records.ts";
-import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import {
   cacheRoot,
   type Fence,

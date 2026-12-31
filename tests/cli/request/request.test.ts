@@ -16,7 +16,7 @@ import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
-import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
+import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_HEAD,

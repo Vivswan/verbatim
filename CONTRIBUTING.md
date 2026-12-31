@@ -126,10 +126,10 @@ A harness is one folder under `src/harnesses/`, its mirror under `tests/harnesse
 `src/harnesses/example/` is the template: a complete plug-in whose binary is a script in the package, which the unit tests run in place of a real harness. Each of its five folders carries a README.md saying what sits there: [harness/](src/harnesses/example/harness/README.md), [launch/](src/harnesses/example/launch/README.md), [request/](src/harnesses/example/request/README.md), [session/](src/harnesses/example/session/README.md), [walk/](src/harnesses/example/walk/README.md).
 
 1. Copy `src/harnesses/example/` to `src/harnesses/<name>/`, and `tests/harnesses/example/` to `tests/harnesses/<name>/`, leaving the five README.md files behind: they describe the template. Fill the five folders and their tests; a store with files of its own gets a sixth folder, `store/`.
-2. Add one import and one entry to `src/harnesses/contract/registry.ts`: `import { harness as <name> } from "../<name>/harness/harness.ts"`. A guard test fails on the harness's name in any `.ts` file under `src/` outside its own folder and the registry, comments included.
+2. Add one import and one entry to `src/harnesses/contract/harness/registry.ts`: `import { harness as <name> } from "../../<name>/harness/harness.ts"`. A guard test fails on the harness's name in any `.ts` file under `src/` outside its own folder and the registry, comments included.
 3. Add its page, `gaps/<name>.md`, opening with its `## <name>` heading, in [GAPS.md](GAPS.md)'s row grammar with only the lists it has rows for, settled `gated-models` ("none beyond the probe name") and `verified-version` rows among them, and link it from the harness list in GAPS.md; the release tier holds every kind the built profile reports to a row in the matching list.
 4. Add its row to the README's harness table, its `version` cell the verified version and its `models` cell "probe name only".
-5. Add its store to `tests/harnesses/contract/cross-harness.test.ts`, which then holds its `cross-harness` row and a `from <name>` bullet in each other harness's to the measurement, the failure showing the measured bullets with their code spans marked.
+5. Add its store to `tests/harnesses/contract/walk/cross-harness.test.ts`, which then holds its `cross-harness` row and a `from <name>` bullet in each other harness's to the measurement, the failure showing the measured bullets with their code spans marked.
 6. Add the harness's name to the unit matrix in `.github/workflows/checks.yml`, so its tests run as their own job (`tests/scripts/tiers/run_tests.test.ts` fails until the matrix and the launcher's groups agree), and pin its version in `tests/e2e/release/pins.json` with no families (`"models": {}`), so the release tier in the checks table above runs it there, as its own job.
 7. A harness that gates strings beyond the probe name adds its catalog reader to `scripts/pins_catalog.ts` (a function of the harness's own list, as the shipped ones are) and a `model-catalog` row under settled naming the catalog and the rule; one that gates none needs neither, and `bun run pins:catalog <name> --check` passes on its empty families. Then `bun run check`.
 
@@ -142,16 +142,16 @@ The layout test holds the shape:
 
 ## Adding and removing a line
 
-A plug-in reads a range of harness versions, `floor` through `current` in its `harness/lines.ts`, and writes and derives at `current` alone. Every decision a reader makes by version is a behavior file: `behavior(line, name, rules)` from `src/harnesses/contract/behavior.ts`, one rule per semver range, asked with the store's stamp as `fileShape.for(version)`.
+A plug-in reads a range of harness versions, `floor` through `current` in its `harness/lines.ts`, and writes and derives at `current` alone. Every decision a reader makes by version is a behavior file: `behavior(line, name, rules)` from `src/harnesses/contract/harness/behavior.ts`, one rule per semver range, asked with the store's stamp as `fileShape.for(version)`.
 
 `src/harnesses/example/session/file-shape.ts` is the template. No file or folder is named by a version, and a behavior file past the size cap splits by sub-behavior, never by version.
 
-Three guards hold the lines. `tests/harnesses/contract/registry.test.ts` resolves every behavior to one rule at every boundary of its line and lists each rule no version of the line reaches. `biome/version_literal.grit` refuses a version literal anywhere else in a plug-in; its allow entries in `biome.local.jsonc` are the literals written before the behavior files, and `tests/harnesses/census/version-literals.test.ts` refuses an entry whose file holds none.
+Three guards hold the lines. `tests/harnesses/contract/harness/registry.test.ts` resolves every behavior to one rule at every boundary of its line and lists each rule no version of the line reaches. `biome/version_literal.grit` refuses a version literal anywhere else in a plug-in; its allow entries in `biome.local.jsonc` are the literals written before the behavior files, and `tests/harnesses/census/version-literals.test.ts` refuses an entry whose file holds none.
 
 Removing a line:
 
 1. Raise `floor` in the plug-in's `harness/lines.ts`.
-2. Run `bun run test tests/harnesses/contract/registry.test.ts`: the dead-rules test lists the rules by behavior and name. Delete each, its fixtures, and its row on the harness's gaps page.
+2. Run `bun run test tests/harnesses/contract/harness/registry.test.ts`: the dead-rules test lists the rules by behavior and name. Delete each, its fixtures, and its row on the harness's gaps page.
 3. The coverage test proves what remains resolves at every version of the line; the landing message names the floor move and the deleted rules.
 
 Adding a line, the pin bump:

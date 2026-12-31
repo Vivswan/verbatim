@@ -7,7 +7,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
-import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
 import { underModel } from "../../../src/profile/probe/suite/util.ts";
 import {

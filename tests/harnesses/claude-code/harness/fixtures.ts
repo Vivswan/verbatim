@@ -44,13 +44,13 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
-import type { RecordedProfiles } from "../../../../src/harnesses/contract/harness.ts";
+import type { RecordedProfiles } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
   SessionFiles,
   Turn,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
 
 import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import {

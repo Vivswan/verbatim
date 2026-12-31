@@ -30,7 +30,11 @@
 import { partition } from "es-toolkit";
 import { stepIdAt } from "../../atif/document/model.ts";
 import type { CompactionInfo, Step, TrajectoryWithSteps } from "../../atif/document/records.ts";
-import type { LauncherOwned, LauncherOwnedKind, Owned } from "../../harnesses/contract/records.ts";
+import type {
+  LauncherOwned,
+  LauncherOwnedKind,
+  Owned,
+} from "../../harnesses/contract/records/records.ts";
 import {
   BLOCK_SEPARATOR,
   callsOrigin,

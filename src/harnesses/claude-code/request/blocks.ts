@@ -21,7 +21,7 @@ import type { SlotValues } from "../../../profile/store/records.ts";
 import { firstLine, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { claimedPath, type Placement } from "../../contract/records.ts";
+import { claimedPath, type Placement } from "../../contract/records/records.ts";
 import { type Block, PROJECTS_DIR, type StoreRow } from "../harness/records.ts";
 import { FRONTMATTER } from "../listings/frontmatter.ts";
 import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";

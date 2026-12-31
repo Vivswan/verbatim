@@ -27,9 +27,9 @@ import {
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
-import { type FieldKey, fieldKeys } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { RECORD_KEYS, refusalOf } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { type FieldKey, fieldKeys } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { RECORD_KEYS, refusalOf } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";

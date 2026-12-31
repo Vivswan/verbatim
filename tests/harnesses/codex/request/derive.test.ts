@@ -34,9 +34,12 @@ import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { MIRROR } from "../../../../src/harnesses/codex/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
+import type {
+  Placement,
+  SessionDocument,
+} from "../../../../src/harnesses/contract/records/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
 import {
   fillSlots,

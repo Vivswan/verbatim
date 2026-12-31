@@ -8,15 +8,18 @@ import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { difference } from "es-toolkit";
-import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
-import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
-import { profileSlots, rendererOf } from "../../../src/profile/measure/slots.ts";
-import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
-import { fixtureDocument } from "../../helpers/atif/text.ts";
-import { asWritten } from "../../helpers/contract/derived.ts";
-import { expectOnePass } from "../../helpers/contract/one-pass.ts";
-import { STORE_CAP } from "../../helpers/host/constants.ts";
-import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import {
+  type AtifTrajectory,
+  V1_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
+import { HARNESSES } from "../../../../src/harnesses/contract/harness/registry.ts";
+import { profileSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
+import { SUITE_TRAJECTORIES } from "../../../../src/profile/probe/suite/trajectories.ts";
+import { fixtureDocument } from "../../../helpers/atif/text.ts";
+import { asWritten } from "../../../helpers/contract/derived.ts";
+import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
 

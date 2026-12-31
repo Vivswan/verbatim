@@ -42,9 +42,9 @@ import {
 } from "../../../../src/harnesses/codex/store/util.ts";
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";

@@ -12,7 +12,7 @@ import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { fileLines, lines } from "../../../shared/lines.ts";
-import { verifiedAt } from "../../contract/harness.ts";
+import { verifiedAt } from "../../contract/harness/harness.ts";
 import {
   type BodyLine,
   CODEX_VERSION,

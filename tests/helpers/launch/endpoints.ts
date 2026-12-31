@@ -3,8 +3,8 @@
 // so a knob that drops the path, the key, or a repeated name's second value shows in one assertion; the same
 // provider taking the key as x-api-key, so a knob that sends one form under the other shows too.
 
-import type { Harness } from "../../../src/harnesses/contract/harness.ts";
-import type { Endpoint } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { Endpoint } from "../../../src/harnesses/contract/records/records.ts";
 import { recorderEndpoint } from "../../../src/sandbox/process/inside.ts";
 
 const RECORDER_ORIGIN = "http://127.0.0.1:4242";

@@ -22,15 +22,15 @@ import {
   identityBlocksOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   fieldKeys,
   fieldPath,
   isFieldPath,
   PATH_PATTERN,
   strictlyUnder,
-} from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
+} from "../../../../src/harnesses/contract/walk/paths.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";

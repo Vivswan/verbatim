@@ -7,7 +7,7 @@
 import { isEmptyObject, omit } from "es-toolkit";
 import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
-import { type Unrecorded, unrecorded } from "../../contract/walk.ts";
+import { type Unrecorded, unrecorded } from "../../contract/walk/walk.ts";
 import type { BlockCandidate } from "../harness/blocks.ts";
 import type {
   ActionExtension,

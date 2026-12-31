@@ -6,7 +6,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe } from "@thi.ng/paths";
 import { difference, isEmptyObject, omit, pick, remove, uniq } from "es-toolkit";
-import { rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
   type AtifTrajectory,
   type Extensible,
@@ -17,11 +17,11 @@ import {
   type Trajectory,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
-} from "../../atif/document/records.ts";
-import { compareTimestamps, isTimestamp, parseTimestamp } from "../../atif/document/util.ts";
-import type { SchemaKind } from "../../atif/schema/position.ts";
-import { hydrate } from "../../atif/v2/hydrate.ts";
-import { isJsonObject, type JsonObject } from "../../shared/json.ts";
+} from "../../../atif/document/records.ts";
+import { compareTimestamps, isTimestamp, parseTimestamp } from "../../../atif/document/util.ts";
+import type { SchemaKind } from "../../../atif/schema/position.ts";
+import { hydrate } from "../../../atif/v2/hydrate.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   atOrUnder,
   documentKeys,

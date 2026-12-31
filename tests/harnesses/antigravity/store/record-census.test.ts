@@ -17,7 +17,7 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
-import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";

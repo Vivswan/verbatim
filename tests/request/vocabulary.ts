@@ -1,7 +1,7 @@
 // The words each dialect's body may carry, for the census of a rendered body: its key paths against the dialect's
 // own table, with the JSON a provider does not read into left closed, and the extras keys of a parsed request by
 // their paths, as the translation walks them.
-import { type FieldKey, fieldPath } from "../../src/harnesses/contract/paths.ts";
+import { type FieldKey, fieldPath } from "../../src/harnesses/contract/walk/paths.ts";
 import type { DialectName, Extras, Message, Part, Request } from "../../src/request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../src/shared/json.ts";
 

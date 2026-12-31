@@ -20,8 +20,8 @@ import { utf8Lines } from "../../atif/document/util.ts";
 import { readAtifFile } from "../../atif/v2/read.ts";
 import { serializeAtifStream, writeAtifStream } from "../../atif/v2/stage.ts";
 import { readBack, writeAtifFile, writeAtifV2 } from "../../atif/v2/write.ts";
-import type { SessionDocument, SessionStream } from "../../harnesses/contract/records.ts";
-import { isSessionStream } from "../../harnesses/contract/stream.ts";
+import type { SessionDocument, SessionStream } from "../../harnesses/contract/records/records.ts";
+import { isSessionStream } from "../../harnesses/contract/records/stream.ts";
 
 /** A session to write at a path, in memory or streamed: `.atif.tar.zst` holds the blobs inside; any other name gets a `blobs/` tree beside it. */
 export interface WriteAtifOptions {

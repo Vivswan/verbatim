@@ -12,7 +12,7 @@ import {
   type Line,
   lineOf,
   type Rules,
-} from "../../../src/harnesses/contract/behavior.ts";
+} from "../../../../src/harnesses/contract/harness/behavior.ts";
 
 const LINE = lineOf("0.172.0", "0.180.0");
 const TWO_ROWS = "two rows for one call";

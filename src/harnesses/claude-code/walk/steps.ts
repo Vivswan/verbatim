@@ -8,8 +8,8 @@ import { difference, isEmptyObject, omit } from "es-toolkit";
 import { appendedMarkers } from "../../../atif/document/model.ts";
 import type { Action, ActionPart, ContentPart, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { type FieldKey, pathUnder } from "../../contract/paths.ts";
-import { allRefused, knownRecord, refuseField, refuseWhole } from "../../contract/walk.ts";
+import { type FieldKey, pathUnder } from "../../contract/walk/paths.ts";
+import { allRefused, knownRecord, refuseField, refuseWhole } from "../../contract/walk/walk.ts";
 import { readsBackAs } from "../harness/end-state.ts";
 import {
   type Attachment,

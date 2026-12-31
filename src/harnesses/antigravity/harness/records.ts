@@ -4,7 +4,7 @@
 
 import { resolve } from "node:path";
 import type { JsonObject } from "../../../shared/json.ts";
-import type { Roots } from "../../contract/records.ts";
+import type { Roots } from "../../contract/records/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The input tokens the probe's reply reports before a compaction: the count agy's context bound is measured to. */

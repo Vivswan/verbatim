@@ -9,12 +9,12 @@ import { platform, release, type, version } from "node:os";
 import { basename, dirname, relative } from "node:path";
 import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
 import { memoize } from "es-toolkit/compat";
-import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
+import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import {
   claimedPath,
   type SlotInputs,
   type SlotValueRule,
-} from "../../harnesses/contract/records.ts";
+} from "../../harnesses/contract/records/records.ts";
 import type { Span } from "../../request/records.ts";
 import {
   type Collected,

@@ -6,7 +6,7 @@
 // decides counted as drift would fail every check of a session the launcher cannot speak for.
 import { expect, test } from "bun:test";
 import type { TrajectoryWithSteps } from "../../../src/atif/document/records.ts";
-import type { Owned } from "../../../src/harnesses/contract/records.ts";
+import type { Owned } from "../../../src/harnesses/contract/records/records.ts";
 import {
   type Alignment,
   alignRequest,

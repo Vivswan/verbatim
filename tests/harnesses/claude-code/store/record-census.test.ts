@@ -15,8 +15,12 @@ import schema from "../../../../src/harnesses/claude-code/store/record.schema.js
   type: "json",
 };
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
-import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import {
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+} from "../../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";

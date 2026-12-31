@@ -11,7 +11,7 @@ import { basename, join } from "node:path";
 import { partitionWhen } from "@thi.ng/transducers";
 import { differenceBy, uniqBy } from "es-toolkit";
 import { isDirectorySync, isFileSync, pathsUnder } from "../../../shared/fs.ts";
-import type { Placement } from "../../contract/records.ts";
+import type { Placement } from "../../contract/records/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 

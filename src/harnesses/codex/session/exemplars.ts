@@ -7,7 +7,7 @@
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import type { SessionFiles } from "../../contract/records.ts";
+import type { SessionFiles } from "../../contract/records/records.ts";
 import type { RolloutLine } from "../harness/records.ts";
 import { readRollout } from "../store/rollout.ts";
 

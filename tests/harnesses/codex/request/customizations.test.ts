@@ -8,7 +8,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
-import type { Placement } from "../../../../src/harnesses/contract/records.ts";
+import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { PROFILE } from "../harness/fixtures.ts";
 import {

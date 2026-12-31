@@ -2,7 +2,7 @@
 // scripted for it until the next turn. Apart from the runner so the release tier's cross member, which picks one
 // segment of a suite to run, reads a suite the one way.
 import { takeWhile } from "es-toolkit";
-import type { Turn } from "../../../harnesses/contract/records.ts";
+import type { Turn } from "../../../harnesses/contract/records/records.ts";
 import type { ModelStep, ProbeSuite } from "./records.ts";
 
 /** One turn of a suite and the replies the recorder gives until the next turn. */

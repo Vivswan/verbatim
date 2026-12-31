@@ -25,8 +25,8 @@ import {
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { verifiedAt } from "../../contract/harness.ts";
-import type { SessionDocument } from "../../contract/records.ts";
+import { verifiedAt } from "../../contract/harness/harness.ts";
+import type { SessionDocument } from "../../contract/records/records.ts";
 import { stopReasonOf } from "../harness/end-state.ts";
 import {
   type AssistantMessageData,

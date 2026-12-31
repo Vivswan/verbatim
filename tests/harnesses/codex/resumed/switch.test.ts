@@ -13,7 +13,7 @@ import type {
   Placement,
   SessionDocument,
   Turn,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { planted, without } from "../../census/record-contract.ts";

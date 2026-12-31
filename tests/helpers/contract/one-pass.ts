@@ -9,8 +9,8 @@ import {
   type FieldKey,
   strictlyUnder,
   withoutFields,
-} from "../../../src/harnesses/contract/paths.ts";
-import { foldEmptied, type Walk } from "../../../src/harnesses/contract/walk.ts";
+} from "../../../src/harnesses/contract/walk/paths.ts";
+import { foldEmptied, type Walk } from "../../../src/harnesses/contract/walk/walk.ts";
 
 /**
  * The walk's own paths on `document` and the document less them, after asserting none is under another and the

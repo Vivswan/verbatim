@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "nod
 import { basename, join, resolve } from "node:path";
 import { VERIFY_STEPS, type VerifyResult } from "../../../src/api/entry/index.ts";
 import { rowOf } from "../../../src/cli/session/verify.ts";
-import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";

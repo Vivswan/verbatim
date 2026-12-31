@@ -8,7 +8,7 @@
 
 import type { Trajectory } from "../../../atif/document/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
-import type { EncodingLimits } from "../../contract/walk.ts";
+import type { EncodingLimits } from "../../contract/walk/walk.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The CLI's name for this plug-in and its folder name. */

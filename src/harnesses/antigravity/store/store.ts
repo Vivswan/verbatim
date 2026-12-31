@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { verifiedAt } from "../../contract/harness.ts";
+import { verifiedAt } from "../../contract/harness/harness.ts";
 import type {
   Conversation,
   SideRow,

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { omit } from "es-toolkit";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { agentStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {

@@ -10,7 +10,7 @@ import { mapValues, omit } from "es-toolkit";
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import type { SessionFiles } from "../../contract/records.ts";
+import type { SessionFiles } from "../../contract/records/records.ts";
 import {
   type AttachmentRow,
   type Block,

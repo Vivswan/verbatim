@@ -5,7 +5,7 @@
 import { omit } from "es-toolkit";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { LiveRequests, Profile } from "../../../profile/store/records.ts";
-import type { SessionDocument, Turn } from "../../contract/records.ts";
+import type { SessionDocument, Turn } from "../../contract/records/records.ts";
 import type { Block } from "../harness/records.ts";
 import { BUILT_KEYS, responseBlocks } from "../store/parts.ts";
 import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";

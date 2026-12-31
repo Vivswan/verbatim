@@ -3,7 +3,7 @@
 // admission through one rule, and a failure after the drop carries the dropped fields. The version notice `from`
 // prints is built from what the store said.
 import { expect, type Mock, mock, test } from "bun:test";
-import { lineOf } from "../../../src/harnesses/contract/behavior.ts";
+import { lineOf } from "../../../../src/harnesses/contract/harness/behavior.ts";
 import {
   droppedBefore,
   type Harness,
@@ -15,12 +15,12 @@ import {
   WriteAfterDropError,
   withDropped,
   writeLessRefused,
-} from "../../../src/harnesses/contract/harness.ts";
-import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
-import { UnsupportedFieldsError } from "../../../src/harnesses/contract/walk.ts";
-import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
-import { exampleProfile } from "../../helpers/profile/example.ts";
+} from "../../../../src/harnesses/contract/harness/harness.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
+import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
+import { FRESH } from "../../../../src/profile/probe/suite/fresh.ts";
+import { exampleProfile } from "../../../helpers/profile/example.ts";
 
 // The reply before a compact step is one number a plug-in states beside the limit its env configures; a usage at
 // or past the window for a harness compacted through its own command makes the harness compact inside the turn

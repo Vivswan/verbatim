@@ -11,8 +11,12 @@ import { Option, Schema } from "effect";
 import pMemoize from "p-memoize";
 import pRetry from "p-retry";
 import { lock as lockFolder } from "proper-lockfile";
-import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
-import { type Binary, parseHarnessRef, printHarnessRef } from "../../harnesses/contract/records.ts";
+import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
+import {
+  type Binary,
+  parseHarnessRef,
+  printHarnessRef,
+} from "../../harnesses/contract/records/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import { isMissing, isPresent, within } from "../../shared/fs.ts";
 import { stagedPath } from "../../shared/temp.ts";

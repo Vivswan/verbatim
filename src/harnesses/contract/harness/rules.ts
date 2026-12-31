@@ -10,10 +10,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isPresent, pathsUnder } from "../../shared/fs.ts";
+import { isPresent, pathsUnder } from "../../../shared/fs.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SRC = dirname(dirname(HERE));
+const SRC = dirname(dirname(dirname(HERE)));
 // The code and its schemas; a README beside them is no rule.
 const RULE_EXTENSIONS = new Set([".ts", ".json"]);
 const SHARED_RENDERERS = "request";

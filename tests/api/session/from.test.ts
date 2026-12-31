@@ -14,7 +14,7 @@ import {
   writeAtif,
 } from "../../../src/api/entry/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { sessionDocumentOf } from "../../../src/harnesses/contract/stream.ts";
+import { sessionDocumentOf } from "../../../src/harnesses/contract/records/stream.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../../helpers/profile/example.ts";
 

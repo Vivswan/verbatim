@@ -36,7 +36,7 @@ if (tier !== "unit" && tier !== "release") {
 }
 
 if (tier === "unit") {
-  const { HARNESSES } = await import("../../../src/harnesses/contract/registry.ts");
+  const { HARNESSES } = await import("../../../src/harnesses/contract/harness/registry.ts");
   for (const plugin of HARNESSES) {
     if (plugin.name === "example") continue;
     const reached = await plugin.launch

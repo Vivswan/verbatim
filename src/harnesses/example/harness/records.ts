@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AtifTrajectory, Step } from "../../../atif/document/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import type { FunctionTool, HarnessId, Head, Tool } from "../../../request/records.ts";
-import type { SessionDocument } from "../../contract/records.ts";
+import type { SessionDocument } from "../../contract/records/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The CLI's name for the harness and its folder. */

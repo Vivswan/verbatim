@@ -11,15 +11,15 @@ import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
 import { modelOf } from "../../atif/document/model.ts";
 
-import { droppedBefore, type Harness } from "../../harnesses/contract/harness.ts";
+import { droppedBefore, type Harness } from "../../harnesses/contract/harness/harness.ts";
 import type {
   HomeOwned,
   HomeOwnedKind,
   Owned,
   SessionDocument,
-} from "../../harnesses/contract/records.ts";
-import { sessionDocumentOf } from "../../harnesses/contract/stream.ts";
-import type { UnsupportedField } from "../../harnesses/contract/walk.ts";
+} from "../../harnesses/contract/records/records.ts";
+import { sessionDocumentOf } from "../../harnesses/contract/records/stream.ts";
+import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
 import {
   type LauncherLeaf,
   launcherOwnedLines,

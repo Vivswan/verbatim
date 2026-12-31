@@ -12,7 +12,7 @@ import {
   gitDirectoriesOf,
   runCollectedSync,
 } from "../../../sandbox/process/util.ts";
-import type { HomePath, Placement } from "../../contract/records.ts";
+import type { HomePath, Placement } from "../../contract/records/records.ts";
 
 // The file the harness caches a resolved id in, under the repository's common directory, or under `.hg` (project.ts
 // cached).

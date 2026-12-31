@@ -5,7 +5,7 @@
 
 import type { ContentPart } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
-import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/walk.ts";
+import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/walk/walk.ts";
 import { BUILT_KEYS } from "../store/parts.ts";
 import type { ResultPlan } from "../store/retained.ts";
 

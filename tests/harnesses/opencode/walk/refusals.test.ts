@@ -19,10 +19,10 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
-import { writeLessRefused } from "../../../../src/harnesses/contract/harness.ts";
-import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
+import { writeLessRefused } from "../../../../src/harnesses/contract/harness/harness.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";

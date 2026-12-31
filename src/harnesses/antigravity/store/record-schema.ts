@@ -10,7 +10,7 @@ import { Result } from "effect";
 import protobuf from "protobufjs";
 import { deepestError } from "../../../shared/ajv.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import { encodable } from "../../contract/walk.ts";
+import { encodable } from "../../contract/walk/walk.ts";
 import {
   BLOB_COLUMNS,
   type ConversationHeader,

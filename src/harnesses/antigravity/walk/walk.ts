@@ -33,7 +33,7 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { SessionWalk } from "../../contract/harness.ts";
+import type { SessionWalk } from "../../contract/harness/harness.ts";
 import {
   documentKeys,
   type FieldKey,
@@ -45,7 +45,7 @@ import {
   rootIndex,
   stripFields,
   trajectoryKeys,
-} from "../../contract/paths.ts";
+} from "../../contract/walk/paths.ts";
 import {
   allRefused,
   checkMark,
@@ -68,7 +68,7 @@ import {
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   withoutFolded,
-} from "../../contract/walk.ts";
+} from "../../contract/walk/walk.ts";
 import { enumNameOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ConversationHeader,

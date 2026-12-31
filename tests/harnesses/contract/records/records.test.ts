@@ -4,8 +4,16 @@
 // the writers and read by the CLI's --drop-unsupported, which must agree on every key kind.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import type { AtifTrajectory, TrajectoryWithSteps } from "../../../src/atif/document/records.ts";
-import type { SchemaKind } from "../../../src/atif/schema/position.ts";
+import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
+import type { SchemaKind } from "../../../../src/atif/schema/position.ts";
+import {
+  claimedPath,
+  isDefaultLayout,
+  laidPath,
+  parseHarnessRef,
+  printHarnessRef,
+} from "../../../../src/harnesses/contract/records/records.ts";
+import { sessionDocumentOf, streamOf } from "../../../../src/harnesses/contract/records/stream.ts";
 import {
   documentKeys,
   type FieldKey,
@@ -17,17 +25,9 @@ import {
   schemaAt,
   trajectoryKeys,
   withoutFields,
-} from "../../../src/harnesses/contract/paths.ts";
-import {
-  claimedPath,
-  isDefaultLayout,
-  laidPath,
-  parseHarnessRef,
-  printHarnessRef,
-} from "../../../src/harnesses/contract/records.ts";
-import { sessionDocumentOf, streamOf } from "../../../src/harnesses/contract/stream.ts";
-import { twoTrajectories } from "../../helpers/atif/lineage.ts";
-import { freeJsonPositions } from "../census/atif-schema.ts";
+} from "../../../../src/harnesses/contract/walk/paths.ts";
+import { twoTrajectories } from "../../../helpers/atif/lineage.ts";
+import { freeJsonPositions } from "../../census/atif-schema.ts";
 
 const ROUND_TRIPS = [
   ["claude-code", { name: "claude-code" }],

@@ -34,7 +34,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../../shared/json.ts";
-import { claimedPath, type Placement, spelledUnder } from "../../contract/records.ts";
+import { claimedPath, type Placement, spelledUnder } from "../../contract/records/records.ts";
 import {
   injectedOpening,
   SKILLS_INSTRUCTIONS_CLOSE,

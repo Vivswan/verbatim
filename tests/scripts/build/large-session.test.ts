@@ -29,7 +29,7 @@ import {
   type Step,
 } from "../../../src/atif/document/records.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
-import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { scaled } from "../../helpers/host/constants.ts";

@@ -26,7 +26,7 @@ import type {
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ATIF_SHAPES, type AtifShape, atifPaths, shaped } from "../../census/atif-schema.ts";

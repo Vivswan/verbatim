@@ -3,7 +3,7 @@
 // placement content (an AGENTS.md, a memory file, a skill) is the plug-in's, laid where that harness reads it by
 // the plug-in's own suite files.
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
-import type { UserTurn } from "../../../harnesses/contract/records.ts";
+import type { UserTurn } from "../../../harnesses/contract/records/records.ts";
 
 /** One trajectory of the fidelity budget. */
 export interface SuiteTrajectory {

@@ -12,9 +12,13 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
-import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { foldEmptied } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import {
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+} from "../../../../src/harnesses/contract/walk/paths.ts";
+import { foldEmptied } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import { type AtifShape, atifFields } from "../../census/atif-schema.ts";
 import {

@@ -18,9 +18,16 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { UNSPELLED_ID, UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import {
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+} from "../../../../src/harnesses/contract/walk/paths.ts";
+import {
+  UNSPELLED_ID,
+  UnsupportedFieldsError,
+} from "../../../../src/harnesses/contract/walk/walk.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { recordFault } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";

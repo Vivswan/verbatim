@@ -2,8 +2,8 @@
 // its store, `probe` is the suites the binary is driven through, `dialect` the wire it speaks, and `deriveRequest`
 // the request it would send. The nouns it is spelled in are records.ts's, which names no plug-in back.
 
-import type { ProbeSuite } from "../../profile/probe/runner/records.ts";
-import type { SuiteMembers } from "../../profile/probe/suite/records.ts";
+import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
+import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import type {
   Exemplars,
   Profile,
@@ -11,11 +11,9 @@ import type {
   SlotSites,
   SlotValues,
   UnstableNamer,
-} from "../../profile/store/records.ts";
-import type { DialectName, History, KeyHeader, Request } from "../../request/records.ts";
-import { messageOf } from "../../shared/error.ts";
-import { type Line, withinLine } from "./behavior.ts";
-import { documentKeys, holds, type Removed, stripFields } from "./paths.ts";
+} from "../../../profile/store/records.ts";
+import type { DialectName, History, KeyHeader, Request } from "../../../request/records.ts";
+import { messageOf } from "../../../shared/error.ts";
 import {
   type Binary,
   type Endpoint,
@@ -31,8 +29,10 @@ import {
   type SessionTarget,
   type SlotValueRule,
   type Turn,
-} from "./records.ts";
-import { admit, type UnsupportedField, UnsupportedFieldsError } from "./walk.ts";
+} from "../records/records.ts";
+import { documentKeys, holds, type Removed, stripFields } from "../walk/paths.ts";
+import { admit, type UnsupportedField, UnsupportedFieldsError } from "../walk/walk.ts";
+import { type Line, withinLine } from "./behavior.ts";
 
 declare const BEFORE_COMPACT: unique symbol;
 

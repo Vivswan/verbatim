@@ -3,7 +3,7 @@
 // the encoding, the document's own records and verbatim's namespace are refused by the one rule every store calls.
 import { expect, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
-import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
   type Extensible,
@@ -12,8 +12,12 @@ import {
   type Step,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../src/atif/document/records.ts";
-import { type FieldKey, fieldPath, withoutFields } from "../../../src/harnesses/contract/paths.ts";
+} from "../../../../src/atif/document/records.ts";
+import {
+  type FieldKey,
+  fieldPath,
+  withoutFields,
+} from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   admit,
   allRefused,
@@ -42,9 +46,9 @@ import {
   unspelledIds,
   withoutFolded,
   withoutRecord,
-} from "../../../src/harnesses/contract/walk.ts";
-import type { JsonObject } from "../../../src/shared/json.ts";
-import { twoTrajectories } from "../../helpers/atif/lineage.ts";
+} from "../../../../src/harnesses/contract/walk/walk.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { twoTrajectories } from "../../../helpers/atif/lineage.ts";
 
 // Two rules meeting at one part name its path twice; a list that drops by path must see it once, or the drop
 // of the first shifts a neighbour under the second.

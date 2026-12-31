@@ -8,7 +8,7 @@ import type {
   ProbeSuite,
   ToolCall,
 } from "../../../profile/probe/runner/records.ts";
-import type { Placement } from "../../contract/records.ts";
+import type { Placement } from "../../contract/records/records.ts";
 import { memoryPathAt } from "../request/blocks.ts";
 
 const NOTES = "{workspace}/notes.txt";

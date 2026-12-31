@@ -8,7 +8,7 @@
 // probeDigest (src/profile/build/build.ts) hashes, under the model: the probe suites, the dialect, the suite
 // trajectories and members, the slot rules' identity, the unstable-span leaves, the declared providers and the
 // continuous-history derivations.
-// rulesDigest (src/harnesses/contract/rules.ts) hashes the bytes of the plug-in's derive rule files, comments included.
+// rulesDigest (src/harnesses/contract/harness/rules.ts) hashes the bytes of the plug-in's derive rule files, comments included.
 // The key carries both since one alone restores a profile the build refuses as stale, and a hit never re-saves.
 // The fence is in the key since a profile records the fence it was built in.
 // The model is in the key since each matrix job builds one model's profile.
@@ -16,8 +16,8 @@
 import { readFileSync } from "node:fs";
 import { Argument, Command } from "commander";
 import { declaredProvider } from "../src/api/profile/harnesses.ts";
-import { printHarnessRef } from "../src/harnesses/contract/records.ts";
-import { rulesDigest } from "../src/harnesses/contract/rules.ts";
+import { rulesDigest } from "../src/harnesses/contract/harness/rules.ts";
+import { printHarnessRef } from "../src/harnesses/contract/records/records.ts";
 import { probeDigest } from "../src/profile/build/build.ts";
 import {
   cacheRoot,

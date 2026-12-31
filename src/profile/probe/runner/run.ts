@@ -8,15 +8,15 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { takeWhile } from "es-toolkit";
 import { ATIF_SCHEMA_VERSION, type AtifTrajectory } from "../../../atif/document/records.ts";
-import type { Harness as Plugin } from "../../../harnesses/contract/harness.ts";
+import type { Harness as Plugin } from "../../../harnesses/contract/harness/harness.ts";
 import type {
   Binary,
   Placement,
   SessionDocument,
   SessionFiles,
   Turn,
-} from "../../../harnesses/contract/records.ts";
-import { sessionDocumentOf } from "../../../harnesses/contract/stream.ts";
+} from "../../../harnesses/contract/records/records.ts";
+import { sessionDocumentOf } from "../../../harnesses/contract/records/stream.ts";
 import { appendRecord } from "../../../recorder/log.ts";
 import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records.ts";
 import type { Metrics, Request } from "../../../request/records.ts";

@@ -18,7 +18,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath } from "../../contract/paths.ts";
+import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
 import {
   allRefused,
   heldRecord,
@@ -30,7 +30,7 @@ import {
   refuseWhole,
   type Unrecorded,
   withoutRecord,
-} from "../../contract/walk.ts";
+} from "../../contract/walk/walk.ts";
 import { BASE_INSTRUCTIONS, blockEligible, blockKind } from "../harness/blocks.ts";
 import { spellingOf } from "../harness/end-state.ts";
 import type {

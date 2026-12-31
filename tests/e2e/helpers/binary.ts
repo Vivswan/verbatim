@@ -8,8 +8,8 @@
 // the outcome for the tier's subject and its sources alike, and one function registers the test a subject gets.
 import { test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
-import type { Harness } from "../../../src/harnesses/contract/harness.ts";
-import type { Binary } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { messageOf, UnservedVersionError } from "../../../src/shared/error.ts";
 import { within } from "../../../src/shared/fs.ts";
 import { onPath, pathWith } from "../../helpers/host/env.ts";

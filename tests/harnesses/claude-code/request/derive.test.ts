@@ -33,7 +33,7 @@ import type {
   Placement,
   SessionDocument,
   Turn,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
 import {
   fillSlots,
   findSlots,

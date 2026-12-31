@@ -8,12 +8,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { maxBy } from "es-toolkit";
 import { parse } from "yaml";
-import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import {
   rulesDigest,
   rulesDigestOver,
   rulesFolders,
-} from "../../../src/harnesses/contract/rules.ts";
+} from "../../../src/harnesses/contract/harness/rules.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
 import {

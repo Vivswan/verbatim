@@ -20,7 +20,7 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { takesPdf, wireOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/opencode/request/derive.ts";
 import {

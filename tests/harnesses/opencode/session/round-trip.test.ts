@@ -19,7 +19,7 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
 import {
   type ProjectRoots,

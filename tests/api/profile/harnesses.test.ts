@@ -17,8 +17,8 @@ import {
   StaleProfileError,
 } from "../../../src/api/entry/index.ts";
 import { bindHarness, profileFor } from "../../../src/api/profile/harnesses.ts";
-import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
-import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
+import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
+import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
 import { cachedBinary } from "../../../src/profile/store/binaries.ts";

@@ -29,7 +29,7 @@ import { parse as parseToml } from "smol-toml";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
-import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
+import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf, withRegistry } from "../../../helpers/host/npm.ts";

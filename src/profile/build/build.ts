@@ -37,10 +37,15 @@ import {
   type DroppedWrite,
   type Harness as Plugin,
   writeLessRefused,
-} from "../../harnesses/contract/harness.ts";
-import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
-import type { Binary, Placement, SessionDocument, Turn } from "../../harnesses/contract/records.ts";
-import { rulesDigest } from "../../harnesses/contract/rules.ts";
+} from "../../harnesses/contract/harness/harness.ts";
+import { rulesDigest } from "../../harnesses/contract/harness/rules.ts";
+import type {
+  Binary,
+  Placement,
+  SessionDocument,
+  Turn,
+} from "../../harnesses/contract/records/records.ts";
+import { documentKeys, valueAt } from "../../harnesses/contract/walk/paths.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
 import { type History, type NamedSpan, type Request, systemText } from "../../request/records.ts";

@@ -27,11 +27,11 @@ import { extensionOf, uuidSpelled } from "../../../../src/harnesses/codex/store/
 import { MISMARKED } from "../../../../src/harnesses/codex/walk/reasons.ts";
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import { admission, unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   SESSION_DERIVED,
   UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/walk.ts";
+} from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { without } from "../../census/record-contract.ts";

@@ -15,8 +15,8 @@ import {
   type TaskStatus,
   taskList,
 } from "../../../../src/harnesses/claude-code/store/tasks.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   agentStep,
   document as suiteDoc,

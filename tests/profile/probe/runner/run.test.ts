@@ -8,7 +8,7 @@ import { mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Types } from "effect";
-import type { Binary } from "../../../../src/harnesses/contract/records.ts";
+import type { Binary } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
 import type { ProbeStep, ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
 import {

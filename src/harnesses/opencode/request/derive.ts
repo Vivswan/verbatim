@@ -52,15 +52,15 @@ import {
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
 import { ancestorDirectories, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
   claimedPath,
   type HomePath,
   type Placement,
   type SessionDocument,
   type Turn,
-} from "../../contract/records.ts";
-import { RECORD_KEYS } from "../../contract/walk.ts";
+} from "../../contract/records/records.ts";
+import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
+import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   CONTEXT_LIMIT,
   compactionOutcome,

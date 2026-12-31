@@ -6,7 +6,7 @@
 import { omit, omitBy, uniqBy } from "es-toolkit";
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import type { SessionFiles } from "../../contract/records.ts";
+import type { SessionFiles } from "../../contract/records/records.ts";
 import type { StepKind, StepPayload, StoredStep, TrajectoryMetadata } from "../harness/records.ts";
 import { EXEMPLAR, KIND_OF_TYPE } from "../harness/records.ts";
 import { readConversation } from "../store/store.ts";

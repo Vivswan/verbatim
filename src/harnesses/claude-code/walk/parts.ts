@@ -6,14 +6,14 @@ import { isEmptyObject, pick, takeWhile } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Action, ContentPart, MediaPart, Step } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldKeys, fieldPath, pathUnder } from "../../contract/paths.ts";
+import { type FieldKey, fieldKeys, fieldPath, pathUnder } from "../../contract/walk/paths.ts";
 import {
   knownRecord,
   refuseField,
   refuseNamespaceKeys,
   refuseWhole,
   type UnsupportedField,
-} from "../../contract/walk.ts";
+} from "../../contract/walk/walk.ts";
 import type { Block, RenderedFragment } from "../harness/records.ts";
 import {
   BUILT_KEYS,

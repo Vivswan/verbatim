@@ -17,13 +17,13 @@ import {
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { attachmentOf } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import type { FieldKey } from "../../../../src/harnesses/contract/paths.ts";
 import type {
   Placement,
   SessionDocument,
   Turn,
-} from "../../../../src/harnesses/contract/records.ts";
-import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
+} from "../../../../src/harnesses/contract/records/records.ts";
+import type { FieldKey } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";

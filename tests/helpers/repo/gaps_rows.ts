@@ -20,7 +20,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { countBy } from "es-toolkit";
 import { valid } from "semver";
-import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
+import { fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
 import type { ModelsReading } from "./pins.ts";
 
 /**

@@ -6,7 +6,7 @@ import { mkdtempDisposableSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
+import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { cachedBinary } from "../../../src/profile/store/binaries.ts";
 import { cacheRoot, keptDir } from "../../../src/profile/store/records.ts";

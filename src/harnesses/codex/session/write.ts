@@ -28,8 +28,8 @@ import type {
   SessionDocument,
   SessionFiles,
   SessionTarget,
-} from "../../contract/records.ts";
-import { admit as admitWalk } from "../../contract/walk.ts";
+} from "../../contract/records/records.ts";
+import { admit as admitWalk } from "../../contract/walk/walk.ts";
 import {
   type Compacted,
   type CompactionExtension,

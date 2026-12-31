@@ -6,7 +6,7 @@
 // parse taking the body back; and an invented key at every site kept same-dialect and listed once across.
 import { describe, expect, test } from "bun:test";
 import { deepStrictEqual } from "node:assert/strict";
-import { fieldPath } from "../../src/harnesses/contract/paths.ts";
+import { fieldPath } from "../../src/harnesses/contract/walk/paths.ts";
 import { DIALECTS } from "../../src/request/dialects.ts";
 import type { DialectName } from "../../src/request/records.ts";
 import { translate } from "../../src/request/translate.ts";

@@ -21,29 +21,29 @@ import {
   UnwritableDocumentError,
 } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
-import type { Harness as Plugin, Reduced } from "../../harnesses/contract/harness.ts";
+import type { Harness as Plugin, Reduced } from "../../harnesses/contract/harness/harness.ts";
 import {
   reduceSession,
   verifiedClauseFor,
   withDropped,
   writeSession,
-} from "../../harnesses/contract/harness.ts";
-import type { FieldKey, Removed } from "../../harnesses/contract/paths.ts";
-import {
-  documentKeys,
-  keysBeforeRemoval,
-  pathBeforeRemoval,
-  stripFields,
-} from "../../harnesses/contract/paths.ts";
+} from "../../harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
   SlotInputs,
   Turn,
-} from "../../harnesses/contract/records.ts";
-import { printHarnessRef } from "../../harnesses/contract/records.ts";
-import type { UnsupportedField } from "../../harnesses/contract/walk.ts";
-import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk.ts";
+} from "../../harnesses/contract/records/records.ts";
+import { printHarnessRef } from "../../harnesses/contract/records/records.ts";
+import type { FieldKey, Removed } from "../../harnesses/contract/walk/paths.ts";
+import {
+  documentKeys,
+  keysBeforeRemoval,
+  pathBeforeRemoval,
+  stripFields,
+} from "../../harnesses/contract/walk/paths.ts";
+import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
+import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk/walk.ts";
 import { fetchForFence } from "../../profile/build/build.ts";
 import {
   type Alignment,

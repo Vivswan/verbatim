@@ -9,7 +9,7 @@ import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Placement } from "../../harnesses/contract/records.ts";
+import type { Placement } from "../../harnesses/contract/records/records.ts";
 import { isMissing, within } from "../../shared/fs.ts";
 import { type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
 import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";

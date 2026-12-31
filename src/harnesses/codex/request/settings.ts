@@ -11,8 +11,8 @@ import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isDirectorySync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { valueAt } from "../../contract/paths.ts";
-import type { HomePath, HomeRoot, Roots, Turn } from "../../contract/records.ts";
+import type { HomePath, HomeRoot, Roots, Turn } from "../../contract/records/records.ts";
+import { valueAt } from "../../contract/walk/paths.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   CODEX_VERSION,

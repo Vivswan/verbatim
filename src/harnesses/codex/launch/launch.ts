@@ -36,16 +36,16 @@ import type {
   Launch,
   ProbeWindow,
   ResumeInput,
-} from "../../contract/harness.ts";
-import { pastLimit } from "../../contract/harness.ts";
+} from "../../contract/harness/harness.ts";
+import { pastLimit } from "../../contract/harness/harness.ts";
 import {
   bearerKey,
   headerLines,
   hostPlatform,
   npmLaunch,
   type PlatformPackage,
-} from "../../contract/launch.ts";
-import type { Roots } from "../../contract/records.ts";
+} from "../../contract/harness/launch.ts";
+import type { Roots } from "../../contract/records/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,

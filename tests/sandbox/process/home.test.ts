@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
-import type { Placement } from "../../../src/harnesses/contract/records.ts";
+import type { Placement } from "../../../src/harnesses/contract/records/records.ts";
 import type { ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../src/profile/probe/runner/run.ts";
 import { makeHome, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";

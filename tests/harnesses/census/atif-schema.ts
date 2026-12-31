@@ -12,7 +12,7 @@ import {
   RECORD_SCHEMA,
   type SchemaNode,
 } from "../../../src/atif/schema/position.ts";
-import type { FieldKey } from "../../../src/harnesses/contract/paths.ts";
+import type { FieldKey } from "../../../src/harnesses/contract/walk/paths.ts";
 import type { JsonValue } from "../../../src/shared/json.ts";
 
 const ISO_TIME = "2026-03-05T02:00:00.000Z";
@@ -273,7 +273,7 @@ function freePositionsUnder(
 /**
  * Every position of the records a walk reads (WALKED_ROOTS) the ATIF schema types as a free object, in the grammar
  * with every index as `[]`: the independent enumeration the walks' reading of the schema (`schemaAt` in
- * src/harnesses/contract/paths.ts) is held to.
+ * src/harnesses/contract/walk/paths.ts) is held to.
  */
 export function freeJsonPositions(): Set<string> {
   return new Set(

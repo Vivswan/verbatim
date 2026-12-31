@@ -39,7 +39,7 @@ import { isPresent, realInside } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { lines } from "../../../shared/lines.ts";
-import type { Turn } from "../../contract/records.ts";
+import type { Turn } from "../../contract/records/records.ts";
 import {
   ENDPOINT_VAR,
   EXAMPLE_COMPACTION_PROMPT,

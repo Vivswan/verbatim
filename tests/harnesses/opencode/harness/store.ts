@@ -14,7 +14,7 @@ import {
   type Step,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";

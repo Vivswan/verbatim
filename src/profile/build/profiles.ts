@@ -10,8 +10,12 @@ import {
   installedVersion,
   type Harness as Plugin,
   verifiedClauseFor,
-} from "../../harnesses/contract/harness.ts";
-import { type Binary, type HarnessRef, printHarnessRef } from "../../harnesses/contract/records.ts";
+} from "../../harnesses/contract/harness/harness.ts";
+import {
+  type Binary,
+  type HarnessRef,
+  printHarnessRef,
+} from "../../harnesses/contract/records/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { tempRoot } from "../../shared/temp.ts";

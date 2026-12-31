@@ -1,5 +1,5 @@
 // A plug-in's readers accept a range of harness versions and decide by version through behavior files, each rule
-// declaring its range (src/harnesses/contract/behavior.ts), and the line's two ends sit in harness/lines.ts. A version
+// declaring its range (src/harnesses/contract/harness/behavior.ts), and the line's two ends sit in harness/lines.ts. A version
 // written anywhere else in a plug-in is a rule the guards cannot see, so a line is dropped by raising the floor and
 // deleting what the dead-rules test lists, nothing more. The rule names a string, a template chunk, an object key, a string
 // literal type, or a template literal type's chunk holding a version-shaped token that is not itself the string or template value of a `range:` member; a comment is prose and is not read. biome.local.jsonc

@@ -10,8 +10,8 @@ import { visit as scanJson } from "jsonc-parser/lib/esm/main.js";
 import { compareNumber } from "lossless-json";
 import { visit } from "tree-visit";
 import type { Mutable } from "../atif/document/util.ts";
-import { fieldPath } from "../harnesses/contract/paths.ts";
-import { refuseField, refuseKeys, type UnsupportedField } from "../harnesses/contract/walk.ts";
+import { fieldPath } from "../harnesses/contract/walk/paths.ts";
+import { refuseField, refuseKeys, type UnsupportedField } from "../harnesses/contract/walk/walk.ts";
 import { childrenOf, isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts";
 import { spellsBlockText } from "./openai-chat.ts";
 import type {

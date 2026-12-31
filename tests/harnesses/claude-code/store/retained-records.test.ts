@@ -12,7 +12,7 @@ import {
 import schema from "../../../../src/harnesses/claude-code/store/record.schema.json" with {
   type: "json",
 };
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
   type Case,

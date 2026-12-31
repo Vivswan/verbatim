@@ -8,7 +8,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath } from "../../contract/paths.ts";
+import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
 import schema from "./record.schema.json" with { type: "json" };
 
 // The keywords whose fault names a property the instance path does not reach: one missing, one past the record, one

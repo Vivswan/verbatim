@@ -5,7 +5,7 @@
 // a key the reader never emits would vanish on write. The enumeration is of the fixtures' objects, so each census
 // also holds its fixtures to the objects its schema declares (schema-objects.ts) and plants what they lack.
 import { updateInUnsafe } from "@thi.ng/paths";
-import { atOrUnder, type FieldKey, fieldKeys } from "../../../src/harnesses/contract/paths.ts";
+import { atOrUnder, type FieldKey, fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonValue } from "../../../src/shared/json.ts";
 
 /** The mutations a census plants at every object of a retained record. */

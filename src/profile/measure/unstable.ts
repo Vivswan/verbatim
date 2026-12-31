@@ -9,7 +9,7 @@
 // alone owns it.
 import { diffWordsWithSpace } from "diff";
 import { uniq, uniqBy } from "es-toolkit";
-import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
+import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import type { NamedSpan, Span } from "../../request/records.ts";
 import type { Prompt, UnstableNamer, Variation } from "../store/records.ts";
 import { type DiffEntry, pathOf } from "./diff.ts";

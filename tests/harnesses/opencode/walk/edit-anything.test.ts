@@ -33,12 +33,12 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { fieldKeys, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   SESSION_DERIVED,
   UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/walk.ts";
+} from "../../../../src/harnesses/contract/walk/walk.ts";
 import {
   HARNESS_NAME,
   isAttachment,

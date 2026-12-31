@@ -20,12 +20,12 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   type FieldKey,
   fieldPath,
   trajectoryKeys,
-} from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/walk/paths.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import {
   RECORD_SCHEMA,

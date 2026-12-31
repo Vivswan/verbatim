@@ -21,13 +21,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Harness } from "../../../src/harnesses/contract/harness.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Binary,
   Placement,
   SessionDocument,
   Turn,
-} from "../../../src/harnesses/contract/records.ts";
+} from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,

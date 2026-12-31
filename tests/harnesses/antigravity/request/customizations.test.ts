@@ -11,7 +11,7 @@ import {
   rulesBlock,
   skillRoots,
 } from "../../../../src/harnesses/antigravity/request/customizations.ts";
-import type { Placement } from "../../../../src/harnesses/contract/records.ts";
+import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { repositoryDirectories } from "../../../../src/shared/fs.ts";
 import { withScratch } from "../harness/shared.ts";
 

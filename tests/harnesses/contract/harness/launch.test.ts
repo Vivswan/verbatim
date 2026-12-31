@@ -15,9 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { quote } from "shlex";
-import { type NpmLaunchSpec, npmLaunch } from "../../../src/harnesses/contract/launch.ts";
-import { onPath, tmpdirScope, withVariable } from "../../helpers/host/env.ts";
-import { platformPackage, withRegistry } from "../../helpers/host/npm.ts";
+import {
+  type NpmLaunchSpec,
+  npmLaunch,
+} from "../../../../src/harnesses/contract/harness/launch.ts";
+import { onPath, tmpdirScope, withVariable } from "../../../helpers/host/env.ts";
+import { platformPackage, withRegistry } from "../../../helpers/host/npm.ts";
 
 const VERSION_LINE = /^tool v(\S+)/;
 const FETCHED = "9.9.9";

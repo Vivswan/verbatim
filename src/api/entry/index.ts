@@ -77,7 +77,7 @@ export {
   verifiedClauseFor,
   WriteAfterDropError,
   withDropped,
-} from "../../harnesses/contract/harness.ts";
+} from "../../harnesses/contract/harness/harness.ts";
 export {
   type Binary,
   type Compaction,
@@ -94,9 +94,12 @@ export {
   type SessionTail,
   type Turn,
   type UserTurn,
-} from "../../harnesses/contract/records.ts";
-export { sessionDocumentOf, streamOf } from "../../harnesses/contract/stream.ts";
-export { type UnsupportedField, UnsupportedFieldsError } from "../../harnesses/contract/walk.ts";
+} from "../../harnesses/contract/records/records.ts";
+export { sessionDocumentOf, streamOf } from "../../harnesses/contract/records/stream.ts";
+export {
+  type UnsupportedField,
+  UnsupportedFieldsError,
+} from "../../harnesses/contract/walk/walk.ts";
 export {
   type Concurrency,
   ConcurrencyError,

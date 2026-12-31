@@ -20,11 +20,11 @@ import type {
   EnvInput,
   Launch,
   ResumeInput,
-} from "../../contract/harness.ts";
-import { unlimited } from "../../contract/harness.ts";
-import { headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
-import type { Binary } from "../../contract/records.ts";
-import { parseHarnessRef } from "../../contract/records.ts";
+} from "../../contract/harness/harness.ts";
+import { unlimited } from "../../contract/harness/harness.ts";
+import { headerJson, headerVariable, versionRun } from "../../contract/harness/launch.ts";
+import type { Binary } from "../../contract/records/records.ts";
+import { parseHarnessRef } from "../../contract/records/records.ts";
 import {
   ENDPOINT_VAR,
   EXAMPLE_NAME,

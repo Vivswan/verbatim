@@ -32,7 +32,7 @@ import type { Mutable } from "../../../atif/document/util.ts";
 import { compact } from "../../../request/util.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, parsedObject } from "../../../shared/json.ts";
-import type { SessionDocument } from "../../contract/records.ts";
+import type { SessionDocument } from "../../contract/records/records.ts";
 import { blockKind } from "../harness/blocks.ts";
 import { type ItemEnd, itemStatusOf, stopReasonOf, turnEndOf } from "../harness/end-state.ts";
 import {

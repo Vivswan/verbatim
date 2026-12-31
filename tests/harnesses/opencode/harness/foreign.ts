@@ -4,7 +4,7 @@
 // field on a document), and the fresh one the writer tests hand to `to`.
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 

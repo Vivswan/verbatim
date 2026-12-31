@@ -9,9 +9,13 @@ import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/d
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
-import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import {
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+} from "../../../../src/harnesses/contract/walk/paths.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { type AtifField, type AtifShape, atifFields, shaped } from "../../census/atif-schema.ts";
 import {

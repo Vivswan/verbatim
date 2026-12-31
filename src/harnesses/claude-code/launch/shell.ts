@@ -11,7 +11,7 @@
 
 import { basename, delimiter, isAbsolute, resolve } from "node:path";
 import which from "which";
-import type { SlotInputs, SlotValueRule } from "../../contract/records.ts";
+import type { SlotInputs, SlotValueRule } from "../../contract/records/records.ts";
 import { requestSettings, SHELL_VARIABLE } from "../request/settings.ts";
 
 const LOGIN_VARIABLE = "SHELL";
