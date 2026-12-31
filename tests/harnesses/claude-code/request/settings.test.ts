@@ -13,9 +13,18 @@
 
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
+import { anthropic } from "../../../../src/request/anthropic.ts";
+import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
-import { settingsPlacement, withScratch } from "../harness/fixtures.ts";
+import {
+  bodyEffortOf,
+  foreignDocument,
+  settingsLab,
+  settingsPlacement,
+  withScratch,
+} from "../harness/fixtures.ts";
 
 // The settings keys read, each at the values the reader keeps (every one measured; a capture measured a few more,
 // kept out as another file's words), the booleans at both: the followed keys at a value the derive renders; `$schema`, `permissions.allow`, `permissions.ask`, and `permissions.defaultMode` as
@@ -1259,5 +1268,100 @@ test("an alias target variable is quiet under a request naming a full model id a
     }
     set(files.user, { env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "2" } });
     expect(requestSettings(placement, "sonnet").unrenderable).toEqual([]);
+  });
+});
+
+// Measured under claude-fable-5-1 (GAPS `settings-files`): the variable moved the body's control and the new turn's
+// over rows at xhigh and took the Agent tool's `effort` parameter away, a later file's variable won.
+test("the env effort variable sets the body's control and the new turn's over the session's own, takes the Agent tool's effort parameter, and the later file wins, user, project, local", async () => {
+  const foreign = foreignDocument();
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    const { files, set, env, at } = lab;
+    const unset = bodyEffortOf(at(foreign));
+    expect(unset).not.toBe("low");
+    expect(lab.agentParameters(at(foreign))).toContain("effort");
+
+    set(files.user, env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }));
+    const opening = at(foreign);
+    expect(bodyEffortOf(opening)).toBe("low");
+    expect(lab.controls(opening)).toEqual([{ effort: "low" }]);
+    expect(lab.agentParameters(opening)).not.toContain("effort");
+
+    expect(bodyEffortOf(at(lab.stored(), lab.fixturePlacement))).toBe("xhigh");
+    set(files.fixtureUser, env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }));
+    const overridden = at(lab.stored(), lab.fixturePlacement);
+    expect(bodyEffortOf(overridden)).toBe("low");
+    expect(lab.controls(overridden)).toEqual([{ effort: "xhigh" }, { effort: "low" }]);
+
+    set(files.project, env({ CLAUDE_CODE_EFFORT_LEVEL: "xhigh" }));
+    expect(bodyEffortOf(at(foreign))).toBe("xhigh");
+    set(files.local, env({ CLAUDE_CODE_EFFORT_LEVEL: "medium" }));
+    expect(bodyEffortOf(at(foreign))).toBe("medium");
+
+    set(files.local, env({ CLAUDE_CODE_EFFORT_LEVEL: "auto" }));
+    expect(() => at(foreign)).toThrow(files.local);
+    set(files.local, env({ CLAUDE_CODE_EFFORT_LEVEL: "max" }));
+    expect(() => at(foreign)).toThrow(files.local);
+  });
+});
+
+// Measured: a cap of low alone drew low on the body and the control, and low beside a variable of high drew low;
+// the cases no capture measured refuse by file.
+test("maxEffortLevel caps the variable and the default, clamps max, leaves a lower variable, and is no cap at max; a second file's cap, a stored turn above it, and a cap under modelSettings refuse", async () => {
+  const foreign = foreignDocument();
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    const { files, set, env, at } = lab;
+    const unset = bodyEffortOf(at(foreign));
+
+    set(files.user, { maxEffortLevel: "low" });
+    expect(bodyEffortOf(at(foreign))).toBe("low");
+    expect(lab.controls(at(foreign))).toEqual([{ effort: "low" }]);
+    set(files.user, { maxEffortLevel: "low", ...env({ CLAUDE_CODE_EFFORT_LEVEL: "high" }) });
+    expect(bodyEffortOf(at(foreign))).toBe("low");
+    set(files.user, { maxEffortLevel: "medium", ...env({ CLAUDE_CODE_EFFORT_LEVEL: "max" }) });
+    expect(bodyEffortOf(at(foreign))).toBe("medium");
+    set(files.user, { maxEffortLevel: "xhigh", ...env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }) });
+    expect(bodyEffortOf(at(foreign))).toBe("low");
+    set(files.user, { maxEffortLevel: "max" });
+    expect(bodyEffortOf(at(foreign))).toBe(unset);
+
+    set(files.user, { maxEffortLevel: "low" });
+    set(files.project, { maxEffortLevel: "medium" });
+    expect(() => at(foreign)).toThrow(files.project);
+    set(files.project, undefined);
+    set(files.user, { modelSettings: { "claude-fable-5-1": { maxEffortLevel: "low" } } });
+    expect(() => at(foreign)).toThrow(/modelSettings/);
+    set(files.fixtureUser, { maxEffortLevel: "low" });
+    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(/xhigh/);
+  });
+});
+
+// The betas switch loads the deferred tools' schemas inline, which no profile keeps (measured), so it refuses by
+// the file a live run lays from the config directory into the sandbox's; `0` leaves the request as it was.
+test("the betas switch refuses naming the user settings file, the one the live placement lays under the sandbox home; off, it leaves the request as it was", async () => {
+  const foreign = foreignDocument();
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    const { files, set, env, at, placement } = lab;
+    const control = anthropic.render(at(foreign));
+
+    set(files.user, env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" }));
+    expect(() => at(foreign)).toThrow(files.user);
+    const laid = (await placementLayout(harness, placement))({
+      ...placement,
+      home: join(scratch, "sandbox"),
+    });
+    expect(laid).toContainEqual(
+      expect.objectContaining({
+        kind: "file",
+        root: "home",
+        path: "settings.json",
+        bytes: Buffer.from(JSON.stringify(env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" }))),
+      }),
+    );
+    set(files.user, env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "0" }));
+    expect(anthropic.render(at(foreign))).toEqual(control);
   });
 });

@@ -1,6 +1,7 @@
 // Both round trips the writer must hold: a session this store wrote comes back byte for byte, sidechain included
 // and its meta file as the same JSON, and a document from another harness survives a pass through the store with only the namespace added.
 // A writer that reordered rows, dropped a side row, or re-spelled a block would pass every other test.
+
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
@@ -28,7 +29,8 @@ import {
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
@@ -2398,5 +2400,37 @@ test("a response row holding end_turn beside a tool_use block reads as tools, an
     expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(given, "utf8"));
     const reread = await readSession(written.paths[0] ?? "");
     expect(withoutNamespace(reread.trajectory)).toEqual(withoutNamespace(read.trajectory));
+  });
+});
+
+// The launcher passes a resume the last `perTurnEffort` of every assistant row in the written file, the harness's
+// own response row among them (GAPS per-turn-control, synthetic-row); the derive reads each step's rows through
+// the rows the writer plans (mainFileRows), so a synthetic row's effort must reach it as the file gives it to the launcher.
+test("the derive reads a turn's effort off the harness's own response row as the launcher reads it off the written file", async () => {
+  const efforts: Record<string, string> = {
+    "00000000-0000-4000-8000-000000000509": "medium",
+    "00000000-0000-4000-8000-000000000511": "xhigh",
+  };
+  const rows = (await rowsOf<StoreRow>(OWN_ROWS_SESSION)).map((row) => {
+    const effort = efforts[String(row.uuid)];
+
+    return effort === undefined ? row : { ...row, perTurnEffort: effort };
+  });
+  await withScratch(async (home) => {
+    const given = join(home, "given", relative(OWN_ROWS_HOME, OWN_ROWS_SESSION));
+    await writeRows(given, rows);
+    const read = await readSession(given);
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      osHome: join(home, "written"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const launcher = lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
+    const derive = mainFileRows(read, profile(), {
+      home: join(home, "derive"),
+      workspace: WORKSPACE,
+    }).efforts.findLast((effort) => effort !== undefined);
+    expect([launcher, derive]).toEqual(["xhigh", "xhigh"]);
   });
 });

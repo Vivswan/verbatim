@@ -1,17 +1,21 @@
-// The body a turn sends is composed from its steps' parts, whatever rows the steps were read from: a response read
-// from one row of several blocks (GAPS several-block-row) and a result row holding several results or a text after
-// its result (GAPS several-block-result-row) send what the same session read from one row per block sends, and so
-// does the session `to` writes from either, whose result and turn rows the harness merges on send
-// (`adjacent-user-rows`); the per-turn effort the derive reads off the rows the writer plans included.
+// The wire messages composed from the steps as the harness normalizes its rows for the API (wire.ts): which rows
+// await a response, the order of parallel calls' results, a call without a result, the two layouts, and what a
+// ToolSearch result carries on resume. A drift in the rendered request here is exactly the diff `request --check`
+// would print.
+
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { deleteInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import type { Blobs } from "../../../../src/atif/document/blobs.ts";
+import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import type {
   ApiRequestBlobRow,
   ApiRequestRow,
   AttachmentRow,
+  Block,
   Row,
   StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
@@ -21,48 +25,679 @@ import {
   composeMessages,
   type Layout,
   sentForms,
+  type TurnAttachment,
   turnControlOf,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOf as storeRecordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
-import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
+import { LONG_STEPS } from "../../../../src/profile/probe/suite/long.ts";
+import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
+import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Request } from "../../../../src/request/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
+  COMPACTION_PROMPT,
+  conversation,
+  derive,
   FORKED_SESSION,
   FULL_SESSION,
+  FULL_TREE,
   filledProfile,
+  foreignDocument,
   fullHomeWith,
-  OWN_ROWS_HOME,
+  kept,
+  LISTING_ATTACHMENTS,
   OWN_ROWS_SESSION,
   oneBlockSession,
   PER_TURN_CONTROL_HOME,
   PER_TURN_CONTROL_SESSION,
+  PIECES,
+  PNG_BLOBS,
+  PNG_PART,
+  pendingDocument,
   profile,
   profileWithControl,
+  reference,
+  referenceBlock,
+  remindersProfile,
   rowsOf,
+  SESSION_ID,
+  SESSION_MODEL,
   SEVERAL_BLOCK_SESSION,
+  search,
+  suiteDocument,
+  TOOL_LOADED,
   TRAILING_TEXT_HOME,
   TRAILING_TEXT_SESSION,
+  textBlock,
+  texts,
+  UNCOMMITTED_STOP,
   WORKSPACE,
   withResultRow,
+  withRowsBeforeCompaction,
   withScratch,
   withSteps,
   withTextAfterResult,
+  wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
 import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
+const COMPACTION_PROMPT_ONE_TURN =
+  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
+
+test("an action no content part names still sends its tool_use, as the writer stores it", async () => {
+  const foreign = foreignDocument();
+  const [main] = foreign.trajectory.trajectories;
+  if (main === undefined) throw new Error("the fixture lost its trajectory");
+
+  const bare = {
+    ...foreign,
+    trajectory: {
+      ...foreign.trajectory,
+      trajectories: [
+        {
+          ...main,
+          steps: [
+            main.steps[0] ?? { source: "user" as const },
+            {
+              source: "agent" as const,
+              start_time: "2026-03-04T10:00:01Z",
+              content: [{ type: "text" as const, text: "Counting." }],
+              actions: [
+                {
+                  action_id: "call_bare",
+                  name: "Bash",
+                  arguments: { command: "wc -l notes.txt" },
+                  output: [{ type: "text" as const, text: "1 notes.txt" }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  await withScratch((home) => {
+    const request = derive(
+      bare,
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      {},
+    );
+    const [, response, result] = request.messages ?? [];
+    expect(response?.parts.map((part) => part.type)).toEqual(["text", "tool_call"]);
+    expect(result?.parts[0]).toMatchObject({ type: "tool_result", call_id: "call_bare" });
+  });
+});
+
+// The steps a suite member would carry, with the actions of one step given the harness's row records.
+function withActionRows(
+  steps: readonly Step[],
+  at: number,
+  lines: readonly (number | undefined)[],
+): Step[] {
+  // A result row as the reader retains it: the chain fields, its block without the content the step carries.
+  const recorded = (action: Action, k: number): Action => {
+    const line = lines[k];
+    if (line === undefined) return action;
+
+    const row: StoreRow = {
+      parentUuid: `row-${k - 1}`,
+      isSidechain: false,
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: action.action_id }] },
+      uuid: `row-${k}`,
+      timestamp: "2026-01-02T10:00:02.000Z",
+      sessionId: SESSION_ID,
+      cwd: WORKSPACE,
+      version: "2.1.358",
+      gitBranch: "",
+      userType: "external",
+      entrypoint: "sdk-cli",
+    };
+
+    return { ...action, extensions: kept(row, [], line) as Action["extensions"] };
+  };
+
+  return updateInUnsafe(steps, [at, "actions"], (actions: readonly Action[] = []) =>
+    actions.map(recorded),
+  );
+}
+
+// Measured on the probe's session after its own /compact: the command rows the harness writes in the user's voice
+// are user rows its resume never answers, so no synthetic response parts them from the turn.
+test("the harness's own command rows in user steps, the caveat, the command, and its output, await no response, each alone and together; a person's prompt does", async () => {
+  const foreign = foreignDocument();
+  const rows = [
+    userStep(
+      "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>",
+    ),
+    userStep(
+      "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>",
+    ),
+    userStep("<local-command-stdout>Compacted (ctrl+o to see full summary)</local-command-stdout>"),
+  ];
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const turn: Turn = { type: "user", text: "Next." };
+    const steps = foreign.trajectory.trajectories[0]?.steps.slice(0, 4) ?? [];
+    for (const tail of [...rows.map((row) => [row]), rows]) {
+      const quiet = withSteps(foreign, [...steps, ...tail]);
+      const messages = derive(quiet, turn, placement, {}).messages ?? [];
+      expect(JSON.stringify(messages)).not.toContain("No response requested.");
+      expect(texts(messages.at(-2)).slice(-tail.length - 1)).toEqual([
+        ...tail.map((row) => `${textOf(row)}\n`),
+        "Next.",
+      ]);
+    }
+
+    const asked = withSteps(foreign, [...steps, userStep("Also count the words.")]);
+    expect(JSON.stringify(derive(asked, turn, placement, {}).messages)).toContain(
+      "No response requested.",
+    );
+    // A person's words beside, between, or inside the harness's wrappers are the person's.
+    for (const text of [
+      `${textOf(rows[2])}\nWhy does this differ from\n${textOf(rows[2])}`,
+      "<command-name>/compact</command-name>\nWhy are the arguments empty?\n<command-message>compact</command-message>\n<command-args></command-args>",
+      "<command-name>Which closing tag goes here?</command-args>",
+    ]) {
+      const quoted = withSteps(foreign, [...steps, userStep(text)]);
+      expect(JSON.stringify(derive(quoted, turn, placement, {}).messages)).toContain(
+        "No response requested.",
+      );
+    }
+  });
+});
+
+function textOf(step: Step | undefined): string {
+  const [part] = step?.content ?? [];
+
+  return part?.type === "text" ? part.text : "";
+}
+
+const PERSONS_PROMPTS: readonly Step[] = [
+  userStep("<div>Fix this tag</div>"),
+  { source: "user", content: [PNG_PART] },
+  // A command row the harness wrote, with an image the person put beside it: the person's.
+  {
+    source: "user",
+    content: [
+      { type: "text", text: "<local-command-stdout>Compacted</local-command-stdout>" },
+      PNG_PART,
+    ],
+  },
+];
+
+// Only the command rows the probe measured are the harness's own: a tagged or image-only prompt of the person's is
+// answered before the next turn, in a plain history and in one that ends in a compaction.
+test("a person's prompt that opens with a tag or carries no text awaits a response, after a compaction too", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const turn: Turn = { type: "user", text: "Next." };
+    const steps = foreign.trajectory.trajectories[0]?.steps ?? [];
+    for (const prompt of PERSONS_PROMPTS) {
+      const plain = { ...withSteps(foreign, [...steps.slice(0, 4), prompt]), blobs: PNG_BLOBS };
+      const messages = derive(plain, turn, placement, {}).messages ?? [];
+      expect(texts(messages.at(-3))).toEqual(["No response requested."]);
+      expect(texts(messages.at(-2)).at(-1)).toBe("Next.");
+
+      // Right after the fixture's compaction (its fifth step), the prompt joins the summary's message and is
+      // answered before the next turn.
+      const compacted = { ...withSteps(foreign, [...steps.slice(0, 5), prompt]), blobs: PNG_BLOBS };
+      const after = derive(compacted, turn, placement, {}).messages ?? [];
+      const summary = steps[4]?.compaction?.summary ?? "";
+      const joined = after.at(-4)?.parts.at(-1);
+      expect(summary).not.toBe("");
+      expect(texts(after.at(-4))[0]).toStartWith(summary);
+      expect(texts(after.at(-3))).toEqual(["No response requested."]);
+      const seen = joined?.type === "text" ? joined.text : joined?.type;
+      const last = prompt.content?.at(-1);
+      expect(seen).toBe(last?.type === "text" ? last.text : "image");
+    }
+  });
+});
+
+// The same classification decides the situation after the harness's own compaction: such a prompt answered after it
+// makes the next turn one more turn, not a reopening with the date and attribution again.
+test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's: the next turn reopens nothing", async () => {
+  const document = withRowsBeforeCompaction(await readSession(FULL_SESSION), LISTING_ATTACHMENTS);
+  await withScratch((home) => {
+    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    for (const prompt of PERSONS_PROMPTS) {
+      const continued = {
+        ...withSteps(document, [...steps, prompt, agentStep("Fixed.")]),
+        blobs: new Map([...document.blobs, ...PNG_BLOBS]) as Blobs,
+      };
+      const request = derive(continued, { type: "user", text: "Next." }, placement, {
+        model: SESSION_MODEL,
+      });
+      expect(texts(request.messages?.at(-1))).toEqual(["Next."]);
+      expect(JSON.stringify(request.messages)).not.toContain("Attribution for git commits");
+    }
+  });
+});
+
+// The build's two runs once disagreed on the order of two parallel reads' results: the harness sends them in the
+// order it wrote their rows, which is the order the calls finished.
+test("parallel calls' results follow the rows' order where the actions carry one, the call order where they carry none, and one without a row sits at the last recorded line as the writer places it, ties in call order", async () => {
+  const steps = [
+    userStep("Read both."),
+    agentStep("Two at once.", [
+      toolAction("call-1", "read_file", { path: "a.txt" }, "alpha\n"),
+      toolAction("call-2", "read_file", { path: "b.txt" }, "beta\n"),
+      toolAction("call-3", "read_file", { path: "c.txt" }, "gamma\n"),
+    ]),
+    agentStep("All read."),
+  ];
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const turn: Turn = { type: "user", text: "Next." };
+    const resultsOf = (document: SessionDocument): string[] =>
+      (derive(document, turn, placement, {}).messages?.[2]?.parts ?? []).map((part) =>
+        part.type === "tool_result" ? part.call_id : part.type,
+      );
+    expect(resultsOf(suiteDocument("probe-order", steps))).toEqual(["call-1", "call-2", "call-3"]);
+    expect(resultsOf(suiteDocument("probe-order", withActionRows(steps, 1, [9, 8, 7])))).toEqual([
+      "call-3",
+      "call-2",
+      "call-1",
+    ]);
+    // An edit added call-3 to a recorded response: its row lands at the recorded results' last line, after them.
+    expect(
+      resultsOf(suiteDocument("probe-order", withActionRows(steps, 1, [9, 8, undefined]))),
+    ).toEqual(["call-2", "call-1", "call-3"]);
+    // One added first lands at that line too, before the recorded result there, by call order.
+    expect(
+      resultsOf(suiteDocument("probe-order", withActionRows(steps, 1, [undefined, 8, 9]))),
+    ).toEqual(["call-2", "call-1", "call-3"]);
+  });
+});
+
+// Measured on the with-image member as the store carries it (its image output dropped): the harness strips a call
+// no result answers, and its compaction leaves out the response after that call.
+test("a call without a result goes without its tool_use block; the compaction after it leaves out the response that followed and sends the prompt alone", async () => {
+  const carried: SessionDocument = {
+    trajectory: deleteInUnsafe(WITH_IMAGE.trajectory, [
+      "trajectories",
+      0,
+      "steps",
+      1,
+      "actions",
+      0,
+      "output",
+    ]),
+    blobs: new Map(),
+  };
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const next = derive(carried, WITH_IMAGE.turn, placement, {});
+    expect(next.messages?.[1]?.parts.map((part) => part.type)).toEqual(["text"]);
+    expect(texts(next.messages?.[2])).toEqual(["A single dot."]);
+
+    const compact = derive(carried, { type: "compact" }, placement, {});
+    // A session the harness opens gets the date alone with its compaction, after the prompt.
+    expect(compact.messages?.map((message) => texts(message)[0]?.slice(0, 14))).toEqual([
+      "What is in dot",
+      "Looking at it.",
+      "CRITICAL: Resp",
+      "Today's date i",
+    ]);
+    const marked = compact.messages?.[1]?.parts[0];
+    expect(marked?.type === "text" ? marked.extras?.cache_control : undefined).toEqual({
+      type: "ephemeral",
+    });
+  });
+});
+
+// Measured on five compactions: the long member's final response stays out of the compaction request and the prompt
+// joins the last results; a user turn after the last call sends the whole history and the prompt on its own.
+test("the compaction request leaves out the response after the last call's results unless a user turn followed that call", async () => {
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const tidy = derive(
+      suiteDocument("probe-long", LONG_STEPS),
+      { type: "compact" },
+      placement,
+      {},
+    );
+    // The date the opening compaction carries follows the prompt's message.
+    const last = tidy.messages?.at(-2);
+    expect(
+      last?.parts.map((part) => (part.type === "tool_result" ? part.call_id : part.type)),
+    ).toEqual(["call-5", "call-6", "text"]);
+    expect(texts(last).at(-1)).toBe(COMPACTION_PROMPT_ONE_TURN);
+    expect(texts(tidy.messages?.at(-1))[0]).toStartWith("Today's date is");
+    expect(JSON.stringify(tidy.messages)).not.toContain("The notes are tidy.");
+
+    const continued = derive(
+      suiteDocument("probe-long-continued", [
+        ...LONG_STEPS,
+        userStep("Again."),
+        agentStep("Done."),
+      ]),
+      { type: "compact" },
+      placement,
+      {},
+    );
+    expect(texts(continued.messages?.at(-2))).toEqual([COMPACTION_PROMPT]);
+    expect(JSON.stringify(continued.messages)).toContain("The notes are tidy.");
+    expect(texts(continued.messages?.at(-3))).toEqual(["Done."]);
+  });
+});
+
+// A session the harness wrote: `call` answered, the budget row it persisted after the result, then its response.
+function withBudgetRow(
+  call: Action = toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t"),
+): SessionDocument {
+  const budgetRow = {
+    type: "attachment",
+    uuid: "b1",
+    attachment: { type: "total_tokens_reminder", text: PIECES.budget },
+    renderedRole: "system",
+    rendered: [{ content: wrapped(PIECES.budget) }],
+  } as unknown as StoreRow;
+  const steps: Step[] = [
+    userStep("Read it."),
+    agentStep("Reading.", [call]),
+    {
+      source: "system",
+      content: [{ type: "text", text: wrapped(PIECES.budget) }],
+      extensions: kept(budgetRow),
+    },
+    agentStep("Done."),
+  ];
+
+  return suiteDocument("budget-doc", steps);
+}
+
+function blockTexts(message: { content: readonly Block[] }): string[] {
+  return message.content.map((block) =>
+    typeof block.text === "string" ? block.text : JSON.stringify(block.content),
+  );
+}
+
+// Under the reminders layout a turn's reminders of both sides form one list of wrapped blocks before the text with
+// no newline among them, the block before the text takes the seam newline, a system-side row after a tool result
+// rides inside that result's trimmed content, and no system message is sent; under system turns the same pieces
+// split as before.
+test("the reminders layout: one wrapped list before the text, the seam newline on its last block, a budget row folded into the result it follows, no system message; system turns split the same pieces, bare or each in a reminder", () => {
+  const main = rootTrajectory(withBudgetRow().trajectory);
+  const attachment = (side: TurnAttachment["side"], text: string): TurnAttachment => ({
+    side,
+    blocks: [textBlock(text) as Block],
+    origins: [{ from: "injected", kind: "reminder" }],
+  });
+  const turnOf = () => ({
+    kind: "user" as const,
+    text: "Next.",
+    attachments: [
+      attachment("system", PIECES.budget),
+      attachment("system", PIECES.date),
+      attachment("prompt", wrapped(PIECES.attribution)),
+    ],
+  });
+
+  const reminders = composeMessages(main, new Map(), "reminders", "all", { turnOf }).messages;
+  expect(reminders.map((message) => message.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+  ]);
+  expect(blockTexts(reminders[2] as ComposedMessage)).toEqual([
+    JSON.stringify(`line\n\n${wrapped(PIECES.budget)}`),
+  ]);
+  expect(blockTexts(reminders[4] as ComposedMessage)).toEqual([
+    wrapped(PIECES.budget),
+    wrapped(PIECES.date),
+    `${wrapped(PIECES.attribution)}\n`,
+    "Next.",
+  ]);
+
+  const systemTurns = composeMessages(main, new Map(), "system-turns", "all", { turnOf }).messages;
+  expect(systemTurns.map((message) => message.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "system",
+    "assistant",
+    "user",
+    "system",
+  ]);
+  expect(blockTexts(systemTurns[2] as ComposedMessage)).toEqual([JSON.stringify("line\t")]);
+  expect(blockTexts(systemTurns[3] as ComposedMessage)).toEqual([PIECES.budget]);
+  expect(blockTexts(systemTurns[5] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.attribution)}\n`,
+    "Next.",
+  ]);
+  expect(blockTexts(systemTurns[6] as ComposedMessage)).toEqual([
+    `${PIECES.budget}\n\n${PIECES.date}`,
+  ]);
+
+  // The wrapped system turns (measured under claude-sonnet-5) carry the same pieces, each in a reminder.
+  const wrappedTurns = composeMessages(main, new Map(), "wrapped-system-turns", "all", {
+    turnOf,
+  }).messages;
+  expect(wrappedTurns.map((message) => message.role)).toEqual(
+    systemTurns.map((message) => message.role),
+  );
+  expect(blockTexts(wrappedTurns[2] as ComposedMessage)).toEqual([JSON.stringify("line\t")]);
+  expect(blockTexts(wrappedTurns[3] as ComposedMessage)).toEqual([wrapped(PIECES.budget)]);
+  expect(blockTexts(wrappedTurns[5] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.attribution)}\n`,
+    "Next.",
+  ]);
+  expect(blockTexts(wrappedTurns[6] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.budget)}\n\n${wrapped(PIECES.date)}`,
+  ]);
+});
+
+// A ToolSearch result as the harness sends it on resume, measured in the fence on hand-authored sessions at
+// 2.1.353 (fable, the three 5-5 strings, sonnet-4-5) and on a real session by the field tier: each reference
+// naming a tool the run lacks goes, `Tool loaded.` follows the message's results once per result still referencing
+// a tool, and a result emptied that way says so in one text; the session's own run had every tool it referenced.
+const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
+
+const RUN_TOOLS: ReadonlySet<string> = new Set(["WebFetch", "WebSearch", "Read"]);
+
+function resultOf(id: string, content: JsonValue): Block {
+  return { type: "tool_result", tool_use_id: id, content } as Block;
+}
+
+test("a ToolSearch result goes out with the references the run has and `Tool loaded.` after the message's results, one per result still referencing a tool; an emptied result says so; the session's own run keeps every reference", () => {
+  const read = toolAction("read_1", "Read", { file_path: "/w/a" }, "line");
+  const cases: readonly [string, readonly Action[], readonly Block[]][] = [
+    [
+      "one reference",
+      [search("s1", [reference("WebFetch")])],
+      [resultOf("s1", [referenceBlock("WebFetch")]), textBlock(TOOL_LOADED) as Block],
+    ],
+    [
+      "two references, one text",
+      [search("s1", [reference("WebFetch"), reference("WebSearch")])],
+      [
+        resultOf("s1", [referenceBlock("WebFetch"), referenceBlock("WebSearch")]),
+        textBlock(TOOL_LOADED) as Block,
+      ],
+    ],
+    [
+      "an unknown name goes, the known stays",
+      [search("s1", [reference("WebFetch"), reference("NoSuchTool")])],
+      [resultOf("s1", [referenceBlock("WebFetch")]), textBlock(TOOL_LOADED) as Block],
+    ],
+    [
+      "every reference gone: the removal text, no loaded text",
+      [search("s1", [reference("NoSuchTool")])],
+      [resultOf("s1", [textBlock(REFERENCES_REMOVED)])],
+    ],
+    [
+      "every reference gone beside a text: the text stands alone",
+      [search("s1", [reference("NoSuchTool"), { type: "text", text: "Loaded one." }])],
+      [resultOf("s1", [textBlock("Loaded one.")])],
+    ],
+    [
+      "a batch with a Read: the text after both results",
+      [search("s1", [reference("WebFetch")]), read],
+      [
+        resultOf("s1", [referenceBlock("WebFetch")]),
+        resultOf("read_1", "line"),
+        textBlock(TOOL_LOADED) as Block,
+      ],
+    ],
+    [
+      "two searches in a batch: two texts after both results",
+      [search("s1", [reference("WebFetch")]), search("s2", [reference("WebSearch")])],
+      [
+        resultOf("s1", [referenceBlock("WebFetch")]),
+        resultOf("s2", [referenceBlock("WebSearch")]),
+        textBlock(TOOL_LOADED) as Block,
+        textBlock(TOOL_LOADED) as Block,
+      ],
+    ],
+  ];
+  for (const [name, actions, content] of cases) {
+    const steps = [userStep("Load it."), agentStep("Searching.", actions), agentStep("Done.")];
+    const main = rootTrajectory(suiteDocument("search-doc", steps).trajectory);
+    const [, , results] = composeMessages(main, new Map(), "system-turns", RUN_TOOLS).messages;
+    expect(results?.content, name).toEqual(content);
+    // The message renders the step once a text rides beside its one result, as the wire's own rule reads it.
+    const step = stepIdAt(main, 1);
+    expect(results?.origin, name).toEqual(
+      content.length === 1 ? { from: "action", step, action: "s1" } : { from: "step", step },
+    );
+    expect(results?.blockOrigins, name).toEqual(
+      content.map((block) =>
+        block.type === "text" ? { from: "injected", kind: "tool-loaded" } : undefined,
+      ),
+    );
+  }
+
+  // The session's own run, which wrote its request index, had every tool its results reference.
+  const steps = [
+    userStep("Load it."),
+    agentStep("Searching.", [search("s1", [reference("NoSuchTool")])]),
+    agentStep("Done."),
+  ];
+  const main = rootTrajectory(suiteDocument("search-doc", steps).trajectory);
+  const [, , own] = composeMessages(main, new Map(), "system-turns", "all").messages;
+  expect(own?.content).toEqual([
+    resultOf("s1", [referenceBlock("NoSuchTool")]),
+    textBlock(TOOL_LOADED) as Block,
+  ]);
+
+  // Under the reminders layout a budget row after such a result rides as a wrapped block after the loaded text,
+  // not inside the result (sonnet-4-5); under system turns it is the system turn after the message.
+  const withBudget = rootTrajectory(
+    withBudgetRow(search("s1", [reference("WebFetch")])).trajectory,
+  );
+  const [, , folded] = composeMessages(withBudget, new Map(), "reminders", RUN_TOOLS).messages;
+  expect(folded?.content).toEqual([
+    resultOf("s1", [referenceBlock("WebFetch")]),
+    textBlock(TOOL_LOADED) as Block,
+    textBlock(wrapped(PIECES.budget)) as Block,
+  ]);
+  const [, , , turn] = composeMessages(withBudget, new Map(), "system-turns", RUN_TOOLS).messages;
+  expect(turn?.role).toBe("system");
+  expect(turn?.content).toEqual([textBlock(PIECES.budget) as Block]);
+});
+
+// A profile whose turn body shows the reminders layout opens a document from elsewhere with the pieces as wrapped
+// blocks of the user message in the harness's row order, the budget after the skills, the files regenerated, the
+// task reminder before the budget once ten assistant rows stand, and no system message.
+test("a reminders-layout profile opens a document from elsewhere as wrapped blocks in row order, the files regenerated, the task reminder before the budget at ten assistant rows", async () => {
+  await withScratch((scratch) => {
+    writeFileSync(join(scratch, "CLAUDE.md"), "# Project\n\nBe brief.\n");
+    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const turn = { type: "user", text: "Next." } as const;
+
+    const nine = deriveRequest(
+      conversation(8),
+      remindersProfile("claude-sonnet-4-5"),
+      turn,
+      placement,
+      {},
+    );
+    const opening = nine.messages?.at(-1);
+    // The wire role: the neutral record keeps `system` in extras, its own roles being user and assistant.
+    expect(nine.messages?.map((message) => message.extras?.role ?? message.role)).not.toContain(
+      "system",
+    );
+    expect(texts(opening).map((text) => text.slice(0, 40))).toEqual([
+      wrapped(PIECES.environment).slice(0, 40),
+      wrapped(PIECES.model).slice(0, 40),
+      wrapped(PIECES.deferred).slice(0, 40),
+      wrapped(PIECES.agents).slice(0, 40),
+      wrapped(PIECES.skills).slice(0, 40),
+      wrapped(PIECES.budget).slice(0, 40),
+      "<system-reminder>\nCodebase and user inst",
+      wrapped(PIECES.date).slice(0, 40),
+      wrapped(PIECES.attribution).slice(0, 40),
+      "Next.",
+    ]);
+    expect(texts(opening).at(-2)).toEndWith("</system-reminder>\n");
+    expect(texts(opening).at(-3)).toEndWith("</system-reminder>");
+
+    const ten = deriveRequest(
+      conversation(9),
+      remindersProfile("claude-sonnet-4-5"),
+      turn,
+      placement,
+      {},
+    );
+    const dueTexts = texts(ten.messages?.at(-1));
+    expect(dueTexts[5]).toBe(wrapped(PIECES.task));
+    expect(dueTexts[6]).toBe(wrapped(PIECES.budget));
+  });
+});
+
+// The seam newline is the one the merge put on the reminder before the text, and only that one goes with the fold:
+// a reminder whose own text ends in a newline keeps it when the block after it is the turn's own (no seam between
+// them) and the fold takes the reminder into the result.
+test("a reminder ending in its own newline folds whole beside a prompt block: the fold takes back the seam the merge added, never the reminder's own newline", async () => {
+  const document = await pendingDocument(UNCOMMITTED_STOP);
+  const note = "<system-reminder>\nA note.\n</system-reminder>\n";
+  const attachment = (side: TurnAttachment["side"], text: string): TurnAttachment => ({
+    side,
+    blocks: [textBlock(text) as Block],
+    origins: [{ from: "injected", kind: "reminder" }],
+  });
+  const turnOf = () => ({
+    kind: "user" as const,
+    text: "And now?",
+    attachments: [attachment("user", note), attachment("prompt", wrapped(PIECES.attribution))],
+  });
+
+  const { messages } = composeMessages(
+    rootTrajectory(document.trajectory),
+    document.blobs,
+    "system-turns",
+    "all",
+    { turnOf },
+  );
+  const joined = messages.at(-2);
+  expect(joined?.content.map((block) => block.type)).toEqual(["tool_result", "text", "text"]);
+  expect(joined?.content[0]?.content).toBe(`1\tprobe notes\n2\n\n${note}`);
+  expect(joined?.content.slice(1).map((block) => block.text)).toEqual([
+    `${wrapped(PIECES.attribution)}\n`,
+    "And now?",
+  ]);
+});
+
 const TURN: Turn = { type: "user", text: "Thanks." };
+
 // The model string the fixture rows were written under: a derive under it keeps the responses' reasoning (GAPS
 // `thinking-on-resume`), so the comparison sees every part.
 const ROWS_MODEL = "example-model";
@@ -85,6 +720,11 @@ function resultMessages(request: Request): string[][] {
     );
 }
 
+// The body a turn sends is composed from its steps' parts, whatever rows the steps were read from: a response read
+// from one row of several blocks (GAPS several-block-row) and a result row holding several results or a text after
+// its result (GAPS several-block-result-row) send what the same session read from one row per block sends, and so
+// does the session `to` writes from either, whose result and turn rows the harness merges on send
+// (`adjacent-user-rows`); the per-turn effort the derive reads off the rows the writer plans included.
 test("a session read from several-block rows, and the one `to` writes from it, derive the request the same session read from one row per block derives, for the main trajectory and for the sidechain", async () => {
   await withScratch(async (home) => {
     const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
@@ -322,38 +962,6 @@ test("the own-rows session derives as the harness resumes it: the flagged row dr
       ["user", ["Now summarize."]],
       ["assistant", ["No response requested."]],
     ]);
-  });
-});
-
-// The launcher passes a resume the last `perTurnEffort` of every assistant row in the written file, the harness's
-// own response row among them (GAPS per-turn-control, synthetic-row); the derive reads each step's rows through
-// the rows the writer plans (mainFileRows), so a synthetic row's effort must reach it as the file gives it to the launcher.
-test("the derive reads a turn's effort off the harness's own response row as the launcher reads it off the written file", async () => {
-  const efforts: Record<string, string> = {
-    "00000000-0000-4000-8000-000000000509": "medium",
-    "00000000-0000-4000-8000-000000000511": "xhigh",
-  };
-  const rows = (await rowsOf<StoreRow>(OWN_ROWS_SESSION)).map((row) => {
-    const effort = efforts[String(row.uuid)];
-
-    return effort === undefined ? row : { ...row, perTurnEffort: effort };
-  });
-  await withScratch(async (home) => {
-    const given = join(home, "given", relative(OWN_ROWS_HOME, OWN_ROWS_SESSION));
-    await writeRows(given, rows);
-    const read = await readSession(given);
-    const written = await writeChecked(read, profile(), {
-      home: join(home, "written"),
-      osHome: join(home, "written"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
-    const launcher = lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
-    const derive = mainFileRows(read, profile(), {
-      home: join(home, "derive"),
-      workspace: WORKSPACE,
-    }).efforts.findLast((effort) => effort !== undefined);
-    expect([launcher, derive]).toEqual(["xhigh", "xhigh"]);
   });
 });
 

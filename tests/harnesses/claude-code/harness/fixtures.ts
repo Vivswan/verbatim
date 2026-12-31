@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
+import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
@@ -1160,4 +1161,84 @@ export async function settingsLab(scratch: string): Promise<SettingsLab> {
     stored: () => stored,
     profile: controlled,
   };
+}
+
+/**
+ * The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
+ * without the sentence on the summarization request itself, which the harness adds at two user turns or more.
+ */
+export const COMPACTION_PROMPT =
+  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
+
+/**
+ * Prompts of the person's that open like the harness's own text, or carry no text at all, with the blob the image names.
+ */
+export const PNG = Buffer.from("png");
+
+/** The blob store holding the one image the person's prompts name. */
+export const PNG_BLOBS: Blobs = new Map([[sha256Urn(PNG), PNG]]);
+
+/** The image part naming that blob by its digest. */
+export const PNG_PART = {
+  type: "image",
+  source: { media_type: "image/png", digest: sha256Urn(PNG) },
+} as const;
+
+function bodyControlOf(request: Request): JsonValue | undefined {
+  return (anthropic.render(request) as JsonObject).output_config;
+}
+
+/** The body's own `output_config.effort`, undefined where the body carries none. */
+export function bodyEffortOf(request: Request): JsonValue | undefined {
+  const control = bodyControlOf(request);
+
+  return isJsonObject(control) ? control.effort : undefined;
+}
+
+/** The budget the harness persisted after the result, told from the profile's full one by its count. */
+export const STORED_BUDGET = "<total_tokens>14990000 tokens left</total_tokens>";
+
+/**
+ * The stop row as the harness writes it when its `-p` run hits the limit with a tool result pending: the exit not
+ * committed, the count past the limit.
+ */
+export const UNCOMMITTED_STOP = {
+  type: "max_turns_reached",
+  maxTurns: 4,
+  turnCount: 5,
+  exitCommitted: false,
+} as const;
+
+/** Where the authored rows go: `opening` after the session's date row, `between` after the pending result. */
+interface PendingRows {
+  readonly opening?: readonly Step[];
+  readonly between?: readonly Step[];
+}
+
+/**
+ * The full fixture cut after the step whose call and result end the first turn, the authored rows at their places,
+ * then the harness's rows after a result at a stop: the persisted budget, and the stop row.
+ */
+export async function pendingDocument(
+  stop: JsonObject | undefined,
+  through = 7,
+  { opening = [], between = [] }: PendingRows = {},
+): Promise<SessionDocument> {
+  const document = await readSession(FULL_SESSION);
+  const steps = document.trajectory.trajectories[0]?.steps.slice(0, through) ?? [];
+  const budget = attachmentStep(
+    "budget-row",
+    { type: "total_tokens_reminder", text: STORED_BUDGET },
+    STORED_BUDGET,
+    "system",
+  );
+
+  return withSteps(document, [
+    ...steps.slice(0, 5),
+    ...opening,
+    ...steps.slice(5),
+    ...between,
+    budget,
+    ...(stop === undefined ? [] : [attachmentStep("stop-row", stop)]),
+  ]);
 }

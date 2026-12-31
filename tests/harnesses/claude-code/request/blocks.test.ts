@@ -1,6 +1,7 @@
-// What a resume announces of a placement that changed since the session's rows were written: the harness's own
-// wording and placement for the environment update, the date line, and the instruction files re-read, measured
-// in the fence at 2.1.353 (GAPS `resume-announcements`); a drift here is exactly the diff `request --check` prints.
+// The two reminders that quote files, the project's CLAUDE.md and the auto-memory file, in the harness's own
+// wording, and what a resume announces of a placement that changed since the session's rows were written: the
+// environment update, the date line, and the instruction files re-read, measured in the fence at 2.1.353 (GAPS
+// `resume-announcements`); a drift in the rendered request here is exactly the diff `request --check` prints.
 
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -11,11 +12,12 @@ import {
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
+  instructionsText,
   memoryPath,
   withLaunchLines,
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { projectSlug, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type {
@@ -30,6 +32,7 @@ import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import {
   chained,
+  derive,
   FULL_SESSION,
   FULL_SLOTS,
   FULL_TREE,
@@ -1105,5 +1108,187 @@ test("a compaction turn announces nothing: the request elsewhere on a later day 
     const elsewhere = derivedAt(document, moved, { date: "2026-03-05" }, compact);
     expect(elsewhere.messages).toEqual(derivedAt(document, here, {}, compact).messages);
     expect(JSON.stringify(elsewhere)).not.toContain(UPDATE_HEADING);
+  });
+});
+
+// The binary names its cwd resolved, so a relative or slash-ended workspace has the memory file of its resolved path.
+test("the memory file's path follows the resolved workspace: a trailing slash or a relative spelling names the same file", () => {
+  expect(memoryPath("/tmp/example-work/")).toBe(memoryPath("/tmp/example-work"));
+  expect(memoryPath(".")).toBe(memoryPath(process.cwd()));
+  expect(memoryPath(".")).not.toContain("/-/");
+});
+
+test("a reminder for a file the placement lacks is left out rather than quoted empty", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const request = derive(
+      foreign,
+      { type: "user", text: "Next." },
+      { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
+      {},
+    );
+    expect(texts(request.messages?.at(-2)).map((text) => text.slice(0, 29))).toEqual([
+      "<system-reminder>\nAttribution",
+      "Next.",
+    ]);
+  });
+});
+
+test("the memory reminder quotes the first 200 lines of the memory file, frontmatter and block comments gone, and says what it cut", async () => {
+  await withScratch((home) => {
+    const memoryDir = join(home, "projects", projectSlug(WORKSPACE), "memory");
+    mkdirSync(memoryDir, { recursive: true });
+    const lines = Array.from({ length: 250 }, (_line, index) => `- note ${index + 1}`);
+    writeFileSync(
+      join(memoryDir, "MEMORY.md"),
+      `---\ntitle: memory\n---\n<!-- a note to the maintainer -->\n# Memory\n\n${lines.join("\n")}\n`,
+    );
+    const request = derive(
+      foreignDocument(),
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+    );
+    const memory = texts(request.messages?.at(-2)).find((text) =>
+      text.includes("Auto-memory is shown below."),
+    );
+    const quoted = (memory ?? "").split("\n").filter((line) => line.startsWith("> "));
+    expect(quoted.slice(0, 2)).toEqual(["> # Memory", "> "]);
+    expect(quoted.slice(-3)).toEqual([
+      "> - note 198",
+      "> ",
+      '> WARNING: MEMORY.md is 252 lines (limit: 200). Only part of it was loaded: 52 of 252 lines were cut off, starting at line 201 ("- note 199"). Keep index entries to one line under ~200 chars; move detail into topic files.',
+    ]);
+    expect(quoted).toHaveLength(202);
+  });
+});
+
+test("a block-level HTML comment leaves the instruction reminder with the blank line after it, the text after its closer kept as it is; one in a code fence, one indented, one inside a line, and one never closed stay", async () => {
+  await withScratch((home) => {
+    const workspace = join(home, "work");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(
+      join(workspace, "CLAUDE.md"),
+      [
+        "<!-- hidden -->",
+        "",
+        "# Mine",
+        "```",
+        "<!-- kept -->",
+        "```",
+        "<!-- hidden",
+        "--> Follow this rule.",
+        "Keep this too.",
+        "   <!-- hidden, three spaces in -->",
+        "Right after it.",
+        "    <!-- kept as code -->",
+        "- a list item <!-- kept inline --> stays",
+        "<!-- never closed",
+        "stays as well",
+        "",
+      ].join("\n"),
+    );
+    const request = derive(
+      foreignDocument(),
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace, tree: workspace },
+    );
+    const instructions = texts(request.messages?.at(-2)).find((text) =>
+      text.includes("Codebase and user instructions"),
+    );
+    expect(instructions).toContain(
+      "codebase):\n\n# Mine\n```\n<!-- kept -->\n```\n Follow this rule.\nKeep this too.\nRight after it.\n    <!-- kept as code -->\n- a list item <!-- kept inline --> stays\n<!-- never closed\nstays as well\n</system-reminder>",
+    );
+    expect(instructions).not.toContain("hidden");
+  });
+});
+
+test("a code fence closes only on its own character, at least its length, with nothing after it", async () => {
+  await withScratch((home) => {
+    const workspace = join(home, "work");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(
+      join(workspace, "CLAUDE.md"),
+      [
+        "````md",
+        "```",
+        "<!-- kept one -->",
+        "~~~~",
+        "```` trailing",
+        "<!-- kept two -->",
+        "````",
+        "<!-- hidden -->",
+        "Be brief.",
+        "",
+      ].join("\n"),
+    );
+    const request = derive(
+      foreignDocument(),
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace, tree: workspace },
+    );
+    const instructions = texts(request.messages?.at(-2)).find((text) =>
+      text.includes("Codebase and user instructions"),
+    );
+    expect(instructions).toContain("<!-- kept one -->");
+    expect(instructions).toContain("<!-- kept two -->");
+    expect(instructions).toContain("````\nBe brief.\n</system-reminder>");
+    expect(instructions).not.toContain("hidden");
+  });
+});
+
+test("the memory reminder stops at 25,000 characters before the 200th line, cut at a line end, and previews the first line it dropped", async () => {
+  await withScratch((home) => {
+    const memoryDir = join(home, "projects", projectSlug(WORKSPACE), "memory");
+    mkdirSync(memoryDir, { recursive: true });
+    // 177-character lines (178 bytes: one two-byte letter), 141 of them under the cap with their newlines, as
+    // the binary kept them; a byte count would have stopped at 140.
+    const lines = Array.from(
+      { length: 150 },
+      (_line, index) =>
+        `- line ${String(index + 1).padStart(3, "0")} ${"abcdefghij".repeat(16)} cab\u00e9`,
+    );
+    writeFileSync(
+      join(memoryDir, "MEMORY.md"),
+      `# Memory\n- The probe likes short answers.\n${lines.join("\n")}\n- the final line\n`,
+    );
+    const request = derive(
+      foreignDocument(),
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+    );
+    const memory = texts(request.messages?.at(-2)).find((text) =>
+      text.includes("Auto-memory is shown below."),
+    );
+    const quoted = (memory ?? "").split("\n").filter((line) => line.startsWith("> "));
+    expect(quoted).toHaveLength(145);
+    expect(quoted[142]).toBe(`> ${lines[140]}`);
+    expect(quoted.slice(-2)).toEqual([
+      "> ",
+      `> WARNING: MEMORY.md is 26KB (limit: 24.4KB) \u2014 index entries are too long. Only part of it was loaded: ` +
+        `10 of 153 lines were cut off, starting at line 144 ("${lines[141]?.slice(0, 80)}\u2026"). Keep index entries to one line under ~200 chars; move detail into topic files.`,
+    ]);
+  });
+});
+
+// The derive reads the workspace's files under the tree and names them where the harness has them, at the claim:
+// a live run shows the tree there, so the reminder's path is the one the harness prints.
+test("the instruction reminder reads CLAUDE.md under the tree and names it under the workspace the session claims", async () => {
+  await withScratch((scratch) => {
+    const tree = join(scratch, "tree");
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(join(tree, "CLAUDE.md"), "Keep it short.\n");
+
+    const text = instructionsText({
+      home: scratch,
+      osHome: scratch,
+      workspace: "/home/example/project",
+      tree,
+    });
+
+    expect(text).toContain(
+      "Contents of /home/example/project/CLAUDE.md (project instructions, checked into the codebase):",
+    );
+    expect(text).toContain("Keep it short.");
+    expect(text).not.toContain(tree);
   });
 });
