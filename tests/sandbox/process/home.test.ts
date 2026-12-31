@@ -55,8 +55,10 @@ test("placement files land under the root each names, the harness home under the
 });
 
 // A file written with no mode lost its executable bit, and one written as text lost bytes that are no UTF-8; a
-// link is what a caller's tree has where a harness's own walk tells a link from a file.
-test("a laid file is written as its bytes with its mode, a laid link as the link, which a read follows, and a laid directory empty", async () => {
+// link is what a caller's tree has where a harness's own walk tells a link from a file. An empty directory is laid
+// as its own entry, under parents nothing else lays too, since one made only by what lay under it went missing and
+// a link to it dangled; a read-only file is laid writable by its owner.
+test("a laid file is written as its bytes with its mode, a laid link as the link, which a read follows, and a laid directory empty, nested under a home path or behind a link alike", async () => {
   using tmp = tmpdirScope("verbatim-home-test-");
   const blob = Buffer.from([0x89, 0x50, 0xff, 0xfe]);
   const laid: readonly Laid[] = [
@@ -68,8 +70,17 @@ test("a laid file is written as its bytes with its mode, a laid link as the link
       mode: 0o755,
     },
     { kind: "file", root: "workspace", path: "blob.bin", bytes: blob, mode: 0o600 },
+    {
+      kind: "file",
+      root: "workspace",
+      path: "config.toml",
+      bytes: Buffer.from("x\n"),
+      mode: 0o644,
+    },
     { kind: "link", root: "workspace", path: "CLAUDE.md", link: "AGENTS.md" },
+    { kind: "link", root: "workspace", path: "alias", link: "empty" },
     { kind: "directory", root: "workspace", path: "empty" },
+    { kind: "directory", root: "osHome", path: ".agents/skills" },
     laidText({ root: "workspace", path: "AGENTS.md", text: "rules\n" }),
   ];
 
@@ -78,9 +89,12 @@ test("a laid file is written as its bytes with its mode, a laid link as the link
   expect(statSync(join(home.workspace, "bin", "run")).mode & 0o777).toBe(0o755);
   expect(readFileSync(join(home.workspace, "blob.bin"))).toEqual(blob);
   expect(statSync(join(home.workspace, "blob.bin")).mode & 0o777).toBe(0o600);
+  expect(statSync(join(home.workspace, "config.toml")).mode & 0o777).toBe(0o644);
   expect(readlinkSync(join(home.workspace, "CLAUDE.md"))).toBe("AGENTS.md");
   expect(readFileSync(join(home.workspace, "CLAUDE.md"), "utf8")).toBe("rules\n");
   expect(readdirSync(join(home.workspace, "empty"))).toEqual([]);
+  expect(statSync(join(home.workspace, "alias")).isDirectory()).toBe(true);
+  expect(readdirSync(join(home.osHome, ".agents", "skills"))).toEqual([]);
   await home[Symbol.asyncDispose]();
   expect(tmp.leftovers()).toEqual([]);
 });

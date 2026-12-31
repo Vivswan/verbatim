@@ -15,7 +15,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -349,75 +348,27 @@ test("a file's bytes reach the layout and the laid tree unchanged", async () => 
   expect(readFileSync(join(home.workspace, "blob.bin"))).toEqual(BLOB);
 });
 
-// Written with no mode, a script the user runs as ./run lost its executable bit in the sandbox. The copy is the
-// sandbox's own: a launcher rewrites a laid config, so a read-only file is laid writable by its owner.
-test("an executable file keeps its mode through the layout and the laid tree, and a read-only one is laid writable by its owner", async () => {
-  using root = tmpdirScope("verbatim-placement-");
-  const workspace = join(root.path, "work");
-  plant(join(workspace, "run"), "#!/bin/sh\n");
-  chmodSync(join(workspace, "run"), 0o755);
-  plant(join(workspace, "config.toml"), "model = 'x'\n");
-  chmodSync(join(workspace, "config.toml"), 0o444);
-
-  const lay = await placementLayout(example, {
-    home: workspace,
-    osHome: workspace,
-    workspace,
-    tree: workspace,
-  });
-  await using home = await makeHome("default", example.launch.homeUnder, lay);
-
-  expect(lay(home)).toEqual([
-    {
-      kind: "file",
-      root: "workspace",
-      path: "config.toml",
-      bytes: Buffer.from("model = 'x'\n"),
-      mode: 0o644,
-    },
-    {
-      kind: "file",
-      root: "workspace",
-      path: "run",
-      bytes: Buffer.from("#!/bin/sh\n"),
-      mode: 0o755,
-    },
-  ]);
-  expect(statSync(join(home.workspace, "run")).mode & 0o777).toBe(0o755);
-  expect(statSync(join(home.workspace, "config.toml")).mode & 0o777).toBe(0o644);
-});
-
-// A directory is made by what is laid under it, so an empty one went missing: a link to it dangled in the sandbox,
-// and a harness that tells an empty skills directory from a missing one read the other state.
-test("an empty directory is laid on its own, in the workspace and as a listed home path, so a link to one resolves", async () => {
+// A directory is made by what is laid under it, so an empty one went missing and a link to it dangled in the
+// sandbox. The matrix meets an empty directory first in its directory; here the sorted walk meets it after its link,
+// with an entry already laid before it, so a count read against the whole list instead of the directory's own
+// entries would miss it.
+test("an empty directory met after its link in the sorted walk is laid on its own, so the link resolves", async () => {
   using root = tmpdirScope("verbatim-placement-");
   const workspace = workspaceWith(root.path, { alias: { link: "empty" } });
   mkdirSync(join(workspace, "empty"));
-  const osHome = join(root.path, "os-home");
-  mkdirSync(join(osHome, ".agents", "skills"), { recursive: true });
-  const skills = {
-    ...example,
-    placementPaths: (): HomePath[] => [{ root: "osHome", path: ".agents/skills" }],
-  };
-  const placement = { home: workspace, osHome, workspace, tree: workspace };
 
-  const lay = await placementLayout(skills, placement);
-  await using home = await makeHome("default", example.launch.homeUnder, lay);
-
-  expect(lay(placement)).toEqual([
+  expect(await workspaceLayout(workspace)).toEqual([
     link("workspace", "alias", "empty"),
     { kind: "directory", root: "workspace", path: "empty" },
-    { kind: "directory", root: "osHome", path: ".agents/skills" },
   ]);
-  expect(statSync(join(home.workspace, "alias")).isDirectory()).toBe(true);
-  expect(readdirSync(join(home.osHome, ".agents", "skills"))).toEqual([]);
 });
 
 // What can sit at a path, by how the walk reaches it, and what the sandbox then holds: one table over the tree the
 // walk follows, so a new edge is a cell here, never a test of its own. The reaches: walked under the workspace,
 // behind a link out of it, named by a plug-in's list under the home, and behind a link in the tree, through which
 // nothing is reached, since that link is laid once, as a link. A file readable only through group or other bits
-// (another user's 0o044) is a cell one user cannot make, so it has no row.
+// (another user's 0o044) is a cell one user cannot make, so it has no row. The executable row carries an incident:
+// a script laid with no mode lost its executable bit; what the laid tree then holds is home.test.ts's.
 type Reach = "walked" | "out" | "listed" | "inLink";
 type Kind =
   | "file"
