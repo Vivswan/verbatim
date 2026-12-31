@@ -4,7 +4,7 @@
 // floor and deleting the rules the dead-rules test names, and added by closing the last rule's range and opening one
 // for the new line. The writer and the derive serve the current line alone and ask no behavior.
 
-import { gt, lt, Range, satisfies, truncate } from "semver";
+import { gt, lt, parse, Range, satisfies, truncate } from "semver";
 import { messageOf } from "../../shared/error.ts";
 
 // The behaviors declared on each line `lineOf` made, filled as the behavior files load: the line is the registry
@@ -65,9 +65,16 @@ export function withinLine(line: Line, version: string): boolean {
   return release !== null && !lt(release, line.floor) && !gt(release, line.current);
 }
 
-function requireVersion(what: string, text: string): void {
-  if (truncate(text, "patch") === null) {
+// A line's ends are releases: `withinLine` and `for` read every version as its release, so a prerelease current
+// would read its own release as above the line and refuse the line's own current.
+function requireRelease(what: string, text: string): void {
+  const parsed = parse(text);
+  if (parsed === null) {
     throw new Error(`${what} ${JSON.stringify(text)} is not a semver version`);
+  }
+
+  if (parsed.prerelease.length > 0) {
+    throw new Error(`${what} ${text} is a prerelease; a line's floor and current are releases`);
   }
 }
 
@@ -75,11 +82,11 @@ function requireVersion(what: string, text: string): void {
  * The line a plug-in reads, which its behavior files declare their rules on; a plug-in's `harness/lines.ts` makes
  * the one line.
  *
- * @throws {Error} the floor or the current is not a semver version, or the floor is above the current
+ * @throws {Error} the floor or the current is not a semver version or is a prerelease, or the floor is above the current
  */
 export function lineOf(floor: string, current: string): Line {
-  requireVersion("the line's floor", floor);
-  requireVersion("the line's current", current);
+  requireRelease("the line's floor", floor);
+  requireRelease("the line's current", current);
   if (gt(floor, current)) {
     throw new Error(`the floor ${floor} is above the current line ${current}`);
   }

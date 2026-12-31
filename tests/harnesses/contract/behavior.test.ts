@@ -101,6 +101,20 @@ test.each([
     "0.180.0",
     'the line\'s floor "0.172" is not a semver version',
   ],
+  // withinLine and `for` read every version as its release, so a line whose current were 0.180.0-rc.1 would read
+  // 0.180.0 as above itself and refuse its own current.
+  [
+    "a prerelease current",
+    "0.172.0",
+    "0.180.0-rc.1",
+    "the line's current 0.180.0-rc.1 is a prerelease; a line's floor and current are releases",
+  ],
+  [
+    "a prerelease floor",
+    "0.172.0-beta.2",
+    "0.180.0",
+    "the line's floor 0.172.0-beta.2 is a prerelease; a line's floor and current are releases",
+  ],
 ])("lineOf refuses %s", (_name, floor, current, message) => {
   expect(() => lineOf(floor, current)).toThrow(message);
 });
