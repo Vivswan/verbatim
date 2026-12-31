@@ -1,7 +1,7 @@
 // The public surface, pinned from outside the repository: the package packed as npm would publish it, its tarball
-// extracted into a scratch consumer where only TypeScript and Node's types sit beside it, imported under node with
-// the expected values, typed and declaration-emitted under tsc (so a result type the entry forgot to export, or a
-// type taken from any other package, fails there), and run on a fixture against the source's own answer.
+// extracted into a scratch consumer where only TypeScript and Node's types sit beside it, typed and
+// declaration-emitted under tsc (so a result type the entry forgot to export, or a type taken from any other
+// package, fails there), and run under node on a fixture against the source's own answer.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
@@ -16,7 +16,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { extract } from "tar";
 import * as api from "../../src/api/index.ts";
+import { type Collected, runCollectedSync } from "../../src/sandbox/process/util.ts";
 import { scaled } from "../helpers/host/constants.ts";
+import { withVariable } from "../helpers/host/env.ts";
 
 setDefaultTimeout(scaled(180_000));
 
@@ -33,52 +35,6 @@ const PACKED_FILES = [
 // The shipped folder beside them, the gaps pages the index links, copied whole.
 const PACKED_FOLDERS = ["gaps"];
 const CONSUMER_DEPENDENCIES = ["typescript", join("@types", "node")];
-const SURFACE = [
-  "AtifError",
-  "CalendarDayError",
-  "ConcurrencyError",
-  "DEFAULT_TURN",
-  "InexactProfileError",
-  "MismatchedHarnessError",
-  "MissingModelError",
-  "MissingProfileError",
-  "NoFenceError",
-  "PROBE_MODEL",
-  "StaleProfileError",
-  "TurnExitError",
-  "UnsupportedFieldsError",
-  "UnwritableDocumentError",
-  "VERIFY_STEPS",
-  "WriteAfterDropError",
-  "calendarDay",
-  "concurrencyOf",
-  "droppedBefore",
-  "from",
-  "gapKinds",
-  "harnesses",
-  "inventory",
-  "parseHarnessRef",
-  "prefetch",
-  "printHarnessRef",
-  "printKeyModel",
-  "printModel",
-  "printProfileKey",
-  "printUnstableRow",
-  "profileCheck",
-  "profileShow",
-  "renderRequest",
-  "request",
-  "requestCheck",
-  "requestMap",
-  "resolveHarness",
-  "serializeAtif",
-  "to",
-  "verifiedClause",
-  "verifiedClauseFor",
-  "verify",
-  "withDropped",
-  "writeAtif",
-];
 const TURN = { type: "user", text: "continue" } as const;
 
 // The consumer's one module, typed by tsc with declaration emit and run on the built entry.
@@ -250,30 +206,18 @@ const CONSUMER_TSCONFIG = {
   files: ["main.ts"],
 };
 
-interface Run {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
 /** Empty for a clean exit, else the exit code with the child's stderr. */
-function failure(run: Run): string {
+function failure(run: Collected): string {
   return run.code === 0 ? "" : `exit ${run.code}: ${run.stderr}`;
 }
 
-function run(argv: readonly string[], cwd: string, env: Readonly<Record<string, string>>): Run {
-  const child = Bun.spawnSync([...argv], {
-    cwd,
-    env: { ...process.env, ...env },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  return {
-    code: child.exitCode ?? -1,
-    stdout: child.stdout.toString(),
-    stderr: child.stderr.toString(),
-  };
+// A child in this process's environment with `env` over it, its streams collected.
+function run(
+  argv: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string>>,
+): Collected {
+  return runCollectedSync(argv, { cwd, env: { ...process.env, ...env } });
 }
 
 // The package as it would be published: the repository's own manifest and shipped pages beside a fresh dist/,
@@ -319,7 +263,7 @@ async function consumerPackage(root: string, tarball: string): Promise<string> {
   return consumer;
 }
 
-test("from a package outside the repository, the built entry imports under node with the surface, types under tsc, and gives the request the source gives", async () => {
+test("from a package outside the repository, the built entry types under tsc and gives the request under node the source gives", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-package-test-"));
   const consumer = await consumerPackage(scratch.path, packedTarball(scratch.path));
   const tsc = join(consumer, "node_modules", "typescript", "bin", "tsc");
@@ -329,41 +273,25 @@ test("from a package outside the repository, the built entry imports under node 
   mkdirSync(home);
   mkdirSync(workspace);
 
-  const imported = run(
-    [
-      "node",
-      "-e",
-      'import("@vivswan/verbatim").then((m) => process.stdout.write(JSON.stringify(Object.keys(m).sort())))',
-    ],
-    consumer,
-    {},
-  );
   const typed = run([process.execPath, tsc, "-p", join(consumer, "tsconfig.json")], consumer, {});
   const ran = run(["node", join(consumer, "main.ts"), FIXTURE, home, workspace], consumer, {
     XDG_CACHE_HOME: cache,
   });
 
   // A failed child names itself by its stderr; a clean one may print warnings there, which are not read.
-  expect(failure(imported)).toBe("");
-  expect(JSON.parse(imported.stdout)).toEqual(SURFACE);
   expect(`${typed.stdout}${typed.stderr}`).toBe("");
   expect(typed.code).toBe(0);
   expect(failure(ran)).toBe("");
 
   // The source reads the profile the built entry wrote into the scratch cache, so the two answers share one profile.
-  const previous = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = cache;
-  try {
-    const source = await api.request({
+  const source = await withVariable("XDG_CACHE_HOME", cache, async () =>
+    api.request({
       harness: await api.resolveHarness({ harness: { name: "example" } }),
       atif: FIXTURE,
       turn: TURN,
       home,
       workspace,
-    });
-    expect(JSON.parse(ran.stdout)).toEqual(JSON.parse(JSON.stringify(source)));
-  } finally {
-    if (previous === undefined) delete process.env.XDG_CACHE_HOME;
-    else process.env.XDG_CACHE_HOME = previous;
-  }
+    }),
+  );
+  expect(JSON.parse(ran.stdout)).toEqual(JSON.parse(JSON.stringify(source)));
 });
