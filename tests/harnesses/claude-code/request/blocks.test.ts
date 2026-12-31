@@ -9,6 +9,7 @@
 // the instruction files re-read, measured in the fence at 2.1.353 (GAPS `resume-announcements`).
 
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { omit } from "es-toolkit";
@@ -111,6 +112,7 @@ const QUOTE_NOTE = `Each line's leading "> " was added here: leave it out of edi
 const UPDATE_HEADING = "# Environment update";
 const CWD_LINE = ` - Primary working directory: ${ELSEWHERE} (was ${WORKSPACE})`;
 const GIT_ENTERED_LINE = " - Is a git repository: true (was false)";
+const GIT_LEFT_LINE = " - Is a git repository: false (was true)";
 const ADDED = " - Additional working directories added:";
 const REMOVED = " - Additional working directories removed:";
 const entry = (directory: string): string => `  - ${directory}`;
@@ -275,6 +277,16 @@ function placed(home: string, workspace: string, files: Files): Placement {
 
 function layUnder(root: string, path: string, text: string): void {
   layFile(join(root, path), text);
+}
+
+/** `tree` made a repository on an unborn `main`, under `osHome`'s git environment. */
+function repositoryAt(tree: string, osHome: string): void {
+  mkdirSync(tree, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], {
+    cwd: tree,
+    env: gitEnv(osHome),
+    stdio: "ignore",
+  });
 }
 
 // The derive with the day and environment the rows record, so only the case's own change is announced.
@@ -470,15 +482,15 @@ test("a workspace spelling a git line in its path keeps the launch's directories
     );
 
     // A cwd spelling a worktree line keeps it: the lines come out of the marked piece, where the cwd is a marker.
+    // The placement's tree is a repository, as a linked worktree's is, so the git line reads true beside them.
     const spelled = `/project/\n${WORKTREE_LINE}\n/sub`;
+    const linked = placed(home, spelled, NO_FILES);
+    repositoryAt(linked.tree, home);
     const worktree = tail(
-      derivedAt(foreignDocument(), placed(home, spelled, NO_FILES), {
-        git: "false",
-        worktree: "true",
-      }),
+      derivedAt(foreignDocument(), linked, { git: "true", worktree: "true" }),
     ).system?.[0]?.split("\n\n")[0];
     expect(worktree).toContain(
-      ` - Primary working directory: ${spelled}\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
+      ` - Primary working directory: ${spelled}\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
     );
   });
 });
@@ -521,7 +533,8 @@ test("the environment piece lists the launch's directories after its git line, a
 // worktree flag off under a linked worktree draws the block's two worktree lines after the working directory line
 // and before the git line; the flag on under no worktree draws the one line saying so there; a matching flag
 // draws nothing. The directories' lines close the update, as the block's order has them (composed; the two were
-// not varied together).
+// not varied together). Each side is a state the slot reader produces: a linked worktree is inside a work tree, so
+// its git value is true (slots.ts), and a row that stored the worktree flag stored a repository with it.
 test.each<{
   name: string;
   stored: (dirs: Directories) => JsonObject;
@@ -530,27 +543,27 @@ test.each<{
 }>([
   {
     name: "the row's worktree flag off under a linked worktree",
-    stored: () => ({}),
-    slots: { worktree: "true" },
+    stored: () => ({ isGitRepo: true }),
+    slots: { worktree: "true", git: "true" },
     lines: () => [WORKTREE_LINE, STASH_LINE],
   },
   {
     name: "the flag on under no worktree",
-    stored: () => ({ isWorktree: true }),
-    slots: {},
+    stored: () => ({ isWorktree: true, isGitRepo: true }),
+    slots: { git: "true" },
     lines: () => [WORKTREE_GONE],
   },
   {
     name: "the flag on under a linked worktree, nothing of the worktree",
-    stored: () => ({ isWorktree: true }),
-    slots: { worktree: "true" },
+    stored: () => ({ isWorktree: true, isGitRepo: true }),
+    slots: { worktree: "true", git: "true" },
     lines: () => [],
   },
   {
     name: "the flag on under no repository, the git line after the worktree's",
-    stored: () => ({ isWorktree: true }),
-    slots: { git: "true" },
-    lines: () => [WORKTREE_GONE, GIT_ENTERED_LINE],
+    stored: () => ({ isWorktree: true, isGitRepo: true }),
+    slots: {},
+    lines: () => [WORKTREE_GONE, GIT_LEFT_LINE],
   },
   {
     name: "the flag off under a worktree beside a dropped directory and a repository entered, the directories last",
@@ -574,33 +587,38 @@ test.each<{
 );
 
 // Measured at a fenced opening in a linked worktree and in the piece sent again for a changed shell there: the
-// two worktree lines sit between the working directory and git lines.
+// two worktree lines sit between the working directory and git lines, the git line true, as the slot reads a
+// linked worktree. The tree is a repository, so the git status the true slot draws has one to read.
 test("the environment piece carries the worktree lines before its git line, at an opening in a linked worktree and when sent again", async () => {
-  const worktreeLines = `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: false`;
+  const worktreeLines = `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true`;
+  const inWorktree: SlotValues = { worktree: "true", git: "true" };
   await withScratch(async (home) => {
     const opening = placed(home, WORKSPACE, NO_FILES);
-    const openingTurn = tail(derivedAt(foreignDocument(), opening, { worktree: "true" }))
-      .system?.[0];
+    repositoryAt(opening.tree, home);
+    const openingTurn = tail(derivedAt(foreignDocument(), opening, inWorktree)).system?.[0];
     expect(openingTurn?.split("\n\n")[0]).toBe(
       `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${worktreeLines}\n - Platform: linux\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
     );
 
-    const storing = await written(home, withSnapshot({ isWorktree: true }));
+    const storing = await written(home, withSnapshot({ isWorktree: true, isGitRepo: true }));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    expect(tail(derivedAt(storing, moved, { shell: "zsh", worktree: "true" })).system).toEqual([
+    expect(tail(derivedAt(storing, moved, { shell: "zsh", ...inWorktree })).system).toEqual([
       ENVIRONMENT_PIECE("zsh", "linux").replace("\n - Is a git repository: false", worktreeLines),
     ]);
   });
 });
 
 // A profile built with the probe's tree inside a linked worktree carries the two lines in its opening (fenced
-// builds under one did), so the derive lifts them out and puts them back by the worktree slot alone: once under
-// a worktree, not at all under none.
+// builds under one did), its git line true as a worktree reads, so the derive lifts them out and puts them back by
+// the worktree slot alone: once under a worktree, not at all under none.
 test("the environment piece of a profile built inside a worktree carries the worktree lines once under a worktree and not at all under none", () => {
-  const plain = ENVIRONMENT_PIECE("bash", "linux");
+  const plain = ENVIRONMENT_PIECE("bash", "linux").replace(
+    "Is a git repository: false",
+    "Is a git repository: true",
+  );
   const captured = plain.replace(
-    "\n - Is a git repository: false",
-    `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: false`,
+    "\n - Is a git repository: true",
+    `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true`,
   );
   const none = { worktree: false, directories: [] };
   const worktree = { worktree: true, directories: [] };
@@ -615,19 +633,21 @@ test("the environment piece of a profile built inside a worktree carries the wor
   expect(applied(plain, worktree)).toBe(captured);
 });
 
-// A session recorded in a worktree (the row's flag planted) resumed at its own working directory: under no worktree
-// the update is the one line saying the worktree is gone and nothing else; under a linked worktree nothing is
-// announced. The fixture members keep their rows as the harness wrote them outside a worktree, since the two
-// worktree lines a marked row's opening would carry hold an em dash, which no plain-ASCII fixture spells.
+// A session recorded in a worktree (the row's flag planted beside a repository, as a worktree stores) resumed at
+// its own working directory, a repository: under no worktree the update is the one line saying the worktree is
+// gone and nothing else; under a linked worktree nothing is announced. The fixture members keep their rows as the
+// harness wrote them outside a worktree, since the two worktree lines a marked row's opening would carry hold an
+// em dash, which no plain-ASCII fixture spells.
 test.each<{ name: string; slots: SlotValues; system: string[] | undefined }>([
-  { name: "no worktree", slots: {}, system: [`${UPDATE_HEADING}\n${WORKTREE_GONE}`] },
-  { name: "a linked worktree", slots: { worktree: "true" }, system: undefined },
+  { name: "no worktree", slots: { git: "true" }, system: [`${UPDATE_HEADING}\n${WORKTREE_GONE}`] },
+  { name: "a linked worktree", slots: { worktree: "true", git: "true" }, system: undefined },
 ])(
   "a session recorded in a worktree, resumed at its working directory under $name",
   async ({ slots, system }) => {
     await withScratch(async (home) => {
-      const document = await written(home, withSnapshot({ isWorktree: true }));
+      const document = await written(home, withSnapshot({ isWorktree: true, isGitRepo: true }));
       const placement = placed(home, WORKSPACE, PROJECT_FILE);
+      repositoryAt(placement.tree, home);
 
       expect(tail(derivedAt(document, placement, slots)).system).toEqual(system);
     });
