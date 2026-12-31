@@ -357,7 +357,7 @@ test("history-metadata-rebuilt: a history entry's retained source follows its it
   });
 });
 
-// Item metadata is held to the types 0.179.0's CodexHarnessMetadata declares past the three the writer reads, so
+// Item metadata is held to the types 0.180.0's CodexHarnessMetadata declares past the three the writer reads, so
 // a value of another type under one of them is named by its path on the first pass.
 test("metadata-types: a string under retain_in_children on a kept line's metadata takes the step's record whole in one pass, the step standing", async () => {
   const pristine = await readFixtureDocument(TEXT_TURN);

@@ -1,8 +1,9 @@
 // The Responses Lite tool catalog an incremental window compares on resume, and what Codex sends when it moved:
 // the declared tools by their hashes (`top_level_tools`) and the deferred namespaces listing (`tools`). Each
-// rule here is a port of the section's `render_diff` at rust-v0.179.0, `context/world_state/top_level_tools.rs`
-// and `context/world_state/tools.rs`, with Code Mode's granular exec updates and the names-only listing left out,
-// and each rendered text measured in the fence on the probe's own rollout with its stored world edited.
+// rule here is a port of the section's `render_diff` at rust-v0.180.0, `context/world_state/top_level_tools.rs`
+// and `context/world_state/tools.rs`, with the granular exec mode's update and removal fragments and the names-only
+// listing left out, each refused by name, and each rendered text measured in the fence on the probe's own rollout
+// with its stored world edited.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Schema } from "effect";
@@ -16,7 +17,7 @@ import {
 } from "../../../shared/json.ts";
 
 // The wording Codex ships for the catalog items (`ResolvedIncrementalToolMessages::new` in
-// `prompts/src/model_messages/incremental_tools.rs`); no entry of the bundled catalog overrides it at 0.179.0.
+// `prompts/src/model_messages/incremental_tools.rs`); no entry of the bundled catalog overrides it at 0.180.0.
 const TOOL_UPDATE_HINT =
   "This is an incremental tools update. Previously declared tools remain available for direct calls unless explicitly marked unavailable. If a tool is redefined here, its latest definition replaces the earlier one.";
 const REMOVED_TOOLS_HEADER = "The following tools are no longer available. Do not call them:";
@@ -31,6 +32,7 @@ const NAME_SLOT = "{name}";
 // namespaces listing never names (`deferred_tool_namespaces` skips it), and Code Mode's exec tool in it.
 const DEFAULT_NAMESPACE = "functions";
 const EXEC_TOOL = "exec";
+const EXEC_KEY = `${DEFAULT_NAMESPACE}.${EXEC_TOOL}`;
 
 // The deferred namespaces listing (`tools.rs`): its tags, its group labels, and the byte cap of the rendered block.
 const LISTING_OPEN = "<tools>";
@@ -72,6 +74,21 @@ export type CatalogBlockKind = Exclude<CatalogUpdate["kind"], "additional_tools"
 
 /** The catalog a world records: each declaration's hash under its name, a member under `namespace.member`. */
 type StoredHashes = ReadonlyMap<string, string>;
+
+/**
+ * The stored catalog as serde reads a `TopLevelToolsSnapshot`, an untagged enum tried `WithExec` first: the
+ * declarations' hashes alone (`ToolsOnly`), or under the granular exec mode (`incremental_exec_tools`, on by
+ * default since 0.180.0) the exec entries' hashes beside them with the helper signatures' hash, absent while exec
+ * is not advertised (`WithExec`).
+ */
+type StoredSnapshot =
+  | { readonly kind: "flat"; readonly tools: StoredHashes }
+  | {
+      readonly kind: "exec";
+      readonly tools: StoredHashes;
+      readonly exec: ReadonlyMap<string, string>;
+      readonly execHelpers: string | undefined;
+    };
 
 // A namespace or a built-in is named by its `name`, a built-in without one by its `type`
 // (`definition_name` in `top_level_tools.rs`).
@@ -129,46 +146,52 @@ export function declaredHashes(tools: readonly JsonObject[]): Map<string, string
   return hashes;
 }
 
-/**
- * The stored catalog as serde reads a `TopLevelToolsSnapshot`: the flat map of hashes, or none where the world
- * keeps no catalog or one neither variant reads, which Codex then declares anew.
- *
- * @throws {Error} the snapshot is Code Mode's `WithExec` (two maps of hashes and an optional helper hash), whose
- * granular updates no probe has measured
- */
-function storedHashes(stored: JsonValue | undefined): StoredHashes | undefined {
+// The stored catalog as serde reads a `TopLevelToolsSnapshot`: `WithExec` where `tools` and `exec` are maps of
+// hashes and `exec_helpers` is absent, null or a hash; else the flat map (`ToolsOnly`); none where the world keeps
+// no catalog or one neither variant reads, which Codex then declares anew.
+function storedSnapshot(stored: JsonValue | undefined): StoredSnapshot | undefined {
   if (!isJsonObject(stored)) return undefined;
 
   const helpers = ownValue(stored, "exec_helpers");
-  const withExec =
-    stringMap(ownValue(stored, "tools")) !== undefined &&
-    stringMap(ownValue(stored, "exec")) !== undefined &&
-    (helpers === undefined || helpers === null || typeof helpers === "string");
-  if (withExec) {
-    throw new Error(
-      "the tool catalog snapshot is a `WithExec` snapshot under the granular exec mode (features.incremental_exec_tools, on by default from the 0.180.0 line), " +
-        "whose updates no probe at 0.179.0 has measured, so use --live",
-    );
+  const tools = stringMap(ownValue(stored, "tools"));
+  const exec = stringMap(ownValue(stored, "exec"));
+  const readable = helpers === undefined || helpers === null || typeof helpers === "string";
+  if (tools !== undefined && exec !== undefined && readable) {
+    return {
+      kind: "exec",
+      tools: new Map(Object.entries(tools)),
+      exec: new Map(Object.entries(exec)),
+      execHelpers: typeof helpers === "string" ? helpers : undefined,
+    };
   }
 
   const flat = stringMap(stored);
 
-  return flat === undefined ? undefined : new Map(Object.entries(flat));
+  return flat === undefined ? undefined : { kind: "flat", tools: new Map(Object.entries(flat)) };
 }
 
 // Every hash the derivation computed over the profile's declaration must be the one the profile's own world
 // recorded for it, name for name: the port is proven on this very catalog, or the derivation stops. A profile
-// whose own snapshot is Code Mode's `WithExec` (the 0.180.0 line's default) stops as that shape, by name.
+// declaring exec records the exec entries beside them since 0.180.0, so one recording the flat map predates the
+// pin, whatever the stored world holds.
 function checkedCurrent(
   declared: ReadonlyMap<string, string>,
   recorded: JsonValue | undefined,
-): void {
-  const expected = storedHashes(recorded);
-  if (expected === undefined || !isDeepStrictEqual(declared, expected)) {
+  exec: JsonObject | undefined,
+): StoredSnapshot {
+  const expected = storedSnapshot(recorded);
+  if (expected === undefined || !isDeepStrictEqual(declared, expected.tools)) {
     throw new Error(
       "the derivation's hashes of the profile's tools declaration differ from the ones its world state recorded, so the port of Codex's hash does not hold for this catalog; use --live",
     );
   }
+  if (exec !== undefined && expected.kind !== "exec") {
+    throw new Error(
+      "the profile's own catalog snapshot is the flat map where the granular exec mode records the exec entries beside it (`WithExec`, 0.180.0), so the profile predates the pinned version; rebuild it",
+    );
+  }
+
+  return expected;
 }
 
 // A built-in's declaration goes whole where none was recorded; one recorded under another hash is a shape no
@@ -202,12 +225,14 @@ function headerInstructions(definition: JsonObject, name: string): string {
 
 // The changed declarations and the namespace instruction updates (`render_declaration_updates`): a namespace
 // with only its changed members, a built-in whole, and for a namespace whose header alone changed the
-// instructions text; a namespace declared anew carries every member, since none was recorded.
+// instructions text; a namespace declared anew carries every member, since none was recorded. Against a known
+// catalog the granular exec mode leaves the exec member to `execUpdate` (`managed`).
 function declarationUpdates(
   declaration: JsonObject,
   tools: readonly JsonObject[],
   current: ReadonlyMap<string, string>,
   stored: StoredHashes | undefined,
+  managed: boolean,
 ): CatalogUpdate[] {
   const changed = (name: string): boolean => stored?.get(name) !== current.get(name);
   const declared: JsonObject[] = [];
@@ -221,7 +246,10 @@ function declarationUpdates(
     }
 
     const members = definition.tools.filter(
-      (member) => isJsonObject(member) && changed(`${name}.${definitionName(member)}`),
+      (member) =>
+        isJsonObject(member) &&
+        !(managed && name === DEFAULT_NAMESPACE && definitionName(member) === EXEC_TOOL) &&
+        changed(`${name}.${definitionName(member)}`),
     );
     if (members.length > 0) {
       declared.push({ ...definition, tools: members });
@@ -254,12 +282,63 @@ function defaultNamespaceHas(
   );
 }
 
+// The exec declaration as the granular exec mode sends it alone: the default namespace with its custom exec
+// member (Code Mode's exec), nothing where the declaration names none.
+function execDeclaration(tools: readonly JsonObject[]): JsonObject | undefined {
+  for (const definition of tools) {
+    if (definition.name !== DEFAULT_NAMESPACE || !isNamespace(definition)) continue;
+
+    const exec = definition.tools.find(
+      (member) => isJsonObject(member) && member.type === "custom" && member.name === EXEC_TOOL,
+    );
+    if (exec !== undefined) return { ...definition, tools: [exec] };
+  }
+
+  return undefined;
+}
+
 // Whether a tool declaration names Code Mode's exec in the default namespace.
 function declaresExec(tools: readonly JsonObject[]): boolean {
-  return defaultNamespaceHas(
-    tools,
-    (member) => member.type === "custom" && member.name === EXEC_TOOL,
-  );
+  return execDeclaration(tools) !== undefined;
+}
+
+// What the granular exec mode draws for exec against a known catalog (`append_exec_updates`). A flat stored
+// snapshot draws nothing while its exec hash stands and the exec declaration as an item of its own, after the
+// removal notice, where it moved (measured at 0.180.0: the field's shape, a moved exec beside withdrawn keys and
+// beside a moved member); a `WithExec` snapshot equal to the profile's in entries and helper signatures draws
+// nothing, one whose helper signatures moved the same item (the source alone). A changed or added entry draws
+// its definitions (`render_exec_update`), which the profile holds as hashes alone, and a gone entry the removal
+// fragment (`RemovedExecDefinitions`), neither measured, so each refuses by name.
+function execUpdate(
+  declaration: JsonObject,
+  exec: JsonObject,
+  current: ReadonlyMap<string, string>,
+  previous: StoredSnapshot,
+  recorded: Extract<StoredSnapshot, { kind: "exec" }>,
+): CatalogUpdate | undefined {
+  const item: CatalogUpdate = { kind: "additional_tools", declaration, tools: [exec] };
+  if (previous.kind === "flat") {
+    return previous.tools.get(EXEC_KEY) === current.get(EXEC_KEY) ? undefined : item;
+  }
+
+  const gone = [...previous.exec.keys()].filter((key) => !recorded.exec.has(key));
+  if (gone.length > 0) {
+    throw new Error(
+      `the stored world's exec catalog lists ${gone.join(", ")}, which the current one lacks; Codex then sends the removal fragment (RemovedExecDefinitions in top_level_tools.rs), which no probe has measured, so use --live`,
+    );
+  }
+  if (previous.execHelpers !== recorded.execHelpers) return item;
+
+  const moved = [...recorded.exec]
+    .filter(([key, hash]) => previous.exec.get(key) !== hash)
+    .map(([key]) => key);
+  if (moved.length > 0) {
+    throw new Error(
+      `the exec catalog's entries ${moved.join(", ")} differ from the stored world's; Codex then sends their definitions (render_exec_update), which the profile holds as hashes alone, so use --live`,
+    );
+  }
+
+  return undefined;
 }
 
 // The spec types Codex's router sees as a plain tool (`ToolSpec::Function`, `ToolSpec::Freeform`).
@@ -343,15 +422,14 @@ function removalNotice(
 }
 
 /**
- * What Codex sends for the declared tools at a turn of an incremental window (`TopLevelToolsState::render_diff`
- * under a flat snapshot): nothing while the stored hashes match the profile's `declaration` item; the whole
+ * What Codex sends for the declared tools at a turn of an incremental window (`TopLevelToolsState::render_diff`):
+ * nothing while the stored snapshot matches the profile's `declaration` item and exec catalog; the whole
  * declaration anew where the stored world keeps none it can read; else the hint, the changed declarations, the
- * namespace instructions, and the removal notice, each only where it has content.
+ * namespace instructions, the removal notice, and the exec declaration last, each only where it has content.
  *
  * @param recorded - the profile's own `top_level_tools` state, which must hash the declaration the same
  * @param deferred - the profile's deferred namespaces, whose tools the router routes instead of withdrawing
- * @throws {Error} the hash port does not hold for this catalog, the stored snapshot is Code Mode's, a built-in
- * changed, or a withdrawal may take a deferred route
+ * @throws {Error} the hash port fails, the profile predates the exec mode, an exec entry moved or went, a built-in changed, or a withdrawal may take a deferred route
  */
 export function catalogUpdates(
   declaration: JsonObject,
@@ -361,22 +439,33 @@ export function catalogUpdates(
 ): CatalogUpdate[] {
   const tools = Array.isArray(declaration.tools) ? declaration.tools.filter(isJsonObject) : [];
   const current = declaredHashes(tools);
-  checkedCurrent(current, recorded);
-  const previous = storedHashes(stored);
-  const updates = declarationUpdates(declaration, tools, current, previous);
+  const exec = execDeclaration(tools);
+  const profile = checkedCurrent(current, recorded, exec);
+  const previous = storedSnapshot(stored);
+  const managed = previous !== undefined && exec !== undefined && profile.kind === "exec";
+  const updates = declarationUpdates(declaration, tools, current, previous?.tools, managed);
   if (previous === undefined) return updates;
 
-  const notice = removalNotice(current, previous, routedNamespaces(tools, deferred));
-  const declaring = updates.findIndex(
+  const notice = removalNotice(current, previous.tools, routedNamespaces(tools, deferred));
+  const granular =
+    managed && profile.kind === "exec"
+      ? execUpdate(declaration, exec, current, previous, profile)
+      : undefined;
+  const ordered = [
+    ...updates,
+    ...(notice === undefined ? [] : [notice]),
+    ...(granular === undefined ? [] : [granular]),
+  ];
+  const declaring = ordered.findIndex(
     (update) =>
       update.kind === "additional_tools" &&
       update.tools.some((definition) => definition.type === "namespace"),
   );
   // The hint goes once before the first declaration that carries a namespace, and only against a known catalog.
   if (declaring >= 0)
-    updates.splice(declaring, 0, { kind: "tools_update_hint", text: TOOL_UPDATE_HINT });
+    ordered.splice(declaring, 0, { kind: "tools_update_hint", text: TOOL_UPDATE_HINT });
 
-  return notice === undefined ? updates : [...updates, notice];
+  return ordered;
 }
 
 function hasMarker(namespaces: Readonly<Record<string, string>>): boolean {

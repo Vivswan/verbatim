@@ -13,6 +13,7 @@ import {
   bodyOf,
   FIXTURES,
   fresh,
+  isUuid,
   keptRollout,
   metadataOf,
   PLACEMENT,
@@ -20,12 +21,9 @@ import {
   withPlacement,
 } from "./helpers.ts";
 
-// Codex writes the effort it resolved into the turn metadata (`x-codex-turn-metadata`): the payload's own fields
-// in their order, then its extra map in key order (`CodexTurnMetadataPayload`), so a settled effort lands in the
-// sorted run where the live metadata carried none, and in place where it did.
-test("a configured effort lands in the turn metadata string: replaced in place, or inserted among the extras in key order", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const metadata = (live: Record<string, string>): Profile => ({
+// The profile with the turn's live metadata string set to `live`.
+function metadata(live: Record<string, unknown>): Profile {
+  return {
     ...PROFILE,
     request: {
       ...PROFILE.request,
@@ -37,20 +35,23 @@ test("a configured effort lands in the turn metadata string: replaced in place, 
         },
       },
     },
-  });
-  const serialized = (profile: Profile, home: string): string => {
-    const body = bodyOf(
-      deriveRequest(
-        document,
-        profile,
-        { type: "user", text: "x" },
-        { ...PLACEMENT, home },
-        RECORDED,
-      ),
-    );
-
-    return String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
   };
+}
+
+// The turn metadata string of the user turn `x` derived from `document` under `home`.
+function serialized(document: SessionDocument, profile: Profile, home: string): string {
+  const body = bodyOf(
+    deriveRequest(document, profile, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED),
+  );
+
+  return String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+}
+
+// Codex writes the effort it resolved into the turn metadata (`x-codex-turn-metadata`): the payload's own fields
+// in their order, then its extra map in key order (`CodexTurnMetadataPayload`), so a settled effort lands in the
+// sorted run where the live metadata carried none, and in place where it did.
+test("a configured effort lands in the turn metadata string: replaced in place, or inserted among the extras in key order", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const live = {
     turn_id: "t",
     analytics_enabled: "false",
@@ -59,11 +60,11 @@ test("a configured effort lands in the turn metadata string: replaced in place, 
   };
   const tail = (text: string): string => text.slice(text.indexOf('"analytics_enabled"'));
 
-  expect(tail(serialized(metadata(live), PLACEMENT.home))).toBe(
+  expect(tail(serialized(document, metadata(live), PLACEMENT.home))).toBe(
     '"analytics_enabled":"false","model":"example-model","workspace_kind":"local"}',
   );
   await withPlacement({ "home/config.toml": 'model_reasoning_effort = "high"\n' }, (laid) => {
-    expect(tail(serialized(metadata(live), laid.home))).toBe(
+    expect(tail(serialized(document, metadata(live), laid.home))).toBe(
       '"analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}',
     );
     // A live effort sits in the sorted run already, and is replaced in place.
@@ -74,7 +75,7 @@ test("a configured effort lands in the turn metadata string: replaced in place, 
       reasoning_effort: "low",
       workspace_kind: "local",
     };
-    expect(tail(serialized(metadata(withLow), laid.home))).toBe(
+    expect(tail(serialized(document, metadata(withLow), laid.home))).toBe(
       '"analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}',
     );
   });
@@ -132,6 +133,48 @@ test("client_metadata.originator is the kept session_meta's where it names one, 
   expect(originatorOf(fresh(), laying(""))).toBe("example_process");
 });
 
+// Under the built-in provider Codex sends its internal request metadata whatever the base URL
+// (`create_openai_provider` sets `include_internal_metadata`): a v4 `sampling_request_id` minted per request
+// (`SamplingRequest::new`, `hook_runtime/sampling.rs`) and, on a turn's first request, `predecessor_response_ids`
+// as the empty list (`Source::First` in `turn_metadata/sampling_lineage.rs`), both payload fields after
+// `root_turn_id`, before the extras. The custom provider's live string carries neither, so the derive adds neither.
+test("a live sampling_request_id is minted anew as a v4 and the empty predecessor list is kept, in Codex's field order; a string without them gains none", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const liveId = "d562d97e-9bd8-4f62-afaf-0d120eb55efb";
+  const internal = {
+    root_turn_id: "t",
+    sampling_request_id: liveId,
+    predecessor_response_ids: [],
+    thread_source: "cli",
+    analytics_enabled: "false",
+    model: "probe-model",
+    workspace_kind: "local",
+  };
+  await withPlacement({ "home/config.toml": 'model_reasoning_effort = "high"\n' }, (laid) => {
+    const text = serialized(document, metadata(internal), laid.home);
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const minted = String(parsed.sampling_request_id);
+
+    expect(isUuid(minted, 4)).toBe(true);
+    expect(minted).toBe(minted.toLowerCase());
+    expect(minted).not.toBe(liveId);
+    expect(text.slice(text.indexOf('"sampling_request_id"'))).toBe(
+      `"sampling_request_id":"${minted}","predecessor_response_ids":[],"thread_source":"cli","analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}`,
+    );
+    // Two derivations mint two ids.
+    expect(
+      JSON.parse(serialized(document, metadata(internal), laid.home)).sampling_request_id,
+    ).not.toBe(minted);
+  });
+  const custom = { root_turn_id: "t", analytics_enabled: "false", model: "probe-model" };
+
+  expect(Object.keys(JSON.parse(serialized(document, metadata(custom), PLACEMENT.home)))).toEqual([
+    "root_turn_id",
+    "analytics_enabled",
+    "model",
+  ]);
+});
+
 // A compaction's request metadata carries no effort: `compaction_responses_metadata_for_window` applies no execution
 // metadata where `responses_metadata` does for a turn (measured: the recorded compaction request's string ends at
 // `analytics_enabled` and `compaction`, the turn's at `model` and `reasoning_effort`).
@@ -167,11 +210,11 @@ test("a configured effort stays out of a compaction request's turn metadata", as
           RECORDED,
         ),
       );
-      const metadata = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+      const text = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
 
       expect((body.reasoning as JsonObject).effort).toBe("high");
-      expect(metadata).not.toContain("reasoning_effort");
-      expect(metadata.slice(metadata.indexOf('"analytics_enabled"'))).toBe(
+      expect(text).not.toContain("reasoning_effort");
+      expect(text.slice(text.indexOf('"analytics_enabled"'))).toBe(
         '"analytics_enabled":"false","compaction":{"trigger":"auto"}}',
       );
     },

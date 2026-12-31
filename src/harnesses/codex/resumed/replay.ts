@@ -1,5 +1,5 @@
 // Codex's replay of a rollout on resume, ported branch for branch from `ContextManager::reconstruct_rollout` in
-// codex-rs/core/src/session/rollout_reconstruction.rs at rust-v0.179.0 (line numbers below are that file's),
+// codex-rs/core/src/session/rollout_reconstruction.rs at rust-v0.180.0 (line numbers below are that file's),
 // with the history edits it calls into: a rollback (`drop_last_n_user_turns`, context_manager/history.rs), the
 // call pairing the prompt normalizes (`ensure_call_outputs_present`, `remove_orphan_outputs` in
 // context_manager/normalize.rs), and the user turn boundary (`is_user_turn_boundary`, history.rs) with the
@@ -86,17 +86,17 @@ const REBUILT_DEVELOPER_MARKERS: readonly (readonly [string, string])[] = [
   MODEL_SWITCH_MARKERS,
   ["<persistent_mode>", "</persistent_mode>"],
 ];
-// The call kinds the replay pairs (`call_key` and `output_key`, normalize.rs L28-56): the writer's one table
+// The call kinds the replay pairs (`call_key` and `output_key`, normalize.rs L29-57): the writer's one table
 // (OUTPUT_KIND_BY_CALL, read off ITEM_KINDS), a local shell call answered as a function call, a tool search as
 // its own kind.
 const PAIR_BY_CALL: Readonly<Record<string, Pair>> = OUTPUT_KIND_BY_CALL;
 const PAIR_BY_OUTPUT: ReadonlyMap<string, CallKind> = new Map(
   Object.values(PAIR_BY_CALL).map((entry) => [entry.kind, entry.pair]),
 );
-// `InterAgentCommunication` (protocol/src/protocol.rs L969-985) as serde reads it: `AgentPath`'s grammar
+// `InterAgentCommunication` (protocol/src/protocol.rs L971-987) as serde reads it: `AgentPath`'s grammar
 // (protocol/src/agent_path.rs: `/morpheus`, or `/root` with segments of lower-case letters, digits and underscores,
 // none of them `root`), the passthrough's typed fields (`InternalChatMessageMetadataPassthrough`,
-// protocol/src/models.rs L1081-1120); its three `DefaultOnError` fields read as none on a wrong value, so nothing
+// protocol/src/models.rs L1084-1123); its three `DefaultOnError` fields read as none on a wrong value, so nothing
 // holds them here.
 const AGENT_PATH = "^(?:/morpheus|/root(?:/(?!root(?:/|$))[a-z0-9_]+)*)$";
 const INTER_AGENT_MESSAGE = {
@@ -121,7 +121,7 @@ const INTER_AGENT_MESSAGE = {
 } as const;
 const isInterAgentMessage = new Ajv2020({ strict: true }).compile(INTER_AGENT_MESSAGE);
 
-// Blank as quick-xml's `is_blank` reads it (src/de/mod.rs L2138-2140): space, new line, carriage return, tab.
+// Blank as quick-xml's `is_blank` reads it (src/de/mod.rs L2148-2150): space, new line, carriage return, tab.
 const XML_BLANK = /^[ \t\r\n]*$/;
 
 // `CONTEXTUAL_USER_FRAGMENT_MATCHERS` (context/contextual_user_message.rs L21-34), each by its module's markers:
@@ -393,7 +393,7 @@ function firstRoot(text: string): HookPromptRoot | undefined {
     : undefined;
 }
 
-// `parse_hook_prompt_fragment` (protocol/src/items.rs L822-830): the trimmed text opens with one XML element
+// `parse_hook_prompt_fragment` (protocol/src/items.rs L869-877): the trimmed text opens with one XML element
 // carrying a non-blank `hook_run_id` attribute and a text (`HookPromptXml`'s two fields, neither defaulted;
 // quick-xml binds the first element whatever its name, the struct's `rename = "hook_prompt"` notwithstanding).
 function isHookPromptFragment(text: string): boolean {
@@ -461,7 +461,7 @@ function isContextualUserMessageContent(content: readonly JsonValue[]): boolean 
   return content.some(isContextualUserFragment);
 }
 
-// `InterAgentCommunication::is_message_content` (protocol/src/protocol.rs L1092-1104): one text part whose text
+// `InterAgentCommunication::is_message_content` (protocol/src/protocol.rs L1094-1106): one text part whose text
 // deserializes as the struct (INTER_AGENT_MESSAGE).
 function isInterAgentInstructionContent(content: readonly JsonValue[]): boolean {
   const [only, ...more] = content;
@@ -756,7 +756,7 @@ function acceptanceOrder(entry: ReplayedItem): number | undefined {
   return typeof metadata?.user_input_order === "number" ? metadata.user_input_order : undefined;
 }
 
-// `ResponseItem::turn_id` (protocol/src/models.rs L1614-1618): the passthrough's non-empty turn id.
+// `ResponseItem::turn_id` (protocol/src/models.rs L1617-1621): the passthrough's non-empty turn id.
 function itemTurnId(entry: ReplayedItem): string | undefined {
   const turnId = entry.passthrough?.turn_id;
 
@@ -922,7 +922,7 @@ export function dropLastUserTurns(history: readonly ReplayedItem[], turns: numbe
   });
 }
 
-// `call_key` and `output_key` (normalize.rs L28-56): a call id scoped to its pair kind, by PAIR_BY_CALL.
+// `call_key` and `output_key` (normalize.rs L29-57): a call id scoped to its pair kind, by PAIR_BY_CALL.
 function callKey(item: JsonObject): `${CallKind}:${string}` | undefined {
   const pair = PAIR_BY_CALL[String(item.type)]?.pair;
 
@@ -939,7 +939,7 @@ function outputKey(item: JsonObject): `${CallKind}:${string}` | undefined {
     : `${pair}:${item.call_id}`;
 }
 
-// `synthetic_output_id` (normalize.rs L177-186): `<prefix>_` and the v5 UUID of `<prefix>:<call item id>` under
+// `synthetic_output_id` (normalize.rs L178-187): `<prefix>_` and the v5 UUID of `<prefix>:<call item id>` under
 // the synthetic namespace; none for a call without an id.
 function syntheticOutputId(prefix: string, call: JsonObject): Record<string, string> {
   const id = typeof call.id === "string" && call.id !== "" ? call.id : undefined;
@@ -949,7 +949,7 @@ function syntheticOutputId(prefix: string, call: JsonObject): Record<string, str
     : { id: `${prefix}_${v5(`${prefix}:${id}`, SYNTHETIC_OUTPUT_NAMESPACE)}` };
 }
 
-// The output `ensure_call_outputs_present` inserts after an unanswered call (normalize.rs L108-162), in the key
+// The output `ensure_call_outputs_present` inserts after an unanswered call (normalize.rs L109-163), in the key
 // order `ResponseItem` serializes (protocol/src/models.rs): an aborted text for a function or custom call, a
 // completed client search of no tools for a tool search call.
 function abortedOutput(call: JsonObject, pair: Pair): JsonObject {
@@ -965,7 +965,7 @@ function abortedOutput(call: JsonObject, pair: Pair): JsonObject {
 }
 
 /**
- * `ensure_call_outputs_present` (normalize.rs L92-173), run when the prompt is built (`for_prompt_annotated`,
+ * `ensure_call_outputs_present` (normalize.rs L93-174), run when the prompt is built (`for_prompt_annotated`,
  * history.rs): every call gets an output of its kind right after it where the history holds none; the output
  * takes the call's origin, since it answers the call's action. The release binary logs the missing output and
  * goes on (`error_or_panic` panics in debug builds alone).
@@ -991,7 +991,7 @@ export function withCallOutputs(history: readonly OriginatedItem[]): OriginatedI
 }
 
 /**
- * `remove_orphan_outputs` (normalize.rs L188-230): an output whose call the history lacks goes, except a server
+ * `remove_orphan_outputs` (normalize.rs L189-231): an output whose call the history lacks goes, except a server
  * tool search's, which stands alone.
  */
 export function withoutOrphanOutputs(history: readonly OriginatedItem[]): OriginatedItem[] {

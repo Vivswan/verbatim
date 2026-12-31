@@ -53,7 +53,7 @@ import {
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =
-  '{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z","cwd":"/home/example/project","cli_version":"0.179.0","model_provider":"verbatim","history_mode":"paginated"}}';
+  '{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z","cwd":"/home/example/project","cli_version":"0.180.0","model_provider":"verbatim","history_mode":"paginated"}}';
 // The same header under a legacy history mode, whose lines Codex numbers none of.
 const LEGACY_META_LINE = META_LINE.replace(
   '"history_mode":"paginated"',
@@ -78,7 +78,7 @@ const LIST_OUTPUT_ROLLOUT = [
       id: "00000000-0000-4000-8000-000000000009",
       timestamp: "2026-03-04T09:00:00.000Z",
       cwd: "/home/example/project",
-      cli_version: "0.179.0",
+      cli_version: "0.180.0",
       model_provider: "verbatim",
       history_mode: "paginated",
     },
@@ -207,7 +207,7 @@ test("a text turn: the harness's blocks are system steps marked by kind, the per
   });
   expect(trajectory.trajectory.agent).toEqual({
     name: "codex",
-    version: "0.179.0",
+    version: "0.180.0",
     model: { name: "example-model", provider: "verbatim" },
     system_instructions: "You are an example coding agent.",
   });
@@ -227,7 +227,7 @@ test("every line that is no item or usage record rides on the trajectory's exten
       session: {},
     },
   ]);
-  expect(data.harness).toEqual({ name: "codex", version: "0.179.0" });
+  expect(data.harness).toEqual({ name: "codex", version: "0.180.0" });
   expect(data.rollout.file).toBe("text-turn.jsonl");
   expect(data.rollout.meta.ordinal).toBe(0);
   expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([1, 2, 3, 7, 10, 11]);
@@ -554,7 +554,7 @@ test("a function output pairs by call id, never by an item id: one naming a null
   );
 });
 
-// The kinds Codex 0.179.0 persists that have no ATIF form ride on the record of the step they fall in, no part
+// The kinds Codex 0.180.0 persists that have no ATIF form ride on the record of the step they fall in, no part
 // or action made of them: a configuration_update and an agent_message as bare steps of the harness's, a tool
 // search pair and the model's image generation and compaction items on the response, the output closing it.
 test("the carried kinds read with no part or action: two bare system steps, then a response the tool search output closes, then the response holding the rest", async () => {
@@ -588,7 +588,7 @@ test("the carried kinds read with no part or action: two bare system steps, then
   expect(steps[6]?.metrics?.response_id).toBe("resp_0002");
 });
 
-// Codex 0.179.0 records a local shell call and makes no tool call of it (measured: the turn ends without an
+// Codex 0.180.0 records a local shell call and makes no tool call of it (measured: the turn ends without an
 // output; the next request carries an aborted function output the rollout never holds), so the measured shape is
 // an action with no output and no end; a call_id Codex wrote as null leaves the item's own id to name the action.
 test("a local shell call without an output is an action with no end; under a null call_id its item id names the action, and with neither it is refused by path", async () => {
@@ -662,7 +662,7 @@ test("a second turn keeps both turn contexts and names the model of the last, th
   expect(trajectory.trajectory.agent.model?.name).toBe("example-model-2");
 });
 
-// The four forms the pinned `AskForApproval` serializes (protocol.rs at rust-v0.179.0, line 1165); a reader that
+// The four forms the pinned `AskForApproval` serializes (protocol.rs at rust-v0.180.0, line 1167); a reader that
 // took the string alone refused a thread run under fine-grained approvals whole.
 const APPROVAL_POLICIES = [
   { name: "untrusted", policy: "untrusted" },
@@ -741,7 +741,7 @@ test("a lite rollout: the tools declaration is a bare step of the harness's, the
   expect(kinds(steps[3])).toEqual(["agents_md", "environment_context"]);
   expect(trajectory.trajectory.agent).toEqual({
     name: "codex",
-    version: "0.179.0",
+    version: "0.180.0",
     model: { name: "example-lite-model", provider: "verbatim" },
     system_instructions: "You are an example lite agent.",
   });
@@ -859,7 +859,7 @@ const REFUSALS: readonly {
   },
   {
     name: "a session_meta without a version",
-    lines: [META_LINE.replace(',"cli_version":"0.179.0"', "")],
+    lines: [META_LINE.replace(',"cli_version":"0.180.0"', "")],
     why: 'payload lacks "cli_version"',
   },
   {
@@ -1013,7 +1013,7 @@ const REFUSALS: readonly {
   {
     name: "another version's line out of shape, that version and the verified one named",
     lines: [
-      META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.178.0"'),
+      META_LINE.replace('"cli_version":"0.180.0"', '"cli_version":"0.178.0"'),
       USER_LINE.replace('"type":"message","role":"user"', '"type":"compaction_trigger"'),
     ],
     why: `payload has a type this plug-in has no shape for: "compaction_trigger"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
@@ -1108,7 +1108,7 @@ test.each(REFUSALS)("refuses $name and names the verified version", async ({ lin
 });
 
 // The pinned serializer writes a response_item line without `metadata` when the harness has none (rollout_payload.rs
-// at rust-v0.179.0: `metadata: Option<Cow<CodexHarnessMetadata>>` under `skip_serializing_if = "Option::is_none"`),
+// at rust-v0.180.0: `metadata: Option<Cow<CodexHarnessMetadata>>` under `skip_serializing_if = "Option::is_none"`),
 // so the reader reads such a line, its kept envelope carrying no metadata, and the writer writes it back without
 // one; a reasoning item's content holds `text` elements beside `reasoning_text` ones, and the type says so.
 test("an item line without metadata reads, keeps none, and is written back without one", async () => {
@@ -1167,7 +1167,7 @@ test("a rollout written by another version reads, carries that version, and is n
     .trim()
     .split("\n");
   const document = await readLines([
-    (head ?? "").replace('"cli_version":"0.179.0"', '"cli_version":"0.178.0"'),
+    (head ?? "").replace('"cli_version":"0.180.0"', '"cli_version":"0.178.0"'),
     ...rest,
   ]);
   const header = document.trajectory.trajectories[0]?.trajectory;
@@ -1208,10 +1208,10 @@ test("a legacy-mode rollout with no ordinal on any line reads, each kept line pl
 
 test("a header out of shape names its own version, and a second header its own", async () => {
   const noCwd = META_LINE.replace('"cwd":"/home/example/project",', "").replace(
-    '"cli_version":"0.179.0"',
+    '"cli_version":"0.180.0"',
     '"cli_version":"0.178.0"',
   );
-  const second = META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.177.0"').replace(
+  const second = META_LINE.replace('"cli_version":"0.180.0"', '"cli_version":"0.177.0"').replace(
     '"ordinal":0',
     '"ordinal":1',
   );
@@ -1230,7 +1230,7 @@ test("a header out of shape names its own version, and a second header its own",
   expect(
     await refusalOf([
       META_LINE.replace('"type":"session_meta"', '"type":42').replace(
-        '"cli_version":"0.179.0"',
+        '"cli_version":"0.180.0"',
         '"cli_version":"0.178.0"',
       ),
     ]),
@@ -1242,7 +1242,7 @@ test("a header out of shape names its own version, and a second header its own",
   );
 });
 
-// Codex 0.179.0's `thread/revert` writes a new rollout, `rollout-<stamp>-<thread id>_<rollout id>.jsonl`, whose
+// Codex 0.180.0's `thread/revert` writes a new rollout, `rollout-<stamp>-<thread id>_<rollout id>.jsonl`, whose
 // header's `history_base` names the retained prefix of the earlier rollout (rollout_lineage.rs at the tag): the
 // thread's history is that prefix and the new file's own lines, the reverted tail unread. A reader that took the
 // child alone would lose the first turn; one that took the base alone would keep the reverted one.
@@ -1333,7 +1333,7 @@ test("a reverted rollout reads as its base's retained prefix and its own lines, 
     provider: "verbatim",
   });
   expect(trajectory?.session_id).toBe(REVERTED.thread);
-  expect(child.writtenBy).toEqual(["0.179.0"]);
+  expect(child.writtenBy).toEqual(["0.180.0"]);
 
   const base = await read(join(REVERTED.dir, REVERTED.base));
   const baseSteps = base.trajectory.trajectories[0]?.steps ?? [];
@@ -1684,7 +1684,7 @@ test("the last turn's end event is the trajectory's status and error: task_compl
   expect((await readFixture("text-turn.jsonl")).trajectory.trajectory.status).toBe("completed");
 });
 
-// The Responses API and Codex both allow a function call without a status (models.rs at rust-v0.179.0 makes it
+// The Responses API and Codex both allow a function call without a status (models.rs at rust-v0.180.0 makes it
 // optional); a response that ends in such a call still stopped to call tools.
 test("a final function call with no status reads as tools, and an incomplete item's unmapped reason reads as incomplete", async () => {
   const lines = readFileSync(join(FIXTURES, "tool-calls.jsonl"), "utf8").trim().split("\n");

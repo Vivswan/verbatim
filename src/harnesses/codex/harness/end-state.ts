@@ -1,6 +1,6 @@
 // The end state of a Codex thread in ATIF's words, by the one table the reader, the walk, and the writer share.
 // A response's last item spells how the response ended: its Responses status, and the reason the hub's
-// hand-written rollouts put beside an incomplete one; Codex 0.179.0 stores the status alone (`models.rs`). The
+// hand-written rollouts put beside an incomplete one; Codex 0.180.0 stores the status alone (`models.rs`). The
 // last turn's end event spells how the run ended: `task_complete`, with its `error` on a failed turn
 // (`core/src/tasks/mod.rs`), or `turn_aborted`; an `error` event never reaches the rollout (`rollout/src/policy.rs`).
 // The word ATIF's schema lists stands where one fits, the harness's own word otherwise; the kept item and the kept

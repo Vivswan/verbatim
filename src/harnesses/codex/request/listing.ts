@@ -30,19 +30,24 @@ export interface ListedSkill {
   readonly absolute: string;
 }
 
-// `approx_token_count` (`utils/string/src/truncate.rs`): the bytes over four, rounded up.
-function tokens(text: string): bigint {
-  return BigInt(Buffer.byteLength(text) + 3) / 4n;
+/** Codex's token estimate of a byte count (`approx_tokens_from_byte_count`, `utils/string/src/truncate.rs`): the bytes over four, rounded up. */
+export function approximateTokens(bytes: bigint): bigint {
+  return (bytes + 3n) / 4n;
+}
+
+/** The estimate of a text, its UTF-8 bytes counted (`approx_token_count`). */
+export function textTokens(text: string): bigint {
+  return approximateTokens(BigInt(Buffer.byteLength(text)));
 }
 
 // A row's cost (`metadata_line_cost`): the row with its newline.
 function rowCost(rows: readonly string[]): bigint {
-  return rows.reduce((sum, row) => sum + tokens(`${row}\n`), 0n);
+  return rows.reduce((sum, row) => sum + textTokens(`${row}\n`), 0n);
 }
 
 // A body without rows as `render_available_skills_body` lays it, priced whole.
 function bodyCost(lines: readonly string[]): bigint {
-  return tokens(`\n${lines.join("\n")}\n`);
+  return textTokens(`\n${lines.join("\n")}\n`);
 }
 
 /**

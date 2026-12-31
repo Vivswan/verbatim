@@ -7,7 +7,7 @@
 // A thread Codex reverted is a lineage of files whose ordinals run on across them: the writer plans them as one
 // run of lines and cuts it at the kept headers, one file each, so a step appended lands in the newest file and an
 // earlier file comes back as the prefix its successor retained. The files alone are the session: codex-cli
-// 0.179.0 resumes the newest by the id in its name with no index beside it, follows each header's history base
+// 0.180.0 resumes the newest by the id in its name with no index beside it, follows each header's history base
 // by the rollout id in a file name, and the cwd it records is the target workspace.
 
 import { randomUUID } from "node:crypto";
@@ -94,7 +94,7 @@ const UNNUMBERED: ResponseItemMetadata = {
 };
 const KEPT: Mark = { fresh: false };
 
-// The persisted fields of 0.179.0's CodexHarnessMetadata past the five the tables name (31 less the one serde
+// The persisted fields of 0.180.0's CodexHarnessMetadata past the five the tables name (31 less the one serde
 // skips), typed in rollout.schema.json and carried as read on an item line and on a history metadata entry alike.
 const ITEM_METADATA_FIELDS: readonly string[] = [
   "realtime_handoff",

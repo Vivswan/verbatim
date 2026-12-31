@@ -29,7 +29,7 @@ import {
   uuidSpelled,
 } from "../store/util.ts";
 import { fileBytes, fileText } from "./files.ts";
-import type { ListingBudget } from "./listing.ts";
+import { approximateTokens, type ListingBudget, textTokens } from "./listing.ts";
 import type { ItemMetadata, WireShape } from "./passthrough.ts";
 
 export const CONFIG_FILE = "config.toml";
@@ -45,6 +45,23 @@ const CONTEXT_WINDOW_KEY = "model_context_window";
 
 // `effective_context_window_percent`: 95 on every catalog entry and on the fallback model (`model_info.rs`).
 const USABLE_WINDOW_PERCENT = 95;
+
+// The item types Codex counts as the model's own (`is_model_generated_item`, `context_manager/history.rs`) beside
+// an assistant message; an output, a declaration, a configuration update or an agent message is the harness's.
+const MODEL_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "reasoning",
+  "function_call",
+  "custom_tool_call",
+  "local_shell_call",
+  "web_search_call",
+  "tool_search_call",
+  "image_generation_call",
+  "compaction",
+  "context_compaction",
+]);
+
+// Codex's byte estimate of an image the model sees at any detail but `original` (`RESIZED_IMAGE_BYTES_ESTIMATE`).
+const RESIZED_IMAGE_BYTES = 7373n;
 
 /** What a token_count event's info says: the count, whether that count already holds the retained reasoning, and the usable context window of the model that wrote it. */
 interface Counted {
@@ -63,6 +80,18 @@ export interface ResumeState {
 
   /** The thread's last owned `thread_settings_applied` record among those the rollout reader decodes. */
   readonly record: SettingsRecord | undefined;
+}
+
+/**
+ * What a resumed thread's usage boundary leaves unreported: the history items after its last model-generated
+ * item, each estimated by Codex and added to the count, and whether the asked text's estimate counts beside them.
+ */
+export interface UnreportedItems {
+  /** The estimate of the items after the boundary, their model-visible bytes over four each. */
+  readonly tokens: bigint;
+
+  /** Whether the asked text's estimate counts: the history has items and no developer message follows the boundary. */
+  readonly countsPendingInput: boolean;
 }
 
 /**
@@ -126,7 +155,7 @@ const RECORD_REQUIRED = SETTINGS_REQUIRED.filter(
 // Codex's default `project_doc_max_bytes` (`config.rs`).
 const PROJECT_DOC_BUDGET = 32_768;
 
-// The top-level keys of 0.179.0's config.toml (`ConfigToml`, `config/src/config_toml.rs`) the derivation reads
+// The top-level keys of 0.180.0's config.toml (`ConfigToml`, `config/src/config_toml.rs`) the derivation reads
 // nothing from, each measured in the fence to move nothing in the request: a laid home carrying the key against the
 // control home, on gpt-6.3-astra under the launcher's provider (GAPS `request-settings` names the value measured). The
 // keys that reach no request (UI, storage, auth, the sandbox the launcher's flags override) stay behind unlisted.
@@ -872,6 +901,90 @@ export function resumeState(
   };
 }
 
+function isModelItem(item: JsonObject): boolean {
+  if (item.type === "message") return item.role === "assistant";
+
+  return typeof item.type === "string" && MODEL_ITEM_TYPES.has(item.type);
+}
+
+function textBytes(value: JsonValue | undefined): bigint {
+  return typeof value === "string" ? BigInt(Buffer.byteLength(value, "utf8")) : 0n;
+}
+
+// A content element's bytes as Codex sees them: a text's own, an image's fixed estimate; an image of `original`
+// detail is sized by its pixels and an audio or encrypted element by its duration or length, neither modelled.
+function elementBytes(part: JsonValue, where: string): bigint {
+  if (!isJsonObject(part)) return 0n;
+  if (part.type === "input_text" || part.type === "output_text") return textBytes(part.text);
+  if (part.type === "input_image" && part.detail !== "original") return RESIZED_IMAGE_BYTES;
+
+  throw new Error(
+    `${where} holds a ${String(part.type)} element after the usage boundary; Codex estimates its tokens by a rule the derivation has no copy of (estimate_item_token_count in context_manager/history.rs), so use --live`,
+  );
+}
+
+function elementsBytes(parts: JsonValue | undefined, where: string): bigint {
+  if (typeof parts === "string") return textBytes(parts);
+  if (!Array.isArray(parts)) return 0n;
+
+  return parts.reduce((sum, part) => sum + elementBytes(part, where), 0n);
+}
+
+// An item's model-visible bytes (`estimate_response_item_model_visible_bytes`): a message's elements, a call's
+// name, namespace and arguments, an output's body with its call id, name and namespace, a declaration's JSON; a
+// configuration update, a compaction trigger or a kind Codex does not estimate counts nothing.
+function itemBytes(item: JsonObject, where: string): bigint {
+  switch (item.type) {
+    case "message":
+      return elementsBytes(item.content, where);
+    case "function_call":
+    case "custom_tool_call":
+      return (
+        textBytes(item.name) +
+        textBytes(item.namespace ?? "functions") +
+        textBytes(item.type === "function_call" ? item.arguments : item.input)
+      );
+    case "function_call_output":
+      return (
+        elementsBytes(item.output, where) +
+        textBytes(item.call_id) +
+        textBytes(item.name) +
+        textBytes(item.namespace)
+      );
+    case "custom_tool_call_output":
+      return elementsBytes(item.output, where) + textBytes(item.call_id) + textBytes(item.name);
+    case "additional_tools":
+      return BigInt(Buffer.byteLength(JSON.stringify(item.tools ?? null), "utf8"));
+    default:
+      return 0n;
+  }
+}
+
+/**
+ * What the usage boundary of a resumed thread leaves unreported: Codex sets the boundary after the last
+ * model-generated item of the restored history, at its end where none is (`reset_last_usage_boundary`,
+ * `is_model_generated_item` in `context_manager/history.rs`), estimates each item past it at its model-visible
+ * bytes over four and adds the sum to the count (`estimated_tokens_since_last_usage`, `get_total_token_usage`);
+ * the asked text's own estimate counts only while the history has items and no developer message sits past the
+ * boundary (`can_compact_for_input` in `session/context_window.rs`), the message belonging to the next prompt.
+ *
+ * @param history - the resumed history as the derivation renders it, the items Codex restores
+ * @throws {Error} an element past the boundary has an estimate the derivation has no rule for
+ */
+export function unreportedItems(history: readonly JsonObject[]): UnreportedItems {
+  const last = history.findLastIndex(isModelItem);
+  const boundary = last === -1 ? history.length : last + 1;
+  const after = history.slice(boundary);
+  const tokens = after.reduce(
+    (sum, item, index) =>
+      sum + approximateTokens(itemBytes(item, `history item ${boundary + index}`)),
+    0n,
+  );
+  const instruction = after.some((item) => item.type === "message" && item.role === "developer");
+
+  return { tokens, countsPendingInput: history.length > 0 && !instruction };
+}
+
 // What the profile's token_count exemplar reports, the probe having run under no override.
 function exemplarCount(profile: Profile): Counted | undefined {
   const exemplar = profile.exemplars[TOKEN_COUNT_EXEMPLAR];
@@ -981,8 +1094,9 @@ function integer(config: HomeConfig, key: string): bigint | undefined {
 // the models manager caps at the catalog entry's maximum (`model_info.rs`), unread here, so one past the catalog's
 // own window refuses by name; else the catalog's, whose usable 95 percent the profile's exemplar names, nine
 // tenths of it being eighteen nineteenths of that (exact where the window is a multiple of 20, every entry's;
-// measured on gpt-6.3-astra: 244800 drew the compaction, 244799 the turn). A home with no config.toml ran under
-// the launcher's alone, whose config sets the limit the live run writes for it.
+// measured at 0.179.0 on gpt-6.3-astra: 244800 drew the compaction, 244799 the turn; at 0.180.0 the estimates
+// `askedTurn` adds move that boundary). A home with no config.toml ran under the launcher's alone, whose config
+// sets the limit the live run writes for it.
 function compactionLimits(
   configured: ConfiguredSettings,
   catalog: number | undefined,
@@ -1023,14 +1137,20 @@ function checkScope(config: HomeConfig): void {
   );
 }
 
-// The turn Codex runs for the one asked: a compaction once the context it counts reaches a threshold, whatever
-// turn was asked (`run_pre_sampling_compact` in `turn.rs`, `token_limit_reached` of `context_window_token_status`
+// The turn Codex runs for the one asked: a compaction once the context it counts, the unreported items' estimate
+// and the asked text's added (`pending_tokens` in `turn.rs`), reaches a threshold, whatever turn was asked
+// (`run_pre_sampling_compact`, `input_reaches_limit` and `token_limit_reached` of `context_window_token_status`
 // in `session/context_window.rs`, before the input is recorded); else the turn, a compact one as the plain user
-// turn of its text. Where config.toml leaves both thresholds to the catalog and the profile's exemplar names no
-// window, a user turn passes the judgment (the skills listing then refuses by name, `skillsBudget`), and a compact
-// turn, asking for what cannot be judged, refuses. The keys
-// were validated with the rest of config.toml before any turn was chosen (`configuredSettings`).
-export function askedTurn(turn: Turn, resumed: ResumeState, configured: ConfiguredSettings): Turn {
+// turn of its text, which is the text estimated for it. Where config.toml leaves both thresholds to the catalog
+// and the profile's exemplar names no window, a user turn passes the judgment (the skills listing then refuses by
+// name, `skillsBudget`), and a compact turn, asking for what cannot be judged, refuses. The keys were validated
+// with the rest of config.toml before any turn was chosen (`configuredSettings`).
+export function askedTurn(
+  turn: Turn,
+  resumed: ResumeState,
+  configured: ConfiguredSettings,
+  unreported: UnreportedItems,
+): Turn {
   const { limit, window } = compactionLimits(configured, resumed.catalogWindow);
   if (limit === undefined && window === undefined) {
     if (turn.type === "user") return turn;
@@ -1041,7 +1161,9 @@ export function askedTurn(turn: Turn, resumed: ResumeState, configured: Configur
     );
   }
 
-  const count = BigInt(resumed.count);
+  const text = turn.type === "user" ? turn.text : COMPACTION_TURN_TEXT;
+  const pending = unreported.countsPendingInput ? textTokens(text) : 0n;
+  const count = BigInt(resumed.count) + unreported.tokens + pending;
   const due = (limit !== undefined && count >= limit) || (window !== undefined && count >= window);
   if (due) return { type: "compact" };
 
@@ -1514,7 +1636,7 @@ function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
   const table = config.table ?? {};
   if (table[PROFILE_KEY] !== undefined) {
     throw new Error(
-      `${config.path} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex 0.179.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
+      `${config.path} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex 0.180.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
     );
   }
 

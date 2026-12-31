@@ -75,7 +75,7 @@ test("every id, timestamp, path, and duration is blanked and every content the w
       id: "",
       cwd: "",
       runtime_workspace_roots: [],
-      cli_version: "0.179.0",
+      cli_version: "0.180.0",
       context_window: { window_id: "" },
       base_instructions: { text: "You are an example coding agent." },
     },

@@ -1,7 +1,7 @@
 {
   "harness": {
     "name": "codex",
-    "version": "0.179.0"
+    "version": "0.180.0"
   },
   "model": "probe-model",
   "binary": "/home/example/.local/bin/codex",
@@ -329,7 +329,7 @@
         "cwd": "",
         "runtime_workspace_roots": [],
         "originator": "codex_exec",
-        "cli_version": "0.179.0",
+        "cli_version": "0.180.0",
         "source": "exec",
         "thread_source": "user",
         "model_provider": "verbatim",

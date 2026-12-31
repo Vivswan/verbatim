@@ -17,7 +17,7 @@ import { exampleSessionFile, fixture } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 
 const CODEX_ROLLOUT = resolve(import.meta.dir, "../../fixtures/sessions/codex/text-turn.jsonl");
-const CODEX = "codex@0.179.0";
+const CODEX = "codex@0.180.0";
 // A registry nothing answers at, so a binary fetched for the check fails at once instead of downloading.
 const NO_REGISTRY = { VERBATIM_NPM_REGISTRY: "http://127.0.0.1:1" };
 

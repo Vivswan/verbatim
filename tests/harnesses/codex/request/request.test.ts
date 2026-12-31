@@ -162,7 +162,7 @@ test("the context window id is the header's when it is a UUIDv7 and a fresh UUID
     "context_window",
     "window_id",
   ];
-  // The live turn's metadata string carries the key (0.179.0's `x-codex-turn-metadata`), which the hand
+  // The live turn's metadata string carries the key (0.180.0's `x-codex-turn-metadata`), which the hand
   // profile's request does not spell: the derive replaces the keys the live string names.
   const live = PROFILE.request.turn.body.client_metadata as JsonObject;
   const profile: Profile = {
@@ -484,9 +484,10 @@ test("a compaction turn past the limit: the live compaction body with the prompt
   });
 });
 
+// The fixture's count is 128 and the compact turn's own text, `Continue.`, counts three tokens toward the limit.
 test("a compaction turn under the limit runs plain: the turn body with the tools, parallel calls, and the compaction turn's text under a fresh id", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
-  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 129\n" }, (laid) => {
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 132\n" }, (laid) => {
     const placement = { ...PLACEMENT, home: laid.home };
     const request = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
     const input = inputOf(request);
@@ -1392,7 +1393,7 @@ test("a rollout of tool calls derives its calls and outputs in file order, argum
   });
 });
 
-// Codex writes the turn metadata as ASCII JSON (`utils/string/src/json.rs` at rust-v0.179.0), so a model id with a
+// Codex writes the turn metadata as ASCII JSON (`utils/string/src/json.rs` at rust-v0.180.0), so a model id with a
 // character outside ASCII stands escaped there and as itself in the body's `model`: the site spells it that way
 // under its own form, or the metadata's spelling would go unmarked and the finder would list it.
 test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON, marked under the json form and filled back escaped; the ASCII control marks the same two sites", () => {
@@ -2733,7 +2734,7 @@ test("an edited retained message reaches the derived request through the rebuilt
 });
 
 // Codex restores the history before it seeds the count and chooses the turn (`apply_rollout_reconstruction`, then
-// `last_token_info_from_rollout`, session/mod.rs L2033-2060), and counts retained reasoning before the last
+// `last_token_info_from_rollout`, session/mod.rs L2043-2070), and counts retained reasoning before the last
 // instruction boundary of that history (history.rs L1358-1382): a reasoning item of the first turn counts once a
 // second user turn stands behind it, and counts for nothing again once a rollback drops that turn. The fixture's
 // only usage is a kept record, so the count is the retained reasoning alone; a 4000-character signature is 588
@@ -2882,8 +2883,8 @@ test("a second compaction carries forward what the first retained, and the block
 });
 
 // What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole with the prefix Codex
-// spells it under, and the millisecond start inside the turn metadata string; a date, a v4 or v5 id, or an ISO
-// clock is nobody's, the control. The prefix is the token's: the word diff keeps `msg_` glued to the id's first
+// spells it under, the v4 sampling request id under its key inside the turn metadata string, and the millisecond
+// start inside that string; a date, a v4 elsewhere or a v5 id, or an ISO clock is nobody's, the control. The prefix is the token's: the word diff keeps `msg_` glued to the id's first
 // segment, the v7 timestamp's top 32 bits, so a derived id minted in another 65.536-second window than the live one
 // differs in that token, and a rule owning the bare id alone could not hold it (a build of 0.179.0 once reported
 // the notes member's injected ids as derived differences for that reason); a prefix that differs, one side
@@ -2908,6 +2909,11 @@ test.each([
     first: '"turn_id":"019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f"',
     second: '"turn_id":"019b5c2f-0000-7000-8000-000000000000"',
     named: { start: 11, end: 47, kind: "minted-id" },
+  },
+  {
+    first: '"sampling_request_id":"d562d97e-9bd8-4f62-afaf-0d120eb55efb"',
+    second: '"sampling_request_id":"396851ad-1c2e-4b7d-8e9f-0a1b2c3d4e5f"',
+    named: { start: 23, end: 59, kind: "minted-id" },
   },
   {
     first: '{"turn_started_at_unix_ms":1798529927199,"model":"m"}',

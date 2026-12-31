@@ -82,7 +82,7 @@ export const ROLLOUTS = [
 ];
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /**
- * The hand-authored reverted pair under FIXTURES/reverted, as Codex 0.179.0's `thread/revert` leaves one: the base
+ * The hand-authored reverted pair under FIXTURES/reverted, as Codex 0.180.0's `thread/revert` leaves one: the base
  * holds two turns, the child names the base's first nine lines (`cut`, `offset`) as its history and carries a third
  * turn; the base's second turn is the reverted tail, which no reading of the child reaches.
  */
@@ -682,7 +682,7 @@ export function basePart(text: string): ContentPart {
 }
 
 /**
- * A fresh system step carrying `text` as a marked base part after `before`, with no kept records: Codex 0.179.0
+ * A fresh system step carrying `text` as a marked base part after `before`, with no kept records: Codex 0.180.0
  * stores no base developer item on its ordinary route, so a case wanting a base step builds one.
  */
 export function baseStep(text: string, before: readonly ContentPart[] = []): Step {

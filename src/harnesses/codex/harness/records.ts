@@ -278,7 +278,7 @@ export interface LocalShellAction {
 /**
  * The model's call of the local shell tool. Its `call_id` is written `null` when the provider gave none, and
  * its output, when one exists, is a `function_call_output` under that id (`normalize.rs`: a local shell call
- * uses a function output); the 0.179.0 tool router makes no tool call of it, so the item stands as recorded.
+ * uses a function output); the 0.180.0 tool router makes no tool call of it, so the item stands as recorded.
  */
 export interface LocalShellCallItem extends ItemBase {
   readonly type: "local_shell_call";

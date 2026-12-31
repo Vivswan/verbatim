@@ -1,5 +1,5 @@
 // What the port of Codex's rollout replay would get wrong silently, each case a test of
-// codex-rs/core/src/session/rollout_reconstruction_tests.rs at rust-v0.179.0 (named here by its Rust name) or a
+// codex-rs/core/src/session/rollout_reconstruction_tests.rs at rust-v0.180.0 (named here by its Rust name) or a
 // branch of the functions the replay calls: a rolled-back turn kept in the history, its context updates applied to
 // the world, its segment restoring the reference; a non-user segment counted down by a rollback; a newer baseline
 // without a turn context blocking an older one; a compaction clearing an older baseline, or not clearing one a
@@ -725,7 +725,7 @@ test("an empty user message is a boundary, a summary-prefixed one is not, and an
     ),
   ).toBe(false);
   expect(isUserTurnBoundary({ type: "agent_message", content: [] })).toBe(true);
-  // The passthrough's `DefaultOnError` fields (models.rs L1093-1108) read as none on a wrong value, the message
+  // The passthrough's `DefaultOnError` fields (models.rs L1096-1111) read as none on a wrong value, the message
   // still an instruction; a wrong `turn_id` or `create_time` fails the whole struct.
   const withPassthrough = (passthrough: Record<string, unknown>) =>
     isUserTurnBoundary(

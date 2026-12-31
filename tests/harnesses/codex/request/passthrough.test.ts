@@ -552,7 +552,7 @@ test("under the launcher's own provider a message's encrypted content and a call
   );
 });
 
-// serde writes `ResponseItem::Reasoning` (protocol/src/models.rs L1193-1206) with `summary` always, `content` under
+// serde writes `ResponseItem::Reasoning` (protocol/src/models.rs L1196-1209) with `summary` always, `content` under
 // `skip_serializing_if = "should_serialize_reasoning_content"`, a predicate true for a list holding no
 // `reasoning_text` entry and false for `None` or a list holding one, so the field is skipped for a text-only or empty
 // list and written (null for `None`) otherwise; `encrypted_content` always, null where none. The builder renders an

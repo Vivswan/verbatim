@@ -170,7 +170,7 @@ function identified(item: JsonObject): JsonObject {
   return opaque ? omit(bare, ["id"]) : bare;
 }
 
-// A stored reasoning item as serde writes `ResponseItem::Reasoning` to the wire (protocol/src/models.rs L1193-1206):
+// A stored reasoning item as serde writes `ResponseItem::Reasoning` to the wire (protocol/src/models.rs L1196-1209):
 // `summary` always; `content` under `skip_serializing_if = "should_serialize_reasoning_content"`, whose body is
 // `match content { Some(content) => !content.iter().any(|c| matches!(c, ReasoningItemContent::ReasoningText { .. })), None => false }`,
 // so serde skips the field for a list holding no `reasoning_text` entry (an empty one included) and writes it for
@@ -189,7 +189,7 @@ function reasoningOnWire(item: JsonObject): JsonObject {
   };
 }
 
-/** A `DefaultOnError` list of strings as serde reads it (models.rs L1099-1102): one holding anything but strings reads as none. */
+/** A `DefaultOnError` list of strings as serde reads it (models.rs L1102-1105): one holding anything but strings reads as none. */
 export function stringList(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string")
     ? value

@@ -1,4 +1,4 @@
-// The next-turn request codex-cli 0.179.0 sends on resume, derived without the binary. The profile's live
+// The next-turn request codex-cli 0.180.0 sends on resume, derived without the binary. The profile's live
 // request for that kind of turn is the base: its params and tools stay, and Codex sends no `instructions`, its
 // base instructions being a developer item in `input`. `input` is recomputed: the window's prefix, then the
 // rollout's items in file order (a compaction putting its replacement history in place of all before it), then
@@ -156,6 +156,7 @@ import {
   type SettledRequest,
   settleRequest,
   skillsBudget,
+  unreportedItems,
 } from "./settings.ts";
 import { resolvedPath, trustLookup } from "./trust.ts";
 
@@ -185,6 +186,9 @@ const ITEM_ID_PREFIXES = [
   "cmp",
 ] as const;
 const V7_ID = "[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![0-9a-f])";
+const V4_ID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![0-9a-f])";
+// The one v4 Codex mints per request, under its key inside the turn metadata string (`SamplingRequest::new`).
+const SAMPLING_ID_KEY = "sampling_request_id";
 const MINTED_ID_KIND = "minted-id";
 const UNSTABLE_RULES: readonly UnstableRule[] = [
   ...ITEM_ID_PREFIXES.map((prefix) => ({
@@ -192,6 +196,7 @@ const UNSTABLE_RULES: readonly UnstableRule[] = [
     kind: MINTED_ID_KIND,
   })),
   { pattern: new RegExp(`(?<![0-9a-z_])${V7_ID}`, "g"), kind: MINTED_ID_KIND },
+  { pattern: new RegExp(`(?<="${SAMPLING_ID_KEY}":")${V4_ID}`, "g"), kind: MINTED_ID_KIND },
   { pattern: /(?<="turn_started_at_unix_ms":)\d+/g, kind: "turn-start" },
   { pattern: /^\d+(?:\.\d+)?$/g, kind: "create-time" },
 ];
@@ -1359,7 +1364,7 @@ function fragmentHash(text: string): string {
 }
 
 // Whether Codex reads the thread's base instructions as the model's own (`base_instructions_provenance`,
-// `session.rs` L926-945): a kept header's provenance says; a header without one is the model's where its text
+// `session.rs` L920-939): a kept header's provenance says; a header without one is the model's where its text
 // equals the bundled template, else nobody's; no header text at all is the model's. A profile carries the template
 // only as the prompt copy (its live base item, the template without the checklist-tool guidance), so a text that
 // strips to the copy without equalling it may or may not be the template, and refuses by name.
@@ -1634,7 +1639,7 @@ export function deriveRequest(
   const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
   const settledModel = modelOf(document.trajectory) ?? readModel;
   // The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
-  // `last_token_info_from_rollout`, session/mod.rs L2033-2060), so a rolled-back turn's reasoning counts for nothing.
+  // `last_token_info_from_rollout`, session/mod.rs L2043-2070), so a rolled-back turn's reasoning counts for nothing.
   const replay = replayOf({ plan, trajectory, builder, kept, profile, model: settledModel });
   const recordedUnder = kept?.rollout.meta.payload.id;
   const resumed = resumeState(
@@ -1644,7 +1649,8 @@ export function deriveRequest(
     profile,
     replay.retainedReasoning,
   );
-  const asked = askedTurn(turn, resumed, configured);
+  const unreported = unreportedItems(replay.history.map((entry) => entry.item));
+  const asked = askedTurn(turn, resumed, configured, unreported);
   const { live, liveInput, settled } = settledLive(profile, asked, configured, resumed.record);
   // The turn's id and its creation time are minted once: the metadata and every fresh item's passthrough carry them.
   const minted: Minted = { shape: settled.shape, turnId: v7(), createTime: Date.now() / 1000 };
@@ -1715,7 +1721,7 @@ function originated(parsed: Request, input: readonly OriginatedItem[]): Request 
   });
 }
 
-// A string as Codex's ASCII JSON spells it inside the turn metadata (`utils/string/src/json.rs` at rust-v0.179.0):
+// A string as Codex's ASCII JSON spells it inside the turn metadata (`utils/string/src/json.rs` at rust-v0.180.0):
 // serde_json's escapes, which JSON.stringify shares, and every non-ASCII UTF-16 code unit as a lowercase `\uXXXX`;
 // measured on the binary for an accented, an astral, and a DEL character, the last kept raw.
 function asciiJsonText(value: string): string {
@@ -1777,5 +1783,9 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
   ];
 }
 
-/** What varies where the two probe runs disagreed, by the token around the span: a UUIDv7 is `minted-id`, the turn's millisecond start `turn-start`, a bare number leaf (a fresh item's creation time) `create-time`; anything else is nobody's. */
+/**
+ * What varies where the two probe runs disagreed, by the token around the span: a UUIDv7, or the v4 sampling
+ * request id under its key, is `minted-id`, the turn's millisecond start `turn-start`, a bare number leaf (a fresh
+ * item's creation time) `create-time`; anything else is nobody's.
+ */
 export const unstableSpan = spanNamer(UNSTABLE_RULES);

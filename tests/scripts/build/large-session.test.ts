@@ -193,7 +193,8 @@ function* retainedLines(): Generator<string> {
   }
 }
 
-// A codex rollout header at `ordinal`, as 0.179.0 writes one, with `extra` fields (a successor's history_base).
+// A codex rollout header at `ordinal`, as the verified version writes one, with `extra` fields (a successor's
+// history_base).
 function codexHeader(ordinal: number, timestamp: string, extra: Record<string, unknown>): string {
   const payload = {
     account_scoped: true,
@@ -203,7 +204,7 @@ function codexHeader(ordinal: number, timestamp: string, extra: Record<string, u
     cwd: WORKSPACE,
     runtime_workspace_roots: [WORKSPACE],
     originator: "codex_exec",
-    cli_version: "0.179.0",
+    cli_version: harnessNamed("codex").verifiedVersion,
     source: "exec",
     thread_source: "user",
     model_provider: "verbatim",

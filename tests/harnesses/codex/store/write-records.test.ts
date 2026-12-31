@@ -1185,7 +1185,7 @@ test("a message line with partial metadata, a usage record without a model, and 
       : line;
   });
   // session_meta.source is Codex's SessionSource, externally tagged: a string form or a tagged object such as
-  // {"subagent": "review"} (protocol.rs at rust-v0.179.0: 3315-3328, 3399-3404, 3659-3660); carried through.
+  // {"subagent": "review"} (protocol.rs at rust-v0.180.0: 3329-3342, 3413-3418, 3674-3675); carried through.
   const tagged = retype("text-turn.jsonl", (line) =>
     line.type === "session_meta"
       ? { ...line, payload: { ...(line.payload as JsonObject), source: { subagent: "review" } } }

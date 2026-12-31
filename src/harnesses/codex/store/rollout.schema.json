@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "codex-cli 0.179.0 rollout line",
-  "description": "One line of a rollout file as codex-cli 0.179.0 writes it: the census of the fields each line kind carries, the ones a conversion reads marked required; the item kinds are the sixteen rollout/src/policy.rs persists (should_persist_response_item at rust-v0.179.0); a line kind or an item kind outside the discriminators is one this plug-in has no shape for.",
+  "title": "codex-cli 0.180.0 rollout line",
+  "description": "One line of a rollout file as codex-cli 0.180.0 writes it: the census of the fields each line kind carries, the ones a conversion reads marked required; the item kinds are the sixteen rollout/src/policy.rs persists (should_persist_response_item at rust-v0.180.0); a line kind or an item kind outside the discriminators is one this plug-in has no shape for.",
   "$ref": "#/$defs/line",
   "$defs": {
     "line": {

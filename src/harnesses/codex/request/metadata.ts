@@ -1,7 +1,8 @@
 // The client metadata minted for a turn: the thread's keys, the turn's, the window and the installation, the
 // originator the thread resumes under, the `x-codex-turn-metadata` string, the live one with the same keys
-// replaced and the settled effort set among its extras as Codex serializes them, and the request's head, where
-// Codex repeats the thread's id and two of the metadata's values as headers.
+// replaced, a sampling request id minted where the live one carries one, and the settled effort set among its
+// extras as Codex serializes them, and the request's head, where Codex repeats the thread's id and two of the
+// metadata's values as headers.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mapValues, omit, partition, sortBy } from "es-toolkit";
@@ -47,6 +48,8 @@ const TURN_METADATA_FIELDS = new Set([
   "parent_thread_id",
   "parent_turn_id",
   "root_turn_id",
+  "sampling_request_id",
+  "predecessor_response_ids",
   "subagent_kind",
   "thread_source",
   "turn_trigger",
@@ -194,6 +197,7 @@ export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject
     window_number: windows,
     context_window_id: contextWindow,
     turn_started_at_unix_ms: Date.now(),
+    sampling_request_id: randomUUID(),
     model,
   };
   const configured = extras.reduce(

@@ -1,5 +1,5 @@
 // The updates a turn's context is made of and how they become items: a port of `merge_world_state_updates`
-// (`context_manager/updates.rs` at rust-v0.179.0), each placement Codex gives an update (`Placement` in
+// (`context_manager/updates.rs` at rust-v0.180.0), each placement Codex gives an update (`Placement` in
 // `context/world_state/mod.rs`) and the tool catalog's updates under theirs.
 import { partitionBy } from "@thi.ng/transducers";
 import { XMLParser } from "fast-xml-parser";

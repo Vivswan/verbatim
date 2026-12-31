@@ -113,7 +113,9 @@ test("a declaration's hashes are Codex's: sha1 over the sorted-key compact JSON 
   expect(Object.fromEntries(declaredHashes(declarationOf(PROFILE_LITE)))).toEqual(stored);
 });
 
-test("the field's catalog shape draws the hint, the changed member's declaration, the removal notice, then the added deferred namespace listing, each an item of its own before the turn", async () => {
+// The changed member is exec, which the granular exec mode (on by default since 0.180.0) declares last, after the
+// removal notice, the hint before it (`append_exec_updates`; measured at 0.180.0 on the field's shape).
+test("the field's catalog shape draws the removal notice, the hint, the changed exec's declaration, then the added deferred namespace listing, each an item of its own before the turn", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const field = planted(withCatalog(document, FIELD_CATALOG), [...state, "tools"], {
@@ -123,19 +125,119 @@ test("the field's catalog shape draws the hint, the changed member's declaration
   const exec = (functions.tools as JsonObject[])[0];
 
   expect(tail(field)).toEqual([
+    ["developer", "msg_v7", REMOVED],
     ["developer", "msg_v7", HINT],
     ["additional_tools", "at_v7", [{ ...functions, tools: [exec] }]],
-    ["developer", "msg_v7", REMOVED],
     ["developer", "msg_v7", ADDED_LISTING],
     ["user", "msg_v7", "x"],
   ]);
   expect(origins(field)).toEqual([
+    { from: "injected", kind: "tools_removed" },
     { from: "injected", kind: "tools_update_hint" },
     { from: "injected", kind: "additional_tools" },
-    { from: "injected", kind: "tools_removed" },
     { from: "injected", kind: "tools" },
     { from: "turn" },
   ]);
+});
+
+// The granular exec mode (`incremental_exec_tools`, on by default since 0.180.0; `append_exec_updates` in
+// `top_level_tools.rs`): a stored `WithExec` snapshot equal to the profile's draws nothing; moved helper signatures
+// draw the exec declaration alone; a changed, added or gone exec entry refuses, its fragment unmeasured; a flat
+// stored snapshot whose exec hash moved draws the exec item after the notice and after a moved member's
+// declaration (measured at 0.180.0: the field's shape, a moved exec with withdrawn keys, a moved wait with them);
+// a profile recording the flat map while declaring exec predates the pin.
+test("under the granular exec mode a matching exec catalog draws nothing, moved helpers the exec item, a moved or gone entry a refusal, and a flat snapshot's moved exec the item last", async () => {
+  const document = await readFixtureDocument("lite.jsonl");
+  const state = worldStatePath(document, true);
+  const [functions] = declarationOf(PROFILE_LITE) as [JsonObject];
+  const [exec, wait] = functions.tools as [JsonObject, JsonObject];
+  const recorded = structuredClone(
+    getInUnsafe(PROFILE_LITE, [
+      "exemplars",
+      "world_state",
+      "payload",
+      "state",
+      "top_level_tools",
+    ]) as {
+      tools: Record<string, string>;
+      exec: Record<string, string>;
+      exec_helpers: string;
+    },
+  );
+  const stored = (snapshot: JsonValue): SessionDocument =>
+    planted(document, [...state, "top_level_tools"], snapshot);
+  const execItem = ["additional_tools", "at_v7", [{ ...functions, tools: [exec] }]];
+  const turn = ["user", "msg_v7", "x"];
+
+  expect(tail(stored(recorded))).toEqual([turn]);
+  expect(tail(stored({ ...recorded, exec_helpers: HASH("9") }))).toEqual([
+    ["developer", "msg_v7", HINT],
+    execItem,
+    turn,
+  ]);
+  expect(() =>
+    derive(stored({ ...recorded, exec: { ...recorded.exec, "Tool: tools.wait": HASH("9") } })),
+  ).toThrow("Tool: tools.wait differ from the stored world's; Codex then sends their definitions");
+  expect(() =>
+    derive(stored({ ...recorded, exec: { ...recorded.exec, "Tool: tools.gone": HASH("9") } })),
+  ).toThrow(
+    "lists Tool: tools.gone, which the current one lacks; Codex then sends the removal fragment",
+  );
+  // The removal comes before the exec update (`append_exec_updates`), so moved helpers beside a gone entry refuse
+  // on the entry; beside an entry added since, the exec item carries the whole declaration and nothing refuses.
+  expect(() =>
+    derive(
+      stored({
+        ...recorded,
+        exec_helpers: HASH("9"),
+        exec: { ...recorded.exec, "Tool: tools.gone": HASH("9") },
+      }),
+    ),
+  ).toThrow("lists Tool: tools.gone");
+  const { "Tool: tools.wait": _added, ...before } = recorded.exec;
+  expect(tail(stored({ ...recorded, exec_helpers: HASH("9"), exec: before }))).toEqual([
+    ["developer", "msg_v7", HINT],
+    execItem,
+    turn,
+  ]);
+  expect(
+    tail(withCatalog(document, { "functions.exec": HASH("f"), "functions.gone": HASH("c") })),
+  ).toEqual([
+    [
+      "developer",
+      "msg_v7",
+      "The following tools are no longer available. Do not call them:\n- functions.gone",
+    ],
+    ["developer", "msg_v7", HINT],
+    execItem,
+    turn,
+  ]);
+  expect(
+    tail(withCatalog(document, { "functions.exec": HASH("f"), "functions.wait": HASH("w") })),
+  ).toEqual([
+    ["developer", "msg_v7", HINT],
+    ["additional_tools", "at_v7", [{ ...functions, tools: [wait] }]],
+    execItem,
+    turn,
+  ]);
+  const flat = setInUnsafe(
+    PROFILE_LITE,
+    ["exemplars", "world_state", "payload", "state", "top_level_tools"],
+    recorded.tools,
+  ) as typeof PROFILE_LITE;
+  expect(() =>
+    deriveRequest(document, flat, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("the profile predates the pinned version");
+  // The profile's shape is checked whatever the stored world holds: an unreadable snapshot bypasses nothing.
+  expect(() =>
+    deriveRequest(
+      planted(document, [...state, "top_level_tools"], "invalid"),
+      flat,
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    ),
+  ).toThrow("the profile predates the pinned version");
 });
 
 test("each catalog move alone draws what Codex measured: a changed member, a gone namespace, extra stored keys, a changed header, and no readable catalog", async () => {
@@ -515,20 +617,11 @@ test("write_stdin is exposed by the default namespace's exec or write_stdin memb
   ).toEqual([SESSIONS]);
 });
 
-test("the shapes no probe measured are refused by name: an exec snapshot, a routed withdrawal, a changed built-in, a profile the port hashes otherwise, a names-only listing, a listing past the cap", async () => {
+test("the shapes no probe measured are refused by name: a routed withdrawal, a changed built-in, a profile the port hashes otherwise, a names-only listing, a listing past the cap", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const [functions] = declarationOf(PROFILE_LITE) as [JsonObject, JsonObject];
 
-  for (const withExec of [
-    { tools: {}, exec: {} },
-    { tools: { a: HASH("1") }, exec: { b: HASH("2") }, exec_helpers: HASH("3") },
-    { tools: {}, exec: {}, exec_helpers: null },
-  ]) {
-    expect(() => derive(planted(document, [...state, "top_level_tools"], withExec))).toThrow(
-      "a `WithExec` snapshot under the granular exec mode",
-    );
-  }
   // serde reads neither variant from these, so Codex takes the Unknown path: the whole declaration, no hint.
   for (const malformed of [
     { tools: { broken: 1 }, exec: {} },
@@ -549,19 +642,20 @@ test("the shapes no probe measured are refused by name: an exec snapshot, a rout
   const search: JsonObject = { type: "tool_search", description: "Search." };
   const declared = [functions, search];
   const item = { type: "additional_tools", id: "at_x", role: "developer", tools: declared };
-  const recorded = Object.fromEntries(declaredHashes(declared));
+  const hashes = Object.fromEntries(declaredHashes(declared));
+  const recorded = { tools: hashes, exec: {}, exec_helpers: null };
   const deferred = new Set<string>();
   expect(() =>
-    catalogUpdates(item, recorded, { ...recorded, tool_search: HASH("9") }, deferred),
+    catalogUpdates(item, recorded, { ...hashes, tool_search: HASH("9") }, deferred),
   ).toThrow("tool_search built-in");
-  expect(
-    catalogUpdates(item, recorded, { ...recorded, "clock.sleep": HASH("9") }, deferred),
-  ).toEqual([
-    {
-      kind: "tools_removed",
-      text: "The following tools are no longer available. Do not call them:\n- clock.sleep",
-    },
-  ]);
+  expect(catalogUpdates(item, recorded, { ...hashes, "clock.sleep": HASH("9") }, deferred)).toEqual(
+    [
+      {
+        kind: "tools_removed",
+        text: "The following tools are no longer available. Do not call them:\n- clock.sleep",
+      },
+    ],
+  );
 
   const edited = {
     ...PROFILE_LITE,

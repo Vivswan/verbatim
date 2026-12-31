@@ -1,6 +1,6 @@
 // The codex derive's settings module through the derive: the compaction Codex runs before any turn once the count it
 // seeds from the rollout reaches the configured thresholds, and the request settings the thread's last owned record
-// and the home's config.toml settle, each rendered into the body as a fenced run of 0.179.0 measured Codex sends
+// and the home's config.toml settle, each rendered into the body as a fenced run of 0.180.0 measured Codex sends
 // it. The rollouts and profiles are the hand-authored fixtures under tests/fixtures/sessions/codex.
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
@@ -42,6 +42,37 @@ import {
   worldStatePath,
 } from "./helpers.ts";
 
+const GO_ON: Turn = { type: "user", text: "Go on." };
+
+// A fresh thread's one exchange, the reply's usage summing to `total`, then a developer message after it where
+// `trailing` says so.
+function exchange(total: number, trailing = false): SessionDocument {
+  return withSteps(fresh(), () => [
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+    {
+      source: "agent",
+      content: [{ type: "text", text: "Hello." }],
+      metrics: { input_tokens: total - 40, output_tokens: 40 },
+    },
+    ...(trailing
+      ? [{ source: "system", content: [{ type: "text", text: "Mind the plan." }] } as const]
+      : []),
+  ]);
+}
+
+// The text of the last input item the turn derives under `home`: the compaction prompt once the count reaches the
+// limit, else the turn's own text.
+function lastText(
+  document: SessionDocument,
+  home: string,
+  turn: Turn = GO_ON,
+  profile: Profile = PROFILE,
+): string | undefined {
+  return firstText(
+    inputOf(deriveRequest(document, profile, turn, { ...PLACEMENT, home }, RECORDED)).at(-1),
+  );
+}
+
 // Codex compacts before any turn once the count reaches the limit (`run_pre_sampling_compact` runs before the
 // input is recorded), so a user turn past it asks the compaction request too, its text held for after.
 test("a user turn past the limit derives the compaction request, as the compact turn does", async () => {
@@ -64,7 +95,8 @@ test("a user turn past the limit derives the compaction request, as the compact 
 });
 
 // Under the built-in provider the compaction goes through the provider's own route, which no fenced run measures,
-// so a thread past its limit refuses by name on either turn kind; under the limit the user turn derives.
+// so a thread past its limit refuses by name on either turn kind; under the limit the user turn derives, its text's
+// one token counting first (the fixture's count is 159).
 test("under openai a thread past the limit refuses by name on a user turn and on a compact turn; under it the user turn derives", async () => {
   const document = await read(join(FIXTURES, "openai.jsonl"));
   await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 159\n" }, (laid) => {
@@ -75,7 +107,7 @@ test("under openai a thread past the limit refuses by name on a user turn and on
       );
     }
   });
-  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 160\n" }, (laid) => {
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 161\n" }, (laid) => {
     const placement = { ...PLACEMENT, home: laid.home };
     const input = inputOf(
       deriveRequest(document, PROFILE_OPENAI, { type: "user", text: "x" }, placement, RECORDED),
@@ -90,42 +122,22 @@ test("under openai a thread past the limit refuses by name on a user turn and on
 // (`usable_context_window`, `context_window_token_status`): a configured window alone judges a turn, and a
 // configured limit above the cap yields to it.
 test("a configured context window caps the automatic limit at nine tenths and judges a turn by itself", async () => {
-  const exchange = (input: number): SessionDocument =>
-    withSteps(fresh(), () => [
-      { source: "user", content: [{ type: "text", text: "Hi." }] },
-      {
-        source: "agent",
-        content: [{ type: "text", text: "Hello." }],
-        metrics: { input_tokens: input, output_tokens: 40 },
-      },
-    ]);
-  const lastText = (document: SessionDocument, home: string): string | undefined =>
-    firstText(
-      inputOf(
-        deriveRequest(
-          document,
-          PROFILE,
-          { type: "user", text: "Go on." },
-          { ...PLACEMENT, home },
-          RECORDED,
-        ),
-      ).at(-1),
-    );
   await withPlacement(
     {
       "home/config.toml": "model_context_window = 10000\nmodel_auto_compact_token_limit = 20000\n",
     },
     (laid) => {
-      // 9000 is the cap alone: under the usable window's 9500, at nine tenths of 10000.
-      expect(lastText(exchange(8960), laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
-      expect(lastText(exchange(8959), laid.home)).toBe("Go on.");
+      // 9000 is the cap alone: under the usable window's 9500, at nine tenths of 10000; the asked text's two
+      // tokens count first, so a total of 8998 reaches it.
+      expect(lastText(exchange(8998), laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+      expect(lastText(exchange(8997), laid.home)).toBe("Go on.");
     },
   );
   await withPlacement({ "home/config.toml": "model_context_window = 10000\n" }, (laid) => {
-    expect(lastText(exchange(9460), laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+    expect(lastText(exchange(9500), laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
     expect(() =>
       deriveRequest(
-        exchange(100),
+        exchange(140),
         PROFILE,
         { type: "compact" },
         { ...PLACEMENT, home: laid.home },
@@ -237,6 +249,8 @@ test("config.toml's window as a float, a limit scope of body_after_prefix, and a
 // A count whose event does not say it holds the retained reasoning has it added (`get_total_token_usage`): every
 // reasoning item with encrypted content before the last user turn boundary, three quarters of its encoded length
 // less 650 bytes at four bytes a token (4000 characters: 588 tokens); an event saying the count holds it adds none.
+// The trailing `More.` past the boundary counts two tokens and the asked text `Go on.` two on top, so the count is
+// 1592, and 1593 is one past it.
 test("retained encrypted reasoning before the last user turn is added to a count that does not hold it, and not to one that does", async () => {
   const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
   const { path, lines } = keptRollout(document);
@@ -277,18 +291,6 @@ test("retained encrypted reasoning before the last user turn is added to a count
       ["trajectories", 0, "steps", 3, "content", 0, "reasoning", "signature"],
       "A".repeat(4000),
     );
-  const lastText = (given: SessionDocument, home: string): string | undefined =>
-    firstText(
-      inputOf(
-        deriveRequest(
-          given,
-          PROFILE,
-          { type: "user", text: "Go on." },
-          { ...PLACEMENT, home },
-          RECORDED,
-        ),
-      ).at(-1),
-    );
   await withPlacement(
     { "home/config.toml": `model_auto_compact_token_limit = ${total + 588}\n` },
     (laid) => {
@@ -298,7 +300,13 @@ test("retained encrypted reasoning before the last user turn is added to a count
     },
   );
   await withPlacement(
-    { "home/config.toml": `model_auto_compact_token_limit = ${total + 589}\n` },
+    { "home/config.toml": `model_auto_compact_token_limit = ${total + 592}\n` },
+    (laid) => {
+      expect(lastText(encrypted(says(false)), laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+    },
+  );
+  await withPlacement(
+    { "home/config.toml": `model_auto_compact_token_limit = ${total + 593}\n` },
     (laid) => {
       expect(lastText(encrypted(says(false)), laid.home)).toBe("Go on.");
     },
@@ -323,10 +331,10 @@ test("retained encrypted reasoning before the last user turn is added to a count
       { source: "user", content: [{ type: "text", text: "More." }] },
     ]),
   );
-  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 588\n" }, (laid) => {
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 592\n" }, (laid) => {
     expect(lastText(eventless, laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
   });
-  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 589\n" }, (laid) => {
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 593\n" }, (laid) => {
     expect(lastText(eventless, laid.home)).toBe("Go on.");
   });
 });
@@ -807,7 +815,7 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       'profile = "p"\n',
-      'sets profile = "p"; Codex 0.179.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent',
+      'sets profile = "p"; Codex 0.180.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent',
     ],
     [
       'instructions = "Be brief."\n',
@@ -1504,12 +1512,49 @@ test("project_root_markers decide the project root the AGENTS.md walk starts fro
   expect(await agentsBlock('project_root_markers = [".svn"]\n')).not.toContain("# Parent");
 });
 
+// Codex's usage boundary sits after the last model item on a resumed thread (`reset_last_usage_boundary` in
+// `context_manager/history.rs`) and the items past it count by their own estimate; the asked text's estimate counts
+// only where the history holds an item and no developer message stands past the boundary (`can_compact_for_input`
+// in `session/context_window.rs`). Measured in the fence on gpt-6.3-astra (limit 244800) with a 32-byte developer
+// message after the reply: a count of 244792 drew the compaction request and 244791 the turn, at 0.180.0 as at
+// 0.179.0; with no model output under a limit of 1, 0.180.0 drew the compaction request where 0.179.0 drew the turn.
+test("the items past the last model item count by their estimate; a developer message among them leaves the asked text uncounted; no model output counts it, an empty history nothing", async () => {
+  await withPlacement({ "home/config.toml": "model_context_window = 10000\n" }, (laid) => {
+    // `Go on.` counts two tokens toward the cap of 9000.
+    expect(lastText(exchange(8998), laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+    expect(lastText(exchange(8997), laid.home)).toBe("Go on.");
+    // `Mind the plan.` counts four tokens of its own and leaves the asked text uncounted.
+    expect(lastText(exchange(8996, true), laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+    expect(lastText(exchange(8995, true), laid.home)).toBe("Go on.");
+  });
+  // An empty history counts nothing; an unanswered one has its boundary at its end (`history.rs`), so its own
+  // five tokens count for nothing and the asked text's two alone are judged.
+  const unanswered = withSteps(fresh(), () => [
+    { source: "system", content: [{ type: "text", text: "Mind the plan." }] },
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+  ]);
+  for (const [limit, text] of [
+    [1, PROFILE.wrapping.compaction_prompt],
+    [2, PROFILE.wrapping.compaction_prompt],
+    [3, "Go on."],
+  ] as const) {
+    await withPlacement(
+      { "home/config.toml": `model_auto_compact_token_limit = ${limit}\n` },
+      (laid) => {
+        expect(lastText(fresh(), laid.home)).toBe("Go on.");
+        expect(lastText(unanswered, laid.home)).toBe(text);
+      },
+    );
+  }
+});
+
 // Codex's due check (`token_limit_reached` in `session/context_window.rs`) takes the limit from the model's catalog
 // entry where config.toml sets none: nine tenths of its context window, whose usable 95 percent the profile's
 // token_count exemplar names (the probe ran under no override); a kept event names the window its own run had, so
-// it is passed over. Measured in the fence on gpt-6.3-astra (window 272000) under a config.toml with neither key: a
-// count of 244800 drew the compaction request and 244799 the turn.
-test("with neither threshold key the exemplar's catalog window judges the turn: nine tenths compacts, one less derives, a compact turn derives, a kept event's window is passed over, a larger window and a windowless exemplar refuse", async () => {
+// it is passed over. The asked text's estimate, its bytes over four rounded up, counts first (`pending_tokens` in
+// `turn.rs`). Measured in the fence on gpt-6.3-astra (window 272000) under a config.toml with neither key, the turn
+// text `Go on.`: a count of 244799 drew the compaction request at 0.180.0, where 0.179.0 drew the turn.
+test("with neither threshold key the exemplar's catalog window judges the turn with the asked text's tokens; a kept event's window is passed over, a larger window and a windowless exemplar refuse", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const { path, lines } = keptRollout(document);
   const at = lines.findIndex(
@@ -1521,26 +1566,20 @@ test("with neither threshold key the exemplar's catalog window judges the turn: 
       [...path, "lines", at, "payload", "info", "last_token_usage", "total_tokens"],
       total,
     );
-  const lastText = (
-    given: SessionDocument,
-    turn: Turn,
-    home: string,
-    profile: Profile = PROFILE,
-  ): string | undefined =>
-    firstText(
-      inputOf(deriveRequest(given, profile, turn, { ...PLACEMENT, home }, RECORDED)).at(-1),
-    );
-  const user = { type: "user", text: "Go on." } as const;
   await withPlacement({ "home/config.toml": 'model_verbosity = "low"\n' }, (laid) => {
-    // The exemplar names 258400, the usable 95 percent of 272000; nine tenths of that is 244800.
-    expect(lastText(counting(244800), user, laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
-    expect(lastText(counting(244799), user, laid.home)).toBe("Go on.");
-    expect(lastText(counting(244799), { type: "compact" }, laid.home)).toBe("Continue.");
-    // The kept event's own window, a past override's 10000, judges nothing: the catalog's does.
-    expect(lastText(counting(244800, 9500), user, laid.home)).toBe(
+    // The exemplar names 258400, the usable 95 percent of 272000; nine tenths of that is 244800: `Go on.` counts
+    // two tokens toward it, a compact turn's `Continue.` three.
+    expect(lastText(counting(244798), laid.home, GO_ON)).toBe(PROFILE.wrapping.compaction_prompt);
+    expect(lastText(counting(244797), laid.home, GO_ON)).toBe("Go on.");
+    expect(lastText(counting(244797), laid.home, { type: "compact" })).toBe(
       PROFILE.wrapping.compaction_prompt,
     );
-    expect(lastText(counting(9500, 9500), user, laid.home)).toBe("Go on.");
+    expect(lastText(counting(244796), laid.home, { type: "compact" })).toBe("Continue.");
+    // The kept event's own window, a past override's 10000, judges nothing: the catalog's does.
+    expect(lastText(counting(244800, 9500), laid.home, GO_ON)).toBe(
+      PROFILE.wrapping.compaction_prompt,
+    );
+    expect(lastText(counting(9500, 9500), laid.home, GO_ON)).toBe("Go on.");
     // An exemplar naming no window leaves the catalog unread: a compact turn refuses at the judgment, a user turn
     // passes it and refuses at the skills listing's budget.
     const exemplar = PROFILE.exemplars["event_msg.token_count"] as JsonObject;
@@ -1555,10 +1594,10 @@ test("with neither threshold key the exemplar's catalog window judges the turn: 
         ),
       },
     };
-    expect(() => lastText(counting(244800), { type: "compact" }, laid.home, unwindowed)).toThrow(
+    expect(() => lastText(counting(244800), laid.home, { type: "compact" }, unwindowed)).toThrow(
       "sets neither model_auto_compact_token_limit nor model_context_window and the profile's token_count exemplar names no model_context_window",
     );
-    expect(() => lastText(counting(244800), user, laid.home, unwindowed)).toThrow(
+    expect(() => lastText(counting(244800), laid.home, GO_ON, unwindowed)).toThrow(
       "sets no model_context_window and the profile's token_count exemplar names no model_context_window; Codex then sizes the skills listing by an 8000-character budget of its own",
     );
   });
@@ -1566,20 +1605,20 @@ test("with neither threshold key the exemplar's catalog window judges the turn: 
   await withPlacement(
     { "home/config.toml": "model_auto_compact_token_limit = 300000\n" },
     (laid) => {
-      expect(lastText(counting(244800), user, laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
+      expect(lastText(counting(244800), laid.home, GO_ON)).toBe(PROFILE.wrapping.compaction_prompt);
     },
   );
   // A limit past the safe integers is still an `i64` Codex loads, and the cap resolves it.
   await withPlacement(
     { "home/config.toml": "model_auto_compact_token_limit = 9223372036854775807\n" },
     (laid) => {
-      expect(lastText(counting(244800), user, laid.home)).toBe(PROFILE.wrapping.compaction_prompt);
-      expect(lastText(counting(244799), user, laid.home)).toBe("Go on.");
+      expect(lastText(counting(244798), laid.home, GO_ON)).toBe(PROFILE.wrapping.compaction_prompt);
+      expect(lastText(counting(244797), laid.home, GO_ON)).toBe("Go on.");
     },
   );
   // A configured window past the catalog's is capped by the model's maximum, which no profile carries.
   await withPlacement({ "home/config.toml": "model_context_window = 300000\n" }, (laid) => {
-    expect(() => lastText(counting(100), user, laid.home)).toThrow(
+    expect(() => lastText(counting(100), laid.home, GO_ON)).toThrow(
       "sets model_context_window to 300000, past the model's catalog window; Codex caps it at the model's maximum, which no profile carries",
     );
   });

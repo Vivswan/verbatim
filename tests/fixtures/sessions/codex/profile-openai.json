@@ -1,7 +1,7 @@
 {
   "harness": {
     "name": "codex",
-    "version": "0.179.0"
+    "version": "0.180.0"
   },
   "model": "example-lite-model",
   "provider": "openai",
@@ -314,7 +314,7 @@
         "cwd": "",
         "runtime_workspace_roots": [],
         "originator": "codex_exec",
-        "cli_version": "0.179.0",
+        "cli_version": "0.180.0",
         "source": "exec",
         "thread_source": "user",
         "model_provider": "openai",
@@ -517,11 +517,20 @@
             "message_user": "Ask the user questions."
           },
           "top_level_tools": {
-            "clock": "cfa2dd2f57fb622d76d16bf87edc4d418d1417f0",
-            "clock.sleep": "42732bedbfd9982a266720ac8a9b7ed971770559",
-            "functions": "1280f4a8681f8bc4035e99ba9c8e3ba2e657c6af",
-            "functions.exec": "6fa27d4a5d4670cadf84cc6d68c0dcd6c89fd4ec",
-            "functions.wait": "2aba7707a1e248ef63b7e8532011f2be5012e777"
+            "tools": {
+              "clock": "cfa2dd2f57fb622d76d16bf87edc4d418d1417f0",
+              "clock.sleep": "42732bedbfd9982a266720ac8a9b7ed971770559",
+              "functions": "1280f4a8681f8bc4035e99ba9c8e3ba2e657c6af",
+              "functions.exec": "6fa27d4a5d4670cadf84cc6d68c0dcd6c89fd4ec",
+              "functions.wait": "2aba7707a1e248ef63b7e8532011f2be5012e777"
+            },
+            "exec": {
+              "Namespace instructions: clock": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+              "Tool: tools.exec_command": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+              "Tool: tools.wait": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+              "Tool: tools.write_stdin": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+            },
+            "exec_helpers": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
           }
         }
       }

@@ -1,4 +1,4 @@
-// The probe codex-cli 0.179.0 is driven through: a workspace with an AGENTS.md, a notes file, a skill, and an
+// The probe codex-cli 0.180.0 is driven through: a workspace with an AGENTS.md, a notes file, a skill, and an
 // image, a home with its own AGENTS.md (Codex's user-level instructions, the nearest thing it has to a memory
 // file), and a session that reads, fails, edits, views, takes one more turn, then compacts. The second suite
 // changes only what the harness reads from the placement (another skill, other instructions), so a derivation

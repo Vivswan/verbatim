@@ -1750,7 +1750,7 @@ function casesOf(document: SessionDocument): Record<string, Case[]> {
 const DOCUMENTS = new Map(
   await Promise.all(ROLLOUTS.map(async (name) => [name, await readFixtureDocument(name)] as const)),
 );
-// Codex 0.179.0 stores no base developer item on its ordinary route, so no fixture carries a base step;
+// Codex 0.180.0 stores no base developer item on its ordinary route, so no fixture carries a base step;
 // one document carries a fresh one, so the families keyed on a marked base part (its deletion, its mirror) keep
 // their cases.
 const TEXT_TURN_DOCUMENT = DOCUMENTS.get("text-turn.jsonl");
