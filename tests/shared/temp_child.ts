@@ -14,6 +14,8 @@ const SUBPROCESS = "subprocess";
 const DRIVER = "driver";
 const OWN_LISTENER = "own-listener";
 const SYNC_SECTION = "sync-section";
+const LOCKED_SECTION = "locked-section";
+const BARE_SECTION = "bare-section";
 const SUCCESSIVE = "successive";
 const LIFETIME = "lifetime";
 const COLLECTED = "collected";
@@ -27,6 +29,8 @@ const MODES = [
   DRIVER,
   OWN_LISTENER,
   SYNC_SECTION,
+  LOCKED_SECTION,
+  BARE_SECTION,
   SUCCESSIVE,
   LIFETIME,
   COLLECTED,
@@ -92,9 +96,10 @@ const before = counts();
 // A caller's own listener, registered before the root, ends the process by process.exit.
 if (mode === OWN_LISTENER) process.on("SIGINT", () => process.exit(OWN_EXIT_CODE));
 if (mode === DRIVER) {
-  // No root of its own, as the sandbox's driver: this script's idle mode as a registered child of its own process
-  // group; the inner's root line forwarded, then the inner's pid.
-  const inner = execa(process.execPath, [script, IDLE], { killDescendants: true });
+  // No root of its own, as the sandbox's driver. The inner is this script's idle mode, a registered child in its own
+  // process group, its end by a signal an outcome and never a throw, as the sandbox's spawn has it. The inner's root
+  // line is forwarded, then its pid.
+  const inner = execa(process.execPath, [script, IDLE], { killDescendants: true, reject: false });
   rootWriter(inner);
   inner.stdout?.once("data", (chunk: Buffer) => {
     process.stdout.write(chunk);
@@ -122,8 +127,27 @@ if (mode === DRIVER) {
     } catch {}
   }, 1);
   setTimeout(() => process.exit(0), LIFE_MS);
+} else if (mode === BARE_SECTION) {
+  // No root and no handler of ours, the process util's import alone. A listener a dependency installed at load would
+  // catch the signal, and a process with nothing live after the section exits 0 before a turn comes for it.
+  section("no root", () => {});
+} else if (mode === LOCKED_SECTION) {
+  // proper-lockfile's signal-exit listener goes on before the root, as in a process that took a lock. That listener
+  // catches the module's re-raise, which then waits for a loop turn. The section is the sync-section's.
+  await import("proper-lockfile");
+  withRoot();
 } else {
   withRoot();
+}
+
+// A stretch of synchronous work inside an I/O callback, `line` said first, `after` run last and nothing further: the
+// test's signal lands in the work.
+function section(line: string, after: () => void): void {
+  readFile(script, () => {
+    say(line);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SYNC_SECTION_MS);
+    after();
+  });
 }
 
 // The command's run through the sandbox's own spawn, as a process group of its own.
@@ -145,14 +169,9 @@ function withRoot(): void {
     say(root.path);
     writer.stdout?.once("data", () => say(String(writer.pid)));
     idle();
-  } else if (mode === SYNC_SECTION) {
-    // A stretch of synchronous work with the root live, inside an I/O callback, the root disposed before the loop
-    // turns, and nothing after: the test's signal lands in the work.
-    readFile(script, () => {
-      say(root.path);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SYNC_SECTION_MS);
-      root[Symbol.dispose]();
-    });
+  } else if (mode === SYNC_SECTION || mode === LOCKED_SECTION) {
+    // The root live through the work and disposed before the loop turns.
+    section(root.path, () => root[Symbol.dispose]());
   } else if (mode === SUCCESSIVE) {
     // A lifetime ended, then a second one begun and ended inside one message callback with SIGTERM queued between,
     // while the first lifetime's teardown is still pending.

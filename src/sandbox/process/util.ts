@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { execa, execaSync, type Result, type SyncResult } from "execa";
 import pRetry from "p-retry";
 import { packageDirectorySync } from "package-directory";
-import { type LockOptions, lock } from "proper-lockfile";
+import type { LockOptions } from "proper-lockfile";
 import { within } from "../../shared/fs.ts";
 import { rootWriter, stopGroup } from "../../shared/temp.ts";
 
@@ -437,6 +437,9 @@ export async function lockedFolder(
   const lockOptions: LockOptions = { realpath: false };
   if (options.lockfilePath !== undefined) lockOptions.lockfilePath = options.lockfilePath;
 
+  // proper-lockfile installs a signal and exit listener of its own (signal-exit) when it loads, so it loads in the
+  // one process that locks, not in every process that imports this module.
+  const { lock } = await import("proper-lockfile");
   const release = await pRetry(() => lock(folder, lockOptions), {
     ...LOCK_WAIT,
     shouldRetry: ({ error }) => isHeld(error),

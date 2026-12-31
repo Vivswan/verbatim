@@ -10,27 +10,44 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolvedDirectory } from "./fs.ts";
 
+// The signals the handler is on for while a root or a writer is live.
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+// The file descriptor a root left behind is named on, written synchronously.
 const STDERR = 2;
+
 // The shell's status for a death by signal.
 const SIGNAL_EXIT_BASE = 128;
-// How long the writers get to end on SIGTERM, all of them together, before SIGKILL; an inner verbatim process
-// spends a bound of its own inside this one.
+
+// How long the writers get to end on SIGTERM before SIGKILL, an inner verbatim process's own bound inside it.
 const STOP_MS = 500;
+
+// How long the loop is held for another listener's turn on the re-raised signal.
+const RERAISE_MS = 500;
+
+// How often a stopped writer is looked for while the stop's bound runs.
 const POLL_MS = 10;
-// A write in flight when its writer was stopped lands after the first attempt: a few attempts a pause apart. Not
-// rmSync's own maxRetries: on POSIX node sleeps i * retryDelay / 1000 whole seconds between its tries
-// (node_file.cc), so a 20 ms pause there is none.
+
+// A write in flight when its writer was stopped lands after the first removal attempt, so removal tries again.
+
+// How many tries a path's removal gets.
 const REMOVAL_ATTEMPTS = 5;
+
+// The pause between two tries, where rmSync's own retryDelay would sleep whole seconds on POSIX (node_file.cc).
 const REMOVAL_PAUSE_MS = 20;
+
+// The word the synchronous pauses wait on, which nothing notifies.
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
-// The roots and staged paths on disk right now, each by the path it was made under, and the processes writing under
-// the roots.
+// The roots and staged paths on disk right now, each by the path it was made under.
 const live = new Set<string>();
+
+// The processes writing under the roots.
 const writers = new Set<Writer>();
 
+// Whether the signal and exit handlers are on.
 let watching = false;
+
 // Counts registrations, so a teardown scheduled before one stands down.
 let epoch = 0;
 
@@ -150,6 +167,10 @@ function onSignal(signal: NodeJS.Signals): void {
     process.kill(process.pid, signal);
     // PID 1 (a container's driver) ignores a signal it has no handler for, so it exits with the signal's status.
     if (process.pid === 1) process.exit(SIGNAL_EXIT_BASE + constants.signals[signal]);
+    // Another listener (a dependency's signal-exit, proper-lockfile's in a process that locked) caught the
+    // re-raise, which now waits for a loop turn. A process with nothing else live would never take that turn, so
+    // the timer holds the loop open for it. The listener decides, as above.
+    setTimeout(() => {}, RERAISE_MS);
   }
 }
 

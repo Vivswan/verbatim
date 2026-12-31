@@ -162,19 +162,32 @@ for (const runtime of RUNTIMES) {
     }
   }
 
-  // The opencode store copy's state: a signal queued behind a synchronous section is dropped with the last listener,
-  // and seen only at a poll; from inside a poll callback, an immediate runs before the next one.
-  test(`under ${runtime}, a signal during a synchronous section inside an I/O callback, the root disposed before the loop turns and the section the process's last work, still ends the process by the signal`, async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
-    await using child = start(runtime, scratch.path, "sync-section");
-    await firstLine(child.stdout);
+  // A signal queued behind a synchronous section is seen only at a poll, and the last listener's removal drops it;
+  // from inside a poll callback, an immediate runs before the next one. One row per state the section ends in:
+  //   sync-section   -> the root disposed before the loop turns, the section the process's last work
+  //   locked-section -> proper-lockfile's listener on before the root, catching the module's re-raise for a turn
+  //   bare-section   -> no root and no handler, the process util imported alone, which must install no listener
+  test.each([
+    [
+      "sync-section",
+      "the root disposed before the loop turns and the section the process's last work",
+    ],
+    ["locked-section", "proper-lockfile's own listener on before the root"],
+    ["bare-section", "no root, the process util imported alone"],
+  ])(
+    `under ${runtime}, a signal during a synchronous section inside an I/O callback, %s (%s), still ends the process by the signal`,
+    async (mode) => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+      await using child = start(runtime, scratch.path, mode);
+      await firstLine(child.stdout);
 
-    child.kill("SIGTERM");
-    await child.exited;
+      child.kill("SIGTERM");
+      await child.exited;
 
-    expect(child.signalCode).toBe("SIGTERM");
-    expect(readdirSync(scratch.path)).toEqual([]);
-  });
+      expect(child.signalCode).toBe("SIGTERM");
+      expect(readdirSync(scratch.path)).toEqual([]);
+    },
+  );
 
   // The sandbox's own spawn with ownGroup: the command is a process group of its own, so the stop reaches a
   // grandchild of the command, not the command alone.
