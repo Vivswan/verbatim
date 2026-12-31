@@ -20,6 +20,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +29,10 @@ import { jsonl } from "js-jsonl";
 import { parse as parseToml } from "smol-toml";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
+import {
+  configuredHomePaths,
+  homeConfig,
+} from "../../../../src/harnesses/codex/request/settings.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
@@ -165,6 +170,84 @@ function headerOf(provider: string | undefined): string {
 
   return `${jsonl.stringify([{ timestamp: HEADER.timestamp, ordinal: 0, type: "session_meta", payload }])}\n`;
 }
+
+// The fence shows the launch's configured paths to the live run: an absolute `experimental_compact_prompt_file`
+// is read where it stands by Codex and the derive alike, and a claim's fresh entry would hide it (a fenced check of
+// 0.179.0 stopped on the missing file before). It is bound from the real place the kernel walks to at its
+// normalized spelling, a `..` collapsed before a link beside it is followed as Codex collapses it, so
+// `link/../prompt` is the link's sibling, and the preflight that refuses a directory reads that sibling too; a
+// missing one is none, so Codex stops in the fence as it would on the host; one under the workspace is the laid
+// tree's, which the preflight reads from the supplied tree, never from the claim on this host. A relative path or
+// one under `~` is laid under its home by `placementPaths`, so it is none here; so is a home with no key or no
+// config.toml. The file is read through the launcher's own config reader, so one that is not TOML refuses as env does.
+test("configuredPaths binds an absolute compaction prompt file from where it stands at its normalized spelling; nothing for a missing one, one under the workspace, a relative one, one under the user home, no key, or no config.toml", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const home = scratch.path;
+  const workspace = join(home, "ws");
+  const tree = join(home, "tree");
+  const roots = { home, userHome: home, workspace };
+  const placement = { ...roots, tree: workspace };
+  const config = join(home, "config.toml");
+  const prompts = join(home, "prompts");
+  const target = join(home, "target");
+  mkdirSync(prompts);
+  mkdirSync(join(target, "sub"), { recursive: true });
+  mkdirSync(join(target, "compact.md"));
+  // The claim holds a directory of the prompt's name where the supplied tree holds the file.
+  mkdirSync(join(workspace, "prompts", "compact.md"), { recursive: true });
+  mkdirSync(join(tree, "prompts"), { recursive: true });
+  writeFileSync(join(prompts, "compact.md"), "Summarize.\n");
+  writeFileSync(join(tree, "prompts", "compact.md"), "Summarize.\n");
+  symlinkSync(join(target, "sub"), join(prompts, "link"));
+
+  expect(launch.configuredPaths(roots)).toEqual([]);
+
+  writeFileSync(config, 'model = "example-model"\n');
+  expect(launch.configuredPaths(roots)).toEqual([]);
+
+  for (const relative of ["prompts/compact.md", "~/prompts/compact.md"]) {
+    writeFileSync(config, `experimental_compact_prompt_file = ${JSON.stringify(relative)}\n`);
+    expect(launch.configuredPaths(roots)).toEqual([]);
+  }
+
+  // Through the link, `..` would reach the target's directory of that name; collapsed first, as Codex collapses
+  // it, it is the file beside the link, and the preflight that refuses a directory reads the same path.
+  const spelled = `${prompts}/link/../compact.md`;
+  writeFileSync(config, `experimental_compact_prompt_file = ${JSON.stringify(spelled)}\n`);
+  expect(launch.configuredPaths(roots)).toEqual([
+    { from: join(realpathSync(home), "prompts", "compact.md"), at: join(prompts, "compact.md") },
+  ]);
+  expect(configuredHomePaths(homeConfig(placement))).toEqual([]);
+
+  const inside = `${workspace}/prompts/missing/../compact.md`;
+  writeFileSync(config, `experimental_compact_prompt_file = ${JSON.stringify(inside)}\n`);
+  expect(launch.configuredPaths(roots)).toEqual([]);
+  expect(configuredHomePaths(homeConfig({ ...roots, tree }))).toEqual([]);
+
+  // A harness home inside the claim: the fence shows the laid tree at the claim whole and lays the home elsewhere,
+  // so a prompt spelled under that home is the tree's file there, whatever stands on this host.
+  const nestedHome = join(workspace, ".codex");
+  const nested = { home: nestedHome, userHome: workspace, workspace, tree };
+  mkdirSync(join(nestedHome, "compact.md"), { recursive: true });
+  mkdirSync(join(tree, ".codex"), { recursive: true });
+  writeFileSync(join(tree, ".codex", "compact.md"), "Summarize.\n");
+  const underHome = join(nestedHome, "compact.md");
+  writeFileSync(
+    join(nestedHome, "config.toml"),
+    `experimental_compact_prompt_file = ${JSON.stringify(underHome)}\n`,
+  );
+  expect(launch.configuredPaths(nested)).toEqual([]);
+  expect(configuredHomePaths(homeConfig(nested))).toEqual([]);
+
+  writeFileSync(
+    config,
+    `experimental_compact_prompt_file = ${JSON.stringify(join(prompts, "missing.md"))}\n`,
+  );
+  expect(launch.configuredPaths(roots)).toEqual([]);
+
+  writeFileSync(config, "= broken\n");
+  expect(() => launch.configuredPaths(roots)).toThrow(`${config}:1:1 is not TOML`);
+});
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, the recorder's key in the variable env_key names, and names both homes", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));

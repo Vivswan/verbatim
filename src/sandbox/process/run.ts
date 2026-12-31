@@ -15,7 +15,7 @@ import { processZone } from "../../profile/measure/slots.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
 import { readLog } from "../../recorder/log.ts";
 import { messageOf } from "../../shared/error.ts";
-import { isFileSync, isMissing, within } from "../../shared/fs.ts";
+import { ancestorDirectories, isFileSync, isMissing, within } from "../../shared/fs.ts";
 import { isJsonObject } from "../../shared/json.ts";
 import { IMAGE_BIN_DIRS } from "../fence/backends/container.ts";
 import { fenceHolds, parseNetworkCheck } from "../fence/control/network.ts";
@@ -26,6 +26,7 @@ import type {
   FenceMounts,
   FenceProbe,
   PickedFence,
+  Rebind,
   RootPlan,
 } from "../fence/select/records.ts";
 import { makeHome, runtimeRoot } from "./home.ts";
@@ -98,13 +99,12 @@ export interface Sandbox extends SandboxPaths, AsyncDisposable {
 // The npm package `dir` sits in, by path alone: the innermost node_modules entry above it, scoped or not. Nothing
 // outside a node_modules tree, so a package.json above a bare binary (a home's, a project's) never makes it a package.
 function npmPackageOf(dir: string): string | undefined {
-  for (let current = dir; dirname(current) !== current; current = dirname(current)) {
+  return ancestorDirectories(dir).find((current) => {
     const parent = dirname(current);
     const scoped = basename(parent).startsWith(SCOPE_PREFIX);
-    if (basename(scoped ? dirname(parent) : parent) === NODE_MODULES) return current;
-  }
 
-  return undefined;
+    return basename(scoped ? dirname(parent) : parent) === NODE_MODULES;
+  });
 }
 
 // The platform package an npm launcher runs: npm installs the one of its optional dependencies built for this
@@ -154,9 +154,9 @@ function binaryMounts(binary: Binary, real: string): string[] {
 /**
  * The mount table of a fenced run of `binary` over the sandbox's `root` and `runtimeDir`: the trees it must see
  * where they are (what a container binds at its own paths, and what a plan keeps under a fresh entry), none twice
- * and every path canonical but an npm launcher's platform package, mounted at the path the launcher resolves; and
- * the bundle, the package root verbatim runs from, at a path of its own under the root, where verbatim's own
- * scripts run from.
+ * and every path canonical but an npm launcher's platform package, mounted at the path the launcher resolves; the
+ * launch's configured paths, shown at their spelling as the launcher resolved them; and the bundle, the package
+ * root verbatim runs from, at a path of its own under the root, where verbatim's own scripts run from.
  *
  * A claim over the package root is fenced while the binary lives outside it. A binary that is a file of the bundle
  * (a plug-in's script shipped in the package, a launcher installed under the checkout) runs from its own path like
@@ -166,7 +166,12 @@ function binaryMounts(binary: Binary, real: string): string[] {
  * ancestor's fails loudly, ERR_MODULE_NOT_FOUND from the control. The placement control's two scratch directories
  * stand in for the sandbox's, under the same parents, so the plan's verdict on a claim is the control's.
  */
-export function mountsFor(root: string, runtimeDir: string, binary: Binary): FenceMounts {
+export function mountsFor(
+  root: string,
+  runtimeDir: string,
+  binary: Binary,
+  configured: readonly Rebind[],
+): FenceMounts {
   const cache = cacheRoot(process.env);
   const canonical = realpathSync(root);
   const beside = existsSync(cache) ? [runtimeDir, cache] : [runtimeDir];
@@ -179,7 +184,7 @@ export function mountsFor(root: string, runtimeDir: string, binary: Binary): Fen
     if (!covered) readOnly.push(mount);
   }
 
-  return { writable, readOnly, bundle };
+  return { writable, readOnly, configured, bundle };
 }
 
 function parseRecorder(value: unknown): InsideRecorder | undefined {
@@ -320,7 +325,7 @@ async function runOnce(
   input: RunInput | ProcessRunInput,
   callsBefore: number,
 ): Promise<SandboxRun & { readonly turns?: readonly ProcessTurn[] }> {
-  const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary);
+  const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary, options.configured);
   const inside: InsideInput = {
     harness: options.harness.name,
     binary: options.binary,
@@ -388,7 +393,7 @@ async function pickOver(
 
   using runtime = runtimeRoot();
   const at = options.workspaceAt;
-  const mounts = (scratch: string) => mountsFor(scratch, runtime.path, binary);
+  const mounts = (scratch: string) => mountsFor(scratch, runtime.path, binary, options.configured);
 
   return await pickFence(options.fence, options.notice, { at, mounts });
 }

@@ -373,6 +373,7 @@ async function suiteSandbox(suite: ProbeSuite, options: ProbeOptions): Promise<S
       model: options.model,
       ...(options.provider === undefined ? {} : { provider: options.provider }),
       files: (placement) => suite.files(placement).map(laidText),
+      configured: [],
     }),
   );
 }

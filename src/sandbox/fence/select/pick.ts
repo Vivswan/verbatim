@@ -157,7 +157,7 @@ export async function probeFence(backend: FenceBackend, placing?: Placing): Prom
     script: shippedScript(SANDBOX_SCRIPTS.check),
     args: [],
     cwd: root,
-    mounts: { writable: [], readOnly: [], bundle: { from: root, at: root } },
+    mounts: { writable: [], readOnly: [], configured: [], bundle: { from: root, at: root } },
   });
   let result: Awaited<ReturnType<typeof runCollected>>;
   try {

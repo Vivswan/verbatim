@@ -2,16 +2,16 @@
 // decides against the count Codex seeds from the rollout, and the request settings the thread's last owned settings
 // record and the home's config.toml settle, each rendered into the live body as a fenced run measured Codex sends it.
 import { isUtf8 } from "node:buffer";
-import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { Result, Schema, SchemaIssue } from "effect";
 import { isPlainObject, isString, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isDirectorySync } from "../../../shared/fs.ts";
+import { isDirectorySync, rebased } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { HomePath, HomeRoot, Roots, Turn } from "../../contract/records/records.ts";
+import type { HomePath, HomeRoot, Placement, Roots, Turn } from "../../contract/records/records.ts";
 import { valueAt } from "../../contract/walk/paths.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
@@ -104,7 +104,7 @@ export interface SettingsRecord {
   readonly tier: string | undefined;
 }
 
-/** A home's config.toml as read once per derivation: its path, and its table where the file exists. */
+/** A home's config.toml as read once per derivation: its path, its table where the file exists, and the placement it is read in. */
 export interface HomeConfig {
   /** The config.toml under the harness home, read or not. */
   readonly path: string;
@@ -112,8 +112,8 @@ export interface HomeConfig {
   /** Its table, absent for a home with none. */
   readonly table: Record<string, unknown> | undefined;
 
-  /** The user home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it). */
-  readonly userHome: string;
+  /** The placement: the user home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it), and the workspace whose files the tree holds. */
+  readonly placement: Placement;
 }
 
 /** The compaction thresholds config.toml settles: the automatic limit, and the usable window Codex compacts at regardless. */
@@ -315,7 +315,8 @@ const ENVIRONMENT_TIME_KEY = "include_environment_context_time";
 
 const COMPACT_PROMPT_KEY = "compact_prompt";
 
-const COMPACT_PROMPT_FILE_KEY = "experimental_compact_prompt_file";
+/** The config.toml key naming the compaction prompt file, which the launch shows to a fenced run where it stands. */
+export const COMPACT_PROMPT_FILE_KEY = "experimental_compact_prompt_file";
 
 const METADATA_KEY = "responses_api_metadata";
 
@@ -1065,16 +1066,22 @@ export function parsedConfig(path: string, text: string): Record<string, unknown
   }
 }
 
-// A home with no config.toml has run Codex only under the launcher, whose config every live run writes.
-export function homeConfig(roots: Roots): HomeConfig {
+/**
+ * The table config.toml under the harness home holds, as the launcher and the derivation read it; absent for a
+ * home with none, which has run Codex only under the launcher, whose config every live run writes.
+ *
+ * @throws {Error} the file is not TOML, by its path and position
+ */
+export function homeTable(roots: Roots): Record<string, unknown> | undefined {
   const path = join(roots.home, CONFIG_FILE);
   const text = fileText(path);
 
-  return {
-    path,
-    table: text === undefined ? undefined : parsedConfig(path, text),
-    userHome: roots.userHome,
-  };
+  return text === undefined ? undefined : parsedConfig(path, text);
+}
+
+/** config.toml as the derivation reads it in `placement`, once per derivation. */
+export function homeConfig(placement: Placement): HomeConfig {
+  return { path: join(placement.home, CONFIG_FILE), table: homeTable(placement), placement };
 }
 
 // An integer under `key` of config.toml, nothing where the key is absent; a float, a string, or a count outside
@@ -1492,14 +1499,14 @@ interface PromptFile {
 // The text's normalized form decides whether it stays under its root: a final-path predicate (is-path-inside, `within`
 // on the resolved path) accepts `../cfg/compact.md` re-entering under the home's own name, which the laid config.toml
 // resolves elsewhere in the sandbox. A directory refuses as Codex stops on one, before the layout would walk it whole.
-//   /abs/compact.md               -> read where it stands, by the derivation and the binary alike; not laid
+//   /abs/compact.md               -> read where it stands, by the derivation and the binary alike, a `..` collapsed first as Codex collapses it (one under the workspace is the laid tree's); not laid
 //   ~/x                           -> under the user home (HOME), laid there
 //   compact.md, ./sub/../x        -> under the config.toml's directory (measured: the binary stopped on that name under the sandbox home), laid there
 //   ../x, ., ./sub/.., ~, ~/..    -> refused by name: the root itself, or above it, which the sandbox lays nothing of
 function promptFileOf(config: HomeConfig, file: string): PromptFile {
   const sets = `${config.path} sets ${COMPACT_PROMPT_FILE_KEY} = ${spelled(file)}`;
   const prompt = isAbsolute(file)
-    ? { path: file, placed: undefined, sets }
+    ? { path: inFence(config.placement, resolve(file)), placed: undefined, sets }
     : placedPromptFile(config, sets, file);
   if (isDirectorySync(prompt.path)) {
     throw new Error(
@@ -1510,6 +1517,13 @@ function promptFileOf(config: HomeConfig, file: string): PromptFile {
   return prompt;
 }
 
+// An absolute path as Codex opens it inside the fence, where the laid tree stands at the workspace whole and the
+// homes are laid elsewhere: one under the workspace is the tree's, a home nested inside the workspace included
+// (`laidPath` keeps such a home's own path for the files the derive reads from the home); any other as it is.
+function inFence(placement: Placement, path: string): string {
+  return rebased(path, trimEnd(placement.workspace, sep) || sep, placement.tree);
+}
+
 // A relative prompt file under its root: the user home for a leading `~` (`maybe_expand_home_directory`: `~` alone or
 // `~/rest` on every platform, `~\rest` on Windows alone, the separators after it stripped), else the config.toml's
 // directory; the text normalized as Codex's `normalize_path` does, trailing separators gone, and refused once a `..`
@@ -1518,7 +1532,7 @@ function promptFileOf(config: HomeConfig, file: string): PromptFile {
 function placedPromptFile(config: HomeConfig, sets: string, file: string): PromptFile {
   const tilde = file === "~" || file.startsWith("~/") || file.startsWith(`~${sep}`);
   const root: HomeRoot = tilde ? "userHome" : "home";
-  const base = tilde ? config.userHome : dirname(config.path);
+  const base = tilde ? config.placement.userHome : dirname(config.path);
   const text = tilde ? trimStart(file.slice(1), sep) : file;
   const inside = trimEnd(normalize(text), sep);
   if (inside === "." || inside === ".." || inside.startsWith(`..${sep}`)) {

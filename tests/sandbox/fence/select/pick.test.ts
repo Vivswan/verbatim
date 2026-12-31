@@ -75,7 +75,7 @@ test("the check script prints its reading on this host, loopback answering", asy
     script: shippedScript(SANDBOX_SCRIPTS.check),
     args: [],
     cwd: root,
-    mounts: { writable: [], readOnly: [], bundle: { from: root, at: root } },
+    mounts: { writable: [], readOnly: [], configured: [], bundle: { from: root, at: root } },
   });
   const result = await runCollected(argv, { cwd: root, env: process.env });
 
@@ -197,6 +197,7 @@ const CLAIMING = {
   mounts: (root: string) => ({
     writable: [root],
     readOnly: [],
+    configured: [],
     bundle: { from: packageRoot(), at: join(root, "package") },
   }),
 };
@@ -398,6 +399,7 @@ test("a claim at the package root, or under it, launches the placement control o
     mounts: (root: string) => ({
       writable: [root],
       readOnly: [],
+      configured: [],
       bundle: { from: packaged, at: join(root, "package") },
     }),
   };
@@ -522,7 +524,12 @@ test("none handed a plan refuses it", () => {
     args: [],
     cwd: "/home/example/project",
     plan,
-    mounts: { writable: [], readOnly: [], bundle: { from: "/opt/verbatim", at: "/tmp/s/package" } },
+    mounts: {
+      writable: [],
+      readOnly: [],
+      configured: [],
+      bundle: { from: "/opt/verbatim", at: "/tmp/s/package" },
+    },
   };
 
   expect(() => none.wrap(program)).toThrow("the none fence places nothing");

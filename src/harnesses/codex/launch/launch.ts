@@ -25,11 +25,12 @@
 
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { identity } from "es-toolkit";
 import { stringify as stringifyToml } from "smol-toml";
+import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
-import { isFileSync } from "../../../shared/fs.ts";
+import { isFileSync, walkedPath } from "../../../shared/fs.ts";
 import type {
   CompactInput,
   EnvInput,
@@ -40,6 +41,7 @@ import type {
 import { pastLimit } from "../../contract/harness/harness.ts";
 import {
   bearerKey,
+  configuredRebind,
   headerLines,
   hostPlatform,
   npmLaunch,
@@ -53,7 +55,12 @@ import {
   MODEL_PROVIDER,
   OPENAI_PROVIDER,
 } from "../harness/records.ts";
-import { CONFIG_FILE, forwardedConfig, homeConfig } from "../request/settings.ts";
+import {
+  COMPACT_PROMPT_FILE_KEY,
+  CONFIG_FILE,
+  forwardedConfig,
+  homeTable,
+} from "../request/settings.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
 import { readRollout } from "../store/rollout.ts";
@@ -308,7 +315,7 @@ function configuredString(
 // A thread the home holds none of starts from a seed under the config's provider, so Codex resumes it under the
 // table `env` wrote.
 async function turn(input: ResumeInput): Promise<void> {
-  const laid = homeConfig(input).table;
+  const laid = homeTable(input);
   const model = configuredString(laid, "model");
   const provider = configuredString(laid, "model_provider");
   if (!existsSync(locate(input.home, input.sessionId))) {
@@ -356,17 +363,27 @@ export const launch: Launch = {
   async env(input: EnvInput): Promise<Record<string, string>> {
     const key = bearerKey(HARNESS_NAME, input.endpoint);
     await mkdir(input.home, { recursive: true });
-    // The home's config.toml as the placement laid it, read as the derivation reads it (`homeConfig`), so a file
+    // The home's config.toml as the placement laid it, read as the derivation reads it (`homeTable`), so a file
     // Codex could not load is refused by its path and position alone, no line of it quoted.
     const provider = await configuredProvider(input.home, input.sessionId, input.provider);
-    await writeFile(
-      join(input.home, CONFIG_FILE),
-      configText(input, provider, homeConfig(input).table),
-    );
+    await writeFile(join(input.home, CONFIG_FILE), configText(input, provider, homeTable(input)));
 
     const keyVariable = provider === OPENAI_PROVIDER ? BUILT_IN_KEY_VARIABLE : API_KEY_VARIABLE;
 
     return { ...homesOf(input), [keyVariable]: key };
+  },
+
+  // The compaction prompt file config.toml names by absolute path, which Codex reads where it stands before any
+  // turn, walked as the kernel walks it (Codex collapses a `..` first, as the normalized spelling does); nothing
+  // where nothing stands, which stops Codex on the host and in the fence alike. A relative one is laid under its
+  // home by `placementPaths`.
+  configuredPaths(roots: Roots): readonly Rebind[] {
+    const file = homeTable(roots)?.[COMPACT_PROMPT_FILE_KEY];
+    if (typeof file !== "string" || !isAbsolute(file)) return [];
+
+    const bind = configuredRebind(roots.workspace, file, (path) => walkedPath(path, () => false));
+
+    return bind === undefined ? [] : [bind];
   },
 
   resume: turn,

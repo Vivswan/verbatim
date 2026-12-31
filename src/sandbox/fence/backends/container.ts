@@ -1,9 +1,10 @@
 // A container with no network, one backend per runtime so the pick settles each by its control: a docker whose
 // daemon is down does not hide a podman that works. The program says what it must see (its `mounts`: the temp
-// tree, the cache, the binary's own directories), and each is bound at its own path, read-only or read-write as
-// asked, so every path in the inner program's input holds inside; the bundle, the package root verbatim runs from,
-// is bound read-only at its own path under the temp tree and the program is started from there, so the recorder
-// it starts is inside too. Each runtime maps the host user its own way, so the files the run writes stay the
+// tree, the cache, the binary's own directories, each bound at its own path, read-only or read-write as asked; the
+// launch's configured paths, each read-only at its spelling), bound as the plan's mount table orders them, so every
+// path in the inner program's input holds inside and no two binds name one target; the bundle, the package root
+// verbatim runs from, is bound read-only at its own path under the temp tree and the program is started from there,
+// so the recorder it starts is inside too. Each runtime maps the host user its own way, so the files the run writes stay the
 // host user's under a podman or a rootful docker without user namespace remapping; a rootless or remapping docker
 // maps a numbered user into its subordinate range instead. The image is never pulled by a run: it is fetched
 // before the fence, by the profile build or the release gate, and a runtime without it is absent.
@@ -13,13 +14,8 @@
 import { stringify } from "csv-stringify/sync";
 import { execa, execaSync } from "execa";
 import { rebased } from "../../../shared/fs.ts";
-import type {
-  FailureKind,
-  FenceBackend,
-  FencedProgram,
-  FenceMounts,
-  RootPlan,
-} from "../select/records.ts";
+import { mountTable } from "../select/plan.ts";
+import type { FailureKind, FenceBackend, FencedProgram, RootPlan } from "../select/records.ts";
 import { toolAbsent } from "../select/util.ts";
 
 /** The image the container backends run, the full variant rather than slim: git must be inside for a harness's repository state to read as the host-side git slot does, and slim carries none; it must already be present, since the fence pulls nothing. */
@@ -70,10 +66,14 @@ function bind(source: string, target: string, readOnly: boolean): readonly strin
   return ["--mount", stringify([fields], { eof: false })];
 }
 
-function bindFlags(mounts: FenceMounts): readonly string[] {
+// The program's cwd is the claim when it has a plan, which a configured path must not cover or sit under; the
+// bundle is bound after the table, at its own path under the temp tree.
+function bindFlags(program: FencedProgram): readonly string[] {
+  const { mounts } = program;
+  const claim = program.plan === undefined ? undefined : program.cwd;
+
   return [
-    ...mounts.writable.flatMap((path) => bind(path, path, false)),
-    ...mounts.readOnly.flatMap((path) => bind(path, path, true)),
+    ...mountTable(mounts, claim).flatMap((mount) => bind(mount.from, mount.at, mount.readOnly)),
     ...bind(mounts.bundle.from, mounts.bundle.at, true),
   ];
 }
@@ -122,7 +122,7 @@ function backendOn(runtime: Runtime): FenceBackend {
       ...shellFlags(),
       "--workdir",
       program.cwd,
-      ...bindFlags(program.mounts),
+      ...bindFlags(program),
       ...placing(program.plan, program.cwd),
       CONTAINER_IMAGE,
       INTERPRETER,

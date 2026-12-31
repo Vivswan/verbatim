@@ -12,23 +12,239 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, sep } from "node:path";
+import { writable } from "empathic/access";
 import {
+  AT_FRESH_ROOT,
+  LINK_OUTSIDE,
+  mountTable,
   onOneLine,
   type PlanInput,
   planFor,
+  remadeTable,
   treesFor,
 } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { Rebind } from "../../../../src/sandbox/fence/select/records.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 
+// The top-level entry the scratch trees stand under, read canonical (a TMPDIR behind a link, /var/tmp, /private), so
+// a claim beside them has the fence make the same entry fresh.
+const ENTRY = `${sep}${realpathSync(tmpdir()).split(sep)[1]}`;
+const LINKED_ROOT = join(ENTRY, "verbatim-sandbox-abc");
+const LINKED_TREE = `${LINKED_ROOT}/workspace`;
+const LINKED_CLAIM = join(ENTRY, "example", "project");
+// An entry other than the scratch's, which a fence making the scratch's entry fresh leaves to the host's tree: the
+// tests that contrast a made entry with the host's name a claim under it, and their fixtures beside it.
+const OUTSIDE_HOME = ENTRY === "/home" ? "/srv" : "/home";
+const OUTSIDE_CLAIM = join(OUTSIDE_HOME, "example", "project");
+// The hand-written fixtures of the plain tests stand under their own entries, apart from the scratch's.
 const ROOT = "/tmp/verbatim-sandbox-abc";
 const TREE = `${ROOT}/workspace`;
+// Whether a claim beside the scratch is one the plan holds at all: a temp directory under an entry the host's root
+// provides (/dev/shm, /run) leaves the link tests nothing to show, and they skip by name.
+const CLAIMABLE = !(
+  "refused" in
+  planFor({
+    at: LINKED_CLAIM,
+    tree: LINKED_TREE,
+    root: LINKED_ROOT,
+    needed: [],
+    readOnly: [],
+    searched: [],
+    configured: [],
+    fresh: [],
+  })
+);
 const NEEDED = [ROOT, "/opt/harness", "/home/user/.cache/verbatim", "/home/user/.bun/bin/bun"];
 
-// A plan over no searched directory, the case most of these pin.
-function plan(input: Omit<PlanInput, "searched"> & { searched?: readonly Rebind[] }) {
-  return planFor({ searched: [], ...input });
+// A writable directory under another top-level entry, for a link the fence does not make: Linux's shared-memory
+// tmpfs; a host without one has no case to show.
+const OUTSIDE_ENTRY = ["/dev/shm"].find(writable);
+
+// The link tests spell their configured paths as this host has them, under the claim's entry (the scratch sits
+// under the temp directory, the claim under its top-level entry): a configured spelling is a host path whose real
+// place the launcher's walk reached, and the plan reads this host only to see whether one bound tree shows another's
+// place, never a link's text.
+
+/** A scratch tree of links, laid under the temp directory: `docs/current` reaching the archive beside it, `archive/latest` reaching the release beside that. */
+function linkedScratch(dir: string): { docs: string; archive: string; release: string } {
+  const root = realpathSync(dir);
+  const docs = join(root, "docs");
+  const archive = join(root, "archive");
+  const release = join(root, "release");
+  mkdirSync(docs);
+  mkdirSync(archive);
+  mkdirSync(release);
+  symlinkSync(join("..", "archive"), join(docs, "current"));
+  symlinkSync(join("..", "release"), join(archive, "latest"));
+
+  return { docs, archive, release };
+}
+
+// The overlap a plain path refuses is refused through a link too: a tree whose real place the claim covers (an
+// npm launcher's package linked into a store under the project) would otherwise be dropped on its way to its real
+// place, silently, and one whose real place holds the claim would be rebound over it.
+test.skipIf(!CLAIMABLE)(
+  "a tree reaching the claim's inside or an ancestor of it through a link is refused as a plain path there is",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "project");
+    const tools = join(real, "tools");
+    mkdirSync(join(claim, "store", "pkg"), { recursive: true });
+    mkdirSync(tools);
+    symlinkSync(join("..", "project", "store", "pkg"), join(tools, "pkg"));
+    symlinkSync("..", join(tools, "up"));
+
+    expect(
+      planFor({
+        at: claim,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        readOnly: [join(tools, "pkg")],
+        searched: [],
+        configured: [],
+        fresh: [],
+      }),
+    ).toEqual({
+      refused: `it covers ${join(tools, "pkg")}`,
+    });
+    expect(
+      planFor({
+        at: claim,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT, join(tools, "up")],
+        readOnly: [],
+        searched: [],
+        configured: [],
+        fresh: [],
+      }),
+    ).toEqual({
+      refused: `it is inside ${join(tools, "up")}`,
+    });
+  },
+);
+
+// A configured link the fence does not make (outside the fresh entry) is carried by the host's own tree, which the
+// fence binds through; where its real place lies under the entry, the tmpfs would hide the target, so that place is
+// bound: codex's compaction prompt linked from /opt into the user's home reads inside as it did on this host.
+test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
+  "a configured path outside the fresh entry: a link reaching a place under it has that place bound, the host's tree carrying the link; under a fence remaking that entry the link is refused and a file is bound at its spelling",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    using outside = mkdtempDisposableSync(join(OUTSIDE_ENTRY ?? sep, "verbatim-plan-test-"));
+    const prompts = join(realpathSync(scratch.path), "user", "prompts");
+    const file = join(prompts, "compact.md");
+    const link = join(realpathSync(outside.path), "compact.md");
+    mkdirSync(prompts, { recursive: true });
+    writeFileSync(file, "");
+    symlinkSync(file, link);
+    const configured: Rebind[] = [{ from: file, at: link }];
+    const input = { at: LINKED_CLAIM, tree: LINKED_TREE, root: LINKED_ROOT, needed: [LINKED_ROOT] };
+
+    expect(plan({ ...input, configured })).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: file, at: file, readOnly: true },
+      ],
+    });
+    // bwrap remakes /dev, so nothing of the host's stands under it inside: the link there is one no tree carries,
+    // and a plain file there is bound at its spelling, as under the claim's entry.
+    const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
+    expect(plan({ ...input, configured, fresh: remade })).toEqual({
+      refused: `${link} ${LINK_OUTSIDE}`,
+    });
+    const plain = join(realpathSync(outside.path), "plain.md");
+    writeFileSync(plain, "");
+    expect(
+      plan({ ...input, configured: [{ from: plain, at: plain }], fresh: remade }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: plain, at: plain, readOnly: true },
+      ],
+    });
+  },
+);
+
+// A bind at the root of an entry the fence remakes would stand over the fresh entry whole, the host's /dev in place
+// of bwrap's: refused by name in a plan and in the no-plan table alike; unshare leaves /dev the host's, so there
+// is nothing to refuse and nothing to bind.
+test("a configured path at the root of an entry the fence remakes is refused by name, in a plan and in the no-plan table alike", () => {
+  const dev: Rebind = { from: "/dev", at: "/dev" };
+  const input = { at: "/home/example/project", tree: TREE, root: ROOT, needed: [ROOT] };
+  const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
+
+  expect(plan({ ...input, configured: [dev], fresh: remade })).toEqual({
+    refused: `/dev ${AT_FRESH_ROOT}`,
+  });
+  expect(() => remadeTable("bwrap", [dev])).toThrow(`/dev ${AT_FRESH_ROOT}`);
+  expect(plan({ ...input, configured: [dev] })).toMatchObject({ rebind: [] });
+  expect(remadeTable("unshare", [dev])).toEqual([]);
+});
+
+// The no-plan table judges links as the plan does: a link under bwrap's fresh /dev that nothing carries is the
+// refusal, thrown as the mount table throws; a link outside /dev reaching a file under it is carried by the host's
+// tree, so that file is bound at its real place, where the fresh /dev would hide it.
+test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
+  "the no-plan table: a link under the fresh /dev that nothing carries throws by name; a link outside it reaching a file under it binds that file at its real place",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    using outside = mkdtempDisposableSync(join(OUTSIDE_ENTRY ?? sep, "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const remade = realpathSync(outside.path);
+    const target = join(real, "compact.md");
+    const devLink = join(remade, "link.md");
+    const devFile = join(remade, "file.md");
+    const hostLink = join(real, "into-dev.md");
+    writeFileSync(target, "");
+    writeFileSync(devFile, "");
+    symlinkSync(target, devLink);
+    symlinkSync(devFile, hostLink);
+
+    expect(() => remadeTable("bwrap", [{ from: target, at: devLink }])).toThrow(
+      `${devLink} ${LINK_OUTSIDE}`,
+    );
+    expect(remadeTable("bwrap", [{ from: devFile, at: hostLink }])).toEqual([
+      { from: devFile, at: devFile, readOnly: true },
+    ]);
+  },
+);
+
+// A configured link reaching the root of an entry the fence remakes would land there once the host's tree carried
+// it to its real place, a bind over the fresh entry whole: the refusal reads the destination after the move, in a
+// plan and in the no-plan table alike; unshare leaves /dev the host's, so the link stays the host's too.
+test.skipIf(!CLAIMABLE)(
+  "a configured link reaching the root of an entry the fence remakes is refused by name after its move, in a plan and in the no-plan table alike",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const link = join(realpathSync(scratch.path), "devices");
+    symlinkSync("/dev", link);
+    const configured: Rebind[] = [{ from: "/dev", at: link }];
+    // The claim's entry is not the scratch's, so the link stands outside everything the fence makes.
+    const input = {
+      at: OUTSIDE_CLAIM,
+      tree: LINKED_TREE,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+    };
+    const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
+
+    expect(plan({ ...input, configured, fresh: remade })).toEqual({
+      refused: `/dev ${AT_FRESH_ROOT}`,
+    });
+    expect(() => remadeTable("bwrap", configured)).toThrow(`/dev ${AT_FRESH_ROOT}`);
+    expect(plan({ ...input, configured })).toMatchObject({ rebind: [] });
+    expect(remadeTable("unshare", configured)).toEqual([]);
+  },
+);
+
+// A plan over no read-only tree, no searched directory and no configured path, for a fence making the claim's
+// entry fresh: the case most of these pin.
+function plan(input: Partial<PlanInput> & Pick<PlanInput, "at" | "tree" | "root" | "needed">) {
+  return planFor({ readOnly: [], searched: [], configured: [], fresh: [], ...input });
 }
 
 test("a claim under an entry holding needed trees: the entry fresh, those trees rebound in order, the tree at the claim, a scratch under the root", () => {
@@ -36,8 +252,8 @@ test("a claim under an entry holding needed trees: the entry fresh, those trees 
     tree: TREE,
     entry: "/home",
     rebind: [
-      { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim" },
-      { from: "/home/user/.bun/bin/bun", at: "/home/user/.bun/bin/bun" },
+      { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
+      { from: "/home/user/.bun/bin/bun", at: "/home/user/.bun/bin/bun", readOnly: false },
     ],
     scratch: `${ROOT}/stage`,
   });
@@ -82,24 +298,33 @@ test.each(REFUSED)("%s is refused with the reason", (_name, at, reason) => {
   expect(plan({ at, tree: TREE, root: ROOT, needed: NEEDED })).toEqual({ refused: reason });
 });
 
-// A needed tree under another is bound with it: bound on its own after it, a file's mount point would be made over
-// the file the first bind already exposed, which the running interpreter refuses to have truncated.
-test("a needed tree under another needed tree, or named twice, is rebound once, by the tree that holds it", () => {
-  const needed = [
-    ROOT,
-    "/home/user/.local/bin",
-    "/home/user/.local/bin/node",
-    "/home/user/.local/bin",
-    "/home/user/.cache/verbatim",
-  ];
+// A needed tree another needed tree shows at its real place is bound with it: bound on its own after it, a file's
+// mount point would be made over the file the first bind already exposed, which the running interpreter refuses
+// to have truncated. The trees are real, since the plan reads this host to see one shown by another.
+test.skipIf(!CLAIMABLE)(
+  "a needed tree another needed tree shows, or one named twice, is rebound once, by the tree that holds it",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const tools = join(realpathSync(scratch.path), "tools");
+    const node = join(tools, "bin", "node");
+    mkdirSync(dirname(node), { recursive: true });
+    writeFileSync(node, "");
+    const needed = [
+      LINKED_ROOT,
+      tools,
+      node,
+      tools,
+      join(OUTSIDE_HOME, "user", ".cache", "verbatim"),
+    ];
 
-  expect(plan({ at: "/home/example/project", tree: TREE, root: ROOT, needed })).toMatchObject({
-    rebind: [
-      { from: "/home/user/.local/bin", at: "/home/user/.local/bin" },
-      { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim" },
-    ],
-  });
-});
+    expect(plan({ at: LINKED_CLAIM, tree: LINKED_TREE, root: LINKED_ROOT, needed })).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: tools, at: tools, readOnly: false },
+      ],
+    });
+  },
+);
 
 test("text is spelled on one line: a control character shows as its escape", () => {
   expect(onOneLine("/home/example/project\narchive\u0085x")).toBe(
@@ -139,49 +364,63 @@ test("the root named among the needed trees refuses no claim and is never reboun
 // that is no directory on this host is nothing. A fence binding into its own image searches its own PATH and needs
 // its mounts alone. The bundle is needed under neither: a backend binds it at its own path. The scratch is read by
 // its real path, as the plan reads every directory.
-test("the trees by fence: a host-binding fence searches PATH's directories from their real places and the node's lookup chain, an image-binding fence needs its mounts alone, and neither needs the bundle", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
-  const root = realpathSync(scratch.path);
-  const bin = join(root, "bin");
-  const runtime = join(root, "runtime");
-  const real = join(runtime, "versions", "v24", "bin", "node");
-  const linked = join(root, "tools", "bin");
-  const link = join(root, "link-to-bin");
-  mkdirSync(bin);
-  mkdirSync(dirname(real), { recursive: true });
-  mkdirSync(linked, { recursive: true });
-  writeFileSync(real, "");
-  chmodSync(real, 0o755);
-  symlinkSync(join("versions", "v24"), join(runtime, "current"));
-  symlinkSync(join("..", "runtime", "current", "bin", "node"), join(bin, "node"));
-  symlinkSync(linked, link);
-  writeFileSync(join(root, "file"), "");
+test.skipIf(!CLAIMABLE)(
+  "the trees by fence: a host-binding fence searches PATH's directories from their real places and the node's lookup chain, an image-binding fence needs its mounts alone, and neither needs the bundle",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const bin = join(root, "bin");
+    const runtime = join(root, "runtime");
+    const real = join(runtime, "versions", "v24", "bin", "node");
+    const linked = join(root, "tools", "bin");
+    const link = join(root, "link-to-bin");
+    mkdirSync(bin);
+    mkdirSync(dirname(real), { recursive: true });
+    mkdirSync(linked, { recursive: true });
+    writeFileSync(real, "");
+    chmodSync(real, 0o755);
+    symlinkSync(join("versions", "v24"), join(runtime, "current"));
+    symlinkSync(join("..", "runtime", "current", "bin", "node"), join(bin, "node"));
+    symlinkSync(linked, link);
+    writeFileSync(join(root, "file"), "");
 
-  const path = [bin, link, join(root, "file", "bin")].join(delimiter);
-  await withVariable("PATH", path, async () => {
-    const bundle = { from: "/home/user/verbatim", at: `${ROOT}/package` };
-    const mounts = { writable: [ROOT], readOnly: ["/opt/harness"], bundle };
+    const path = [bin, link, join(root, "file", "bin")].join(delimiter);
+    await withVariable("PATH", path, async () => {
+      const bundle = { from: "/home/user/verbatim", at: `${LINKED_ROOT}/package` };
+      const configured = [{ from: "/srv/data/other", at: "/home/example/other" }];
+      const mounts = { writable: [LINKED_ROOT], readOnly: ["/opt/harness"], configured, bundle };
 
-    expect(treesFor("unshare", mounts)).toEqual({
-      needed: [ROOT, "/opt/harness", realpathSync(process.execPath)],
-      // Each path once; the node's real path lies under the runtime directory a link passes through, so that
-      // directory carries it.
-      searched: [
-        { from: bin, at: bin },
-        { from: linked, at: link },
-        { from: runtime, at: runtime },
-      ],
+      expect(treesFor("unshare", mounts)).toEqual({
+        needed: [LINKED_ROOT, realpathSync(process.execPath)],
+        readOnly: ["/opt/harness"],
+        // Each path once; the node's real path lies under the runtime directory a link passes through, and the plan
+        // binds it with that directory.
+        searched: [
+          { from: bin, at: bin },
+          { from: linked, at: link },
+          { from: runtime, at: runtime },
+          { from: real, at: real },
+        ],
+        configured,
+        fresh: [],
+      });
+      // The image's own root shows nothing of the host, so the container binds its mounts itself, the configured
+      // paths among them, and makes the whole root fresh; the plan judges the configured paths and places the tree.
+      expect(treesFor("container", mounts)).toEqual({
+        needed: [LINKED_ROOT],
+        readOnly: ["/opt/harness"],
+        searched: [],
+        configured,
+        fresh: "root",
+      });
     });
-    expect(treesFor("container", mounts)).toEqual({
-      needed: [ROOT, "/opt/harness"],
-      searched: [],
-    });
-  });
-});
+  },
+);
 
 // `npm run` puts the project's own `node_modules/.bin` on PATH: a searched path the claim holds is left out, the
 // laid tree standing at the claim, and one that holds the claim too; a needed tree there is still refused. A PATH
-// entry that is a link keeps its own path, bound from its target, so a lookup through it still resolves.
+// entry that is a link keeps its own path, bound from its target, so a lookup through it still resolves; a lookup
+// reads, so the bind is read-only.
 test("a searched path inside the claim, or holding it, is left out rather than refusing the claim; a needed tree there still refuses; a linked entry stays at its own path", () => {
   const at = "/home/example/project";
   const searched: Rebind[] = [
@@ -191,16 +430,765 @@ test("a searched path inside the claim, or holding it, is left out rather than r
     { from: "/home/user/.local/bin", at: "/home/user/.local/bin" },
   ];
 
-  expect(planFor({ at, tree: TREE, root: ROOT, needed: [ROOT], searched })).toEqual({
+  expect(plan({ at, tree: TREE, root: ROOT, needed: [ROOT], searched })).toEqual({
     tree: TREE,
     entry: "/home",
     rebind: [
-      { from: "/opt/node/bin", at: "/home/example/bin" },
-      { from: "/home/user/.local/bin", at: "/home/user/.local/bin" },
+      { from: "/opt/node/bin", at: "/home/example/bin", readOnly: true },
+      { from: "/home/user/.local/bin", at: "/home/user/.local/bin", readOnly: true },
     ],
     scratch: `${ROOT}/stage`,
   });
+  expect(plan({ at, tree: TREE, root: ROOT, needed: [`${at}/node_modules/.bin`] })).toEqual({
+    refused: `it covers ${at}/node_modules/.bin`,
+  });
+});
+
+// A settings file names a directory outside the workspace, which the derive reads on this host and the harness
+// lists in its environment block; under the fresh entry it would vanish for the live run. The fence shows it from
+// its real place at its configured spelling, read-only, so the harness lists what the derive lists and writes
+// nothing into a caller's directory. One outside the entry the host's tree shows as it is; one the claim holds, or
+// that holds the claim, is left out, since the laid tree stands at the claim (fenced checks at 2.1.353 of a session
+// naming a directory outside the workspace read a remainder at the environment block before this rule).
+test("a configured path under the entry is a read-only mount from its real place at its spelling; one outside the entry, one the claim holds, and one holding the claim are left out", () => {
+  const at = "/home/example/project";
+  const configured: Rebind[] = [
+    { from: "/srv/data/other", at: "/home/example/other" },
+    { from: `${at}/sub`, at: `${at}/sub` },
+    { from: "/home/example", at: "/home/example" },
+    { from: "/opt/shared", at: "/opt/shared" },
+  ];
+
+  expect(plan({ at, tree: TREE, root: ROOT, needed: [ROOT], configured })).toEqual({
+    tree: TREE,
+    entry: "/home",
+    rebind: [{ from: "/srv/data/other", at: "/home/example/other", readOnly: true }],
+    scratch: `${ROOT}/stage`,
+  });
+});
+
+// A mount made over a path covers every earlier mount under it, so the plan binds ancestors first whatever list
+// named them. A tree of the other mode under another keeps its own mount, after the tree holding it: a writable
+// cache under a read-only configured home, a read-only configured path under the writable cache, which the run
+// may not write through; a path named twice is one mount.
+test("a tree under one of the other mode keeps its mount after it; a path named twice binds once; ancestors come first whatever named them", () => {
+  const needed = [ROOT, "/home/user/.cache/verbatim"];
+  const configured: Rebind[] = [
+    { from: "/home/user/.cache/verbatim/prompts", at: "/home/user/.cache/verbatim/prompts" },
+    { from: "/srv/user", at: "/home/user" },
+    { from: "/srv/user", at: "/home/user" },
+  ];
+
+  expect(plan({ at: "/home/example/project", tree: TREE, root: ROOT, needed, configured })).toEqual(
+    {
+      tree: TREE,
+      entry: "/home",
+      rebind: [
+        { from: "/srv/user", at: "/home/user", readOnly: true },
+        { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
+        {
+          from: "/home/user/.cache/verbatim/prompts",
+          at: "/home/user/.cache/verbatim/prompts",
+          readOnly: true,
+        },
+      ],
+      scratch: `${ROOT}/stage`,
+    },
+  );
+});
+
+// A directory on PATH and in the settings at once is one path, bound once; a PATH directory or a configured path
+// a configured tree already shows at its real place needs no mount of its own, so the configured tree stays
+// read-only throughout. The shown trees are real, since the plan reads this host to see one shown by another.
+test.skipIf(!CLAIMABLE)(
+  "a searched and a configured path that are one bind once; a searched or a configured path a configured tree shows at its real place is left out",
+  () => {
+    const bin: Rebind = {
+      from: join(OUTSIDE_HOME, "user", "bin"),
+      at: join(OUTSIDE_HOME, "user", "bin"),
+    };
+    expect(
+      plan({
+        at: OUTSIDE_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        searched: [bin],
+        configured: [bin],
+      }),
+    ).toMatchObject({ rebind: [{ ...bin, readOnly: true }] });
+
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const docs = join(realpathSync(scratch.path), "docs");
+    mkdirSync(join(docs, "bin"), { recursive: true });
+    mkdirSync(join(docs, "notes"));
+    const searched: Rebind[] = [{ from: join(docs, "bin"), at: join(docs, "bin") }];
+    const configured: Rebind[] = [
+      { from: docs, at: docs },
+      { from: join(docs, "notes"), at: join(docs, "notes") },
+    ];
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        searched,
+        configured,
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: docs, at: docs, readOnly: true },
+      ],
+    });
+  },
+);
+
+// A bound tree may show a link where a configured path's spelling falls: a link is no mount destination (bwrap
+// refuses one, a dangling one trips the prelude's mkdir), and a tree bound at a link's spelling would resolve the
+// `..` links inside it against the spelling, so the configured source stands at its real place instead, which the
+// spelling reaches through the tree's link, whatever the link's text. The host's links are read, so the scratch is real.
+test.skipIf(!CLAIMABLE)(
+  "a configured path a bound tree shows as a link stands at its real place, which the spelling reaches through the tree's link",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const { docs, archive } = linkedScratch(scratch.path);
+    const shared = join(realpathSync(scratch.path), "shared");
+    mkdirSync(shared);
+    symlinkSync(shared, join(docs, "shared"));
+    const configured: Rebind[] = [
+      { from: docs, at: docs },
+      { from: archive, at: join(docs, "current") },
+      { from: shared, at: join(docs, "shared") },
+    ];
+
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured,
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: docs, at: docs, readOnly: true },
+        { from: archive, at: archive, readOnly: true },
+        { from: shared, at: shared, readOnly: true },
+      ],
+    });
+    expect(mountTable({ writable: [], readOnly: [], configured }, LINKED_CLAIM)).toEqual([
+      { from: docs, at: docs, readOnly: true },
+      { from: archive, at: archive, readOnly: true },
+      { from: shared, at: shared, readOnly: true },
+    ]);
+  },
+);
+
+// A source stood at its real place is a tree too, which may carry another configured spelling as a link (the
+// archive's `latest` reaching a release), so the moves repeat until none is left: the release stands at its own
+// place however `latest` was spelled, and whether or not the archive's own bind is named.
+const LINKED_SPELLINGS: readonly [
+  name: string,
+  latest: (docs: string, archive: string) => string,
+  archiveNamed: boolean,
+][] = [
+  ["the archive's own path", (_docs, archive) => join(archive, "latest"), false],
+  ["the link's path", (docs) => join(docs, "current", "latest"), false],
+  [
+    "the link's path beside the archive's own bind",
+    (docs) => join(docs, "current", "latest"),
+    true,
+  ],
+];
+
+test.skipIf(!CLAIMABLE).each(LINKED_SPELLINGS)(
+  "a configured path through a chain of links stands at the chain's end, spelled by %s",
+  (_name, latest, archiveNamed) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const { docs, archive, release } = linkedScratch(scratch.path);
+    const configured: Rebind[] = [
+      { from: docs, at: docs },
+      { from: archive, at: join(docs, "current") },
+      ...(archiveNamed ? [{ from: archive, at: archive }] : []),
+      { from: release, at: latest(docs, archive) },
+    ];
+
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured,
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: docs, at: docs, readOnly: true },
+        { from: archive, at: archive, readOnly: true },
+        { from: release, at: release, readOnly: true },
+      ],
+    });
+  },
+);
+
+// A configured spelling reaching its place through a link inside a bound tree stands at its real place, and where
+// that place is the tree's own (`docs/link/leaf`, link -> a/b, leaf -> ../c, is the tree's `a/c`) the tree shows
+// it already, so it binds nothing. One whose link leads out of the tree (`shared/link/realdir`, link -> ../sub)
+// stands at its real place too, which the tree's link reaches inside the fence through the directories made for it.
+test.skipIf(!CLAIMABLE)(
+  "a configured spelling through a link inside a bound tree stands at its real place: bound by nothing where the tree shows it, bound there where the link leads out of the tree",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const docs = join(root, "docs");
+    mkdirSync(join(docs, "a", "b"), { recursive: true });
+    mkdirSync(join(docs, "a", "c"));
+    symlinkSync(join("a", "b"), join(docs, "link"));
+    symlinkSync(join("..", "c"), join(docs, "a", "b", "leaf"));
+    const throughLinks: Rebind[] = [
+      { from: docs, at: docs },
+      { from: join(docs, "a", "c"), at: join(docs, "link", "leaf") },
+    ];
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: throughLinks,
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: docs, at: docs, readOnly: true },
+      ],
+    });
+
+    const shared = join(root, "shared");
+    const realdir = join(root, "sub", "realdir");
+    mkdirSync(shared);
+    mkdirSync(realdir, { recursive: true });
+    symlinkSync(join("..", "sub"), join(shared, "link"));
+    const outOfTree: Rebind[] = [
+      { from: shared, at: shared },
+      { from: realdir, at: join(shared, "link", "realdir") },
+    ];
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: outOfTree,
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: shared, at: shared, readOnly: true },
+        { from: realdir, at: realdir, readOnly: true },
+      ],
+    });
+  },
+);
+
+// A mount is judged by the nearest tree holding it, never by one further up: a read-only configured path inside
+// the writable cache inside a read-only configured home keeps its mount (the cache would show it writable), and a
+// writable tree inside a read-only one inside a writable one keeps its own too. Real paths, since the plan reads
+// this host to see one tree show another's place.
+test.skipIf(!CLAIMABLE)(
+  "a mount is shown only by the nearest tree holding it: a mode sandwich keeps the inner mount, both ways",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const home = join(root, "home");
+    const cache = join(home, ".cache", "verbatim");
+    const prompts = join(cache, "prompts");
+    mkdirSync(prompts, { recursive: true });
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT, cache],
+        configured: [
+          { from: home, at: home },
+          { from: prompts, at: prompts },
+        ],
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: home, at: home, readOnly: true },
+        { from: cache, at: cache, readOnly: false },
+        { from: prompts, at: prompts, readOnly: true },
+      ],
+    });
+
+    const top = join(root, "top");
+    const docs = join(top, "docs");
+    const inner = join(docs, "cache");
+    mkdirSync(inner, { recursive: true });
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT, top, inner],
+        configured: [{ from: docs, at: docs }],
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: top, at: top, readOnly: false },
+        { from: docs, at: docs, readOnly: true },
+        { from: inner, at: inner, readOnly: false },
+      ],
+    });
+  },
+);
+
+// A mount moved to its real place stands nowhere when that place is the root, or when the claim holds it or it
+// holds the claim, so it carries no other spelling: a link into the claim's parent and a link to the root each
+// leave the spelling under them a link no bound tree carries, refused by name.
+test.skipIf(!CLAIMABLE)(
+  "a moved mount at the root, or in the claim's way, carries nothing, so a link under it is refused by name",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const docs = join(root, "docs");
+    const example = join(root, "example");
+    const realnotes = join(root, "realnotes");
+    mkdirSync(docs);
+    mkdirSync(join(example, "project"), { recursive: true });
+    mkdirSync(realnotes);
+    symlinkSync(join("..", "example"), join(docs, "ex"));
+    symlinkSync(join("..", "realnotes"), join(example, "notes"));
+    const overTheClaim: Rebind[] = [
+      { from: docs, at: docs },
+      { from: example, at: join(docs, "ex") },
+      { from: realnotes, at: join(example, "notes") },
+    ];
+    expect(
+      plan({
+        at: join(example, "project"),
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: overTheClaim,
+      }),
+    ).toEqual({ refused: `${join(example, "notes")} ${LINK_OUTSIDE}` });
+
+    const target = join(root, "target");
+    const standalone = join(root, "standalone");
+    mkdirSync(target);
+    symlinkSync(sep, join(docs, "rootlink"));
+    symlinkSync(target, standalone);
+    const overTheRoot: Rebind[] = [
+      { from: docs, at: docs },
+      { from: sep, at: join(docs, "rootlink") },
+      { from: target, at: standalone },
+    ];
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: overTheRoot,
+      }),
+    ).toEqual({ refused: `${standalone} ${LINK_OUTSIDE}` });
+  },
+);
+
+// A configured spelling through a link no bound tree carries is refused whether or not PATH names the same
+// spelling: the refusal reads the path, not which list named it first.
+test.skipIf(!CLAIMABLE)(
+  "a configured link no bound tree carries is refused even where PATH names the same link",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const tools = join(root, "tools");
+    const bin = join(root, "user", "bin");
+    mkdirSync(tools);
+    mkdirSync(dirname(bin), { recursive: true });
+    symlinkSync(join("..", "tools"), bin);
+    const link: Rebind = { from: tools, at: bin };
+
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        searched: [link],
+        configured: [link],
+      }),
+    ).toEqual({ refused: `${bin} ${LINK_OUTSIDE}` });
+  },
+);
+
+// A spelling through a link on the way, not at its end, is the same case: inside a writable bound tree the link is
+// the host's, so the mount stands at its real place, which the link reaches through the directories made for it;
+// under no bound tree it is refused by name, never a mount point the prelude's mkdir trips on.
+test.skipIf(!CLAIMABLE)(
+  "a configured spelling through a link on the way stands at its real place under a bound tree, and is refused under none",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const cache = join(root, "cache");
+    const prompts = join(root, "sub", "prompts");
+    const other = join(root, "other");
+    mkdirSync(cache);
+    mkdirSync(prompts, { recursive: true });
+    mkdirSync(other);
+    symlinkSync(join("..", "sub"), join(cache, "link"));
+    symlinkSync(join("..", "sub"), join(other, "link"));
+
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT, cache],
+        configured: [{ from: prompts, at: join(cache, "link", "prompts") }],
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: cache, at: cache, readOnly: false },
+        { from: prompts, at: prompts, readOnly: true },
+      ],
+    });
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: [{ from: prompts, at: join(other, "link", "prompts") }],
+      }),
+    ).toEqual({ refused: `${join(other, "link", "prompts")} ${LINK_OUTSIDE}` });
+  },
+);
+
+// A configured spelling that is itself a link, carried by no bound tree, has no place the spelling would reach: a
+// tree bound at the spelling would resolve the `..` links inside it against the spelling, not its real place, so
+// the plan refuses by name where the fence makes that path (under the entry; everywhere in an image), and leaves a
+// link outside the entry to the host's tree, which shows it as it is.
+test.skipIf(!CLAIMABLE)(
+  "a configured spelling that is a link no bound tree carries is refused by name where the fence makes it, and left to the host's tree outside the entry",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const target = join(root, "target");
+    const link = join(root, "docs-link");
+    mkdirSync(target);
+    symlinkSync(target, link);
+    const configured: Rebind[] = [{ from: target, at: link }];
+    const refused = `${link} ${LINK_OUTSIDE}`;
+
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured,
+      }),
+    ).toEqual({
+      refused,
+    });
+    expect(() => mountTable({ writable: [], readOnly: [], configured }, LINKED_CLAIM)).toThrow(
+      refused,
+    );
+    expect(
+      plan({
+        at: OUTSIDE_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured,
+      }),
+    ).toMatchObject({ rebind: [] });
+  },
+);
+
+// No link's text is read: a link whose text climbs through another link (`docs/link -> ../other/sub/../target`
+// with `other/sub -> ../deep/inner`) and a symlinked configured directory whose inner link climbs out (`a/docs ->
+// b/docs`, `b/docs/link -> ../sibling`) are each a configured spelling no bound tree carries, refused by name
+// rather than placed by a reading of the text. A PATH entry that is a link under a configured tree stands at its
+// real place, which the tree's link reaches; one under no bound tree keeps its own path, from its target, as a
+// lookup through it needs and as every PATH link always has.
+test.skipIf(!CLAIMABLE)(
+  "a configured link no bound tree carries is refused whatever its text; a searched link under a bound tree stands at its real place, and under none at its own path",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const docs = join(root, "c", "docs");
+    const other = join(root, "c", "other");
+    const deep = join(root, "c", "deep");
+    mkdirSync(docs, { recursive: true });
+    mkdirSync(join(other, "target"), { recursive: true });
+    mkdirSync(join(deep, "inner"), { recursive: true });
+    mkdirSync(join(deep, "target"));
+    symlinkSync("../other/sub/../target", join(docs, "link"));
+    symlinkSync(join("..", "deep", "inner"), join(other, "sub"));
+    const climbing: Rebind[] = [
+      { from: join(deep, "target"), at: join(docs, "link") },
+      { from: join(other, "target"), at: join(other, "target") },
+    ];
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: climbing,
+      }),
+    ).toEqual({ refused: `${join(docs, "link")} ${LINK_OUTSIDE}` });
+
+    const a = join(root, "s", "a");
+    const b = join(root, "s", "b");
+    mkdirSync(join(a, "sibling"), { recursive: true });
+    mkdirSync(join(b, "docs"), { recursive: true });
+    mkdirSync(join(b, "sibling"));
+    symlinkSync(join("..", "b", "docs"), join(a, "docs"));
+    symlinkSync(join("..", "sibling"), join(b, "docs", "link"));
+    const symlinkedTree: Rebind[] = [
+      { from: join(b, "docs"), at: join(a, "docs") },
+      { from: join(b, "sibling"), at: join(a, "docs", "link") },
+      { from: join(a, "sibling"), at: join(a, "sibling") },
+    ];
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: symlinkedTree,
+      }),
+    ).toEqual({ refused: `${join(a, "docs")} ${LINK_OUTSIDE}` });
+
+    const user = join(root, "h", "user");
+    const tools = join(root, "h", "tools", "bin");
+    mkdirSync(user, { recursive: true });
+    mkdirSync(tools, { recursive: true });
+    symlinkSync(join("..", "tools", "bin"), join(user, "bin"));
+    const searched: Rebind[] = [{ from: tools, at: join(user, "bin") }];
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        searched,
+        configured: [{ from: user, at: user }],
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: user, at: user, readOnly: true },
+        { from: tools, at: tools, readOnly: true },
+      ],
+    });
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        searched,
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: tools, at: join(user, "bin"), readOnly: true },
+      ],
+    });
+  },
+);
+
+// The run writes through its writable trees, so a configured path that names one of them, or whose link lands on
+// one, never turns it read-only: the writable mount stands and the configured entry binds nothing.
+test.skipIf(!CLAIMABLE)(
+  "the writable mount wins where a configured path names it or a link lands on it",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const { docs, archive } = linkedScratch(scratch.path);
+    const cache = join(OUTSIDE_HOME, "user", ".cache", "verbatim");
+
+    expect(
+      mountTable(
+        {
+          writable: [archive],
+          readOnly: [],
+          configured: [
+            { from: docs, at: docs },
+            { from: archive, at: join(docs, "current") },
+          ],
+        },
+        LINKED_CLAIM,
+      ),
+    ).toEqual([
+      { from: archive, at: archive, readOnly: false },
+      { from: docs, at: docs, readOnly: true },
+    ]);
+    expect(
+      plan({
+        at: OUTSIDE_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT, cache],
+        configured: [{ from: cache, at: cache }],
+      }),
+    ).toMatchObject({ rebind: [{ from: cache, at: cache, readOnly: false }] });
+  },
+);
+
+// A tree the run reads is bound read-only under the fresh entry as the container has always had it, and a claim
+// over or under one is refused as over or under a written tree.
+test("a read-only tree under the entry is bound read-only, and a claim over or under one is refused", () => {
+  const pkg = "/home/user/pkg";
+
   expect(
-    planFor({ at, tree: TREE, root: ROOT, needed: [`${at}/node_modules/.bin`], searched: [] }),
-  ).toEqual({ refused: `it covers ${at}/node_modules/.bin` });
+    plan({ at: "/home/example/project", tree: TREE, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
+  ).toMatchObject({
+    rebind: [{ from: pkg, at: pkg, readOnly: true }],
+  });
+  expect(
+    plan({ at: "/home/user", tree: TREE, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
+  ).toEqual({
+    refused: `it covers ${pkg}`,
+  });
+  expect(
+    plan({ at: `${pkg}/sub`, tree: TREE, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
+  ).toEqual({
+    refused: `it is inside ${pkg}`,
+  });
+});
+
+// Every mount's source is its real place, whatever list named it: an npm launcher's optional package sits at the
+// link pnpm lays under node_modules (mountsFor names that spelling, where node resolves it), so under a bound
+// node_modules it stands at its real place like any configured spelling through a link, and a configured path at
+// the same spelling is no link outside every tree.
+test.skipIf(!CLAIMABLE)(
+  "a read-only tree spelled through a link stands at its real place under a bound tree, and names no refusal when configured beside it",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const modules = join(root, "lib", "node_modules");
+    const store = join(root, "store", "launcher-plat");
+    const linked = join(modules, "@example", "launcher-plat");
+    mkdirSync(join(modules, "@example"), { recursive: true });
+    mkdirSync(store, { recursive: true });
+    symlinkSync(join("..", "..", "..", "store", "launcher-plat"), linked);
+    const expected = {
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: modules, at: modules, readOnly: true },
+        { from: store, at: store, readOnly: true },
+      ],
+    };
+
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        readOnly: [modules, linked],
+        configured: [{ from: modules, at: modules }],
+      }),
+    ).toMatchObject(expected);
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        readOnly: [modules, linked],
+        configured: [
+          { from: modules, at: modules },
+          { from: store, at: linked },
+        ],
+      }),
+    ).toMatchObject(expected);
+  },
+);
+
+// A mount bound at a spelling through a link (a PATH link under no bound tree, kept at its own path) is a directory
+// inside the fence, not the host's link, so it carries no other spelling: a configured relative link under it would
+// resolve against the spelling and misroute, and is refused by name instead.
+test.skipIf(!CLAIMABLE)(
+  "a mount kept at a spelling through a link carries nothing, so a configured link under it is refused by name",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const root = realpathSync(scratch.path);
+    const a = join(root, "s", "a");
+    const b = join(root, "s", "b");
+    mkdirSync(join(a, "sibling"), { recursive: true });
+    mkdirSync(join(b, "docs"), { recursive: true });
+    mkdirSync(join(b, "sibling"));
+    symlinkSync(join("..", "b", "docs"), join(a, "docs"));
+    symlinkSync(join("..", "sibling"), join(b, "docs", "link"));
+
+    expect(
+      plan({
+        at: LINKED_CLAIM,
+        tree: LINKED_TREE,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        searched: [{ from: join(b, "docs"), at: join(a, "docs") }],
+        configured: [
+          { from: join(b, "sibling"), at: join(a, "docs", "link") },
+          { from: join(a, "sibling"), at: join(a, "sibling") },
+        ],
+      }),
+    ).toEqual({ refused: `${join(a, "docs", "link")} ${LINK_OUTSIDE}` });
+  },
+);
+
+// The image's root shows nothing of the host, so the container binds every mount itself, through the same table:
+// a configured path equal to the claim, or under it, is the laid tree's; one equal to a mount at its own place is
+// one mount; one under the writable cache keeps its read-only mount inside it; the rest in mount order, ancestors
+// first, the given order among siblings; with no claim a configured path is bound, and one under it that this
+// host shows nowhere (the paths here are made up) is bound too.
+test("the image binding's mount table: the trees at their place, the configured paths read-only, the claim's own left out, one mount per path, ancestors first", () => {
+  const at = "/home/example/project";
+  const mounts = {
+    writable: [ROOT, "/home/user/.cache/verbatim"],
+    readOnly: ["/opt/verbatim"],
+    configured: [
+      { from: at, at },
+      { from: `${at}/sub`, at: `${at}/sub` },
+      { from: "/opt/verbatim", at: "/opt/verbatim" },
+      { from: "/srv/docs", at: "/home/user/docs/" },
+      { from: "/home/user/.cache/verbatim/prompts", at: "/home/user/.cache/verbatim/prompts" },
+    ],
+  };
+
+  expect(mountTable(mounts, at)).toEqual([
+    { from: ROOT, at: ROOT, readOnly: false },
+    { from: "/opt/verbatim", at: "/opt/verbatim", readOnly: true },
+    { from: "/srv/docs", at: "/home/user/docs", readOnly: true },
+    { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
+    {
+      from: "/home/user/.cache/verbatim/prompts",
+      at: "/home/user/.cache/verbatim/prompts",
+      readOnly: true,
+    },
+  ]);
+  expect(mountTable(mounts, undefined).map((mount) => mount.at)).toEqual([
+    ROOT,
+    "/opt/verbatim",
+    at,
+    "/home/user/docs",
+    "/home/user/.cache/verbatim",
+    `${at}/sub`,
+    "/home/user/.cache/verbatim/prompts",
+  ]);
 });

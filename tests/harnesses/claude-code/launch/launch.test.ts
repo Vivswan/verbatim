@@ -5,7 +5,14 @@
 // The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its
 // tarball at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
 import { expect, onTestFinished, test, vi } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { omit } from "es-toolkit";
@@ -14,6 +21,7 @@ import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/rec
 import {
   binary,
   binaryEnvironment,
+  configuredPaths,
   continuousArgs,
   env,
   fetchBinary,
@@ -336,6 +344,75 @@ async function withStubOnPath<T>(script: string, body: () => Promise<T>): Promis
     return onPath(dir, body);
   });
 }
+
+// The fence shows the launch's configured paths to the live run (`permissions.additionalDirectories`, which the
+// harness lists in its environment block and the derive reads on this host; a fenced check of 2.1.358 read a
+// remainder there before). The launcher reads the user file's one field, no schema over the rest of the file, so a
+// key the derive refuses by name still leaves the live run its directories, and skips a file that is not a JSON
+// object as the harness's own `-p` run does (the settings page). Each entry is bound from the real place the
+// kernel walks to at its normalized spelling: a `..` is collapsed before a link beside it is followed, so
+// `link/../x` is the sibling of the link, not of its target (the gaps row holds the harness's own order
+// unverified); a link to a directory keeps its spelling; a trailing separator goes; a relative entry, a
+// non-string, a missing path, and a path under a file are none. An entry under the workspace is the laid tree's
+// and is never looked up on this host, where a claim's parent may be closed to this user.
+test("configuredPaths binds the user file's absolute additional directories from where the kernel places them at their normalized spelling; none for a relative entry, a non-string, a missing path, one under the workspace, or a skipped file", async () => {
+  await withScratch(async (dir) => {
+    const home = join(dir, "home");
+    const closed = join(dir, "closed");
+    // The workspace as a trajectory claims it, a trailing separator kept, holds its entries all the same.
+    const roots = { home, userHome: dir, workspace: `${join(closed, "work")}/` };
+    const settings = join(home, "settings.json");
+    const real = realpathSync(dir);
+    const docs = join(dir, "docs");
+    const work = join(dir, "work");
+    mkdirSync(home);
+    mkdirSync(join(docs, "notes"), { recursive: true });
+    mkdirSync(join(work, "x"), { recursive: true });
+    mkdirSync(join(closed, "work", "docs"), { recursive: true });
+    writeFileSync(join(work, "prompt.md"), "");
+    symlinkSync(docs, join(work, "docs-link"));
+
+    expect(configuredPaths(roots)).toEqual([]);
+
+    writeFileSync(
+      settings,
+      JSON.stringify({ unmeasuredKey: true, permissions: { deny: ["Bash"] } }),
+    );
+    expect(configuredPaths(roots)).toEqual([]);
+
+    const additionalDirectories = [
+      `${join(work, "docs-link")}/`,
+      `${join(work, "docs-link")}/../x`,
+      join(work, "prompt.md"),
+      "relative/dir",
+      5,
+      join(work, "missing"),
+      join(work, "prompt.md", "under-a-file"),
+      join(closed, "work", "docs"),
+      join(dir, "docs"),
+    ];
+    writeFileSync(settings, JSON.stringify({ permissions: { additionalDirectories } }));
+    // The closed directory stands in for a claim's parent this user cannot open: the entry under the workspace is
+    // skipped before any lookup, so no EACCES reaches the reader; the directory exists, so a user the mode does not
+    // stop (CAP_DAC_OVERRIDE) would list it without the skip, and the control stands for that user too.
+    chmodSync(closed, 0o000);
+    try {
+      expect(configuredPaths(roots)).toEqual([
+        { from: join(real, "docs"), at: join(work, "docs-link") },
+        { from: join(real, "work", "x"), at: join(work, "x") },
+        { from: join(real, "work", "prompt.md"), at: join(work, "prompt.md") },
+        { from: join(real, "docs"), at: join(dir, "docs") },
+      ]);
+    } finally {
+      chmodSync(closed, 0o700);
+    }
+
+    for (const skipped of ["[]", "{", ""]) {
+      writeFileSync(settings, skipped);
+      expect(configuredPaths(roots)).toEqual([]);
+    }
+  });
+});
 
 test("the prompt follows the end of options, so a text that opens with a dash is a prompt and not an option", async () => {
   await withScratch(async (home) => {

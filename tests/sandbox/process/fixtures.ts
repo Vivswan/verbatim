@@ -21,9 +21,8 @@ import { atifText } from "../../helpers/atif/text.ts";
 /** The claim the tests of a claimed workspace ask for: a path under an entry every host has, which no test machine is expected to hold. */
 export const CLAIM = "/home/example/project";
 
-// The kinds of failure a host gives: nothing to run, or a control it would not give what it needs. A claim with no
-// plan, or a control that broke, is a reading to investigate, never a host's refusal.
-const HOST_REFUSALS: ReadonlySet<FailedFence["kind"]> = new Set(["absent", "refused"]);
+/** The kinds of failure a host gives: nothing to run, or a control it would not give what it needs. A claim with no plan, or a control that broke, is a reading to investigate, never a host's refusal. */
+export const HOST_REFUSALS: ReadonlySet<FailedFence["kind"]> = new Set(["absent", "refused"]);
 
 /** The fence auto picks here shows a tree at the claim: which fence, and its tool. */
 export interface ClaimShown {
@@ -75,7 +74,7 @@ export async function measuredClaim(
   candidates: readonly FenceBackend[] = AUTO_ORDER,
 ): Promise<MeasuredClaim> {
   using runtime = runtimeRoot();
-  const placing = { at, mounts: (root: string) => mountsFor(root, runtime.path, binary) };
+  const placing = { at, mounts: (root: string) => mountsFor(root, runtime.path, binary, []) };
   const found = await firstWorking(candidates, placing);
   const raised = unmeasured(found.probes);
   if (raised.length > 0) {

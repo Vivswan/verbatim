@@ -11,6 +11,7 @@ const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];
 const MOUNTS = {
   writable: [],
   readOnly: [],
+  configured: [],
   bundle: { from: "/opt/verbatim", at: "/tmp/s/package" },
 };
 const THROUGH = [
@@ -31,8 +32,9 @@ const PLAN: RootPlan = {
   tree: "/tmp/s/workspace",
   entry: "/home",
   rebind: [
-    { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim" },
-    { from: "/opt/node/bin", at: "/home/user/bin" },
+    { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
+    { from: "/opt/node/bin", at: "/home/user/bin", readOnly: true },
+    { from: "/srv/data/other", at: "/home/example/other", readOnly: true },
   ],
   scratch: "/tmp/s/stage",
 };
@@ -43,7 +45,36 @@ test("bwrap binds the host's tree through, drops every capability, and starts th
   ).toEqual([...THROUGH, "--chdir", "/tmp/s/workspace", "--", process.execPath, SCRIPT, ...ARGS]);
 });
 
-test("with a plan: the entry a fresh tmpfs, the needed trees under it bound back, a PATH link from its target at the link's path, the bundle read-only at its own path, the tree bound at the cwd, the program started there from the bundle", () => {
+// `--dev /dev` is a fresh tmpfs, so a configured path under it vanishes in a run with no plan unless bound; one
+// elsewhere stands in the host's tree bound through.
+test("with no plan, a configured path under the fresh /dev is bound read-only at its spelling, one elsewhere is left to the host's tree", () => {
+  const configured = [
+    { from: "/dev/shm/example/compact.md", at: "/dev/shm/example/compact.md" },
+    { from: "/srv/data/other", at: "/home/example/other" },
+  ];
+
+  expect(
+    bwrap.wrap({
+      script: SCRIPT,
+      args: ARGS,
+      cwd: "/tmp/s/workspace",
+      mounts: { ...MOUNTS, configured },
+    }),
+  ).toEqual([
+    ...THROUGH,
+    "--ro-bind",
+    "/dev/shm/example/compact.md",
+    "/dev/shm/example/compact.md",
+    "--chdir",
+    "/tmp/s/workspace",
+    "--",
+    process.execPath,
+    SCRIPT,
+    ...ARGS,
+  ]);
+});
+
+test("with a plan: the entry a fresh tmpfs, the trees bound back under it by mode, a PATH link from its target, a configured path at its spelling, the bundle read-only, the tree at the cwd, the program started there from the bundle", () => {
   const argv = bwrap.wrap({
     script: SCRIPT,
     args: ARGS,
@@ -59,9 +90,12 @@ test("with a plan: the entry a fresh tmpfs, the needed trees under it bound back
     "--bind",
     "/home/user/.cache/verbatim",
     "/home/user/.cache/verbatim",
-    "--bind",
+    "--ro-bind",
     "/opt/node/bin",
     "/home/user/bin",
+    "--ro-bind",
+    "/srv/data/other",
+    "/home/example/other",
     "--ro-bind",
     "/opt/verbatim",
     "/tmp/s/package",

@@ -94,6 +94,7 @@ function options(fence: FenceChoice, notices: string[]): SandboxOptions {
     binary: BINARY,
     model: MODEL,
     files: FILES,
+    configured: [],
     fence,
     notice: (line) => notices.push(line),
   };
@@ -431,12 +432,13 @@ test.skipIf(INSIDE_PACKAGE)(
     mkdirSync(join(modules, ".bin"));
     writeFileSync(join(modules, ".bin", "shim"), "");
 
-    const mounts = (binary: Binary) => mountsFor(root, runtime, binary);
+    const mounts = (binary: Binary) => mountsFor(root, runtime, binary, []);
     await withVariable("XDG_CACHE_HOME", join(scratch.path, "cache-home"), async () => {
       // The root and the runtime directory ride together, canonical, and the bundle stands under the root.
       expect(mounts(binaryAt(join(into, "codex"), vendor))).toEqual({
         writable: [join(real, "root"), join(real, "runtime")],
         readOnly: [join(real, "into", "package", "vendor", "t")],
+        configured: [],
         bundle,
       });
       expect(mounts(binaryAt(join(launcher, "bin", "launcher.js"))).readOnly).toEqual([
@@ -476,6 +478,7 @@ test.skipIf(INSIDE_PACKAGE)(
       expect(mounts(binaryAt(join(alone, "claude")))).toEqual({
         writable: [join(real, "root"), join(real, "runtime"), realpathSync(cacheRoot(process.env))],
         readOnly: [join(real, "alone")],
+        configured: [],
         bundle,
       });
     });
@@ -493,7 +496,10 @@ const OVER_NOTHING = planFor({
   tree: "/tmp/verbatim-sandbox-abc/workspace",
   root: "/tmp/verbatim-sandbox-abc",
   needed: [],
+  readOnly: [],
   searched: [],
+  configured: [],
+  fresh: [],
 });
 const ENTRY_REFUSED = "refused" in OVER_NOTHING ? ` (skipped: ${OVER_NOTHING.refused})` : "";
 
@@ -513,10 +519,11 @@ test.skipIf(INSIDE_PACKAGE || ENTRY_REFUSED !== "")(
     const tree = join(root, "workspace");
 
     await withVariable("XDG_CACHE_HOME", join(real, "cache-home"), async () => {
-      const outside = mountsFor(root, runtime, binaryAt(join(alone, "claude")));
+      const outside = mountsFor(root, runtime, binaryAt(join(alone, "claude")), []);
       expect(outside).toEqual({
         writable: [root, runtime],
         readOnly: [alone],
+        configured: [],
         bundle: { from: at, at: join(root, "package") },
       });
       const planned = planFor({ at, tree, root, ...treesFor("unshare", outside) });
@@ -527,7 +534,7 @@ test.skipIf(INSIDE_PACKAGE || ENTRY_REFUSED !== "")(
         false,
       );
 
-      const carried = mountsFor(root, runtime, BINARY);
+      const carried = mountsFor(root, runtime, BINARY, []);
       expect(carried.readOnly).toEqual([at]);
       expect(planFor({ at, tree, root, ...treesFor("unshare", carried) })).toEqual({
         refused: `it covers ${at}`,

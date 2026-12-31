@@ -20,7 +20,7 @@ import { dirname, format, join, parse, relative, resolve, sep } from "node:path"
 import { ok } from "empathic/access";
 import { up } from "empathic/walk";
 
-// The kernel's limit on symlink hops in one path walk, 40 on Linux, which the walk below mirrors.
+/** The kernel's limit on symlink hops in one path resolution, 40 on Linux, which every walk here mirrors. */
 const MAX_LINK_HOPS = 40;
 // A walk nobody halts, the default for the walks that place a path.
 const NEVER_HALTED = (): boolean => false;

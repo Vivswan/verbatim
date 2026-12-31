@@ -12,7 +12,7 @@ import type {
 import type { SlotValues } from "../../profile/measure/slots.ts";
 import type { Fence } from "../../profile/store/records.ts";
 import type { Recorded, ScriptedTurn } from "../../recorder/records.ts";
-import type { FenceChoice, NetworkCheck } from "../fence/select/records.ts";
+import type { FenceChoice, NetworkCheck, Rebind } from "../fence/select/records.ts";
 
 /** A turn's slot values as read where the harness ran, or the one refusal a rule made, carried as text so a live run stands and a derive refuses by it. */
 export type SlotReading = { readonly values: SlotValues } | { readonly refusal: string };
@@ -71,6 +71,9 @@ export interface PickedSandboxOptions {
 
   /** The entries laid under the placement's roots before the plug-in's seed, given the directories made: files, links, and empty directories. */
   files(placement: Placement): readonly Laid[];
+
+  /** The paths the launch's configuration names outside the placement, each from its real place at its configured spelling, shown read-only where a fence's fresh tree would hide it. */
+  readonly configured: readonly Rebind[];
 }
 
 /** What a sandbox runs with when it picks its own fence: the fence to run through, the path the session claims, and where the pick's notice goes. */

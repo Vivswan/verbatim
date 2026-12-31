@@ -7,13 +7,15 @@
 
 import { realpathSync } from "node:fs";
 import { chmod, glob, rename, rm, symlink } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isNonGlibcLinuxSync } from "detect-libc";
+import { trimEnd } from "es-toolkit";
 import { execaSync } from "execa";
 import which from "which";
+import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
-import { EXECUTABLE_MODE, isFile } from "../../../shared/fs.ts";
+import { EXECUTABLE_MODE, isFile, type Placed, within } from "../../../shared/fs.ts";
 import { extractTarball, latestVersion, npmRegistry } from "../../../shared/npm.ts";
 import { tempRoot, tempVariables } from "../../../shared/temp.ts";
 import type { Binary, Endpoint } from "../records/records.ts";
@@ -239,6 +241,29 @@ async function fetchBinary(spec: NpmLaunchSpec, version: string, into: string): 
     ]);
     throw error;
   }
+}
+
+/**
+ * A path the launch's configuration names, as the fence shows it: at its spelling normalized (a `..` collapsed
+ * before any link is followed), from the real place `walk` reaches. Nothing under the workspace (as a trajectory
+ * claims it, a trailing separator kept), which is the laid tree's and is never looked up on this host, where the
+ * workspace may be a claim this host cannot open; nothing where the walk reaches no directory or file, which the
+ * harness finds nothing at either.
+ */
+export function configuredRebind(
+  workspace: string,
+  spelled: string,
+  walk: (path: string) => Placed | undefined,
+): Rebind | undefined {
+  const at = resolve(spelled);
+  if (within(trimEnd(workspace, sep) || sep, at)) return undefined;
+
+  const placed = walk(at);
+  if (placed === undefined || (placed.kind !== "directory" && placed.kind !== "file")) {
+    return undefined;
+  }
+
+  return { from: placed.real, at };
 }
 
 /** The `binary`, `latest`, and `fetch` of a harness npm publishes, from what `spec` says about it. */

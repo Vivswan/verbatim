@@ -13,6 +13,7 @@ import type {
   UnstableNamer,
 } from "../../../profile/store/records.ts";
 import type { DialectName, History, KeyHeader, Request } from "../../../request/records.ts";
+import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../../shared/error.ts";
 import {
   type Binary,
@@ -193,6 +194,19 @@ export interface Launch {
 
   /** The environment that points the harness at the endpoint and the model, configures the probe's window when given one, and confines it to the placement's homes. */
   env(input: EnvInput): Promise<Record<string, string>>;
+
+  /**
+   * The absolute paths the home's configuration names outside the placement (an additional working directory, a
+   * compaction prompt file), each from the real place the kernel walks to and at its spelling: the one field read,
+   * no schema over the rest of the file, and nothing where nothing stands. A fence shows each to the live run
+   * read-only at that spelling wherever its own fresh tree would hide it (the container's root everywhere, the
+   * claim's top-level entry under bwrap and unshare, and bwrap's fresh /dev; elsewhere the host's tree shows it as
+   * it is). A path named
+   * relative to a home is the plug-in's `placementPaths` to lay, not this.
+   *
+   * @throws {Error} the configuration file cannot be read as the harness reads it, where the harness itself stops
+   */
+  configuredPaths(roots: Roots): readonly Rebind[];
 
   /** Continues the session under `sessionId`, or starts one under that id when the home holds none. */
   resume(input: ResumeInput): Promise<void>;

@@ -331,6 +331,7 @@ async function sessionRoundTrip(
     binary: subject.binary,
     model: PROBE_MODEL,
     files: () => [],
+    configured: [],
     fence: profile.fence,
     notice: () => {},
   });

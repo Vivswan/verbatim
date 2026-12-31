@@ -792,9 +792,11 @@ async function keepSessionFiles(
 }
 
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
-// plug-in reads), the session written into the sandbox's home as `to` writes it, one turn taken, the first scripted
-// call kept, and the session files kept where the caller asked, once the call is in hand and before the sandbox
-// goes. The sandbox goes on the caller's stack, so a comparison that follows reads the placement the turn ran
+// plug-in reads, the paths the home's configuration names outside it shown where they stand, read-only where the
+// fence's own fresh tree would hide them), the session written into the sandbox's home as `to` writes it, one turn
+// taken, the first scripted call kept, and the session files kept where the caller asked, once the call is in hand
+// and before the sandbox goes. The sandbox goes on the caller's stack, so a comparison that follows reads the
+// placement the turn ran
 // in. A harness home the caller named apart from its default place is laid apart from the user home, as
 // the caller has it, so a file under the user home's default tree never lands on one of its files. A cwd the
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
@@ -819,6 +821,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       binary,
       model: settings.model,
       files,
+      configured: plugin.launch.configuredPaths(given),
       fence,
       notice,
       ...(asked === undefined ? {} : { workspaceAt: asked }),

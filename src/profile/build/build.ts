@@ -1463,6 +1463,7 @@ async function memberGaps(
     model: input.model,
     ...(input.provider === undefined ? {} : { provider: input.provider }),
     files: () => [],
+    configured: [],
   });
   const placement = sandboxPlacement(sandbox);
   // The written session names the provider too, so the harness resumes it under the provider's own table.

@@ -14,26 +14,37 @@ export interface Rebind {
 
 /**
  * The paths a program must see from inside a backend that mounts: the trees read-write and read-only, directories
- * or files, each at its own path; and the bundle, the package root verbatim runs from, which stands at a path of
- * its own under the temp root and is where the program is started from.
+ * or files, each at its own path; the paths the launch's configuration names, each from its real place at its
+ * configured spelling, bound read-only where the fence makes the spelling's entry fresh (the image's root, the
+ * claim's entry, bwrap's /dev) and left to the host's own tree elsewhere, so the harness lists what the derive read
+ * on this host; and the bundle, the package root verbatim runs from, which stands at a path of its own under the temp root and
+ * is where the program is started from.
  */
 export interface FenceMounts {
   readonly writable: readonly string[];
   readonly readOnly: readonly string[];
+  readonly configured: readonly Rebind[];
   readonly bundle: Rebind;
 }
 
+/** One mount of a plan: a tree shown at a path, and whether the program may write through it. */
+export interface PlanMount extends Rebind {
+  readonly readOnly: boolean;
+}
+
 /**
- * How a fence shows the laid tree at the path a run claims, decided from paths alone and rendered by each backend:
- * the claim's top-level entry made fresh inside the fence, so no mount point is ever made on this host; the trees
- * the run needs under that entry bound back, in order, each at its own path (a PATH entry that is a link at the
- * link's path, from its target); the tree bound at the claim, which is the program's cwd; and a path under the temp
- * root a backend may stage a mount at. The bundle is the mounts', bound after the rebinds and before the tree.
+ * How a fence shows the laid tree at the path a run claims, decided from the paths and the links on this host and
+ * rendered by each backend: the claim's top-level entry made fresh inside the fence, so no mount point is ever made
+ * on this host; the trees the run needs under that entry bound back, in mount order, each at its own path (a PATH
+ * entry that is a link at the link's path, from its target, read-only; a configured path's source at its spelling,
+ * read-only, or at its real place where a bound tree shows the spelling as a link); the tree bound at the claim,
+ * which is the program's cwd; and a path under the temp root a backend may stage a mount at. The bundle is the
+ * mounts', bound after the rebinds and before the tree.
  */
 export interface RootPlan {
   readonly tree: string;
   readonly entry: string;
-  readonly rebind: readonly Rebind[];
+  readonly rebind: readonly PlanMount[];
   readonly scratch: string;
 }
 

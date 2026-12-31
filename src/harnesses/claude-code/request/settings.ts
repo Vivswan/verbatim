@@ -19,7 +19,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { compact, keyBy, mapValues, partition, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { isMissing, walkedPath, within } from "../../../shared/fs.ts";
+import { isMissing, type Placed, walkedPath, within } from "../../../shared/fs.ts";
 import { childrenOf, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { laidPath, type Placement } from "../../contract/records/records.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
@@ -32,7 +32,8 @@ const DENY_PATH = "permissions.deny";
 const DIRECTORIES_KEY = "additionalDirectories";
 const DIRECTORIES_PATH = `permissions.${DIRECTORIES_KEY}`;
 // The automount root under which the errors page says the harness refuses a working directory without looking it
-// up (`/net/<host>`), a link reaching one included; no capture measured it, so such an entry refuses by name.
+// up (`/net/<host>`), a link reaching one included, but for one under the same host's automount it was launched
+// from; the walk halts on every path under it, stricter, and no capture measured it, so such an entry refuses by name.
 const AUTOMOUNT_ROOT = "/net";
 const NETWORK_PATH = `under ${AUTOMOUNT_ROOT}, a network path the harness refuses without looking it up`;
 // Why the directories key is refused in each workspace file (the permissions page): the project file's entries
@@ -554,9 +555,10 @@ export function refusedBy(setting: Pick<Setting, "file" | "name">): string {
 }
 
 /**
- * The JSON object the file at `path` holds, or nothing for a file that is not there.
+ * The JSON object the file at `path` holds, or nothing for a file that is not there, as the request and the launch
+ * read a settings file.
  *
- * @throws {Error} the read fails for any reason but absence, or the text is not a JSON object
+ * @throws {Error} a read that fails for any reason but absence, or a text that is not a JSON object, by its path
  */
 export function jsonFileOf(path: string): JsonObject | undefined {
   let text: string;
@@ -758,6 +760,17 @@ function refusedDirectory(setting: DirectoriesSetting, entry: string): string {
   return `${refusedBy({ name: DIRECTORIES_PATH, file: setting.file })} with ${JSON.stringify(entry)}`;
 }
 
+/**
+ * Where the kernel places an additional directory's path, each link read before it is followed and no name under
+ * the automount root looked up (`halted` there, the path itself under it included, as the harness starts without
+ * looking such a path up); nothing for a path the kernel cannot walk. The one walk the derive and the launch share.
+ */
+export function placedDirectory(path: string): Placed | undefined {
+  if (within(AUTOMOUNT_ROOT, path)) return { real: path, kind: "halted" };
+
+  return walkedPath(path, (real) => within(AUTOMOUNT_ROOT, real));
+}
+
 // What the harness prints of one resolved entry, by what stands where the derive reads it, the placement's tree
 // for one under the workspace (fenced openings of 2.1.353, one shape per capture): a directory as the entry, a
 // path missing anywhere nothing. The configured path and every name the walk reads are held off the automount
@@ -774,7 +787,7 @@ function printedDirectory(
     );
   if (within(AUTOMOUNT_ROOT, entry)) throw refused(NETWORK_PATH);
 
-  const placed = walkedPath(laidPath(placement, entry), (real) => within(AUTOMOUNT_ROOT, real));
+  const placed = placedDirectory(laidPath(placement, entry));
   if (placed === undefined) throw refused("a path the kernel cannot walk");
   switch (placed.kind) {
     case "directory":

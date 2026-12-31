@@ -1,6 +1,7 @@
 // The unshare argv is the fence. Without a plan it is the user and network namespaces alone; with one it opens the
 // mount namespace too and hands the prelude the entry, the tree, the claim, the scratch, and the counted rebinds,
-// the bundle the last of them, before the program, started from the bundle, in the order the prelude reads them.
+// each with its mode, the bundle the last of them read-only, before the program, started from the bundle, in the
+// order the prelude reads them.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -24,14 +25,16 @@ const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];
 const MOUNTS = {
   writable: [],
   readOnly: [],
+  configured: [],
   bundle: { from: "/opt/verbatim", at: "/tmp/s/package" },
 };
 const PLAN: RootPlan = {
   tree: "/tmp/s/workspace",
   entry: "/home",
   rebind: [
-    { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim" },
-    { from: "/opt/node/bin", at: "/home/user/bin" },
+    { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
+    { from: "/opt/node/bin", at: "/home/user/bin", readOnly: true },
+    { from: "/srv/data/other", at: "/home/example/other", readOnly: true },
   ],
   scratch: "/tmp/s/stage",
 };
@@ -54,7 +57,7 @@ test("unshare opens the user and network namespaces, raises loopback, and starts
   ]);
 });
 
-test("with a plan: the mount namespace too, the prelude given the entry, the tree, the claim, the scratch, and the counted rebinds as source and path pairs, the bundle last, before the program started from the bundle", () => {
+test("with a plan: the mount namespace too, the prelude given the entry, the tree, the claim, the scratch, and the counted rebinds as source, path, and mode triples, the bundle last and read-only, before the program started from the bundle", () => {
   const argv = unshare.wrap({
     script: SCRIPT,
     args: ARGS,
@@ -80,27 +83,34 @@ test("with a plan: the mount namespace too, the prelude given the entry, the tre
     "/tmp/s/workspace",
     "/home/example/project",
     "/tmp/s/stage",
-    "3",
+    "4",
     "/home/user/.cache/verbatim",
     "/home/user/.cache/verbatim",
+    "rw",
     "/opt/node/bin",
     "/home/user/bin",
+    "ro",
+    "/srv/data/other",
+    "/home/example/other",
+    "ro",
     "/opt/verbatim",
     "/tmp/s/package",
+    "ro",
     "/tmp/s/package/src/sandbox/process/inside.ts",
     ...ARGS,
   ]);
 });
 
 // The prelude itself, run by the host's sh with the mount tools stubbed to log their name, the directory they ran
-// in, and their arguments: what the shell does with the counted rebind pairs (the tenth and later are the ones a
-// `$10` would misread), the order of the mounts, the two moves of the cwd (into the stage, then onto the claim),
-// and what becomes of the stage are facts of the script, not of the argv. The stubs mount nothing, so the run pins
-// the order and the branch the kernel needs, not their effect: a stage still a mount point once the cwd is on the
-// claim is detached and removed, and one that will not detach stops the run; a stage no longer a mount point (a
-// claim under the temp root's own entry covered it, and the rebound root holds an empty copy) is left as it is,
-// since no path inside reaches the mount and an `rmdir` of that copy would fail as busy, which the stubs cannot
-// show. mountpoint exits 32 for a directory that is no mount point, 0 for one that is, 1 when it could not look.
+// in, and their arguments: what the shell does with the counted rebind triples (the tenth and later are the ones a
+// `$10` would misread), a read-only one's mount option, the order of the mounts, the two moves of the cwd (into the
+// stage, then onto the claim), a file already standing at a mount point left as it is (a configured file under a
+// tree bound before it would be truncated through that tree), and what becomes of the stage are facts of the
+// script, not of the argv. The stubs mount nothing, so the run pins the order and the branch the kernel needs: a
+// stage still a mount point once the cwd is on the claim is detached and removed, one that will not detach stops
+// the run, and one no longer a mount point (a claim under the temp root's own entry covered it) is left as it is,
+// since no path inside reaches the mount. mountpoint exits 32 for a directory that is no mount point, 0 for one
+// that is, 1 when it could not look.
 interface Prelude {
   readonly status: number | null;
   readonly stderr: string;
@@ -110,9 +120,17 @@ interface Prelude {
   readonly tree: string;
   readonly at: string;
   readonly stage: string;
-  readonly rebinds: readonly { readonly from: string; readonly at: string }[];
+  readonly rebinds: readonly {
+    readonly from: string;
+    readonly at: string;
+    readonly readOnly: boolean;
+  }[];
   /** Whether the stage directory still stood when the prelude ended; the scratch goes with the run. */
   readonly stageLeft: boolean;
+  /** What the first rebind's mount point held when the prelude ended, where the run wrote a file there before it. */
+  readonly standing: string | undefined;
+  /** Whether the last rebind's mount point, a file, stood when the prelude ended. */
+  readonly lastMade: boolean;
 }
 
 interface PreludeRun {
@@ -123,10 +141,20 @@ interface PreludeRun {
   readonly count?: number;
   /** A program left out of the stubs' bin, so the prelude cannot find it. */
   readonly without?: string;
+  /** A file written at the first rebind's mount point before the prelude runs. */
+  readonly standing?: string;
 }
 
 function runPrelude(run: PreludeRun): Prelude {
-  const { mountpointExit = 0, umountExit = 0, mountExit = 0, ipExit = 0, count = 1, without } = run;
+  const {
+    mountpointExit = 0,
+    umountExit = 0,
+    mountExit = 0,
+    ipExit = 0,
+    count = 1,
+    without,
+    standing,
+  } = run;
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prelude-test-"));
   const root = scratch.path;
   const bin = join(root, "bin");
@@ -163,10 +191,13 @@ function runPrelude(run: PreludeRun): Prelude {
   const stage = join(root, "stage");
   mkdirSync(entry);
   mkdirSync(tree);
+  // The last rebind is read-only, the rest writable; every source is missing, so each is bound as a file.
   const rebinds = Array.from({ length: count }, (_, i) => ({
     from: join(root, "real", `r${i + 1}`),
     at: join(entry, `r${i + 1}`),
+    readOnly: i === count - 1,
   }));
+  if (standing !== undefined) writeFileSync(join(entry, "r1"), standing);
   const argv = [
     "-c",
     PLACE_THEN_EXEC,
@@ -176,7 +207,7 @@ function runPrelude(run: PreludeRun): Prelude {
     at,
     stage,
     String(count),
-    ...rebinds.flatMap((rebind) => [rebind.from, rebind.at]),
+    ...rebinds.flatMap((rebind) => [rebind.from, rebind.at, rebind.readOnly ? "ro" : "rw"]),
     "/opt/verbatim/inside.ts",
     "in.json",
   ];
@@ -190,6 +221,8 @@ function runPrelude(run: PreludeRun): Prelude {
   });
   const lines = existsSync(log) ? readFileSync(log, "utf8").trimEnd().split("\n") : [];
   const stageLeft = existsSync(stage);
+  const first = join(entry, "r1");
+  const lastMade = existsSync(join(entry, `r${count}`));
 
   return {
     status: result.status,
@@ -202,28 +235,39 @@ function runPrelude(run: PreludeRun): Prelude {
     stage,
     rebinds,
     stageLeft,
+    standing: existsSync(first) ? readFileSync(first, "utf8") : undefined,
+    lastMade,
   };
 }
 
 const PRELUDE_RUN =
-  "the prelude stages the root, covers the entry from inside the stage, binds every counted pair through the stage in order, the eleventh included, " +
-  "binds the tree at the claim, moves onto the claim, detaches and removes a stage still a mount point, raises loopback, and execs the program there";
+  "the prelude stages the root, covers the entry from inside the stage, binds every counted triple through the stage in order, the eleventh included and a read-only one recursively then remounted read-only plain, " +
+  "leaves a file already standing at a mount point as it is, binds the tree at the claim, moves onto the claim, detaches and removes a stage still a mount point, raises loopback, and execs the program there";
 
 test(PRELUDE_RUN, () => {
-  const run = runPrelude({ count: 11 });
+  const run = runPrelude({ count: 11, standing: "kept\n" });
   const { root, entry, tree, at, stage } = run;
 
   expect(run.status).toBe(0);
   expect(run.log).toEqual([
     `mount @${root} --rbind / ${stage}`,
     `mount @${stage} -t tmpfs tmpfs ${entry}`,
-    ...run.rebinds.map((rebind) => `mount @${stage} --rbind .${rebind.from} ${rebind.at}`),
+    ...run.rebinds.flatMap((rebind) =>
+      rebind.readOnly
+        ? [
+            `mount @${stage} --rbind -o ro=recursive .${rebind.from} ${rebind.at}`,
+            `mount @${stage} -o remount,bind,ro ${rebind.at}`,
+          ]
+        : [`mount @${stage} --rbind .${rebind.from} ${rebind.at}`],
+    ),
     `mount @${stage} --rbind .${tree} ${at}`,
     `mountpoint @${at} -q ${stage}`,
     `umount @${at} -l ${stage}`,
     `ip @${at} link set lo up`,
     `unshare @${at} --user --map-current-user /opt/node /opt/verbatim/inside.ts in.json`,
   ]);
+  expect(run.standing).toBe("kept\n");
+  expect(run.lastMade).toBe(true);
   expect(run.stageLeft).toBe(false);
 });
 

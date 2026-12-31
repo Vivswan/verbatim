@@ -6,9 +6,10 @@
 // platform package directly, and `latest` is the version its `latest` tag names.
 
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { identity, pick } from "es-toolkit";
 import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
+import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
@@ -20,14 +21,17 @@ import type {
   Launch,
   ResumeInput,
 } from "../../contract/harness/harness.ts";
-
 import { unlimited } from "../../contract/harness/harness.ts";
-import { headerLines, hostPlatform, npmLaunch } from "../../contract/harness/launch.ts";
+import {
+  configuredRebind,
+  headerLines,
+  hostPlatform,
+  npmLaunch,
+} from "../../contract/harness/launch.ts";
 import type { Endpoint, Roots } from "../../contract/records/records.ts";
 import { isDefaultLayout } from "../../contract/records/records.ts";
-import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
-
-import { jsonFileOf } from "../request/settings.ts";
+import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder, SETTINGS_FILE } from "../harness/records.ts";
+import { jsonFileOf, placedDirectory } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
 import { firstChainRow, lastRowEffort, readRows } from "../store/rows.ts";
 
@@ -264,6 +268,38 @@ async function storedEntrypoint(path: string): Promise<string | undefined> {
   }
 
   return undefined;
+}
+
+// The user file as the harness's own `-p` run reads it: one that is not a JSON object is skipped and the run goes
+// on (the settings page); one it cannot read is taken as skipped too, unmeasured (the gaps row); the derive refuses
+// such a file by its path on its own side.
+function skippableSettings(file: string): JsonObject | undefined {
+  try {
+    return jsonFileOf(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The additional working directories the user settings file names by absolute path, each as the harness lists it
+ * (GAPS `settings-files`): the one field a fenced run must see where the derive read it, read with no schema over
+ * the rest of the file, so a key the derive refuses by name still leaves the live run its directories. Each is
+ * walked as the settings reader walks it, never under the automount root; its normalized spelling, a `..`
+ * collapsed before any link is followed, is what the gaps row holds unverified of the harness's own listing. A
+ * relative entry, which the harness printed nothing for, a value that is no string, and a file the harness's own
+ * run skips are none.
+ */
+export function configuredPaths(roots: Roots): readonly Rebind[] {
+  const permissions = skippableSettings(join(roots.home, SETTINGS_FILE))?.permissions;
+  const directories = isJsonObject(permissions) ? permissions.additionalDirectories : undefined;
+  if (!Array.isArray(directories)) return [];
+
+  return directories.flatMap((entry) =>
+    typeof entry === "string" && isAbsolute(entry)
+      ? (configuredRebind(roots.workspace, entry, placedDirectory) ?? [])
+      : [],
+  );
 }
 
 /**

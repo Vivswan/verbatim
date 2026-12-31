@@ -173,6 +173,7 @@ export const launch: Launch = {
   seed,
   providerBase,
   env,
+  configuredPaths: () => [],
   resume,
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,

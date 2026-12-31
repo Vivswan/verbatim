@@ -5,6 +5,7 @@ import type { Harness } from "../../contract/harness/harness.ts";
 import {
   binary,
   compact,
+  configuredPaths,
   continuous,
   env,
   fetchBinary,
@@ -47,6 +48,7 @@ export const harness: Harness = {
     seed,
     providerBase,
     env,
+    configuredPaths,
     resume,
     compact,
     tokensBeforeCompact,

@@ -6,8 +6,8 @@
 // A plan opens the mount namespace too, with the host's propagation left as it is: the kernel makes the mounts of
 // a namespace a user namespace owns slaves of the host's, so nothing made here reaches the host. The prelude binds
 // the host's root at the scratch and enters it before the tmpfs covers the claim's entry, so every source it binds
-// after that is read through the stage; the bundle is the last of its counted pairs, bound at its own path under
-// the temp root, and the program is started from it. A stage still reachable once the cwd has moved onto the
+// after that is read through the stage; the bundle is the last of its counted triples, read-only at its own path
+// under the temp root, and the program is started from it. A stage still reachable once the cwd has moved onto the
 // claim is detached and removed, or the run stops; one a claim under the temp root's own entry covered with the
 // tmpfs is reachable by no path inside (umount addresses a mount by its path, the cwd's included, so it cannot be
 // detached either) and stays attached unseen, its copy under the rebound root an empty directory the run leaves.
@@ -44,10 +44,15 @@ const PRELUDE_PROGRAMS = [
 ];
 
 /**
- * The prelude a plan runs: the entry, the tree, the claim, the scratch, then the counted rebinds as source and
- * path pairs, each taken off the front, then the program. Its exit names the step that failed: 127 a program it
- * could not find, 32 a mount the kernel refused (util-linux's mount failure, the one status passed through), the
- * nested unshare's own 1, and `CONTROL_FAILED` for anything else, a step of its own included.
+ * The prelude a plan runs: the entry, the tree, the claim, the scratch, then the counted rebinds as source, path,
+ * and mode triples (`ro` or `rw`), each taken off the front, then the program. A read-only one is bound with
+ * util-linux's `ro=recursive` (since 2.39, through the kernel's mount API), so a mount nested under the source is
+ * read-only too, then remounted read-only plain: a util-linux before 2.39 skips the argument whole and the old
+ * syscall ignores it, so the plain remount is what holds the top on every version. A mount point already standing
+ * (a configured file under a tree bound before it) is left as it is, never truncated. Its exit names the step that
+ * failed: 127 a program it could not find, 32 a mount the kernel refused (util-linux's mount failure, the one
+ * status passed through), the nested unshare's own 1, and `CONTROL_FAILED` for anything else, a step of its own
+ * included.
  */
 export const PLACE_THEN_EXEC = [
   "entry=$1 tree=$2 at=$3 stage=$4 n=$5",
@@ -60,10 +65,10 @@ export const PLACE_THEN_EXEC = [
   'mnt -t tmpfs tmpfs "$entry"',
   "k=0",
   'while [ "$k" -lt "$n" ]; do',
-  "  src=$1 dst=$2",
-  "  shift 2",
-  `  if [ -d ".$src" ]; then mkdir -p "$dst"; else mkdir -p "$(dirname "$dst")" && : > "$dst"; fi || exit ${CONTROL_FAILED}`,
-  '  mnt --rbind ".$src" "$dst"',
+  "  src=$1 dst=$2 mode=$3",
+  "  shift 3",
+  `  if [ -d ".$src" ]; then mkdir -p "$dst"; else mkdir -p "$(dirname "$dst")" && { [ -e "$dst" ] || : > "$dst"; }; fi || exit ${CONTROL_FAILED}`,
+  '  if [ "$mode" = ro ]; then mnt --rbind -o ro=recursive ".$src" "$dst"; mnt -o remount,bind,ro "$dst"; else mnt --rbind ".$src" "$dst"; fi',
   "  k=$((k + 1))",
   "done",
   `mkdir -p "$at" || exit ${CONTROL_FAILED}`,
@@ -81,7 +86,7 @@ function absent(): string | undefined {
 
 function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
   const { bundle } = program.mounts;
-  const pairs = [...plan.rebind, bundle];
+  const bound = [...plan.rebind, { ...bundle, readOnly: true }];
 
   return [
     TOOL,
@@ -95,8 +100,8 @@ function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
     plan.tree,
     program.cwd,
     plan.scratch,
-    String(pairs.length),
-    ...pairs.flatMap((rebind) => [rebind.from, rebind.at]),
+    String(bound.length),
+    ...bound.flatMap((mount) => [mount.from, mount.at, mount.readOnly ? "ro" : "rw"]),
     rebased(program.script, bundle.from, bundle.at),
     ...program.args,
   ];

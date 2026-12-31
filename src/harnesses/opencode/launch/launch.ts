@@ -312,6 +312,8 @@ export const launch: Launch = {
     return { ...env, [KEY_VARIABLE]: input.endpoint.key, [SOCKET_DIR_VARIABLE]: socket };
   },
 
+  configuredPaths: () => [],
+
   async resume(input: ResumeInput): Promise<void> {
     const args = [
       "run",
