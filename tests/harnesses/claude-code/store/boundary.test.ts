@@ -605,35 +605,69 @@ test("a row whose text holds a Unicode line separator reads as one step with the
   expect(await contentOf(separated)).toEqual([[{ type: "text", text }]]);
 });
 
-// The reader walks a file line by line, so its memory follows the rows, not the file: a 50 MB file of rows padded
-// with whitespace outside their strings (which the parse drops) grows a fresh process by less than the file, where
-// the whole-file read (the control) grows it by the file at least. Each read runs in its own process, so the
-// measure is the read's and not this suite's heap. The shipped runtime on a file past its string limit is
-// tests/scripts/build/large-session.test.ts.
+// The reader walks a file line by line, so its memory follows the rows, not the file: over a 50 MB file of rows
+// padded with whitespace outside their strings (which the parse drops), the retained JavaScript heap, read after a
+// forced full collection, grows by under HEAP_MARGIN at the read's midpoint and at its end, where a reader that
+// joins the file (the control) grows it by the file at least. The retained heap is what the read holds; the
+// process's resident size follows the allocator. Each read runs in its own process with the reader's module
+// imported before the baseline, so the reading is the read's alone. The shipped runtime on a file past its string
+// limit is tests/scripts/build/large-session.test.ts.
 const PADDED_LINES = 500;
 const PADDED_LINE_BYTES = 100 * 1024;
-const RSS_PROBE = `
+const HEAP_MARGIN = 16 * 1024 * 1024;
+const ROWS_MODULE = resolve(import.meta.dir, "../../../../src/harnesses/claude-code/store/rows.ts");
+const HEAP_PROBE = `
   const [, file, mode] = process.argv;
-  const before = process.memoryUsage().rss;
-  const held = mode === "whole"
-    ? require("node:fs").readFileSync(file, "utf8")
-    : await Array.fromAsync((await import(${JSON.stringify(resolve(import.meta.dir, "../../../../src/harnesses/claude-code/store/rows.ts"))})).readRows(file));
-  Bun.gc(true);
-  const after = process.memoryUsage().rss;
-  process.stdout.write(JSON.stringify({ rows: held.length, growth: after - before }));
+  const { readRows } = await import(${JSON.stringify(ROWS_MODULE)});
+  const heapUsed = () => {
+    Bun.gc(true);
+    return process.memoryUsage().heapUsed;
+  };
+  const before = heapUsed();
+  let rows = 0;
+  let mid = 0;
+  const counted = () => {
+    rows += 1;
+    if (rows === ${PADDED_LINES / 2}) mid = heapUsed() - before;
+  };
+  let held;
+  if (mode === "whole") {
+    held = require("node:fs").readFileSync(file, "utf8");
+    for (const line of held.split("\\n")) {
+      if (line.length === 0) continue;
+      JSON.parse(line);
+      counted();
+    }
+  } else {
+    held = [];
+    for await (const row of readRows(file)) {
+      held.push(row);
+      counted();
+    }
+  }
+  const end = heapUsed() - before;
+  process.stdout.write(JSON.stringify({ rows, mid, end, held: held.length }));
 `;
 
-function rssGrowth(file: string, mode: "rows" | "whole"): { rows: number; growth: number } {
-  const child = Bun.spawnSync([process.execPath, "-e", RSS_PROBE, file, mode], {
+/** One read of `file` in a fresh process: its retained heap growth at the midpoint and at the end, the rows it counted, and the length of what it held to the end (the file's text, or the rows). */
+interface HeapGrowth {
+  readonly rows: number;
+  readonly mid: number;
+  readonly end: number;
+  readonly held: number;
+}
+
+function heapGrowth(file: string, mode: "rows" | "whole"): HeapGrowth {
+  const child = Bun.spawnSync([process.execPath, "-e", HEAP_PROBE, file, mode], {
     stdout: "pipe",
     stderr: "pipe",
   });
   if (child.exitCode !== 0) throw new Error(child.stderr.toString());
 
-  return JSON.parse(child.stdout.toString()) as { rows: number; growth: number };
+  return JSON.parse(child.stdout.toString()) as HeapGrowth;
 }
 
-test("the reader's memory follows the rows, not the file: a 50 MB file read line by line grows a process by less than the file", async () => {
+test("the reader's memory follows the rows, not the file: over a 50 MB file the retained heap grows by under the margin, where a joining read grows it by the file", async () => {
   await withScratch(async (home) => {
     const path = join(home, `${OTHER_ID}.jsonl`);
     const head = `{"type":"mode","sessionId":"${OTHER_ID}"`;
@@ -642,10 +676,13 @@ test("the reader's memory follows the rows, not the file: a 50 MB file read line
     const { size } = statSync(path);
     expect(size).toBe(PADDED_LINES * PADDED_LINE_BYTES);
 
-    const whole = rssGrowth(path, "whole");
-    expect(whole.growth).toBeGreaterThanOrEqual(size);
-    const streamed = rssGrowth(path, "rows");
-    expect(streamed.rows).toBe(PADDED_LINES);
-    expect(streamed.growth).toBeLessThan(size);
+    const whole = heapGrowth(path, "whole");
+    expect([whole.rows, whole.held]).toEqual([PADDED_LINES, size]);
+    expect(whole.mid).toBeGreaterThanOrEqual(size);
+    expect(whole.end).toBeGreaterThanOrEqual(size);
+    const streamed = heapGrowth(path, "rows");
+    expect([streamed.rows, streamed.held]).toEqual([PADDED_LINES, PADDED_LINES]);
+    expect(streamed.mid).toBeLessThan(HEAP_MARGIN);
+    expect(streamed.end).toBeLessThan(HEAP_MARGIN);
   });
 });
