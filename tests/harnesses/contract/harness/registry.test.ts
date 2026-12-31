@@ -877,7 +877,7 @@ test("the control: a key-header row that forgets the bearer variable while namin
   ]);
 });
 
-// The sixth concern is the versions a plug-in reads: its line and the behaviors declared on it. A behavior's rules
+// The eighth concern is the versions a plug-in reads: its line and the behaviors declared on it. A behavior's rules
 // are semver ranges, so a gap or an overlap between two rules shows at a version no author tried, and a rule left
 // behind a raised floor is read by no store yet maintained forever. The coverage census asks every behavior through
 // its own `for` at the floor, the current, the release of every comparator version a rule names, and the patch
