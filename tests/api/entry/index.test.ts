@@ -18,11 +18,12 @@ import { extract } from "tar";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import * as api from "../../../src/api/entry/index.ts";
 import { type Collected, runCollectedSync } from "../../../src/sandbox/process/util.ts";
-import { scaled } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
-import { builtDist } from "../../helpers/repo/build.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import { builtDist, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
 
-setDefaultTimeout(scaled(180_000));
+// The first use packs the package, then builds the fenced example profile, so one test holds both caps.
+setDefaultTimeout(PACKAGE_BUILD_CAP + BUILD_CAP);
 
 const FIXTURE = join(REPO_ROOT, "tests", "fixtures", "atif", "text-turn.atif.jsonl");
 const PACKED_FILES = [
