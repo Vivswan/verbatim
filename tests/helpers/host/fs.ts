@@ -2,7 +2,16 @@
 // forward-slash paths relative to the root, so a test compares against the same literals on every OS; and the
 // spellings of a directory a test hands to the code under test, each against the directory the kernel reaches by it.
 import { randomBytes } from "node:crypto";
-import { type Dirent, mkdirSync, readdirSync, rmdirSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  type Dirent,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 
@@ -140,4 +149,55 @@ export function needsByteNames(spelling: Spelling): boolean {
 /** Lays `spelling` under `scratch`: the directories and the link it takes, made there. */
 export function spelledDirectory(scratch: string, spelling: Spelling): SpelledDirectory {
   return LAYOUTS[spelling].lay(scratch);
+}
+
+/**
+ * Whether `directory` refuses this process a write, probed by making and removing one entry under it: EACCES is
+ * the refusal, a probe made and removed is none, and any other failure is raised, so a full disk never reads as
+ * a mode the process bypasses.
+ *
+ * @throws {Error} the probe failed for any reason but the refusal
+ */
+export function deniesWrites(directory: string): boolean {
+  const probe = join(directory, `probe-${randomBytes(4).toString("hex")}`);
+  try {
+    mkdirSync(probe);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EACCES") return true;
+
+    throw error;
+  }
+  rmdirSync(probe);
+
+  return false;
+}
+
+/** A directory laid under the OS temp directory with mode 0555, and whether it refuses this process a write; disposed, its scratch root goes. */
+export interface LockedDirectory extends Disposable {
+  /** The scratch root holding `path` alone. */
+  readonly root: string;
+
+  /** The locked directory. */
+  readonly path: string;
+
+  /** Whether a write under `path` is refused (deniesWrites); a process the mode does not stop reads false. */
+  readonly denied: boolean;
+}
+
+/** Lays a mode-0555 directory under a scratch root for the tests that need a write refused, probed once at the laying. */
+export function lockedDirectory(): LockedDirectory {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-locked-"));
+  const path = join(root, "locked");
+  mkdirSync(path);
+  chmodSync(path, 0o555);
+
+  return {
+    root,
+    path,
+    denied: deniesWrites(path),
+    [Symbol.dispose]: () => {
+      chmodSync(path, 0o755);
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
 }

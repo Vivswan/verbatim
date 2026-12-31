@@ -2,10 +2,11 @@
 // none yet and the probe start a session over it. The kernel is the oracle for where a path under a root lands:
 // over a corpus of links, dots, and slashes, realInside must agree with realpath or a create, and be nothing
 // where the kernel refuses a name.
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import {
   chmodSync,
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempDisposableSync,
   openSync,
@@ -16,9 +17,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, resolve, sep, win32 } from "node:path";
 import {
   ancestorsOf,
+  claimedDirectory,
   freshDirectory,
   hasLastComponent,
   isDirectorySync,
@@ -27,13 +29,16 @@ import {
   isMissing,
   isPresent,
   linkHolders,
+  madeDirectory,
   realInside,
   repositoryDirectories,
+  unmade,
   within,
 } from "../../src/shared/fs.ts";
 import {
   byteNamesTaken,
   listed,
+  lockedDirectory,
   needsByteNames,
   SPELLINGS,
   spelledDirectory,
@@ -335,6 +340,232 @@ for (const spelling of SPELLINGS) {
       await expect(freshDirectory(spelled, "a test fills it")).rejects.toThrow(
         `${spelled} is not empty; a test fills it`,
       );
+    },
+  );
+}
+
+// The spelling is made as the kernel's mkdir makes it and resolved once it stands; what the call made comes back
+// for a caller whose write is refused, each name, since Node's recursive mkdir reports only its first and
+// `missing/../home` makes two. The plain spelling is the control; a name outside UTF-8 is refused with nothing
+// left behind, the made name included.
+for (const spelling of SPELLINGS) {
+  test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+    `madeDirectory under a directory spelled ${spelling} makes the home where the kernel reaches, names what it made, and unmade takes it back, or refuses a name outside UTF-8 leaving nothing`,
+    () => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-made-"));
+      const { spelled, physical, laid } = spelledDirectory(scratch.path, spelling);
+      const home = `${spelled}/home`;
+
+      if (typeof physical !== "string") {
+        expect(() => madeDirectory(home, "a test makes it")).toThrow(
+          "resolves to a name outside UTF-8",
+        );
+        expect(listed(scratch.path)).toEqual([...laid]);
+        expect(listed(physical)).toEqual([]);
+        return;
+      }
+
+      const made = madeDirectory(home, "a test makes it");
+
+      expect(made.real).toBe(join(realpathSync.native(physical), "home"));
+      expect(made.made.map(String)).toEqual([join(realpathSync.native(physical), "home")]);
+      expect(listed(physical)).toEqual(["home"]);
+      unmade(made.made);
+      expect(listed(physical)).toEqual([]);
+      expect(listed(scratch.path)).toEqual([...laid]);
+    },
+  );
+}
+
+// The inputs a review measured a predicting walk wrong on, each the kernel's answer here: "" is ENOENT; a dot, a
+// separator or a name after a regular file is ENOTDIR; a name under a dangling link is ENOENT; a link into a name
+// the same spelling makes is valid once it is made; a refusal takes back every made name, the one outside the
+// first included.
+test("madeDirectory answers as the kernel's mkdir does on the inputs a walk predicted wrong, and unmade takes back every name it made", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-made-"));
+  const root = realpathSync.native(scratch.path);
+  const file = join(root, "file");
+  writeFileSync(file, "");
+  symlinkSync(join(root, "new"), join(root, "alias"));
+  symlinkSync(join(root, "nowhere"), join(root, "dangling"));
+
+  expect(() => madeDirectory("", "a test makes it")).toThrow(
+    expect.objectContaining({ code: "ENOENT" }),
+  );
+  for (const under of [`${file}/.`, `${file}/`, `${file}/sub`]) {
+    expect(() => madeDirectory(under, "a test makes it")).toThrow(
+      expect.objectContaining({ code: "ENOTDIR" }),
+    );
+  }
+  expect(() => madeDirectory(`${root}/dangling/home`, "a test makes it")).toThrow(
+    expect.objectContaining({ code: "ENOENT" }),
+  );
+  expect(listed(root)).toEqual(["alias", "dangling", "file"]);
+
+  const linked = madeDirectory(`${root}/new/../alias/home`, "a test makes it");
+  expect(linked.real).toBe(join(root, "new", "home"));
+  expect(linked.made.map(String)).toEqual([`${root}/new`, `${root}/new/home`]);
+  expect(listed(join(root, "new"))).toEqual(["home"]);
+  unmade(linked.made);
+  expect(listed(root)).toEqual(["alias", "dangling", "file"]);
+
+  const climbed = madeDirectory(`${root}/missing/../home`, "a test makes it");
+  expect(climbed.real).toBe(join(root, "home"));
+  expect(climbed.made.map(String)).toEqual([`${root}/missing`, `${root}/home`]);
+  expect(listed(root)).toEqual(["alias", "dangling", "file", "home", "missing"]);
+  unmade(climbed.made);
+  expect(listed(root)).toEqual(["alias", "dangling", "file"]);
+});
+
+// Each made directory comes back by its physical path, read right after its mkdir while the cwd that made it still
+// applies, never by a spelling the undo reads against a later cwd: a relative home, or one through `/proc/self/cwd`,
+// with the cwd moved before the undo would take back the new cwd's directory instead.
+test("madeDirectory names a relative home it made by its physical path, so unmade after a cwd change takes back the right directory", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-made-"));
+  const root = realpathSync.native(scratch.path);
+  mkdirSync(join(root, "a"));
+  mkdirSync(join(root, "b", "home", "keep"), { recursive: true });
+  const before = process.cwd();
+  process.chdir(join(root, "a"));
+  try {
+    const made = madeDirectory("missing/../home", "a test makes it");
+    process.chdir(join(root, "b"));
+
+    expect(made.real).toBe(join(root, "a", "home"));
+    expect(made.made.map(String)).toEqual([`${root}/a/missing`, `${root}/a/home`]);
+    unmade(made.made);
+  } finally {
+    process.chdir(before);
+  }
+
+  expect(listed(join(root, "a"))).toEqual([]);
+  expect(listed(join(root, "b", "home"))).toEqual(["keep"]);
+});
+
+test.skipIf(!existsSync("/proc/self/cwd"))(
+  "madeDirectory on a home through /proc/self/cwd takes back the directory it made, not the one the link names after the cwd moved",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-made-"));
+    const root = realpathSync.native(scratch.path);
+    mkdirSync(join(root, "a"));
+    mkdirSync(join(root, "b", "home", "keep"), { recursive: true });
+    const before = process.cwd();
+    process.chdir(join(root, "a"));
+    try {
+      const made = madeDirectory("/proc/self/cwd/home", "a test makes it");
+      process.chdir(join(root, "b"));
+
+      expect(made.real).toBe(join(root, "a", "home"));
+      unmade(made.made);
+    } finally {
+      process.chdir(before);
+    }
+
+    expect(listed(join(root, "a"))).toEqual([]);
+    expect(listed(join(root, "b", "home"))).toEqual(["keep"]);
+  },
+);
+
+// Node caches `process.cwd()` on the first read after a chdir and keeps it across a rename of the cwd, so the case
+// runs under node with the cache warmed; bun reads the cwd fresh and passes the defective form too.
+const RENAMED_CWD_PROBE = `
+  const [root] = process.argv.slice(1);
+  const { madeDirectory, unmade } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/shared/fs.ts"))});
+  const { mkdirSync, renameSync } = await import("node:fs");
+  process.chdir(root + "/a");
+  process.cwd();
+  renameSync(root + "/a", root + "/b");
+  mkdirSync(root + "/a/home/keep", { recursive: true });
+  const made = madeDirectory("home", "a probe makes it");
+  unmade(made.made);
+  process.stdout.write(made.real);
+`;
+
+test("madeDirectory under node, its cwd cache warmed, then the cwd renamed: the home made is taken back from the renamed directory, the directory now at the old name untouched", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-made-"));
+  const root = realpathSync.native(scratch.path);
+  mkdirSync(join(root, "a"));
+
+  const child = Bun.spawnSync(["node", "--input-type=module", "-e", RENAMED_CWD_PROBE, root], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  expect(child.stderr.toString()).toBe("");
+  expect(child.exitCode).toBe(0);
+  expect(child.stdout.toString()).toBe(join(root, "b", "home"));
+  expect(listed(join(root, "b"))).toEqual([]);
+  expect(listed(join(root, "a", "home"))).toEqual(["keep"]);
+});
+
+test.skipIf(!BYTE_NAMES)(
+  "madeDirectory in a cwd named outside UTF-8 refuses the home by name and takes back the one it made there, the replacement-character sibling untouched",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-made-"));
+    const { spelled, physical } = spelledDirectory(scratch.path, "bytes through a link");
+    const sibling = Buffer.from(physical).toString();
+    mkdirSync(join(sibling, "home", "keep"), { recursive: true });
+    const before = process.cwd();
+    process.chdir(spelled);
+    try {
+      expect(() => madeDirectory("home", "a test makes it")).toThrow(
+        "resolves to a name outside UTF-8",
+      );
+    } finally {
+      process.chdir(before);
+    }
+
+    expect(listed(physical)).toEqual([]);
+    expect(listed(join(sibling, "home"))).toEqual(["keep"]);
+  },
+);
+
+// A directory refusing writes is the kernel's EACCES with nothing made; a process the mode does not stop makes it,
+// so the case is skipped where the write is not denied.
+const LOCKED = lockedDirectory();
+afterAll(() => LOCKED[Symbol.dispose]());
+
+test.skipIf(!LOCKED.denied)(
+  "madeDirectory under a directory refusing writes is the kernel's EACCES with nothing made",
+  () => {
+    expect(() => madeDirectory(`${LOCKED.path}/missing/../../home`, "a test makes it")).toThrow(
+      expect.objectContaining({ code: "EACCES" }),
+    );
+    expect(listed(LOCKED.root)).toEqual(["locked"]);
+  },
+);
+
+// A workspace `to` claims is the kernel's directory where one stands at the spelling, a linked directory then `..`
+// included, and the spelling where none does: a cwd of another machine, a regular file, a link to one, a name
+// under a file. A name outside UTF-8 is refused by name. The plain spelling is the control.
+for (const spelling of SPELLINGS) {
+  test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+    `claimedDirectory on a directory spelled ${spelling} is the kernel's directory, a spelling with no directory at it is kept, or a name outside UTF-8 refused`,
+    () => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claimed-"));
+      const { spelled, physical } = spelledDirectory(scratch.path, spelling);
+
+      if (typeof physical !== "string") {
+        expect(() => claimedDirectory(spelled, "a test claims it")).toThrow(
+          "resolves to a name outside UTF-8",
+        );
+        return;
+      }
+
+      const file = join(scratch.path, "file");
+      writeFileSync(file, "");
+      symlinkSync(file, join(scratch.path, "tofile"));
+
+      expect(claimedDirectory(spelled, "a test claims it")).toBe(realpathSync.native(physical));
+      for (const kept of [
+        `${spelled}/elsewhere/`,
+        file,
+        join(scratch.path, "tofile"),
+        `${file}/sub`,
+      ]) {
+        expect(claimedDirectory(kept, "a test claims it")).toBe(kept);
+      }
+      expect(listed(physical)).toEqual([]);
     },
   );
 }

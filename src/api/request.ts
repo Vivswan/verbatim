@@ -78,7 +78,7 @@ import { layoutOf, placementLayout, placementOf } from "../sandbox/process/place
 import type { SlotReading } from "../sandbox/process/records.ts";
 import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
-import { freshDirectory, within } from "../shared/fs.ts";
+import { freshDirectory, resolvedDirectory, within } from "../shared/fs.ts";
 import type { JsonObject } from "../shared/json.ts";
 import { sessionOf } from "./atif.ts";
 import {
@@ -108,8 +108,8 @@ export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
  *
  * `home` is the harness's own home, `osHome` the HOME it reads its `~/...` paths by, and `workspace` where the
  * workspace's files come from, the session's cwd being the trajectory's recorded one, else that directory: each
- * read as it is when named; absent, `osHome` and `workspace` are empty temp directories and `home` sits where the
- * plug-in lays it under `osHome`.
+ * as the kernel resolves it when named (resolvedDirectory); absent, `osHome` and `workspace` are empty temp
+ * directories and `home` sits where the plug-in lays it under `osHome`.
  *
  * `model` defaults to the trajectory's. `dropUnsupported` drops the fields the harness's store cannot carry, as
  * `to` does; without it such a field is refused by path.
@@ -303,8 +303,16 @@ export function calendarDay(text: string): CalendarDay {
   return text as CalendarDay;
 }
 
+// A root the caller named, as the kernel resolves it (resolvedDirectory), so the placement, the store's judgment of
+// the document, and the walk's target name the one directory the spelling reaches; nothing for none named.
+function resolvedRoot(given: string | undefined, root: string): string | undefined {
+  if (given === undefined) return undefined;
+
+  return resolvedDirectory(given, `name a ${root} whose resolved path is UTF-8`);
+}
+
 // `date` is a derived request's alone and `keep` a live one's, each read by the operation at its boundary, so no
-// other shape carries them in.
+// other shape carries them in; the kept directory is made once the placement has accepted the roots (prepare).
 async function settingsOf(
   options: RequestInputs,
   date: CalendarDay | undefined,
@@ -316,23 +324,22 @@ async function settingsOf(
   rootTrajectory(session.trajectory);
   const model = (options.model || undefined) ?? modelOf(session.trajectory);
   if (model === undefined) throw new MissingModelError();
-  // The kept directory is checked after the document and before the profile, and held as the kernel resolves it,
-  // so the copy lands in the directory checked.
-  const kept =
-    keep === undefined
-      ? undefined
-      : await freshDirectory(keep, "a kept session goes into an empty directory");
+  // The roots the caller named are settled after the document and before the profile, and held as the kernel
+  // resolves them, so what is laid, judged, and copied lands in the directory checked.
+  const home = resolvedRoot(options.home, "harness home");
+  const osHome = resolvedRoot(options.osHome, "OS home");
+  const workspace = resolvedRoot(options.workspace, "workspace");
 
   return {
     session,
     turn: options.turn,
     model,
     date: day,
-    home: options.home,
-    osHome: options.osHome,
-    workspace: options.workspace,
+    home,
+    osHome,
+    workspace,
     drop: options.dropUnsupported === true,
-    keep: kept,
+    keep,
   };
 }
 
@@ -372,8 +379,8 @@ function writtenProvider(plugin: Plugin, settings: Settings): string | undefined
 }
 
 // The plug-in is looked up first, then the inputs are read, then the placement is made, then the profile: an
-// unknown harness is named before a fault in the file or the document, that before a kept directory that is
-// taken or a workspace the fence cannot carry, and that before a missing profile, whose build would run a
+// unknown harness is named before a fault in the file or the document, that before a root not there or no
+// directory, that before a kept directory taken, and that before a missing profile, whose build would run a
 // sandbox and a live path fetch a binary.
 async function prepare(
   options: RequestInputs,
@@ -384,15 +391,25 @@ async function prepare(
   const resolved = options.harness;
   const plugin = pluginOf(resolved);
   const fence = options.isolate ?? "auto";
-  const settings = await settingsOf(options, date, keep);
+  const given = await settingsOf(options, date, keep);
   await using stack = new AsyncDisposableStack();
   const placement = stack.use(
     await placementOf(
       plugin,
-      { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
-      claimOf(settings),
+      { home: given.home, osHome: given.osHome, workspace: given.workspace },
+      claimOf(given),
     ),
   );
+  // The kept directory is made once the placement has accepted every root the caller named (a root that is a
+  // regular file is refused there), so a refused placement leaves no directory behind; held as the kernel resolves
+  // it, so the copy lands in the directory checked.
+  const settings: Settings = {
+    ...given,
+    keep:
+      given.keep === undefined
+        ? undefined
+        : await freshDirectory(given.keep, "a kept session goes into an empty directory"),
+  };
   const provider = writtenProvider(plugin, settings);
   const profile = await profileFor(resolved, settings.model, fence, notice, provider);
 
@@ -696,8 +713,8 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
 async function derivedOf(run: Prepared): Promise<Mapped> {
   const { settings, placement } = run;
   // The document is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd,
-  // else the directory given as spelled, else the process's), so the two commands refuse and drop alike; the
-  // derive's own placement claims the recorded cwd, else its tree, and reads the files under the tree.
+  // else the directory given as the kernel resolves it, else the process's), so the two commands refuse and drop
+  // alike; the derive's own placement claims the recorded cwd, else its tree, and reads the files under the tree.
   const judged = workspaceOf(settings.workspace, settings.session.trajectory).path;
   const reduced = await reduceSession(
     run.plugin,

@@ -3,7 +3,16 @@
 // The one directory predicate adds one case: a file standing where a directory was asked for (ENOTDIR) is no
 // directory there, since the callers that take a folder's contents take none from a file.
 import { isUtf8 } from "node:buffer";
-import { constants, lstatSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
+import {
+  constants,
+  lstatSync,
+  mkdirSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  type Stats,
+  statSync,
+} from "node:fs";
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
 import { dirname, format, join, parse, resolve, sep } from "node:path";
 import { up } from "empathic/walk";
@@ -30,6 +39,12 @@ export const EXECUTABLE_MODE = 0o755;
 
 /** The sidecars a WAL-mode SQLite database keeps beside its file, where the newest committed rows may still sit. */
 export const SQLITE_SIDECARS = ["-wal", "-shm"] as const;
+
+/** A directory made as the kernel's mkdir makes it: its real path once it stands, and each directory made, by its physical path as bytes, in creation order. */
+export interface MadeDirectory {
+  readonly real: string;
+  readonly made: readonly Buffer[];
+}
 
 /** Whether an error says the path is not there, and nothing else. */
 export function isMissing(error: unknown): boolean {
@@ -429,6 +444,71 @@ export function resolvedDirectory(given: string, remedy: string): string {
   }
 
   return real.toString();
+}
+
+// The spellings of `path` one name longer at a time, so each is made or found standing as the kernel reads the
+// spelling; the empty head before an absolute path's root is left out, as is a trailing separator (the same
+// directory, which macOS's mkdir answers with EISDIR rather than EEXIST), and a `.`, `..`, or empty name spells a
+// directory the kernel already has. An empty path keeps its one empty head, which the mkdir refuses with ENOENT.
+function headsOf(path: string): string[] {
+  const names = path.split(sep);
+  if (names.length > 1 && names.at(-1) === "") names.pop();
+  const heads = names.map((_, index) => names.slice(0, index + 1).join(sep));
+
+  return path.startsWith(sep) ? heads.slice(1) : heads;
+}
+
+// Whether the mkdir made a directory at `head`: a name already standing is passed, a regular file at the last name
+// included (the write under it then fails, as before), and every other refusal of the kernel's is raised.
+function makes(head: string): boolean {
+  try {
+    mkdirSync(head);
+
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+
+    throw error;
+  }
+}
+
+/** Takes back what `madeDirectory` made, in reverse creation order, whatever a failed write left under it. */
+export function unmade(made: readonly Buffer[]): void {
+  for (const directory of made.toReversed()) rmSync(directory, { recursive: true, force: true });
+}
+
+/**
+ * The directory at `path` made as the kernel's mkdir makes it, one name of the spelling at a time, then resolved
+ * once it stands (resolvedDirectory), so a spelling the kernel refuses is its own error before anything lands.
+ * `made` is every directory this call made, by its physical path read as it was made, in creation order, for
+ * `unmade`; Node's recursive mkdir reports only its first, and a spelling read later may name another directory.
+ *
+ * @throws {Error} the kernel refuses a name, or the whole resolves to a name outside UTF-8, `remedy` naming the way out; what was made is taken back first
+ */
+export function madeDirectory(path: string, remedy: string): MadeDirectory {
+  const made: Buffer[] = [];
+  try {
+    for (const head of headsOf(path)) {
+      if (makes(head)) made.push(realpathSync.native(head, { encoding: "buffer" }));
+    }
+
+    return { real: resolvedDirectory(path, remedy), made };
+  } catch (error) {
+    unmade(made);
+    throw error;
+  }
+}
+
+/**
+ * A directory a caller claims: the kernel's path where a directory stands at `path` (resolvedDirectory), else
+ * `path` as spelled (a cwd of another machine, a regular file, a name under one), since the claim is a word of
+ * the session first and a place to read second. realpath-missing resolves where present but decodes a name
+ * outside UTF-8 lossily, where this refuses it by name.
+ *
+ * @throws {Error} the path resolves to a name outside UTF-8, `remedy` naming the way out; the lookup failed for any reason but absence or a file on the way
+ */
+export function claimedDirectory(path: string, remedy: string): string {
+  return isDirectorySync(path) ? resolvedDirectory(path, remedy) : path;
 }
 
 /**

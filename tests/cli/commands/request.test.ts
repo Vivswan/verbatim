@@ -41,6 +41,7 @@ import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/st
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
+import { spelledDirectory } from "../../helpers/host/fs.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
@@ -388,37 +389,56 @@ test(AT_THE_RECORDED_CWD, async () => {
   );
 });
 
-test("--home fills the home slot as given, and without it the harness home sits where the plug-in lays it under --os-home", async () => {
-  using cache = cacheScope();
-  const harnessHome = join(fx.work, "harness-home");
-  const osHome = join(fx.work, "os-home");
-  await mkdir(harnessHome, { recursive: true });
-  await mkdir(osHome, { recursive: true });
-  const { derived_exact: _derived, gaps, ...fields } = exact;
-  await writeProfile(
-    cache.root,
-    profileOf(
-      {
-        ...fields,
-        prompt: {
-          ...exact.prompt,
-          text: `${exact.prompt.text} The home is {home}.`,
-          slots: ["home"],
+// The home slot fills with the harness home the placement settled on, named or laid under --os-home. Spelled
+// through a linked directory and `..`, a lexical join named a home that was not there, so the slot is compared
+// against the kernel's directory; the plain spelling is the control. The built profile gets a home slot, which the
+// example's own build never prints.
+test.each(["plain", "linked and `..`"] as const)(
+  "--home and --os-home spelled %s fill the home slot with the directory the kernel reaches, the harness home named or laid under --os-home",
+  async (spelling) => {
+    using cache = cacheScope();
+    using harnessScratch = mkdtempDisposableSync(join(fx.work, "harness-home-"));
+    using osScratch = mkdtempDisposableSync(join(fx.work, "os-home-"));
+    const harnessHome = spelledDirectory(harnessScratch.path, spelling);
+    const osHome = spelledDirectory(osScratch.path, spelling);
+    if (typeof harnessHome.physical !== "string" || typeof osHome.physical !== "string")
+      throw new Error(`${spelling} names a directory outside UTF-8`);
+    const { derived_exact: _derived, gaps, ...fields } = exact;
+    await writeProfile(
+      cache.root,
+      profileOf(
+        {
+          ...fields,
+          prompt: {
+            ...exact.prompt,
+            text: `${exact.prompt.text} The home is {home}.`,
+            slots: ["home"],
+          },
         },
-      },
-      { ...gaps, slots: [{ kind: "home", note: "the harness home path" }] },
-    ),
-  );
+        { ...gaps, slots: [{ kind: "home", note: "the harness home path" }] },
+      ),
+    );
 
-  const turn = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next."];
-  const named = await verbatim(...turn, "--home", harnessHome, "--os-home", osHome);
-  const defaulted = await verbatim(...turn, "--os-home", osHome);
+    const turn = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next."];
+    const named = await verbatim(
+      ...turn,
+      "--home",
+      harnessHome.spelled,
+      "--os-home",
+      osHome.spelled,
+    );
+    const defaulted = await verbatim(...turn, "--os-home", osHome.spelled);
 
-  expect(named.code).toBe(0);
-  expect(JSON.parse(named.stdout).system[0].text).toContain(`The home is ${harnessHome}.`);
-  expect(defaulted.code).toBe(0);
-  expect(JSON.parse(defaulted.stdout).system[0].text).toContain(`The home is ${osHome}.`);
-});
+    expect(named.code).toBe(0);
+    expect(JSON.parse(named.stdout).system[0].text).toContain(
+      `The home is ${await realpath(harnessHome.physical)}.`,
+    );
+    expect(defaulted.code).toBe(0);
+    expect(JSON.parse(defaulted.stdout).system[0].text).toContain(
+      `The home is ${await realpath(osHome.physical)}.`,
+    );
+  },
+);
 
 test("a marker the document itself spells, in a turn or a tool result, survives derive, and --check agrees", async () => {
   const path = join(fx.work, "spelled.atif.jsonl");

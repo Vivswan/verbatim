@@ -6,8 +6,8 @@
 // A document in memory writes what its file writes, and a malformed one is refused with the file's own error. The
 // command tests pin the printed lines; this pins the records a caller gets and the errors it catches.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync } from "node:fs";
+import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import { pick } from "es-toolkit";
@@ -42,6 +42,7 @@ import {
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { rejection } from "../helpers/atif/refusal.ts";
 import { atifText } from "../helpers/atif/text.ts";
+import { listed, lockedDirectory } from "../helpers/host/fs.ts";
 import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
@@ -247,14 +248,47 @@ test("the result names the settled version, the session's files, and the workspa
   await writeFile(emptyPath, atifText(withRecordedCwd(FRESH.trajectory, "")));
   const emptied = await to({ harness: example, atif: emptyPath, home, workspace: "/w" });
   const fromProcess = await to({ harness: example, atif: fx.atif("fresh"), home });
-  // The caller's spelling reaches `to`'s writer as it is: nothing is resolved on its way (`request` resolves the
-  // directory as its tree, and the recorded cwd is the claim under both).
+  // A directory the caller names that stands on this host reaches the writer as the kernel resolves it; a spelling
+  // with no directory at it (a cwd of another machine, a regular file, a link to one, a name under one) reaches it
+  // as spelled, its separator included.
   const slashed = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w/" });
+  const file = join(fx.work, "a-file");
+  await writeFile(file, "");
+  symlinkSync(file, join(fx.work, "to-a-file"));
+  const atFile = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: file });
+  const atLink = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home,
+    workspace: join(fx.work, "to-a-file"),
+  });
+  const underFile = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home,
+    workspace: `${file}/sub`,
+  });
+  // A fallback the kernel refuses to even look at (a link to itself, ELOOP) blocks nothing when the recording names
+  // the cwd, since only the selected workspace is resolved; without a recording it is the claim, and refused.
+  symlinkSync("loop", join(fx.work, "loop"));
+  const recordedOverLoop = await to({
+    harness: example,
+    atif: cwdPath,
+    home,
+    workspace: join(fx.work, "loop"),
+  });
+  const loopClaimed = to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home,
+    workspace: join(fx.work, "loop"),
+  });
 
+  // The home as the kernel reaches it, which the paths name; the temp directory may be an alias of it.
   expect(given).toEqual({
     harness: { name: "example", version: "1.0.0" },
     sessionId: "probe-fresh",
-    paths: [join(home, ".example", "sessions", "probe-fresh.json")],
+    paths: [join(await realpath(home), ".example", "sessions", "probe-fresh.json")],
     workspace: { path: "/w", source: "given" },
     dropped: [],
   });
@@ -264,8 +298,117 @@ test("the result names the settled version, the session's files, and the workspa
   expect(emptied.workspace).toEqual({ path: "/w", source: "given" });
   expect(fromProcess.workspace).toEqual({ path: process.cwd(), source: "process" });
   expect(slashed.workspace).toEqual({ path: "/w/", source: "given" });
+  expect(atFile.workspace).toEqual({ path: file, source: "given" });
+  expect(atLink.workspace).toEqual({ path: join(fx.work, "to-a-file"), source: "given" });
+  expect(underFile.workspace).toEqual({ path: `${file}/sub`, source: "given" });
+  expect(recordedOverLoop.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  await expect(loopClaimed).rejects.toThrow(expect.objectContaining({ code: "ELOOP" }));
   expect(existsSync(given.paths[0] ?? "")).toBe(true);
 });
+
+// The home is made as spelled before the profile and resolved once it stands: a spelling the kernel refuses is its
+// own error before any write, and a refused write takes back every made name while a home that stood stays. A
+// review measured a walk refusing `new/../alias/home` as dangling, where the kernel's mkdir makes `new` and the
+// link then stands.
+test("a refused write takes back every name the home's making made and leaves a home that stood; a link a made name makes valid lands the home under it", async () => {
+  await writeProfile(cacheRoot(process.env), fixtureProfile(codex));
+  using scratch = mkdtempDisposableSync(join(fx.work, "to-made-"));
+  const root = realpathSync.native(scratch.path);
+  mkdirSync(join(root, "stood"));
+  symlinkSync(join(root, "new"), join(root, "alias"));
+  const refused = { harness: CODEX, atif: fx.atif("long") };
+
+  await expect(to({ ...refused, home: `${root}/missing/../home` })).rejects.toBeInstanceOf(
+    UnsupportedFieldsError,
+  );
+  await expect(to({ ...refused, home: join(root, "stood") })).rejects.toBeInstanceOf(
+    UnsupportedFieldsError,
+  );
+  expect(listed(root)).toEqual(["alias", "stood"]);
+  expect(listed(join(root, "stood"))).toEqual([]);
+
+  const linked = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home: `${root}/new/../alias/home`,
+  });
+
+  expect(linked.paths).toEqual([
+    join(root, "new", "home", ".example", "sessions", "probe-fresh.json"),
+  ]);
+  expect(listed(root)).toEqual(["alias", "new", "stood"]);
+});
+
+// The kernel's refusals come before any write, as its own errors: an empty home is ENOENT (a walk predicted the
+// cwd and wrote there), and a name under a directory refusing writes is EACCES (a walk forgot the name and wrote
+// beside the directory); the latter is skipped where the write is not denied.
+test("an empty home spelling is the kernel's ENOENT before any write", async () => {
+  using scratch = mkdtempDisposableSync(join(fx.work, "to-empty-"));
+  const before = process.cwd();
+  process.chdir(scratch.path);
+  try {
+    await expect(to({ harness: example, atif: fx.atif("fresh"), home: "" })).rejects.toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+  } finally {
+    process.chdir(before);
+  }
+
+  expect(listed(scratch.path)).toEqual([]);
+});
+
+const LOCKED = lockedDirectory();
+afterAll(() => LOCKED[Symbol.dispose]());
+
+test.skipIf(!LOCKED.denied)(
+  "a home under a directory refusing writes is the kernel's EACCES before any write, nothing made",
+  async () => {
+    await expect(
+      to({ harness: example, atif: fx.atif("fresh"), home: `${LOCKED.path}/missing/../../home` }),
+    ).rejects.toThrow(expect.objectContaining({ code: "EACCES" }));
+    expect(listed(LOCKED.root)).toEqual(["locked"]);
+  },
+);
+
+// Each made directory is taken back by the physical path read when it was made: a notice that changes the cwd and
+// throws during a build (an empty cache is where `to` speaks one) leaves the new cwd's directory alone, for a
+// relative home and for one spelled through `/proc/self/cwd` alike (a review measured both deleting `home/keep`).
+test.each([
+  ["a relative home", "home"],
+  ["a home through /proc/self/cwd", "/proc/self/cwd/home"],
+])(
+  "a rollback after a notice changed the cwd takes back %s made, never a directory of the new cwd",
+  async (_name, home) => {
+    if (home.startsWith("/proc") && !existsSync("/proc/self/cwd")) return;
+    using cache = cacheScope();
+    using scratch = mkdtempDisposableSync(join(fx.work, "to-cwd-"));
+    const root = realpathSync.native(scratch.path);
+    mkdirSync(join(root, "a"));
+    mkdirSync(join(root, "b", "home", "keep"), { recursive: true });
+    const before = process.cwd();
+    process.chdir(join(root, "a"));
+    try {
+      await expect(
+        to({
+          harness: example,
+          atif: fx.atif("fresh"),
+          home,
+          notice: () => {
+            process.chdir(join(root, "b"));
+            throw new Error("the notice changed the cwd");
+          },
+        }),
+      ).rejects.toThrow("the notice changed the cwd");
+    } finally {
+      process.chdir(before);
+    }
+
+    expect(existsSync(cache.root)).toBe(false);
+    expect(listed(join(root, "a"))).toEqual([]);
+    expect(listed(join(root, "b", "home"))).toEqual(["keep"]);
+  },
+  BUILD_CAP,
+);
 
 test("a document in memory writes the session its file writes: the same result, and the same document read back from the home", async () => {
   const fromFile = join(fx.work, "home-from-file");
@@ -286,7 +429,7 @@ test("a document in memory writes the session its file writes: the same result, 
 
   expect(object).toEqual({
     ...file,
-    paths: [join(fromMemory, ".example", "sessions", "probe-fresh.json")],
+    paths: [join(await realpath(fromMemory), ".example", "sessions", "probe-fresh.json")],
   });
   expect(await from({ harness: { name: "example" }, home: fromMemory })).toEqual(
     await from({ harness: { name: "example" }, home: fromFile }),

@@ -13,7 +13,7 @@ import {
   test,
   vi,
 } from "bun:test";
-import { mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
@@ -1059,6 +1059,62 @@ test.each(["plain", "linked and `..`"] as const)(
     expect(rootTrajectory(read.trajectory).steps.at(-2)?.content).toEqual([
       { type: "text", text: "Next." },
     ]);
+  },
+  BUILD_CAP,
+);
+
+// The kept directory is made once the placement has accepted the roots named: a harness home that is a regular
+// file resolves (realpath takes a file) and is refused by the placement, so the kept directory is never made for
+// a request that cannot run (a review measured it left behind, empty).
+test(
+  "keepSession makes no directory when a named root is refused by the placement: a regular file as the harness home",
+  async () => {
+    const file = join(fx.work, "home-file");
+    await writeFile(file, "");
+    const kept = join(fx.work, "kept-after-refused-home");
+
+    await expect(
+      request({
+        harness: example,
+        atif: fx.atif("fresh"),
+        turn: TURN,
+        live: true,
+        home: file,
+        keepSession: kept,
+      }),
+    ).rejects.toThrow(`the harness home ${file} is not a directory`);
+    expect(existsSync(kept)).toBe(false);
+  },
+  BUILD_CAP,
+);
+
+// With no cwd recorded, the workspace named is the tree the derive reads, the cwd the session claims, and the
+// directory the store judges the document against. Spelled through a linked directory and `..`, the store was
+// handed the spelling while the tree was the kernel's; every side now names the kernel's directory. The plain
+// spelling is the control.
+test.each(["plain", "linked and `..`"] as const)(
+  "workspace spelled %s: the store judges the document, and the derive reads the tree, at the directory the kernel reaches",
+  async (spelling) => {
+    using scratch = mkdtempDisposableSync(join(fx.work, "workspace-spelled-"));
+    const { spelled, physical } = spelledDirectory(scratch.path, spelling);
+    if (typeof physical !== "string")
+      throw new Error(`${spelling} names a directory outside UTF-8`);
+    await writeFile(join(physical, "AGENTS.md"), "Answer in one line.\n");
+    using admit = spyOn(exampleHarness.session, "admit");
+
+    const result = await request({
+      harness: example,
+      atif: fx.atif("fresh"),
+      turn: TURN,
+      workspace: spelled,
+    });
+
+    expect(systemText(result.request)).toContain("Answer in one line.");
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(admit.mock.calls[0]?.[2]).toEqual({
+      home: expect.any(String),
+      workspace: await realpath(physical),
+    });
   },
   BUILD_CAP,
 );

@@ -3,8 +3,8 @@
 // the store cannot carry written away in silence would make a converted session say less than its trajectory
 // without a word, so the refusal names every path and the one flag that drops them lists each.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { existsSync, mkdtempDisposableSync, realpathSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { Action, AtifTrajectory } from "../../../src/atif/document/records.ts";
@@ -23,6 +23,7 @@ import { writeProfile } from "../../../src/profile/store/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
+import { listed, spelledDirectory } from "../../helpers/host/fs.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -67,10 +68,84 @@ test(
     );
 
     expect(outcome.code).toBe(0);
+    // The home as the kernel reaches it, which the printed path names; the temp directory may be an alias of it.
     expect(outcome.stdout).toBe(
-      `example@1.0.0 session probe-fresh under ${home}, workspace /w (given)\n${join(home, ".example", "sessions", "probe-fresh.json")}\n`,
+      `example@1.0.0 session probe-fresh under ${home}, workspace /w (given)\n${join(realpathSync.native(home), ".example", "sessions", "probe-fresh.json")}\n`,
     );
     expect(existsSync(join(home, ".example", "sessions", "probe-fresh.json"))).toBe(true);
+  },
+  STORE_CAP,
+);
+
+// A name not yet there, then `..`, is the kernel's mkdir walk too: the session lands where that walk reaches, and
+// the name is made as the walk would make it, so the spelling resolves afterwards and `from` by it reads the
+// session (a review measured the name left unmade, the spelling then ENOENT to the reader).
+test(
+  "--home spelled through a name not yet there and `..` lands where the kernel's mkdir reaches, the name made, and from by the same spelling reads it back",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(fx.work, "to-unmade-"));
+    const root = realpathSync.native(scratch.path);
+    const home = `${scratch.path}/missing/../home`;
+
+    const written = await verbatim("to", "example", "--atif", fx.atif("fresh"), "--home", home);
+    const back = await verbatim("from", "example", "--home", home);
+
+    expect(written.code).toBe(0);
+    expect(written.stdout).toEndWith(
+      `\n${join(root, "home", ".example", "sessions", "probe-fresh.json")}\n`,
+    );
+    expect(back.code).toBe(0);
+    expect(back.stdout).toBe(await readFile(fx.atif("fresh"), "utf8"));
+    expect(listed(root)).toEqual(["home", "missing"]);
+  },
+  STORE_CAP,
+);
+
+// A home or a workspace spelled through a linked directory and `..` names one directory to the kernel and another
+// to a lexical join: the session lands and the claim names the kernel's directory, `from` by the same spelling
+// reads it back, and a refused write makes no home there. The plain spelling is the control.
+test.each(["plain", "linked and `..`"] as const)(
+  "--home and --workspace spelled %s: the session lands and the claim names the directory the kernel reaches, and a refusal makes no home",
+  async (spelling) => {
+    using homeScratch = mkdtempDisposableSync(join(fx.work, "to-home-"));
+    using workScratch = mkdtempDisposableSync(join(fx.work, "to-workspace-"));
+    const homes = spelledDirectory(homeScratch.path, spelling);
+    const work = spelledDirectory(workScratch.path, spelling);
+    if (typeof homes.physical !== "string" || typeof work.physical !== "string")
+      throw new Error(`${spelling} names a directory outside UTF-8`);
+    const home = `${homes.spelled}/home`;
+
+    const written = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--home",
+      home,
+      "--workspace",
+      work.spelled,
+    );
+    const back = await verbatim("from", "example", "--home", home);
+    const refused = await verbatim(
+      "to",
+      CODEX,
+      "--atif",
+      fx.atif("long"),
+      "--home",
+      `${homes.spelled}/refused`,
+    );
+
+    const realHome = join(realpathSync.native(homes.physical), "home");
+    const file = join(realHome, ".example", "sessions", "probe-fresh.json");
+    expect(written.code).toBe(0);
+    expect(written.stdout).toBe(
+      `example@1.0.0 session probe-fresh under ${home}, workspace ${realpathSync.native(work.physical)} (given)\n${file}\n`,
+    );
+    expect(back.code).toBe(0);
+    expect(back.stdout).toBe(await readFile(fx.atif("fresh"), "utf8"));
+    expect(refused.code).toBe(1);
+    expect(listed(homes.physical)).toEqual(["home"]);
+    expect(listed(homeScratch.path)).toEqual([...homes.laid]);
   },
   STORE_CAP,
 );
