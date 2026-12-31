@@ -55,11 +55,7 @@
     // entry whose file holds none.
     {
       "path": "./biome/version_literal.grit",
-      "includes": [
-        "src/harnesses/**",
-        "!src/harnesses/*/harness/lines.ts",
-        "!src/harnesses/claude-code/launch/suite.ts"
-      ],
+      "includes": ["src/harnesses/**", "!src/harnesses/*/harness/lines.ts"],
       "resolutionKind": "config"
     }
   ],

@@ -5,7 +5,7 @@ import type { Step } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import { agentStep, at, document, userStep } from "../../../profile/probe/suite/util.ts";
-import { INLINE_TOOLS_MEMBER } from "../harness/records.ts";
+import { INLINE_TOOLS_MEMBER, STORE_VERSION } from "../harness/records.ts";
 
 // The prompt the snapshot row replays, one section, so the live prompt block is this text and not the string's.
 const PROMPT_SECTION = "\nYou are an agent working with the user toward their goals.\n";
@@ -38,7 +38,7 @@ const SNAPSHOT_ROW = {
   entrypoint: "sdk-cli",
   cwd: "/home/user/project",
   sessionId: "00000000-0000-4000-8000-0000000000a0",
-  version: "2.1.353",
+  version: STORE_VERSION,
   gitBranch: "main",
 };
 
