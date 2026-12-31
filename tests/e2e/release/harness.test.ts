@@ -1,6 +1,6 @@
 // The release tier: each harness tests/e2e/release/pins.json names, at the version it pins, against its real binary.
 // Under the probe name, `profile build` makes the profile exist inside a fence (built, or kept where the release gate
-// restored one built under the plug-in's probe digest as it is now), and a second build must agree with it (`profile
+// restored one built under the plug-in's digests as they are now), and a second build must agree with it (`profile
 // check`); `to --drop-unsupported` then `from` round-trips each probe suite trajectory less the fields the store
 // named (the suite is one set for every harness, so a store meets fields it has no home for; suite-fields.test.ts
 // pins which, per harness, each named in GAPS.md), and `to` then `from` a session the harness itself wrote;
@@ -225,7 +225,7 @@ async function firstRefusal(
 }
 
 // The profile the build makes exist from the subject's binary under one model string inside the fence FENCE names:
-// built here, or kept where the cache holds one built under the plug-in's probe digest as it is now, which the release
+// built here, or kept where the cache holds one built under the plug-in's digests as they are now, which the release
 // gate restores under that digest and the check below builds once more against.
 function built(key: ProfileKey, cli: Run, cache: string): Promise<Built> {
   return builtProfile(cli, key, cache, FENCE);
