@@ -387,6 +387,11 @@ export interface McpServers {
   readonly names: ReadonlyMap<string, string>;
 }
 
+declare const MCP_NAME: unique symbol;
+
+/** A tool name that opens with the MCP prefix, so it names a server's tool or means to; isMcpName is the one way to one. */
+export type McpName = string & { readonly [MCP_NAME]: true };
+
 /** How an MCP tool's name resolves against the configured servers. */
 export type McpToolServer =
   /** One configured server prefixes the name: its form, and the key the file spells. */
@@ -514,7 +519,7 @@ function isModelAlias(model: string): boolean {
 }
 
 /** Whether `name` opens with the MCP prefix, so it names a server's tool or means to. */
-export function isMcpName(name: string): boolean {
+export function isMcpName(name: string): name is McpName {
   return name.startsWith(MCP_PREFIX);
 }
 
@@ -522,12 +527,8 @@ export function isMcpName(name: string): boolean {
  * The configured server an MCP tool's name belongs to (`mcp__<server>__<tool>`): the one configured name, in the
  * form its tools carry, that prefixes the rest with a tool part after it; a name two prefix is ambiguous. A name
  * none prefixes is a plugin's by the segment before its first separator, else unserved, else malformed.
- *
- * @throws {Error} `name` does not open with the MCP prefix
  */
-export function mcpToolServerOf(name: string, servers: McpServers): McpToolServer {
-  if (!isMcpName(name)) throw new Error(`${name} is no MCP tool's name`);
-
+export function mcpToolServerOf(name: McpName, servers: McpServers): McpToolServer {
   const rest = name.slice(MCP_PREFIX.length);
   const matches = [...servers.names].filter(([form]) => {
     const head = `${form}${MCP_SEPARATOR}`;

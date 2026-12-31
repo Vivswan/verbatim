@@ -19,6 +19,7 @@ import { INLINE_TOOLS_MEMBER } from "../harness/records.ts";
 import { resultPlanOf } from "../store/retained.ts";
 import {
   isMcpName,
+  type McpName,
   type McpServers,
   type McpToolServer,
   mcpToolServerOf,
@@ -123,7 +124,7 @@ type FollowedServer = Extract<McpToolServer, { readonly kind: "server" | "unserv
  * name no configured server prefixes; a plugin's server, a name with no server and tool parts, and a name two
  * configured servers prefix are unmeasured and refuse.
  */
-export function resolvedServer(name: string, servers: McpServers, where: string): FollowedServer {
+export function resolvedServer(name: McpName, servers: McpServers, where: string): FollowedServer {
   const resolved = mcpToolServerOf(name, servers);
   const refusal = (what: string): never => {
     throw new Error(
