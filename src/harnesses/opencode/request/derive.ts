@@ -4,7 +4,8 @@
 // trajectory the way the store renders them, in the neutral parts the model's dialect renders, and under the
 // Messages dialect the last block carries the cache mark the harness puts there. A compaction, asked for or due at
 // the turn, follows 2.7.0's own rules (compaction.ts, recent-text.ts): the prompt measured by the last counted
-// response, the ceiling, the fit beside the summary prompt, and the kept tail.
+// response, the ceiling, the fit beside the summary prompt, and the kept tail. The body wire.ts compiles is parsed
+// back by the model's dialect into the neutral form, and each message is named by the built message it renders.
 
 import {
   type Dirent,

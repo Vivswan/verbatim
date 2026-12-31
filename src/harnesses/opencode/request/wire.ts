@@ -2,9 +2,9 @@
 // messages render.ts builds, the profile's prompt and tools, and the live body's options; measured byte-equal to
 // every fenced live request of the three families at 2.6.7 and, at 2.7.0, to the probe's under the probe name and
 // one string per family. The compiler is reached as the package's changelog directs since 2.7.0 dropped its
-// `testing` export: the request runs under a transport
-// that keeps the body and ends the run, so nothing is sent and no network path exists. The compiled body is parsed
-// back by the model's dialect into the neutral form, and each message is named by the built message it renders.
+// `testing` export: the request runs under a transport that keeps the body and ends the run, so nothing is sent
+// and no network path exists. derive.ts hands the compile the live body it cloned and the messages it chose, and
+// parses the body that comes back.
 
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";

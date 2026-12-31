@@ -1053,12 +1053,14 @@ test("skills come from every root the harness scans, the home's and the workspac
   );
   skillFile(join(plural, "bad-yaml"), "---\ndescription: [unclosed\n---\n");
   skillFile(join(plural, "list-name"), "---\nname: [a, b]\ndescription: x\n---\n");
+  skillFile(join(plural, "colon-desc"), "---\ndescription: Review: code\n---\n");
   writeFileSync(join(plural, "loose.md"), "---\ndescription: loose\n---\n\nBody.\n");
   writeFileSync(join(plural, "group", "stray.md"), "---\ndescription: never\n---\n");
 
   const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
   expect(listedIds(long)).toEqual([
     "autoinvoke-one",
+    "colon-desc",
     "empty-desc",
     "example-skill",
     "home-agents",
@@ -1072,6 +1074,9 @@ test("skills come from every root the harness scans, the home's and the workspac
   ]);
   expect(long).toContain(
     "<id>empty-desc</id>\n    <name>empty-desc</name>\n    <description></description>",
+  );
+  expect(long).toContain(
+    "<id>colon-desc</id>\n    <name>colon-desc</name>\n    <description>Review: code</description>",
   );
   expect(long).not.toContain("never");
 });
