@@ -27,10 +27,11 @@
 // that takes effort updates, the stored ones sent at their places; the launcher's own provider sends none of it.
 
 import { createHash, randomUUID } from "node:crypto";
+import { validateHeaderValue } from "node:http";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import asciiJson from "ascii-json";
-import { difference, mapValues, omit, partition, sortBy } from "es-toolkit";
+import { difference, mapValues, omit, partition, sortBy, trim } from "es-toolkit";
 import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
@@ -178,11 +179,9 @@ const XML_PATH_TAGS = ["<cwd>", "<root>"] as const;
 
 const XML_FORM = "xml";
 
-// The client metadata minted for a turn: the thread's keys, the turn's, the window and the installation, the
-// originator the thread resumes under, the `x-codex-turn-metadata` string, the live one with the same keys
-// replaced, a sampling request id minted where the live one carries one, and the settled effort set among its
-// extras as Codex serializes them, and the request's head, where Codex repeats the thread's id and two of the
-// metadata's values as headers.
+// The client metadata minted for a turn, as `responses_metadata.rs` serializes it: the thread's and the turn's ids,
+// the window and the installation, the originator the thread resumes under, the turn metadata string and the
+// settled effort; and the head, where Codex repeats the thread's id and some metadata values as headers.
 export const INSTALLATION_FILE = "installation_id";
 
 /** The client metadata key whose string carries the turn's own ids, model, and start; the model slot's site inside it is declared by that key. */
@@ -239,11 +238,12 @@ const THREAD_KEYS = ["thread_id", "session_id"];
 
 const TURN_KEYS = ["turn_id", "root_turn_id"];
 
-// The headers Codex names the thread in (measured on 0.179.0), and the two its client metadata also carries as
-// headers, spelled as the body spells them; the derive fills each where the probe's head carries it.
+// The headers Codex names the thread in (measured on 0.179.0), and the three its client metadata also carries as
+// headers, spelled as the body spells them (the originator through `add_originator_header`, which puts the thread's
+// over the process default's where they differ); the derive fills each where the probe's head carries it.
 const THREAD_HEADERS = ["session-id", "thread-id", "x-client-request-id"];
 
-const METADATA_HEADERS = [TURN_METADATA, WINDOW_KEY];
+const METADATA_HEADERS = [TURN_METADATA, WINDOW_KEY, ORIGINATOR_KEY];
 
 /** What Codex injects at a turn: the command sessions block, the developer sections, the AGENTS.md section's render, the environment block, the deferred namespaces block, and the tool catalog's updates. */
 interface Delta {
@@ -413,7 +413,7 @@ function executed(object: JsonObject, live: JsonObject, effort: string | undefin
 // `sampling_request_id` and `predecessor_response_ids` under the built-in provider and `tool_namespaces_info` where
 // it has one, the header's projection leaves all three out (`compatibility_headers`), so the header is the body's
 // string less the keys the live body carries and the live header lacks.
-function headerMetadata(header: string, body: JsonValue | undefined, derived: string): string {
+function projectTurnMetadata(header: string, body: JsonValue | undefined, derived: string): string {
   const had = parsedObject(header);
   const carried = typeof body === "string" ? parsedObject(body) : undefined;
   const minted = parsedObject(derived);
@@ -421,6 +421,40 @@ function headerMetadata(header: string, body: JsonValue | undefined, derived: st
   if (had === undefined || carried === undefined || minted === undefined) return derived;
 
   return asciiJson.stringify(omit(minted, difference(Object.keys(carried), Object.keys(had))));
+}
+
+// A header value as node:http validates one, which agrees byte for byte with `HeaderValue::from_str` of http 1.4.0
+// (the crate codex rust-v0.180.0 pins) over the Latin-1 rendering; the crate's master (`is_valid_ascii`) tightens
+// the grammar to ASCII, so a codex bump moves this rule. An originator that fails stays in the metadata while the
+// header keeps the process default, since `add_originator_header` rejects it (default_client.rs L127-141).
+function isHeaderValue(rendered: string): boolean {
+  try {
+    validateHeaderValue(ORIGINATOR_KEY, rendered);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_INVALID_CHAR") return false;
+    throw error;
+  }
+
+  return true;
+}
+
+// A header the client metadata also carries, as the recorder reads it: the originator where it is a header value
+// (else the probe's process default), less the outer spaces and tabs the field grammar leaves out, its UTF-8 bytes
+// read as Latin-1 the way node:http reads them; the metadata keeps the raw string.
+function metadataHeader(
+  name: string,
+  value: string,
+  own: string,
+  carried: JsonValue | undefined,
+): string {
+  if (name === ORIGINATOR_KEY) {
+    const rendered = Buffer.from(trim(own, [" ", "\t"]), "utf8").toString("latin1");
+
+    return isHeaderValue(rendered) ? rendered : value;
+  }
+  if (name !== TURN_METADATA) return own;
+
+  return projectTurnMetadata(value, carried, own);
 }
 
 /**
@@ -438,9 +472,8 @@ export function headOf(
     if (THREAD_HEADERS.includes(name)) return threadId;
     const own = isJsonObject(metadata) ? metadata[name] : undefined;
     if (!METADATA_HEADERS.includes(name) || typeof own !== "string") return value;
-    if (name !== TURN_METADATA) return own;
 
-    return headerMetadata(value, isJsonObject(carried) ? carried[name] : undefined, own);
+    return metadataHeader(name, value, own, isJsonObject(carried) ? carried[name] : undefined);
   });
 
   return { query: live.query, headers };

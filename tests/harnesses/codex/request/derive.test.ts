@@ -2933,18 +2933,27 @@ test("a configured effort lands in the turn metadata string: replaced in place, 
   });
 });
 
-// Codex resumes a thread under the originator its session_meta names (`effective_originator` in
-// `thread_manager.rs`, an empty one read as none by `get_session_originator`), else the process default, which
-// `codex exec` sets to `codex_exec` (`exec/src/lib.rs`) and the profile's live metadata carries; a fresh thread's
-// session_meta is the exemplar's, as the writer lays it. Measured: a rollout naming another originator, resumed
-// under `codex exec`, posted the rollout's, where the derive had posted the live one; the control naming
-// `codex_exec` was exact.
-test("client_metadata.originator is the kept session_meta's where it names one, the exemplar's on a fresh thread, and the live metadata's where neither names one", async () => {
+// The thread's originator (`effective_originator`, thread_manager.rs): the session_meta's where it names one, else
+// the process default, which `codex exec` sets to `codex_exec`; a fresh thread's session_meta is the exemplar's, as
+// the writer lays it. The header carries it too where it is a header value (`add_originator_header`), trimmed as
+// Node's parser trims it. Measured on 0.180.0: a rollout naming another originator posted it in both places.
+test("client_metadata.originator and the originator header are the kept session_meta's where it names one, the exemplar's on a fresh thread, and the live metadata's where neither names one", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const originatorPath = [...keptRollout(document).path, "meta", "payload", "originator"];
-  const originatorOf = async (edited: SessionDocument, profile = PROFILE): Promise<unknown> =>
-    metadataOf(await requestFor(edited, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED))
-      .originator;
+  // The metadata's originator, and the header's, which must spell the same.
+  const originatorOf = async (edited: SessionDocument, profile = PROFILE): Promise<unknown> => {
+    const request = await requestFor(
+      edited,
+      profile,
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    );
+    const named = metadataOf(request).originator;
+    expect(named).toBe(request.headers.originator);
+
+    return named;
+  };
   // The profile whose live metadata names one originator (the process default of the probe's run) and whose
   // session_meta exemplar names another, which the writer lays for a fresh thread, so each step of the precedence
   // is told from the next.
@@ -2986,6 +2995,27 @@ test("client_metadata.originator is the kept session_meta's where it names one, 
   );
   expect(await originatorOf(fresh(), laying("example_laid"))).toBe("example_laid");
   expect(await originatorOf(fresh(), laying(""))).toBe("example_process");
+  // The header's grammar and the recorder's reading, each case the raw originator and the header it yields: an
+  // invalid character keeps the probe's process default (`add_originator_header` rejects it, default_client.rs
+  // L127-141), a tab is admitted, DEL is not, the outer whitespace the parser strips comes off, and UTF-8 bytes
+  // read as Latin-1; the metadata keeps the raw string throughout.
+  for (const [raw, header] of [
+    ["invalid\noriginator", "codex_exec"],
+    ["tab\there", "tab\there"],
+    ["del\u007fhere", "codex_exec"],
+    ["example_app ", "example_app"],
+    ["\u00e9lan", "\u00c3\u00a9lan"],
+  ]) {
+    const request = await requestFor(
+      planted(document, originatorPath, raw),
+      laying("example_laid"),
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    );
+    expect(metadataOf(request).originator).toBe(raw);
+    expect(request.headers.originator).toBe(header);
+  }
 });
 
 // Under the built-in provider Codex sends its internal request metadata whatever the base URL
