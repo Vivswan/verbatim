@@ -70,7 +70,7 @@ test("rows other versions wrote read, each trajectory carrying its row's, named 
     { name: "opencode", version: "2.6.6" },
   ]);
   expect(document.writtenBy).toEqual(["2.6.5", "2.6.6"]);
-  expect(versionNotice(harness, document)).toBe(
+  expect(versionNotice(harness, document.writtenBy)).toBe(
     `opencode session written by 2.6.5, 2.6.6; this plug-in is verified at ${OPENCODE_VERSION}`,
   );
   expect(walk(document, { home: "/home/example", workspace: "/home/example/project" })).toEqual([]);

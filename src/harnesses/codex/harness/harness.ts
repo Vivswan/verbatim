@@ -1,6 +1,7 @@
 // The Codex plug-in as the registry lists it: the six names joined under the one name the CLI uses.
 
 import type { Harness } from "../../contract/harness.ts";
+import { streamingRead } from "../../contract/stream.ts";
 import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
@@ -20,7 +21,17 @@ export const harness: Harness = {
   lines: line,
   dialect: () => "openai-responses",
   launch,
-  session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
+  session: {
+    mint,
+    pick,
+    read: streamingRead(readSession),
+    files,
+    lay,
+    walk,
+    admit,
+    write,
+    exemplars,
+  },
   probe: () => PROBE,
   // The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`), so a profile is built under
   // it; it compacts through the provider's route (`compact_remote_v2`), which the recorder cannot answer.

@@ -60,6 +60,7 @@ export {
   type Step,
   type StepMetrics,
   type StepSource,
+  type StreamedTrajectory,
   type SubagentDefinition,
   type TextPart as AtifTextPart,
   type Timestamp,
@@ -86,9 +87,12 @@ export {
   parseHarnessRef,
   printHarnessRef,
   type SessionDocument,
+  type SessionStream,
+  type SessionTail,
   type Turn,
   type UserTurn,
 } from "../../harnesses/contract/records.ts";
+export { sessionDocumentOf, streamOf } from "../../harnesses/contract/stream.ts";
 export { type UnsupportedField, UnsupportedFieldsError } from "../../harnesses/contract/walk.ts";
 export {
   type Concurrency,

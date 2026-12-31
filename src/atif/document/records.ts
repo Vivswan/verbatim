@@ -108,6 +108,11 @@ export interface AtifText extends Iterable<string> {
   readonly byteLength: number;
 }
 
+/** A document's lines as an archive entry takes them: each with its newline, given once or again, and their UTF-8 size. */
+export type SizedLines = (Iterable<string> | AsyncIterable<string>) & {
+  readonly byteLength: number;
+};
+
 /** Anything that carries namespaced extensions. */
 export interface Extensible {
   readonly extensions?: Extensions;
@@ -584,6 +589,36 @@ export interface TrajectoryWithSteps {
   readonly trajectory_id: string;
   readonly trajectory: Trajectory;
   readonly steps: readonly Step[];
+}
+
+/**
+ * One trajectory of a document as a reader streams it: its ids, where its step numbering starts (the header's
+ * `first_step_id`, 1 where the header declares none), and its steps as the reader completes them, the header given
+ * back when the steps end, since a reader knows a trajectory's end, model, and rollup only then.
+ */
+export interface StreamedTrajectory {
+  readonly session_id?: string;
+  readonly trajectory_id: string;
+  readonly first_step_id?: number;
+  readonly steps: AsyncGenerator<Step, Trajectory>;
+}
+
+/** What a reader knows of a document only after its last row: the meta, the extension records, and the bytes its media parts name by digest. */
+export interface StreamTail {
+  readonly meta: DocumentMeta;
+  readonly extensions: readonly ExtensionRecord[];
+  readonly blobs: ReadonlyMap<Sha256Urn, Uint8Array>;
+}
+
+/**
+ * A trajectories document as a reader streams it: the sessions, known up front, then each trajectory with its
+ * steps as they complete, and the tail once the last ends. A consumer draws a trajectory's steps whole before it
+ * asks for the next: a reader may need them for the trajectories that follow (a sidechain's parent link). The
+ * writer spells one to a file holding no step, so a document larger than the heap writes.
+ */
+export interface AtifStream {
+  readonly sessions: readonly SessionRecord[];
+  readonly trajectories: AsyncGenerator<StreamedTrajectory, StreamTail>;
 }
 
 /** The in-memory trajectories document: what every reader produces and every writer consumes. */

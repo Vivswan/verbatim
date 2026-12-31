@@ -37,6 +37,7 @@ import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { documentRead } from "../../../helpers/atif/stream.ts";
 import { edited, planted, without } from "../../census/record-contract.ts";
 import {
   baseTextOf,
@@ -1525,12 +1526,10 @@ test("a lineage copied under another thread id keeps both threads readable in on
     const suffixes = (paths: readonly string[]) =>
       paths.map((path) => basename(path).split("_")[1] ?? "");
     expect(new Set([...suffixes(original.paths), ...suffixes(copy.paths)]).size).toBe(5);
-    const back = await harness.session.read(target, REVERTED.thread);
-    const backCopy = await harness.session.read(target, other);
-    expect(stepsOf(backCopy as SessionDocument).flatMap(textsOf)).toEqual(
-      stepsOf(back as SessionDocument).flatMap(textsOf),
-    );
-    expect(stepsOf(back as SessionDocument).flatMap(textsOf)).toContain("Fifth question.");
+    const back = await documentRead(harness.session, target, REVERTED.thread);
+    const backCopy = await documentRead(harness.session, target, other);
+    expect(stepsOf(backCopy).flatMap(textsOf)).toEqual(stepsOf(back).flatMap(textsOf));
+    expect(stepsOf(back).flatMap(textsOf)).toContain("Fifth question.");
 
     // A stray file under a third thread carrying the copy's middle rollout id: a write with other first-segment
     // content refuses by the stray's name and leaves every file's bytes as they were.
@@ -1584,8 +1583,8 @@ test("a write into a home holding a later rollout of the thread is refused by th
       }),
     ).rejects.toThrow(basename(third));
     expect(snapshot(target)).toEqual(bytesBefore);
-    const back = await harness.session.read(target, REVERTED.thread);
-    expect(stepsOf(back as SessionDocument).flatMap(textsOf)).toContain("Fifth question.");
+    const back = await documentRead(harness.session, target, REVERTED.thread);
+    expect(stepsOf(back).flatMap(textsOf)).toContain("Fifth question.");
   });
 });
 
@@ -1693,8 +1692,8 @@ test("a lineage whose two files share one second copies under another thread id 
       `rollout-2026-03-04T12-00-00-${other}.jsonl`,
       `rollout-2026-03-04T12-00-00-${other}_00000000-0000-4000-8000-000000000078.jsonl`,
     ]);
-    const back = await harness.session.read(target, other);
-    expect(stepsOf(back as SessionDocument).flatMap(textsOf)).toContain("Third question.");
+    const back = await documentRead(harness.session, target, other);
+    expect(stepsOf(back).flatMap(textsOf)).toContain("Third question.");
   });
 });
 

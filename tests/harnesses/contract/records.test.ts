@@ -23,6 +23,7 @@ import {
   parseHarnessRef,
   printHarnessRef,
 } from "../../../src/harnesses/contract/records.ts";
+import { sessionDocumentOf, streamOf } from "../../../src/harnesses/contract/stream.ts";
 import { twoTrajectories } from "../../helpers/atif/lineage.ts";
 import { freeJsonPositions } from "../census/atif-schema.ts";
 
@@ -420,4 +421,17 @@ test("laidPath reads a workspace path under the tree by its components, the work
   };
   expect(laidPath(atHome, "/home/example/.claude/skills")).toBe("/home/example/.claude/skills");
   expect(laidPath(atHome, "/home/example/docs")).toBe("/t/docs");
+});
+
+// The stream is the contract's one read shape and the document its fold: a plug-in reading whole files offers the
+// one-shot stream, and every whole-document operation folds, so the two must be inverses on a document of every
+// record kind, the tail's blobs and versions included, or a session read through the stream differs from one read
+// whole.
+test("a document streamed through the one-shot stream and folded back is the document, blobs and versions included", async () => {
+  const trajectory = twoTrajectories();
+  const blobs = new Map([["urn:sha256:00" as const, new Uint8Array([1, 2, 3])]]);
+  const document = { trajectory, blobs, writtenBy: ["2", "1"] };
+
+  expect(await sessionDocumentOf(streamOf(document))).toEqual(document);
+  expect(await sessionDocumentOf(streamOf({ trajectory, blobs }))).toEqual({ trajectory, blobs });
 });

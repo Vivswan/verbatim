@@ -16,6 +16,7 @@ import type {
   SessionFiles,
   Turn,
 } from "../../../harnesses/contract/records.ts";
+import { sessionDocumentOf } from "../../../harnesses/contract/stream.ts";
 import { appendRecord } from "../../../recorder/log.ts";
 import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records.ts";
 import type { Metrics, Request } from "../../../request/records.ts";
@@ -308,7 +309,9 @@ export async function sessionSnapshot(
   sessionId: string,
   fallback: SessionDocument,
 ): Promise<SessionDocument> {
-  return (await plugin.session.read(home, sessionId)) ?? fallback;
+  const stream = await plugin.session.read(home, sessionId);
+
+  return stream === undefined ? fallback : sessionDocumentOf(stream);
 }
 
 /** The harness's turn exited non-zero in the sandbox; `detail` is the failure without the run's label. */

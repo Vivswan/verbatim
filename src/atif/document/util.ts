@@ -2,7 +2,7 @@
 // RFC 3339 clock, and the text of a step's content joined.
 import { isInteger } from "lossless-json";
 import { messageOf } from "../../shared/error.ts";
-import { AtifError, type AtifText, type ContentPart, type RuleSlug } from "./records.ts";
+import { AtifError, type ContentPart, type RuleSlug } from "./records.ts";
 
 // RFC 3339 date-time: the spec's Timestamp. The regex is the whole grammar, so Date never guesses a format.
 const RFC3339 =
@@ -54,8 +54,10 @@ export function stripBom(text: string): { readonly text: string; readonly stripp
 }
 
 /** The lines of `text` as UTF-8, one chunk each, for a destination that takes bytes. */
-export function* utf8Lines(text: AtifText): Generator<Uint8Array> {
-  for (const line of text) yield Buffer.from(line);
+export async function* utf8Lines(
+  text: Iterable<string> | AsyncIterable<string>,
+): AsyncGenerator<Uint8Array> {
+  for await (const line of text) yield Buffer.from(line);
 }
 
 /** True for an integer from 0 up to, not including, 2^63. */

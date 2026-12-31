@@ -1,6 +1,7 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
 import type { Harness } from "../../contract/harness.ts";
+import { streamingRead } from "../../contract/stream.ts";
 import { launch } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
@@ -19,7 +20,17 @@ export const harness: Harness = {
   verifiedVersion: OPENCODE_VERSION,
   lines: line,
   launch,
-  session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
+  session: {
+    mint,
+    pick,
+    read: streamingRead(readSession),
+    files,
+    lay,
+    walk,
+    admit,
+    write,
+    exemplars,
+  },
   dialect: (model) => wireOf(model).dialect,
   probe,
   slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],

@@ -1,6 +1,7 @@
 // The example plug-in as the registry lists it: the six names assembled into one Harness.
 
 import type { Harness } from "../../contract/harness.ts";
+import { streamingRead } from "../../contract/stream.ts";
 import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
@@ -19,7 +20,17 @@ export const harness: Harness = {
   lines: line,
   dialect: () => "anthropic",
   launch,
-  session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
+  session: {
+    mint,
+    pick,
+    read: streamingRead(readSession),
+    files,
+    lay,
+    walk,
+    admit,
+    write,
+    exemplars,
+  },
   probe: () => PROBE,
   // The example sends one shape under either identity; the declaration shows the field, and the profile commands
   // and `request` have a declared provider to run under in the unit tier.

@@ -121,10 +121,9 @@ const GENERATED_SHAPE: GeneratedShape = {
   sidechainTurns: 3,
   textBytes: 1024,
 };
-// The heap the CLI gets for it, in megabytes: under what holding every row of the main file beside its steps and a
-// second parse of the whole document for the writer's check took (over three times the session's bytes), over the
-// document itself.
-const GENERATED_HEAP_MB = 320;
+// The heap the CLI gets for it, in megabytes: under the document itself (the whole read held every step, over the
+// session's bytes), over what the stream holds (the chain index, the open steps, the headers' summaries).
+const GENERATED_HEAP_MB = 160;
 // The steps the generated rows fold into: the main file's two attachments, then a prompt, a response with its call,
 // and a closing response per turn, and a spawning response per sidechain; a sidechain's prompt and environment, a
 // response with its call per turn, and its closing response.
@@ -338,11 +337,11 @@ test(
   CAP,
 );
 
-// The reader held every row of the main file while it built the steps, and the writer's check parsed every spelled
-// line back into a second whole document, so a session a fraction of the heap ran out of it (the fatal
-// "Ineffective mark-compacts near heap limit"). The budget is this test's own parameter.
+// The reader held the whole document, every step of every file, until the writer had spelled it, so a session a
+// fraction of the heap ran out of it (the fatal "Ineffective mark-compacts near heap limit"); now the steps stream
+// from the store to the staged file. The budget is this test's own parameter.
 test(
-  "the built CLI under node reads a generated session of a thousand sidechains under a heap budget below what the whole-file read and the second parse took, and every step reads back",
+  "the built CLI under node reads a generated session of a thousand sidechains under a heap budget below the document it would hold whole, and every step reads back",
   async () => {
     const home = join(scratch.path, "generated-home");
     const { path, sidechains } = await writeGeneratedSession(home, GENERATED_SHAPE);

@@ -7,7 +7,12 @@
 import { join, relative, resolve, sep } from "node:path";
 import { trimEnd } from "es-toolkit";
 import type { Blobs } from "../../atif/document/blobs.ts";
-import type { AtifTrajectory } from "../../atif/document/records.ts";
+import type {
+  AtifTrajectory,
+  SessionRecord,
+  StreamedTrajectory,
+  StreamTail,
+} from "../../atif/document/records.ts";
 import type { Credential } from "../../request/records.ts";
 import { within } from "../../shared/fs.ts";
 
@@ -163,6 +168,23 @@ export interface SessionDocument {
 
   /** The versions the store says its rows were written by, each once in the order first seen; none, or absent, for a store that stamps none. */
   readonly writtenBy?: readonly string[];
+}
+
+/** What a store knows of a session only after its last row: the document's tail (StreamTail), and the versions its rows say they were written by. */
+export interface SessionTail extends StreamTail {
+  /** The versions the store says its rows were written by, each once in the order first seen; none, or absent, for a store that stamps none. */
+  readonly writtenBy?: readonly string[];
+}
+
+/**
+ * A session as a store reads it, trajectory by trajectory (AtifStream with the store's tail): the sessions, known
+ * up front, then each trajectory with its steps as the store completes them, and the tail once the last ends. The
+ * whole document is the fold of one (stream.ts), so a session larger than the heap streams to a file while every
+ * other operation reads the fold.
+ */
+export interface SessionStream {
+  readonly sessions: readonly SessionRecord[];
+  readonly trajectories: AsyncGenerator<StreamedTrajectory, SessionTail>;
 }
 
 /** What a slot rule reads: the workspace the session claims and the tree holding its files, the harness home and the user home, the model, the day, the budget the harness reports, and the environment the harness starts from. */

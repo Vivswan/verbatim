@@ -5,7 +5,7 @@ import { Command, type CommandUnknownOpts } from "commander";
 import {
   from,
   parseHarnessRef,
-  type SessionDocument,
+  type SessionStream,
   serializeAtif,
   writeAtif,
 } from "../../api/entry/index.ts";
@@ -50,10 +50,10 @@ async function toStdout(bytes: AsyncIterable<Uint8Array>): Promise<void> {
 async function emit(
   out: string | undefined,
   archive: boolean,
-  document: SessionDocument,
+  session: SessionStream,
 ): Promise<void> {
   if (out === undefined) {
-    await toStdout(serializeAtif({ document, archive }));
+    await toStdout(serializeAtif({ session, archive }));
     return;
   }
 
@@ -65,18 +65,18 @@ async function emit(
     );
   }
 
-  await writeAtif({ document, path: out });
+  await writeAtif({ session, path: out });
   process.stdout.write(`${out}\n`);
 }
 
 async function runFrom(text: string, flags: FlagsOf<typeof line>): Promise<number> {
-  const document = await from({
+  const session = await from({
     harness: parseHarnessRef(text),
     home: flags.home,
     id: flags.id,
     notice,
   });
-  await emit(flags.out, flags.tar === true, document);
+  await emit(flags.out, flags.tar === true, session);
 
   return EXIT_OK;
 }

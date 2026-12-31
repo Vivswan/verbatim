@@ -18,18 +18,20 @@ import type {
 } from "../../atif/document/records.ts";
 import { utf8Lines } from "../../atif/document/util.ts";
 import { readAtifFile } from "../../atif/v2/read.ts";
+import { serializeAtifStream, writeAtifStream } from "../../atif/v2/stage.ts";
 import { readBack, writeAtifFile, writeAtifV2 } from "../../atif/v2/write.ts";
-import type { SessionDocument } from "../../harnesses/contract/records.ts";
+import type { SessionDocument, SessionStream } from "../../harnesses/contract/records.ts";
+import { isSessionStream } from "../../harnesses/contract/stream.ts";
 
-/** A document to write at a path: `.atif.tar.zst` holds the blobs inside; any other name gets a `blobs/` tree beside it. */
+/** A session to write at a path, in memory or streamed: `.atif.tar.zst` holds the blobs inside; any other name gets a `blobs/` tree beside it. */
 export interface WriteAtifOptions {
-  readonly document: SessionDocument;
+  readonly session: SessionDocument | SessionStream;
   readonly path: string;
 }
 
-/** A document to serialize: the ATIF v2 NDJSON, or with `archive` the `.atif.tar.zst` bytes holding the blobs too. */
+/** A session to serialize, in memory or streamed: the ATIF v2 NDJSON, or with `archive` the `.atif.tar.zst` bytes holding the blobs too. */
 export interface SerializeAtifOptions {
-  readonly document: SessionDocument;
+  readonly session: SessionDocument | SessionStream;
   readonly archive: boolean;
 }
 
@@ -121,28 +123,36 @@ export async function sessionOf(atif: string | SessionDocument): Promise<Session
 }
 
 /**
- * Write the document as an ATIF v2 file, line by line; nothing is written unless the document and every blob check
- * out.
+ * Write the session as an ATIF v2 file, line by line; nothing is written unless the document and every blob check
+ * out. A streamed session passes through a temp root, so one larger than the heap writes.
  *
  * @throws {AtifError} the document would not read back as valid ATIF, or a blob does not hash to its digest
  */
-export async function writeAtif({ document, path }: WriteAtifOptions): Promise<void> {
-  await writeAtifFile(path, document.trajectory, document.blobs);
+export async function writeAtif({ session, path }: WriteAtifOptions): Promise<void> {
+  if (isSessionStream(session)) {
+    await writeAtifStream(path, session);
+    return;
+  }
+
+  await writeAtifFile(path, session.trajectory, session.blobs);
 }
 
 /**
- * The document as the bytes of an ATIF v2 file, given as they are spelled, so a document's text is never one
- * string; the document and its blobs are read as the bytes are consumed and stay as given until the last.
+ * The session as the bytes of an ATIF v2 file, given as they are spelled, so a document's text is never one
+ * string; a document in memory and its blobs are read as the bytes are consumed and stay as given until the last,
+ * and a streamed session is staged and checked whole before the first byte.
  *
  * @returns the NDJSON text as UTF-8, one line per chunk, or the archive's bytes
  * @throws {AtifError} the document would not read back as valid ATIF, or, for the archive, a blob does not hash to
  * its digest; thrown before anything is given back; the text carries no blob and reads none
  */
 export function serializeAtif({
-  document,
+  session,
   archive,
 }: SerializeAtifOptions): AsyncIterable<Uint8Array> {
-  const text = writeAtifV2(document.trajectory);
+  if (isSessionStream(session)) return serializeAtifStream(session, archive);
 
-  return archive ? writeArchive(text, document.blobs) : Readable.from(utf8Lines(text));
+  const text = writeAtifV2(session.trajectory);
+
+  return archive ? writeArchive(text, session.blobs) : Readable.from(utf8Lines(text));
 }

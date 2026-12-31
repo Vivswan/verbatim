@@ -4,10 +4,13 @@
 // replace what is declared when `recompute` is set. Idempotent, so a document read from a hydrated file writes
 // back unchanged.
 
+import { pick } from "es-toolkit";
 import { isJsonObject } from "../../shared/json.ts";
 import { buildLineage, current, type Lineage, stepIndex } from "../document/lineage.ts";
 import type {
+  Action,
   AtifTrajectory,
+  ContentPart,
   FinalMetrics,
   GranularTokenUsage,
   Session,
@@ -22,6 +25,27 @@ import { V1_EXTENSION_NAMESPACE } from "../document/records.ts";
 import { compareTimestamps, elapsedMs, isTimestamp, type Mutable } from "../document/util.ts";
 
 const FAILED_STOP_REASONS = new Set(["max_tokens", "errored", "timed_out", "refused"]);
+// What this file and the lineage read of a step and an action: the times, the metrics, the stop reason and
+// source, a compaction's range, the event and action ids; of a part its kind alone, of the extensions the v1
+// namespace's inference count alone.
+const STEP_READ = [
+  "source",
+  "start_time",
+  "end_time",
+  "stop_reason",
+  "metrics",
+  "compaction",
+  "event_ids",
+  "original_trajectory_id",
+] as const;
+const ACTION_READ = [
+  "action_id",
+  "name",
+  "event_ids",
+  "start_time",
+  "end_time",
+  "metrics",
+] as const;
 const TOKEN_FIELDS = [
   "input_tokens",
   "output_tokens",
@@ -48,6 +72,42 @@ type LineageFields = Pick<
 >;
 
 type CostFields = Pick<Mutable<FinalMetrics>, "total_cost_usd" | "cost_source">;
+
+// A part of the same kind with its payload emptied: hydration reads a part's kind and nothing else.
+function partKind(part: ContentPart): ContentPart {
+  switch (part.type) {
+    case "text":
+      return { type: "text", text: "" };
+    case "reasoning":
+      return { type: "reasoning", reasoning: {} };
+    case "data":
+      return { type: "data", data: {} };
+    case "action":
+      return { type: "action", action_id: part.action_id };
+    default:
+      return { type: part.type, source: { media_type: part.source.media_type } };
+  }
+}
+
+function actionRead(action: Action): Action {
+  return pick(action, ACTION_READ);
+}
+
+/**
+ * The step less what neither hydration nor the lineage reads: its texts, arguments, outputs, the parts' payloads,
+ * and every extension but the v1 namespace's. A writer that spells steps as they arrive keeps this of each, and
+ * hydrates the headers from them when the steps end as it would from the steps.
+ */
+export function hydrationStep(step: Step): Step {
+  const v1 = step.extensions?.[V1_EXTENSION_NAMESPACE];
+
+  return {
+    ...pick(step, STEP_READ),
+    ...(step.content === undefined ? {} : { content: step.content.map(partKind) }),
+    ...(step.actions === undefined ? {} : { actions: step.actions.map(actionRead) }),
+    ...(v1 === undefined ? {} : { extensions: { [V1_EXTENSION_NAMESPACE]: v1 } }),
+  };
+}
 
 /** The earliest (or latest) of the timestamps, returned as written; one that is not RFC 3339 is passed over. */
 function extreme(
@@ -82,15 +142,21 @@ function deriveStart(steps: readonly Step[]): Timestamp | undefined {
   );
 }
 
-/** The latest time among the steps' and their actions' starts and ends, as a trajectory's end derives. */
-export function deriveEnd(steps: readonly Step[]): Timestamp | undefined {
-  const times = steps.flatMap((step) => [
+/** The latest of `end` and the step's and its actions' starts and ends: a trajectory's end, derived step by step. */
+export function endAfter(end: Timestamp | undefined, step: Step): Timestamp | undefined {
+  const times = [
+    end,
     step.start_time,
     step.end_time,
     ...(step.actions ?? []).flatMap((action) => [action.start_time, action.end_time]),
-  ]);
+  ];
 
   return extreme(times, "max");
+}
+
+/** The latest time among the steps' and their actions' starts and ends, as a trajectory's end derives. */
+export function deriveEnd(steps: readonly Step[]): Timestamp | undefined {
+  return steps.reduce<Timestamp | undefined>(endAfter, undefined);
 }
 
 // A v1 step says how many inferences it was; otherwise metrics, model content, or a stop reason mean one.

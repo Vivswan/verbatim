@@ -69,6 +69,7 @@ import {
   sessionWith,
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
+import { documentRead } from "../../helpers/atif/stream.ts";
 import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { exampleBinary } from "../../helpers/profile/example.ts";
@@ -110,11 +111,8 @@ async function seeded(sandbox: Sandbox): Promise<string> {
 }
 
 // The session as the plug-in reads it back after a run, which a run that exited 0 must have written.
-async function sessionAfter(sandbox: Sandbox, sessionId: string): Promise<SessionDocument> {
-  const document = await example.session.read(sandbox.home, sessionId);
-  if (document === undefined) throw new Error(`no session ${sessionId} under ${sandbox.home}`);
-
-  return document;
+function sessionAfter(sandbox: Sandbox, sessionId: string): Promise<SessionDocument> {
+  return documentRead(example.session, sandbox.home, sessionId);
 }
 
 test("a user turn, its text opening with a dash: one scripted request in requests.jsonl, equal to the derived one with the placed AGENTS.md folded in, a session one turn longer, and nothing left under the temp root once disposed", async () => {

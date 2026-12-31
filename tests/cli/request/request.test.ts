@@ -11,7 +11,7 @@ import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { omit, uniq } from "es-toolkit";
-import { from, printHarnessRef } from "../../../src/api/entry/index.ts";
+import { from, printHarnessRef, sessionDocumentOf } from "../../../src/api/entry/index.ts";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
@@ -1435,7 +1435,9 @@ test(
     try {
       const home = join(fx.work, "written-home");
       await beforeCompaction(home);
-      const written = await from({ harness: { name: "claude-code" }, home, id: SESSION_ID });
+      const written = await sessionDocumentOf(
+        await from({ harness: { name: "claude-code" }, home, id: SESSION_ID }),
+      );
       const atif = join(fx.work, "written.atif.jsonl");
       await writeAtifFile(atif, written.trajectory, written.blobs);
       // The fixture's tree copied out of the repository: a workspace inside one is refused by name.

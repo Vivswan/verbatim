@@ -28,6 +28,7 @@ import {
 } from "../../../src/harnesses/contract/walk.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
+import { documentRead } from "../../helpers/atif/stream.ts";
 import { asWritten } from "../../helpers/contract/derived.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
@@ -155,8 +156,7 @@ async function roundTrip(
     target,
     underProfile(store.profile),
   );
-  const back = await store.plugin.session.read(home, outcome.written.sessionId);
-  if (back === undefined) throw new Error(`${store.plugin.name} reads no session under ${home}`);
+  const back = await documentRead(store.plugin.session, home, outcome.written.sessionId);
 
   return { dropped: outcome.dropped.map((field) => field.path).toSorted(), back };
 }

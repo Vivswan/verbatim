@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { framed, lines, writeStaged } from "../../src/shared/lines.ts";
+import { chunked, framed, lines, writeStaged } from "../../src/shared/lines.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../helpers/host/child.ts";
 
 // A child under node, the shipped runtime, writing lines that never end, so a signal finds the write in flight:
@@ -49,6 +49,28 @@ async function* pieces(text: string, width: number): AsyncGenerator<Buffer> {
 
 test.each(WIDTHS)("the lines come whole from pieces of %d bytes", async (width) => {
   expect(await Array.fromAsync(lines(pieces(TEXT, width)))).toEqual(LINES);
+});
+
+// The pieces gather whole lines up to the size and split none: a piece reaching the size exactly ends there, the
+// lines pending in a part-filled piece go out before a line that would pass the size, that line goes out alone
+// when it is past the size itself, and nothing gives no piece.
+test("lines gather into pieces of about the size, never split, a line past the size alone after the lines pending before it", async () => {
+  async function* given(items: readonly string[]): AsyncGenerator<string> {
+    yield* items;
+  }
+
+  expect(
+    await Array.fromAsync(
+      chunked(given(["aa\n", "bb\n", "d\n", "e\n", "cccccccccc\n", "fffff\n"]), 6),
+    ),
+  ).toEqual(["aa\nbb\n", "d\ne\n", "cccccccccc\n", "fffff\n"]);
+  expect(await Array.fromAsync(chunked(["aaaaaa", "b", "cccccc", "dd"], 6))).toEqual([
+    "aaaaaa",
+    "b",
+    "cccccc",
+    "dd",
+  ]);
+  expect(await Array.fromAsync(chunked([], 6))).toEqual([]);
 });
 
 test("a final newline ends the last line with no empty one after it, and nothing gives no line", async () => {

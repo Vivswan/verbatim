@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 import { create, entriesSync, WriteEntry } from "tar";
 import { messageOf } from "../../shared/error.ts";
 import { beside } from "../../shared/fs.ts";
-import { AtifError, type AtifText, type Sha256Urn } from "./records.ts";
+import { AtifError, type Sha256Urn, type SizedLines } from "./records.ts";
 import { utf8Lines } from "./util.ts";
 
 const DIGEST = /^urn:sha256:([0-9a-f]{64})$/;
@@ -221,7 +221,7 @@ function byPath(a: { readonly path: string }, b: { readonly path: string }): num
  *
  * @throws {AtifError} a blob does not hash to its digest; thrown before the stream exists
  */
-export function writeArchive(text: AtifText, blobs: Blobs): ReadableStream<Uint8Array> {
+export function writeArchive(text: SizedLines, blobs: Blobs): ReadableStream<Uint8Array> {
   const document = new WriteEntry(
     { path: DOCUMENT_ENTRY, mode: ENTRY_MODE, size: text.byteLength },
     utf8Lines(text),

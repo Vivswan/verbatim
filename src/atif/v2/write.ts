@@ -8,15 +8,17 @@ import { hasLastComponent, isDirectory } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { framed, writeStaged } from "../../shared/lines.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "../document/blobs.ts";
-import { stepIdAt } from "../document/model.ts";
+import { type StepNumbering, stepIdAt } from "../document/model.ts";
 import {
   AtifError,
   type AtifReadResult,
   type AtifText,
   type AtifTrajectory,
+  type ExtensionRecord,
   MANIFEST_TRAJECTORY_FIELDS,
   type ManifestTrajectory,
   type SessionRecord,
+  type SizedLines,
   type Step,
   type TrajectoryRecord,
   type TrajectoryWithSteps,
@@ -96,7 +98,7 @@ const STEP_ORDER = [
 ];
 
 /** A record of a document as spelled: an object, or a hole of a sparse list, which the reader refuses as an empty line. */
-type Spelled = JsonObject | undefined;
+export type Spelled = JsonObject | undefined;
 
 /** A copy of `value` with the listed keys first, in that order, and no undefined values. */
 function ordered(value: Record<string, unknown>, order: readonly string[]): JsonObject {
@@ -115,11 +117,19 @@ function spelled(value: unknown, order: readonly string[]): JsonValue {
   return isJsonObject(value) ? ordered(value, order) : (value as JsonValue);
 }
 
-function sessionRecord(record: SessionRecord): JsonObject {
+/** The ids a step record's envelope carries, and what numbers its steps. */
+export interface StepEnvelope extends StepNumbering {
+  readonly session_id?: string;
+  readonly trajectory_id: string;
+}
+
+/** A session's record as a file spells it, its keys in the schema's order. */
+export function sessionRecord(record: SessionRecord): JsonObject {
   return ordered({ ...record, session: spelled(record.session, SESSION_ORDER) }, ENVELOPE_ORDER);
 }
 
-function stepRecord(entry: TrajectoryWithSteps, step: Step, index: number): JsonObject {
+/** The record of the step at `index` of `entry`, numbered by the document's rule, its keys in the schema's order. */
+export function stepRecord(entry: StepEnvelope, step: Step, index: number): JsonObject {
   const numbered = isJsonObject(step) ? { ...step, step_id: stepIdAt(entry, index) } : step;
 
   return ordered(
@@ -133,13 +143,26 @@ function stepRecord(entry: TrajectoryWithSteps, step: Step, index: number): Json
   );
 }
 
+/** A trajectory's own record as a file spells it, its steps apart, its keys in the schema's order. */
+export function trajectoryRecord(entry: TrajectoryWithSteps): JsonObject {
+  const { steps: _steps, ...record } = entry;
+
+  return ordered(
+    { ...record, trajectory: spelled(entry.trajectory, TRAJECTORY_ORDER) },
+    ENVELOPE_ORDER,
+  );
+}
+
+/** An extension record as a file spells it, its keys in the schema's order. */
+export function extensionRecord(record: ExtensionRecord): JsonObject {
+  return ordered({ ...record }, ENVELOPE_ORDER);
+}
+
 // A trajectory's record and its steps', each step numbered by the document's rule.
 function trajectoryRecords(entry: TrajectoryWithSteps): Spelled[] {
-  const { steps, ...record } = entry;
-
   return [
-    ordered({ ...record, trajectory: spelled(entry.trajectory, TRAJECTORY_ORDER) }, ENVELOPE_ORDER),
-    ...eachOf(steps, (step, index) => stepRecord(entry, step, index)),
+    trajectoryRecord(entry),
+    ...eachOf(entry.steps, (step, index) => stepRecord(entry, step, index)),
   ];
 }
 
@@ -150,7 +173,7 @@ function bodyRecords(document: AtifTrajectory): Spelled[] {
   return [
     ...eachOf(document.sessions, sessionRecord),
     ...eachOf(document.trajectories, trajectoryRecords).flat(),
-    ...eachOf(document.extensions, (record) => ordered({ ...record }, ENVELOPE_ORDER)),
+    ...eachOf(document.extensions, extensionRecord),
   ];
 }
 
@@ -207,18 +230,37 @@ function counted(entry: TrajectoryWithSteps): TrajectoryWithSteps {
   return { ...entry, trajectory };
 }
 
-// The records a file holds: the meta line with the writer's own manifest of the body, a given one replaced, then
-// the body with its counts declared.
-function recordsOf(document: AtifTrajectory): Spelled[] {
+/** The document as a file declares it, and its meta line. */
+export interface Declared {
+  readonly meta: JsonObject;
+  readonly declared: AtifTrajectory;
+}
+
+/**
+ * The document as a file declares it: each trajectory with its counts (step_count, and first_step_id where it has
+ * steps), and the meta record with the writer's own manifest of them, a given manifest replaced.
+ */
+export function declaredOf(document: AtifTrajectory): Declared {
   const declared = { ...document, trajectories: document.trajectories.map(counted) };
   const meta = ordered({ ...document.meta, manifest: manifestOf(declared) }, META_ORDER);
 
-  return [{ type: "meta", meta }, ...bodyRecords(declared)];
+  return { meta: { type: "meta", meta }, declared };
 }
 
-// JSON.stringify spells an integer-valued float below 1e21 in digits (1e20 as 100000000000000000000), an integer
-// literal the reader refuses as past 2^53 - 1; such a float goes out in exponent notation. A hole is the empty line.
-function stringifyRecord(record: Spelled): string {
+// The records a file holds: the meta line with the writer's own manifest of the body, a given one replaced, then
+// the body with its counts declared.
+function recordsOf(document: AtifTrajectory): Spelled[] {
+  const { meta, declared } = declaredOf(document);
+
+  return [meta, ...bodyRecords(declared)];
+}
+
+/**
+ * A record spelled as its line's text, without the newline; a hole of a sparse list is the empty line. JSON.stringify
+ * spells an integer-valued float below 1e21 in digits (1e20 as 100000000000000000000), an integer literal the reader
+ * refuses as past 2^53 - 1, so such a float goes out in exponent notation.
+ */
+export function stringifyRecord(record: Spelled): string {
   if (record === undefined) return "";
 
   return JSON.stringify(record, (_key, value: unknown) =>
@@ -259,7 +301,16 @@ export function readBack(document: AtifTrajectory): AtifReadResult {
   return reader.finish();
 }
 
-// The check's refusal in the writer's words: the document is not written.
+/** The check's refusal in the writer's words, the document not written; any other error as it came. */
+export function refusedForWrite(error: unknown): never {
+  if (!(error instanceof AtifError)) throw error;
+  throw new AtifError(
+    error.rule,
+    `refusing to write an invalid document: ${error.detail}`,
+    error.line,
+  );
+}
+
 function checkedForWrite(records: readonly Spelled[]): number {
   try {
     const check = writeCheck();
@@ -268,13 +319,41 @@ function checkedForWrite(records: readonly Spelled[]): number {
 
     return byteLength;
   } catch (error) {
-    if (!(error instanceof AtifError)) throw error;
-    throw new AtifError(
-      error.rule,
-      `refusing to write an invalid document: ${error.detail}`,
-      error.line,
+    return refusedForWrite(error);
+  }
+}
+
+/**
+ * `path` names a file to write: not empty, not ending in a separator, `.`, or `..`, and not a directory.
+ *
+ * @throws {Error} it does not, before any read of what is to be written
+ */
+export async function namedFile(path: string): Promise<void> {
+  if (!hasLastComponent(path)) {
+    throw new Error(
+      `${JSON.stringify(path)} names no file to write: it is empty, or ends in a separator, \`.\`, or \`..\``,
     );
   }
+  if (await isDirectory(path)) {
+    throw new Error(`${JSON.stringify(path)} is a directory, not a file to write`);
+  }
+}
+
+/**
+ * Writes a checked document's `text` to `path` with its `blobs`: a .atif.tar.zst archive holding both, or a
+ * .atif.jsonl file with the blobs in a blobs/ tree beside it, each through writeStaged (a regular file replaced
+ * through a sibling renamed into place, a link or a FIFO written through).
+ *
+ * @throws {AtifError} a blob does not hash to its digest
+ */
+export async function writeOut(path: string, text: SizedLines, blobs: Blobs): Promise<void> {
+  if (path.endsWith(ARCHIVE_SUFFIX)) {
+    await writeStaged(path, writeArchive(text, blobs));
+    return;
+  }
+
+  if (blobs.size > 0) writeBlobDirectory(path, blobs);
+  await writeStaged(path, text);
 }
 
 /**
@@ -311,22 +390,6 @@ export async function writeAtifFile(
   document: AtifTrajectory,
   blobs: Blobs = new Map(),
 ): Promise<void> {
-  if (!hasLastComponent(path)) {
-    throw new Error(
-      `${JSON.stringify(path)} names no file to write: it is empty, or ends in a separator, \`.\`, or \`..\``,
-    );
-  }
-  if (await isDirectory(path)) {
-    throw new Error(`${JSON.stringify(path)} is a directory, not a file to write`);
-  }
-
-  const text = writeAtifV2(document);
-
-  if (path.endsWith(ARCHIVE_SUFFIX)) {
-    await writeStaged(path, writeArchive(text, blobs));
-    return;
-  }
-
-  if (blobs.size > 0) writeBlobDirectory(path, blobs);
-  await writeStaged(path, text);
+  await namedFile(path);
+  await writeOut(path, writeAtifV2(document), blobs);
 }

@@ -3,14 +3,16 @@
 // a tool result folds into the action it answers (the blocks a result row holds after its results are the turn
 // after it); the side rows between chain rows, and the chain rows off that chain, ride on the entry of the chain
 // row that followed them, and the rows that trail the last one ride on the trajectory. Sidechain files beside the
-// session become sibling trajectories. Each file is read twice, a row at a time: the first pass indexes the chain
-// (store/chain.ts) and reads the file's identities, the second builds the steps. What stays in memory is the
-// document: the steps with their parts, each step's record (its rows less their content), and the side rows whole.
+// session become sibling trajectories. The session is given as a stream (the contract's SessionStream): each file
+// is read twice, a row at a time, the first pass indexing the chain (store/chain.ts) and reading the file's
+// identities, the second building the steps and giving each away once no later row can change it (the index's
+// settle lines), the trajectory's header when its rows end. What stays in memory while a file streams is its
+// steps not yet settled, the side rows waiting for the next chain row, and the bytes its images name; the whole
+// document only where a caller folds the stream.
 
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { omit } from "es-toolkit";
-import type { Blobs } from "../../../atif/document/blobs.ts";
 import {
   type Action,
   ATIF_SCHEMA_VERSION,
@@ -22,16 +24,17 @@ import {
   type Sha256Urn,
   type Step,
   type StepMetrics,
+  type StreamedTrajectory,
   type ToolDefinition,
   type Trajectory,
-  type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../atif/document/records.ts";
-import { deriveEnd } from "../../../atif/v2/hydrate.ts";
+import { endAfter } from "../../../atif/v2/hydrate.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import type { SessionDocument } from "../../contract/records.ts";
+import type { SessionDocument, SessionStream, SessionTail } from "../../contract/records.ts";
+import { sessionDocumentOf } from "../../contract/stream.ts";
 import { stopReasonOf } from "../harness/end-state.ts";
 import {
   type ApiRequestShapeRow,
@@ -87,7 +90,7 @@ interface Source {
   readonly trajectoryId: string;
   readonly version: string;
   readonly parent?: {
-    readonly action: Action | undefined;
+    readonly actionId: string | undefined;
     readonly stepId: number | undefined;
     readonly meta: SubagentMeta | undefined;
   };
@@ -117,6 +120,8 @@ interface ResponseRow {
 /** One model response as its rows arrive: each row's parts by its block index, results by call id. */
 interface AgentDraft {
   readonly kind: "agent";
+  /** The line after which no later row changes the draft (ChainIndex.settledLines), when it is given away. */
+  readonly settledAt: number;
   /** The draft's place among the drafts, by which the last draft making a call is told. */
   readonly position: number;
   /** The first row's timestamp, the step's start. */
@@ -129,15 +134,20 @@ interface AgentDraft {
   end: string;
 }
 
-/** A step that needs no folding. */
+/** A step that needs no folding; a compaction's waits for its summary until its settle line. */
 interface StepDraft {
   readonly kind: "step";
+  readonly settledAt: number;
   readonly step: Step;
 }
 
 type Draft = AgentDraft | StepDraft;
 
-/** What a whole file yields: its steps, the bytes they name, what trailed them, and the trajectory header's parts. */
+/**
+ * What a file leaves when its rows end: the steps still held, the bytes the parts named, what trailed the last
+ * chain row, and the trajectory header's parts, among them the first step's start, the end derived step by step,
+ * and how many steps the file gave.
+ */
 interface Built {
   readonly steps: readonly Step[];
   readonly blobs: ReadonlyMap<Sha256Urn, Uint8Array>;
@@ -146,6 +156,9 @@ interface Built {
   readonly environment: Attachment | undefined;
   readonly model: string | undefined;
   readonly cwd: string | undefined;
+  readonly start: string | undefined;
+  readonly end: string | undefined;
+  readonly count: number;
 }
 
 // A user row's content is the step's; a response row keeps the identity of each block it held (one in the measured
@@ -273,12 +286,17 @@ function stepOfAgent(draft: AgentDraft): Step {
   };
 }
 
-/** Folds a file's rows into steps, in file order; `dead` names the lines of the chain rows off the chain (ChainIndex.deadLines), which ride like side rows. */
+/**
+ * Folds a file's rows into steps, in file order, and gives each step away once the file's rows past it can no
+ * longer change it; `dead` names the lines of the chain rows off the chain (ChainIndex.deadLines), which ride like
+ * side rows, and `settled` the line each step on it settles at (ChainIndex.settledLines).
+ */
 class Builder {
   readonly #file: string;
   readonly #dead: ReadonlySet<number>;
+  readonly #settled: ReadonlyMap<number, number>;
   readonly #drafts: Draft[] = [];
-  /** A response's draft by its message id, and the last draft making a call by the call's id. */
+  /** A response's draft by its message id, and the last draft making a call by the call's id, both for the drafts still held. */
   readonly #byMessage = new Map<string, AgentDraft>();
   readonly #byCall = new Map<string, AgentDraft>();
   readonly #blobs = new Map<Sha256Urn, Uint8Array>();
@@ -287,45 +305,78 @@ class Builder {
   #environment: Attachment | undefined;
   #model: string | undefined;
   #cwd: string | undefined;
+  #start: string | undefined;
+  #end: string | undefined;
+  #count = 0;
+  #opened = 0;
 
-  constructor(file: string, dead: ReadonlySet<number>) {
+  constructor(file: string, dead: ReadonlySet<number>, settled: ReadonlyMap<number, number>) {
     this.#file = file;
     this.#dead = dead;
+    this.#settled = settled;
   }
 
-  add({ row, line }: Line): void {
+  /** Takes the row at `line` and gives back the steps it settles, in file order. */
+  add({ row, line }: Line): Step[] {
     if (!isChainRow(row) || this.#dead.has(line)) {
       this.#carry(row);
-      return;
+      return [];
     }
 
     this.#cwd ??= row.cwd;
     switch (row.type) {
       case "user":
         this.#addUser(row, line);
-        return;
+        break;
       case "assistant":
         this.#addAssistant(row, line);
-        return;
+        break;
       case "system":
         this.#addSystem(row, line);
-        return;
+        break;
       case "attachment":
         this.#addAttachment(row, line);
-        return;
+        break;
     }
+
+    const given: Step[] = [];
+    while (this.#drafts[0] !== undefined && this.#drafts[0].settledAt <= line) {
+      given.push(this.#given(this.#drafts.shift() as Draft));
+    }
+
+    return given;
   }
 
+  /** The steps still held once the rows end, and the header's parts. */
   finish(): Built {
     return {
-      steps: this.#drafts.map((draft) => (draft.kind === "step" ? draft.step : stepOfAgent(draft))),
+      steps: this.#drafts.splice(0).map((draft) => this.#given(draft)),
       blobs: this.#blobs,
       after: this.#pending,
       shape: this.#shape,
       environment: this.#environment,
       model: this.#model,
       cwd: this.#cwd,
+      start: this.#start,
+      end: this.#end,
+      count: this.#count,
     };
+  }
+
+  // The draft as its step, the lookups to it dropped, the header's running parts moved on.
+  #given(draft: Draft): Step {
+    if (draft.kind === "agent") {
+      this.#byMessage.delete(draft.last.messageId);
+      for (const [id, holder] of this.#byCall) {
+        if (holder === draft) this.#byCall.delete(id);
+      }
+    }
+    const step = draft.kind === "step" ? draft.step : stepOfAgent(draft);
+    this.#start ??= step.start_time;
+    this.#end = endAfter(this.#end, step);
+    this.#count += 1;
+
+    return step;
   }
 
   // A side row, or a chain row off the chain, rides on the next chain row's entry as the file holds it.
@@ -342,8 +393,9 @@ class Builder {
     return { line, before, row };
   }
 
-  #pushStep(step: Step): void {
-    this.#drafts.push({ kind: "step", step });
+  // A step from the row at `line`, settled at its own line, or, for a compaction, where its wait for a summary ends.
+  #pushStep(step: Step, line: number): void {
+    this.#drafts.push({ kind: "step", settledAt: this.#settled.get(line) ?? line, step });
   }
 
   // Keeps the bytes a read part carried and hands back the parts.
@@ -371,22 +423,30 @@ class Builder {
     }
 
     const entry = this.#entry(withoutContent(row), line);
-    this.#addTurn(row, content, recordExtension({ entries: [entry] }));
+    this.#addTurn(row, content, recordExtension({ entries: [entry] }), line);
   }
 
   // A turn of the person's, or the harness's in the person's voice by the row's marks; `extensions` is the row
   // where the step keeps it, or the row's tail where the result before it keeps the row. The reader never
   // fabricates presence it cannot read: a row with no block gives no content.
-  #addTurn(row: UserRow, content: string | readonly Block[], extensions: Extensions): void {
+  #addTurn(
+    row: UserRow,
+    content: string | readonly Block[],
+    extensions: Extensions,
+    line: number,
+  ): void {
     const harnessWrote = row.isMeta === true || row.isCompactSummary === true;
     const kind = row.isCompactSummary === true ? COMPACT_SUMMARY_KIND : META_KIND;
     const parts = this.#take(partsOfContent(content, harnessWrote ? kind : undefined));
-    this.#pushStep({
-      source: harnessWrote ? "system" : "user",
-      start_time: row.timestamp,
-      ...(parts.length === 0 ? {} : { content: parts }),
-      extensions,
-    });
+    this.#pushStep(
+      {
+        source: harnessWrote ? "system" : "user",
+        start_time: row.timestamp,
+        ...(parts.length === 0 ? {} : { content: parts }),
+        extensions,
+      },
+      line,
+    );
   }
 
   // The summary the harness writes after a boundary is that compaction's summary, not a turn of its own.
@@ -399,6 +459,7 @@ class Builder {
     const record = recordOf(draft.step);
     this.#drafts[at] = {
       kind: "step",
+      settledAt: draft.settledAt,
       step: {
         ...draft.step,
         compaction: { ...draft.step.compaction, summary },
@@ -462,7 +523,7 @@ class Builder {
       draft.end = row.timestamp;
     }
 
-    if (rest.length > 0) this.#addTurn(row, rest, tailExtension(row));
+    if (rest.length > 0) this.#addTurn(row, rest, tailExtension(row), line);
   }
 
   // The response a result answers, with the call it names: the one that made the call, not yet answered. A second
@@ -531,7 +592,8 @@ class Builder {
 
     const opened: AgentDraft = {
       kind: "agent",
-      position: this.#drafts.length,
+      settledAt: this.#settled.get(line) ?? line,
+      position: this.#opened,
       start: row.timestamp,
       entries: [entry],
       runs: new Map([[index, reads]]),
@@ -540,6 +602,7 @@ class Builder {
       end: row.timestamp,
     };
     this.#drafts.push(opened);
+    this.#opened += 1;
     this.#byMessage.set(row.message.id, opened);
     this.#indexCalls(opened, reads);
   }
@@ -548,12 +611,15 @@ class Builder {
   // its text marked, the row kept whole with its flag and model; the trajectory's model never comes from it.
   #addSynthetic(row: AssistantRow, line: number): void {
     const parts = this.#take(partsOfContent(row.message.content, SYNTHETIC_KIND));
-    this.#pushStep({
-      source: "system",
-      start_time: row.timestamp,
-      ...(parts.length === 0 ? {} : { content: parts }),
-      extensions: recordExtension({ entries: [this.#entry(withoutContent(row), line)] }),
-    });
+    this.#pushStep(
+      {
+        source: "system",
+        start_time: row.timestamp,
+        ...(parts.length === 0 ? {} : { content: parts }),
+        extensions: recordExtension({ entries: [this.#entry(withoutContent(row), line)] }),
+      },
+      line,
+    );
   }
 
   // A notice (a system row of a subtype beside the boundary) rides whole. Where its subtype carries a text, the
@@ -563,22 +629,28 @@ class Builder {
     if (row.subtype !== COMPACT_BOUNDARY) {
       const parts =
         typeof row.content === "string" ? this.#take(partsOfContent(row.content, META_KIND)) : [];
-      this.#pushStep({
-        source: "system",
-        start_time: row.timestamp,
-        ...(parts.length === 0 ? {} : { content: parts }),
-        extensions: recordExtension({ entries: [this.#entry(row, line)] }),
-      });
+      this.#pushStep(
+        {
+          source: "system",
+          start_time: row.timestamp,
+          ...(parts.length === 0 ? {} : { content: parts }),
+          extensions: recordExtension({ entries: [this.#entry(row, line)] }),
+        },
+        line,
+      );
       return;
     }
 
     const { trigger, preTokens, postTokens } = row.compactMetadata;
-    this.#pushStep({
-      source: "system",
-      start_time: row.timestamp,
-      compaction: { trigger, tokens_before: preTokens, tokens_after: postTokens },
-      extensions: recordExtension({ entries: [this.#entry(row, line)] }),
-    });
+    this.#pushStep(
+      {
+        source: "system",
+        start_time: row.timestamp,
+        compaction: { trigger, tokens_before: preTokens, tokens_after: postTokens },
+        extensions: recordExtension({ entries: [this.#entry(row, line)] }),
+      },
+      line,
+    );
   }
 
   #addAttachment(row: AttachmentRow, line: number): void {
@@ -589,12 +661,15 @@ class Builder {
       content.push(...this.#take(partsOfContent(fragment.content, row.attachment.type)));
     }
 
-    this.#pushStep({
-      source: "system",
-      start_time: row.timestamp,
-      ...(content.length === 0 ? {} : { content }),
-      extensions: recordExtension({ entries: [this.#entry(withoutFragments(row), line)] }),
-    });
+    this.#pushStep(
+      {
+        source: "system",
+        start_time: row.timestamp,
+        ...(content.length === 0 ? {} : { content }),
+        extensions: recordExtension({ entries: [this.#entry(withoutFragments(row), line)] }),
+      },
+      line,
+    );
   }
 }
 
@@ -644,8 +719,7 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
     after: built.after,
     ...(source.parent?.meta === undefined ? {} : { meta: source.parent.meta }),
   };
-  const first = built.steps[0];
-  const end = deriveEnd(built.steps);
+  const { start, end } = built;
 
   return {
     ...(source.parent === undefined
@@ -653,14 +727,14 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
       : {
           parent_trajectory_id: source.sessionId,
           parent_reason: SUBAGENT_REASON,
-          ...(source.parent.action === undefined
+          ...(source.parent.actionId === undefined
             ? {}
-            : { parent_action_id: source.parent.action.action_id }),
+            : { parent_action_id: source.parent.actionId }),
           ...(source.parent.stepId === undefined ? {} : { parent_step_id: source.parent.stepId }),
         }),
-    ...(first?.start_time === undefined ? {} : { start_time: first.start_time }),
+    ...(start === undefined ? {} : { start_time: start }),
     ...(end === undefined ? {} : { end_time: end }),
-    ...(built.steps.length === 0 ? {} : { first_step_id: 1 }),
+    ...(built.count === 0 ? {} : { first_step_id: 1 }),
     agent: {
       name: HARNESS_NAME,
       version: source.version,
@@ -680,13 +754,6 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
       } satisfies Record<NamespaceKey<"trajectory">, unknown> as unknown as JsonObject,
     },
   };
-}
-
-/** One file's trajectory with the bytes its parts name, and the versions its chain rows say they were written by. */
-interface ReadTrajectory {
-  readonly trajectory: TrajectoryWithSteps;
-  readonly blobs: ReadonlyMap<Sha256Urn, Uint8Array>;
-  readonly versions: readonly string[];
 }
 
 /** What the first chain row names: the session, and the version the file's rows were written by. */
@@ -709,12 +776,6 @@ interface Scan {
   readonly lastLine: number;
 }
 
-/** The action a sidechain's meta names, at the step of the main trajectory making it. */
-interface Spawning {
-  readonly action: Action;
-  readonly stepId: number;
-}
-
 async function scanRows(file: string): Promise<Scan> {
   const index = new ChainIndex();
   const versions = new Set<string>();
@@ -734,28 +795,36 @@ async function scanRows(file: string): Promise<Scan> {
   return { index, versions: [...versions], first, agentId, lastLine };
 }
 
-async function trajectoryOf(source: Source, scan: Scan): Promise<ReadTrajectory> {
-  const builder = new Builder(source.path, scan.index.deadLines());
+/**
+ * The steps of one file, each given as it settles, and the trajectory's header given back when the rows end; the
+ * bytes the parts name go to `blobs`, and `seen` meets each step on its way out.
+ */
+async function* stepsOf(
+  source: Source,
+  scan: Scan,
+  blobs: Map<Sha256Urn, Uint8Array>,
+  seen?: (step: Step) => void,
+): AsyncGenerator<Step, Trajectory> {
+  const dead = scan.index.deadLines();
+  const builder = new Builder(source.path, dead, scan.index.settledLines(dead));
   // A row appended since the first pass is left for the next read, so both passes see one file.
   for await (const line of readRows(source.path)) {
     if (line.line > scan.lastLine) break;
 
-    builder.add(line);
+    for (const step of builder.add(line)) {
+      seen?.(step);
+      yield step;
+    }
   }
 
   const built = builder.finish();
+  for (const step of built.steps) {
+    seen?.(step);
+    yield step;
+  }
+  for (const [digest, bytes] of built.blobs) blobs.set(digest, bytes);
 
-  return {
-    trajectory: {
-      type: "trajectory",
-      session_id: source.sessionId,
-      trajectory_id: source.trajectoryId,
-      trajectory: trajectoryHeaderOf(source, built),
-      steps: built.steps,
-    },
-    blobs: built.blobs,
-    versions: scan.versions,
-  };
+  return trajectoryHeaderOf(source, built);
 }
 
 function sidechainFiles(dir: string): string[] {
@@ -788,97 +857,119 @@ function metaOf(file: string, version: string): SubagentMeta | undefined {
   return parsed as SubagentMeta;
 }
 
-// The main trajectory's actions by id, each at the first step making it: where a sidechain's meta names its call.
-function spawningOf(main: TrajectoryWithSteps): ReadonlyMap<string, Spawning> {
-  const spawning = new Map<string, Spawning>();
-  for (const [index, step] of main.steps.entries()) {
+/** What the main file's steps leave for the sidechains and the tail: the step id of the first step making each action, by the action's id, and the first step's start. */
+class MainFacts {
+  readonly spawning = new Map<string, number>();
+  start: string | undefined;
+  #count = 0;
+
+  /** Meets each step of the main file on its way out. */
+  seen(step: Step): void {
+    this.#count += 1;
+    this.start ??= step.start_time;
     for (const action of step.actions ?? []) {
-      if (!spawning.has(action.action_id)) {
-        spawning.set(action.action_id, { action, stepId: index + 1 });
-      }
+      if (!this.spawning.has(action.action_id)) this.spawning.set(action.action_id, this.#count);
     }
   }
-
-  return spawning;
 }
 
-async function sidechainTrajectory(
-  file: string,
-  sessionPath: string,
-  sessionId: string,
-  spawning: ReadonlyMap<string, Spawning>,
-  sessionVersion: string,
-): Promise<ReadTrajectory> {
-  const scan = await scanRows(file);
-  const version = scan.first?.version ?? sessionVersion;
-  const meta = metaOf(file, version);
-  const spawned = meta?.toolUseId === undefined ? undefined : spawning.get(meta.toolUseId);
+// The main trajectory, then each sidechain under the session's folder, each read once the one before was drawn
+// whole: a sidechain's parent link needs the main's actions, and the tail the main's start and every file's
+// versions and bytes.
+async function* trajectoriesOf(
+  path: string,
+  scan: Scan,
+  first: FirstRow,
+): AsyncGenerator<StreamedTrajectory, SessionTail> {
+  const { sessionId } = first;
+  const blobs = new Map<Sha256Urn, Uint8Array>();
+  const versions = new Set(scan.versions);
+  const main = new MainFacts();
+  yield {
+    session_id: sessionId,
+    trajectory_id: sessionId,
+    steps: stepsOf(
+      { file: basename(path), path, sessionId, trajectoryId: sessionId, version: first.version },
+      scan,
+      blobs,
+      (step) => main.seen(step),
+    ),
+  };
 
-  return trajectoryOf(
-    {
-      file: relative(dirname(sessionPath), file),
-      path: file,
-      sessionId,
-      trajectoryId: scan.agentId ?? basename(file).replace(SESSION_FILE_SUFFIX, ""),
-      version,
-      parent: { action: spawned?.action, stepId: spawned?.stepId, meta },
+  for (const file of sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR))) {
+    const sidechain = await scanRows(file);
+    for (const version of sidechain.versions) versions.add(version);
+    const version = sidechain.first?.version ?? first.version;
+    const meta = metaOf(file, version);
+    const stepId = meta?.toolUseId === undefined ? undefined : main.spawning.get(meta.toolUseId);
+    const trajectoryId = sidechain.agentId ?? basename(file).replace(SESSION_FILE_SUFFIX, "");
+    yield {
+      session_id: sessionId,
+      trajectory_id: trajectoryId,
+      steps: stepsOf(
+        {
+          file: relative(dirname(path), file),
+          path: file,
+          sessionId,
+          trajectoryId,
+          version,
+          parent: { actionId: stepId === undefined ? undefined : meta?.toolUseId, stepId, meta },
+        },
+        sidechain,
+        blobs,
+      ),
+    };
+  }
+
+  return {
+    meta: {
+      schema_version: ATIF_SCHEMA_VERSION,
+      document_type: "trajectories",
+      ...(main.start === undefined ? {} : { create_time: main.start }),
     },
-    scan,
-  );
+    extensions: [],
+    blobs,
+    writtenBy: [...versions],
+  };
 }
 
 /**
- * The session file at `path`, with its sidechains, as one ATIF document with the bytes its images name.
+ * The session file at `path`, with its sidechains, as a stream of trajectories with the bytes its images name in
+ * the tail. The session record declares nothing the file derives: its start, end, and rollup come from the
+ * trajectories that name the session, the sidechains included; this plug-in's rows carry no field of it.
  *
- * @throws {StoreError} a row is out of its kind's shape, or a result answers no call
+ * @throws {StoreError} the file has no chain row; a row out of its kind's shape, or a result answering no call,
+ *   refuses as the stream is drawn
  */
-export async function readSession(path: string): Promise<SessionDocument> {
+export async function streamSession(path: string): Promise<SessionStream> {
   const scan = await scanRows(path);
   const { first } = scan;
   if (first === undefined) {
     throw new StoreError({ file: path, line: 1 }, { rule: "no-chain-rows" });
   }
 
-  const sessionId = first.sessionId;
-  const main = await trajectoryOf(
-    { file: basename(path), path, sessionId, trajectoryId: sessionId, version: first.version },
-    scan,
-  );
-  const spawning = spawningOf(main.trajectory);
-  const sidechains: ReadTrajectory[] = [];
-  for (const file of sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR))) {
-    sidechains.push(await sidechainTrajectory(file, path, sessionId, spawning, first.version));
-  }
-  // The session record declares nothing the file derives: its start, end, and rollup come from the trajectories
-  // that name the session, the sidechains included; this plug-in's rows carry no field of it.
-  const { start_time } = main.trajectory.trajectory;
-  const session: SessionRecord = { type: "session", session_id: sessionId, session: {} };
-  const blobs: Blobs = new Map([main, ...sidechains].flatMap((read) => [...read.blobs]));
-  const writtenBy = [...new Set([main, ...sidechains].flatMap((read) => read.versions))];
+  const session: SessionRecord = { type: "session", session_id: first.sessionId, session: {} };
 
-  return {
-    trajectory: {
-      meta: {
-        schema_version: ATIF_SCHEMA_VERSION,
-        document_type: "trajectories",
-        ...(start_time === undefined ? {} : { create_time: start_time }),
-      },
-      sessions: [session],
-      trajectories: [main.trajectory, ...sidechains.map((read) => read.trajectory)],
-      extensions: [],
-    },
-    blobs,
-    writtenBy,
-  };
+  return { sessions: [session], trajectories: trajectoriesOf(path, scan, first) };
 }
 
 /**
- * The session under `home` with `id` as one document, or nothing when the harness has not written its file yet.
+ * The session file at `path`, with its sidechains, as one ATIF document with the bytes its images name: the stream
+ * folded.
+ *
+ * @throws {StoreError} a row is out of its kind's shape, or a result answers no call
+ */
+export async function readSession(path: string): Promise<SessionDocument> {
+  return sessionDocumentOf(await streamSession(path));
+}
+
+/**
+ * The session under `home` with `id` as a stream, or nothing when the harness has not written its file yet.
  *
  * @throws {Error} the id is not a UUID, or the file is there and a row of it is out of its kind's shape
  */
-export async function readById(home: string, id: string): Promise<SessionDocument | undefined> {
+export async function readById(home: string, id: string): Promise<SessionStream | undefined> {
   const path = locate(home, id);
 
-  return path === undefined ? undefined : await readSession(path);
+  return path === undefined ? undefined : streamSession(path);
 }

@@ -110,8 +110,8 @@ export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
 
 /**
  * What every request runs with: the settled harness, the trajectory, the turn, and the placement and slots the
- * caller fixes. `atif` is the trajectory as an ATIF file's path, or as the document `from` gives, read as a file
- * written from it would be.
+ * caller fixes. `atif` is the trajectory as an ATIF file's path, or as the document
+ * `await sessionDocumentOf(await from(options))` gives, read as a file written from it would be.
  *
  * `home` is the harness's own home, `userHome` the HOME it reads its `~/...` paths by, and `workspace` where the
  * workspace's files come from, the session's cwd being the trajectory's recorded one, else that directory: each

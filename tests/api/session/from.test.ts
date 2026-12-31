@@ -14,6 +14,7 @@ import {
   writeAtif,
 } from "../../../src/api/entry/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import { sessionDocumentOf } from "../../../src/harnesses/contract/stream.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../../helpers/profile/example.ts";
 
@@ -41,27 +42,31 @@ afterAll(async () => {
 });
 
 test("by id, or the newest without one, the document serializes to the file it was written from", async () => {
-  const byId = await from({ harness: EXAMPLE, home, id: "probe-fresh" });
-  const newest = await from({ harness: EXAMPLE, home });
+  const byId = await sessionDocumentOf(await from({ harness: EXAMPLE, home, id: "probe-fresh" }));
+  const newest = await sessionDocumentOf(await from({ harness: EXAMPLE, home }));
 
-  expect((await buffer(serializeAtif({ document: byId, archive: false }))).toString()).toBe(
+  expect((await buffer(serializeAtif({ session: byId, archive: false }))).toString()).toBe(
     await readFile(fx.atif("fresh"), "utf8"),
   );
-  expect((await buffer(serializeAtif({ document: newest, archive: false }))).toString()).toBe(
+  expect((await buffer(serializeAtif({ session: newest, archive: false }))).toString()).toBe(
     await readFile(fx.atif("long"), "utf8"),
   );
 });
 
 test("writeAtif writes the text at a .atif.jsonl path and the archive at a .atif.tar.zst one, which reads back and equals the serialization", async () => {
-  const document = await from({ harness: EXAMPLE, home, id: "probe-long" });
+  const document = await sessionDocumentOf(
+    await from({ harness: EXAMPLE, home, id: "probe-long" }),
+  );
   const text = join(fx.work, "long.atif.jsonl");
   const archive = join(fx.work, "long.atif.tar.zst");
 
-  await writeAtif({ document, path: text });
-  await writeAtif({ document, path: archive });
+  await writeAtif({ session: document, path: text });
+  await writeAtif({ session: document, path: archive });
 
   expect(readFileSync(text, "utf8")).toBe(await readFile(fx.atif("long"), "utf8"));
-  expect(await buffer(serializeAtif({ document, archive: true }))).toEqual(readFileSync(archive));
+  expect(await buffer(serializeAtif({ session: document, archive: true }))).toEqual(
+    readFileSync(archive),
+  );
   expect((await readAtifFile(archive)).document).toEqual(document.trajectory);
 });
 
@@ -77,7 +82,9 @@ test("from gives notice one line for a session stamped above the verified versio
     const file = JSON.parse(await readFile(path, "utf8")) as { version: string };
     await writeFile(path, JSON.stringify({ ...file, version }));
     const lines: string[] = [];
-    await from({ harness: EXAMPLE, home: versionHome, notice: (line) => lines.push(line) });
+    await sessionDocumentOf(
+      await from({ harness: EXAMPLE, home: versionHome, notice: (line) => lines.push(line) }),
+    );
 
     return lines;
   };

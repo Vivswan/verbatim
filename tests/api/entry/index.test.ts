@@ -105,6 +105,7 @@ import {
   type ResolveHarnessOptions,
   serializeAtif,
   type SerializeAtifOptions,
+  sessionDocumentOf,
   type SessionDocument,
   type StaleProfileError,
   to,
@@ -162,8 +163,8 @@ export const nested = {
   live: async (options: ProfileShowOptions) => (await profileShow(options)).request,
   reasoning: async (options: RequestOptions) => (await request(options)).request.params.reasoning,
   role: async (options: RequestOptions) => (await request(options)).request.messages?.[0]?.role,
-  meta: async (options: FromOptions) => (await from(options)).trajectory.meta,
-  step: async (options: FromOptions) => (await from(options)).trajectory.trajectories[0]?.steps[0],
+  meta: async (options: FromOptions) => (await sessionDocumentOf(await from(options))).trajectory.meta,
+  step: async (options: FromOptions) => (await sessionDocumentOf(await from(options))).trajectory.trajectories[0]?.steps[0],
   rule: (error: AtifError) => error.rule,
   text: (error: CalendarDayError) => error.text,
   nameless: (error: MissingModelError) => error.name,
@@ -223,7 +224,7 @@ export const inMemory = {
   derived: (document: SessionDocument, options: DerivedRequestOptions): Promise<RequestResult> =>
     request({ ...options, atif: document }),
   checked: async (read: FromOptions, options: RequestCheckOptions): Promise<Remainder> =>
-    requestCheck({ ...options, atif: await from(read) }),
+    requestCheck({ ...options, atif: await sessionDocumentOf(await from(read)) }),
   mapped: (document: SessionDocument, options: RequestMapOptions): Promise<RequestMapResult> =>
     requestMap({ ...options, atif: document }),
 };

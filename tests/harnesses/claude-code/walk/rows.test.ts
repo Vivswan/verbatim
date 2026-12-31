@@ -762,6 +762,32 @@ test("a notice going back among a later span's rows is judged by that span alone
   });
 });
 
+// A response's later row adds to the step the reader already holds for it, so a boundary between two rows of one
+// response stays open for its summary: the summary joins the compaction, and no step of its own appears for it.
+test("a response continued after a boundary leaves the compaction open for its summary", async () => {
+  await withScratch(async (home) => {
+    const session = await callsSession(
+      home,
+      ["toolu_a"],
+      [{ ids: ["toolu_a"] }],
+      [
+        textRow("msg_two", 0, "First.", uuidAt(7), "2026-03-04T09:00:03.000Z"),
+        boundaryRow(uuidAt(8), "2026-03-04T09:00:04.000Z"),
+        textRow("msg_two", 1, "Second.", uuidAt(9), "2026-03-04T09:00:05.000Z"),
+        summaryRow(uuidAt(10), "2026-03-04T09:00:06.000Z", "What was said so far."),
+      ],
+    );
+    const steps = stepsOf(session);
+
+    expect(steps.map((step) => step.source)).toEqual(["user", "agent", "agent", "system"]);
+    expect(
+      steps[2]?.content?.map((part) => (part.type === "text" ? part.text : part.type)),
+    ).toEqual(["First.", "Second."]);
+    expect(steps[3]?.compaction?.summary).toBe("What was said so far.");
+    expect(walk(session)).toEqual([]);
+  });
+});
+
 // A notice goes back to its line, so it closes the open result rows at or before that line, and it cannot go back
 // ahead of a tail a turn before it took: a document that swaps a notice and a tail across each other's rows reads
 // back in step order, or refuses, never swapped in silence.

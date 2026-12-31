@@ -20,7 +20,6 @@ import type { SessionDocument } from "../../../src/harnesses/contract/records.ts
 import { UnsupportedFieldsError } from "../../../src/harnesses/contract/walk.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
-import { twoTrajectories } from "../../helpers/atif/lineage.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
 
 // The reply before a compact step is one number a plug-in states beside the limit its env configures; a usage at
@@ -170,13 +169,11 @@ test("withDropped puts the dropped fields on an error once and leaves one carryi
 // floor is named in the store's own order (never sorted), as is one that is no version, and nothing is printed
 // when every version is inside or the store stamps none.
 test("versionNotice names each version outside the line in the store's order, and is silent when every one is inside", () => {
-  const trajectory = twoTrajectories();
   const plugin = { ...example, verifiedVersion: "1.3.0", lines: lineOf("1.2.0", "1.3.0") };
-  const stamped = (writtenBy: string[]) => ({ trajectory, blobs: new Map(), writtenBy });
 
-  expect(versionNotice(plugin, stamped(["1.4.0", "1.2.5", "1.1.0", "1.3.0", "0"]))).toBe(
+  expect(versionNotice(plugin, ["1.4.0", "1.2.5", "1.1.0", "1.3.0", "0"])).toBe(
     "example session written by 1.4.0, 1.1.0, 0; this plug-in is verified at 1.3.0",
   );
-  expect(versionNotice(plugin, stamped(["1.2.0", "1.3.0-rc.1"]))).toBeUndefined();
-  expect(versionNotice(plugin, { trajectory, blobs: new Map() })).toBeUndefined();
+  expect(versionNotice(plugin, ["1.2.0", "1.3.0-rc.1"])).toBeUndefined();
+  expect(versionNotice(plugin, undefined)).toBeUndefined();
 });

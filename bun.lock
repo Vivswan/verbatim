@@ -14,6 +14,7 @@
         "@opencode/util": "2.7.0",
         "@thi.ng/paths": "5.2.52",
         "@thi.ng/transducers": "9.7.4",
+        "@thi.ng/transducers-async": "0.5.16",
         "@types/bun": "1.5.0",
         "@types/json-merge-patch": "1.0.0",
         "@types/json-pointer": "1.0.34",
@@ -58,8 +59,8 @@
         "p-memoize": "9.0.0",
         "p-retry": "9.0.0",
         "package-directory": "8.2.0",
-        "proper-lockfile": "4.1.2",
         "parse-package-name": "1.0.0",
+        "proper-lockfile": "4.1.2",
         "protobufjs": "8.8.1",
         "rfc4648": "1.5.4",
         "saxes": "6.0.0",
@@ -492,6 +493,8 @@
 
     "@thi.ng/arrays": ["@thi.ng/arrays@2.14.29", "", { "dependencies": { "@thi.ng/api": "^8.12.29", "@thi.ng/checks": "^3.11.4", "@thi.ng/compare": "^2.5.17", "@thi.ng/equiv": "^2.1.118", "@thi.ng/errors": "^2.6.20", "@thi.ng/random": "^4.1.57" } }, "sha512-u4QYvb94+EV9+jJaTFioe400e7JZWHLidHZRVxYjzliMr0GCDb/39xN8kK8+CdSKOj89U8h8xNtDq3cTYtCctg=="],
 
+    "@thi.ng/buffers": ["@thi.ng/buffers@1.0.50", "", { "dependencies": { "@thi.ng/api": "^8.12.29", "@thi.ng/errors": "^2.6.20" } }, "sha512-QNc+izuQsYVJAMitmgkbI4qYGJhrZBPANmyJ9Cb2yqmcX/2QwQiNhpEUChskziUiygGozagkzf6Qlc7r9Mj2Ng=="],
+
     "@thi.ng/checks": ["@thi.ng/checks@3.11.4", "", {}, "sha512-9snDZP8Ckh5z7coRcAX9IKBzxK/xic0jNHcmYRl5gd9YbIPJ/27WrHefIM3JgPvb2rXfQNIBn5l2HBfZeNOnZg=="],
 
     "@thi.ng/compare": ["@thi.ng/compare@2.5.17", "", { "dependencies": { "@thi.ng/api": "^8.12.29" } }, "sha512-lDio4kODDCZseuhDlP33FaQIaM4MS+2cGUoBTJRm3y4KkvvF1z14z+Hz+tB/b/WQLCh4RgGEZJEY4dr6I0Y8Dw=="],
@@ -511,6 +514,8 @@
     "@thi.ng/timestamp": ["@thi.ng/timestamp@1.1.48", "", {}, "sha512-R3p6qrFW3SfxQGw2DA0uXUXhp0d8Wn+gY3DUVQgw+qLa4Vg9F1XnZ4Qa7uYTJKpSushoqR+PwE2moKdrzl578Q=="],
 
     "@thi.ng/transducers": ["@thi.ng/transducers@9.7.4", "", { "dependencies": { "@thi.ng/api": "^8.12.29", "@thi.ng/arrays": "^2.14.29", "@thi.ng/checks": "^3.11.4", "@thi.ng/compare": "^2.5.17", "@thi.ng/compose": "^3.0.68", "@thi.ng/errors": "^2.6.20", "@thi.ng/math": "^5.15.20", "@thi.ng/random": "^4.1.57", "@thi.ng/timestamp": "^1.1.48" } }, "sha512-sEbi+ugklEtoe/ifPiQNCvPJw0wenQhXZqig2fi8Wjzdyo1gxqd+kCiRgAjaS5b1hggkGLU8oYOLXXTuZnfEDw=="],
+
+    "@thi.ng/transducers-async": ["@thi.ng/transducers-async@0.5.16", "", { "dependencies": { "@thi.ng/api": "^8.12.29", "@thi.ng/buffers": "^1.0.50", "@thi.ng/checks": "^3.11.4", "@thi.ng/compose": "^3.0.68", "@thi.ng/errors": "^2.6.20", "@thi.ng/timestamp": "^1.1.48", "@thi.ng/transducers": "^9.7.4" } }, "sha512-I/gK3pKoJfQ7lad75yT6YPrS3S5lanfBDJxFgyLsk0dRoWTmTDvQ7ABXu7urU0oLoYHe88hZX7Vg8xnA4psWAw=="],
 
     "@tufjs/canonical-json": ["@tufjs/canonical-json@2.0.0", "", {}, "sha512-yVtV8zsdo8qFHe+/3kw81dSLyF7D576A5cCFCi4X7B39tWT7SekaEFUnvnWJHz+9qO7qJTah1JbrDjWKqFtdWA=="],
 

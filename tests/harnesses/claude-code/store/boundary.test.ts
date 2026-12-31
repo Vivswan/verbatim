@@ -140,7 +140,7 @@ test("a session written by another version reads, carries that version, is named
       version: "2.1.300",
     });
     expect(document.writtenBy).toEqual(["2.1.300"]);
-    expect(versionNotice(harness, document)).toBe(
+    expect(versionNotice(harness, document.writtenBy)).toBe(
       `claude-code session written by 2.1.300; this plug-in is verified at ${STORE_VERSION}`,
     );
     expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
@@ -160,7 +160,7 @@ test("a session resumed by another version carries its first row's version and i
 
     expect(document.trajectory.trajectories[0]?.trajectory.agent.version).toBe(STORE_VERSION);
     expect(document.writtenBy).toEqual([STORE_VERSION, "2.1.301"]);
-    expect(versionNotice(harness, document)).toBe(
+    expect(versionNotice(harness, document.writtenBy)).toBe(
       `claude-code session written by 2.1.301; this plug-in is verified at ${STORE_VERSION}`,
     );
   });

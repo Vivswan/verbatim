@@ -10,10 +10,11 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { readBack } from "../../../../src/atif/v2/write.ts";
+import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { lay, locate } from "../../../../src/harnesses/claude-code/session/locate.ts";
-import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import {
   blockOfPart,
   injectedKindOf,
@@ -25,6 +26,7 @@ import {
   recordOfTrajectory,
 } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
+import { documentRead } from "../../../helpers/atif/stream.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
@@ -541,7 +543,9 @@ test("lay puts a raw session file under the projects folder of its first chain r
     expect(locate(home)).toBe(
       join(home, "projects", "-home-example-project", `${SESSION_ID}.jsonl`),
     );
-    expect(await readById(home, SESSION_ID)).toEqual(await readSession(FULL_SESSION));
+    expect(await documentRead(harness.session, home, SESSION_ID)).toEqual(
+      await readSession(FULL_SESSION),
+    );
 
     const sideOnly = join(drop, "side-only.jsonl");
     writeFileSync(sideOnly, '{"type":"api-request-shape","shapeHash":"x","shape":{}}\n');

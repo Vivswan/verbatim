@@ -16,6 +16,7 @@ import type {
   HomeOwnedKind,
   SessionDocument,
 } from "../../harnesses/contract/records.ts";
+import { sessionDocumentOf } from "../../harnesses/contract/stream.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk.ts";
 import { type Remainder, wireKind } from "../../profile/measure/compare.ts";
 import type { DiffEntry } from "../../profile/measure/diff.ts";
@@ -389,12 +390,14 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   // `to` writes under the trajectory's model; the request is derived for the caller's over it.
   let recorded: string | undefined;
   try {
-    const document = await from({
-      harness: { name: options.harness.name },
-      home: layout.source.home,
-      id: options.id,
-    });
-    await writeAtif({ document, path: layout.atif });
+    const document = await sessionDocumentOf(
+      await from({
+        harness: { name: options.harness.name },
+        home: layout.source.home,
+        id: options.id,
+      }),
+    );
+    await writeAtif({ session: document, path: layout.atif });
     recorded = modelOf(document.trajectory);
     model = override ?? recorded;
     read = ok("from", countsOf(document));

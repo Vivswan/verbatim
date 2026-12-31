@@ -26,6 +26,7 @@ import {
   type Roots,
   type SessionDocument,
   type SessionFiles,
+  type SessionStream,
   type SessionTarget,
   type SlotValueRule,
   type Turn,
@@ -230,10 +231,11 @@ export interface SessionStore {
   pick(home: string): string;
 
   /**
-   * The session under `home` with `id`, or `undefined` when the harness has not written it yet: no store, or no
-   * session of that id in it. A store or a session that is there and cannot be read is a thrown error.
+   * The session under `home` with `id` as a stream, or `undefined` when the harness has not written it yet: no
+   * store, or no session of that id in it. A store or a session that is there and cannot be read is a thrown
+   * error, at the read or as the stream is drawn.
    */
-  read(home: string, id: string): Promise<SessionDocument | undefined>;
+  read(home: string, id: string): Promise<SessionStream | undefined>;
 
   /** The files under `home` that hold the session with `id`, as they are now; none when it is not written yet. */
   files(home: string, id: string): readonly string[];
@@ -437,13 +439,16 @@ export function verifiedAt(verified: string, writtenBy?: string): string {
 }
 
 /**
- * The one line naming the versions a read session's store says outside the plug-in's line, in the store's order,
- * or nothing when every one is inside it: `<name> session written by 1.4.0; this plug-in is verified at 1.3.0`.
- * Inside the line a version takes its own rule and needs no word; above the current the store is newer than the
- * verified version, and below the floor the plug-in read what no behavior refused.
+ * The one line naming the versions a read session's store says (`writtenBy`) outside the plug-in's line, in the
+ * store's order, or nothing when every one is inside it: `<name> session written by 1.4.0; this plug-in is verified
+ * at 1.3.0`. Inside the line a version takes its own rule and needs no word; above the current the store is newer
+ * than the verified version, and below the floor the plug-in read what no behavior refused.
  */
-export function versionNotice(plugin: Harness, document: SessionDocument): string | undefined {
-  const others = (document.writtenBy ?? []).filter((version) => !withinLine(plugin.lines, version));
+export function versionNotice(
+  plugin: Harness,
+  writtenBy: readonly string[] | undefined,
+): string | undefined {
+  const others = (writtenBy ?? []).filter((version) => !withinLine(plugin.lines, version));
   if (others.length === 0) return undefined;
 
   return `${plugin.name} session ${verifiedAt(plugin.verifiedVersion, others.join(", "))}`;

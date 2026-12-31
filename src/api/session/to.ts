@@ -26,10 +26,11 @@ import {
 import { sessionOf } from "./atif.ts";
 
 /**
- * What `to` runs with: the settled harness, the trajectory as an ATIF file's path or as the document `from` gives
- * (read as a file written from it would be), the home the session lands in (made as spelled, held as the kernel
- * reaches it: madeDirectory), and the session's cwd when the trajectory records none (the kernel's directory where
- * one stands at the spelling, else the spelling: claimedDirectory).
+ * What `to` runs with: the settled harness, the trajectory as an ATIF file's path or as the document
+ * `await sessionDocumentOf(await from(options))` gives (read as a file written from it would be), the home the
+ * session lands in (made as spelled, held as the kernel reaches it: madeDirectory), and the session's cwd when the
+ * trajectory records none (the kernel's directory where one stands at the spelling, else the spelling:
+ * claimedDirectory).
  */
 export interface ToOptions {
   readonly harness: ResolvedHarness;

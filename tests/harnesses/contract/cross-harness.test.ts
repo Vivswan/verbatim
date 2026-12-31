@@ -41,6 +41,7 @@ import type { Profile } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { type Case, caseFile, conformanceCases } from "../../helpers/atif/conformance.ts";
 import { conversionDefects } from "../../helpers/atif/read_back.ts";
+import { documentRead } from "../../helpers/atif/stream.ts";
 import { asWritten } from "../../helpers/contract/derived.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
@@ -146,12 +147,7 @@ async function convert(given: SessionDocument, to: Store, home: string): Promise
     return { refusal: { message: error.message, why: error.why } };
   }
 
-  const back = await to.plugin.session.read(home, outcome.written.sessionId);
-  if (back === undefined) {
-    throw new Error(
-      `${to.plugin.name} wrote session ${outcome.written.sessionId} and reads none under ${home}`,
-    );
-  }
+  const back = await documentRead(to.plugin.session, home, outcome.written.sessionId);
 
   const dropped = outcome.dropped.map((field) => field.path);
   const reading = { trajectory: asWritten(back.trajectory), blobs: back.blobs };

@@ -54,6 +54,7 @@ import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code
 import { droppedBefore } from "../../../src/harnesses/contract/harness.ts";
 import { pathUnder, stripFields, withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
+import { sessionDocumentOf } from "../../../src/harnesses/contract/stream.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import { MODEL_VAR } from "../../../src/harnesses/example/harness/records.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
@@ -293,9 +294,9 @@ test(
     // The document as `from` gives it, off the session `to` wrote, and the file `writeAtif` writes from it.
     const home = join(fx.work, "in-memory-home");
     await to({ harness: example, atif: fx.atif("fresh"), home, workspace });
-    const object = await from({ harness: { name: "example" }, home });
+    const object = await sessionDocumentOf(await from({ harness: { name: "example" }, home }));
     const file = join(fx.work, "in-memory.atif.jsonl");
-    await writeAtif({ document: object, path: file });
+    await writeAtif({ session: object, path: file });
     const inputs = { harness: example, turn: TURN };
     // The derived paths read the one workspace, so the two requests spell the same cwd; the live check takes no
     // workspace, since a directory named is a claim the fence must show, and its remainder names no path.
@@ -739,7 +740,9 @@ test(
     try {
       const home = join(fx.work, "written-home");
       await beforeCompaction(home);
-      const written = await from({ harness: { name: "claude-code" }, home, id: SESSION_ID });
+      const written = await sessionDocumentOf(
+        await from({ harness: { name: "claude-code" }, home, id: SESSION_ID }),
+      );
       // The written session declares the harness's own tools, which the fixture profile's body lacks and the
       // missing-tools refusal would name before the gate; the gate is what this test reads, so the declaration
       // goes (an emptied one the writer refuses, having no place for the field beside its own row).
@@ -782,7 +785,7 @@ test(
   async () => {
     const home = join(fx.work, "opencode-home");
     buildStore(home, opencodeFixture("schema.json"), opencodeFixture("session.json"));
-    const foreign = await from({ harness: { name: "opencode" }, home });
+    const foreign = await sessionDocumentOf(await from({ harness: { name: "opencode" }, home }));
     const model = modelOf(foreign.trajectory);
     if (model === undefined) throw new Error("the opencode fixture names no model");
     await writeProfile(cacheRoot(process.env), { ...fixtureProfile(claudeCodeHarness), model });
@@ -1288,7 +1291,9 @@ test.each(["plain", "linked and `..`"] as const)(
       live: true,
       keepSession: spelled,
     });
-    const read = await from({ harness: { name: "example" }, home: spelled });
+    const read = await sessionDocumentOf(
+      await from({ harness: { name: "example" }, home: spelled }),
+    );
 
     expect(listed(scratch.path)).toEqual([...laid]);
     expect(exampleHarness.session.files(physical, "probe-fresh")).toHaveLength(1);

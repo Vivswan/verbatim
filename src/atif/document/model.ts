@@ -17,6 +17,11 @@ import {
   verbatimExtension,
 } from "./records.ts";
 
+/** What numbers a trajectory's steps: its header's `first_step_id`, where it declares one. */
+export interface StepNumbering {
+  readonly trajectory: { readonly first_step_id?: number };
+}
+
 /**
  * A document no drop would make writable, or gives no request for: no trajectory, a root without steps or with an
  * id a store cannot key, no model to name, a part a derivation does not render. A writer raises it before creating
@@ -84,8 +89,8 @@ export function modelOf(document: AtifTrajectory): string | undefined {
   );
 }
 
-/** The wire step id of the step at `index`: `first_step_id`, 1 where none is declared, plus the index. */
-export function stepIdAt(entry: TrajectoryWithSteps, index: number): number {
+/** The wire step id of the step at `index` of `entry`: its header's `first_step_id`, 1 where none is declared, plus the index. */
+export function stepIdAt(entry: StepNumbering, index: number): number {
   return (entry.trajectory.first_step_id ?? 1) + index;
 }
 

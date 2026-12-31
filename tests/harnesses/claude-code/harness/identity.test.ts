@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { validate, version } from "uuid";
+import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   files,
   mint,
@@ -14,6 +15,7 @@ import {
   sessionPath,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { documentRead } from "../../../helpers/atif/stream.ts";
 import { FULL_SESSION, profile, WORKSPACE, withScratch, writeUnder } from "./fixtures.ts";
 
 const OTHER = "22222222-2222-4222-8222-222222222222";
@@ -36,9 +38,9 @@ test("an unwritten session beside the written one reads as none yet with no file
 
     expect(await readById(home, OTHER)).toBeUndefined();
     expect(files(home, OTHER)).toEqual([]);
-    expect((await readById(home, written.sessionId))?.trajectory.trajectories.length).toBe(
-      (await readSession(FULL_SESSION)).trajectory.trajectories.length,
-    );
+    expect(
+      (await documentRead(harness.session, home, written.sessionId)).trajectory.trajectories.length,
+    ).toBe((await readSession(FULL_SESSION)).trajectory.trajectories.length);
     expect(files(home, written.sessionId)).toEqual([...written.paths].sort());
     expect(pick(home)).toBe(written.sessionId);
   });

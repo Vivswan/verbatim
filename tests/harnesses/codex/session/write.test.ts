@@ -43,6 +43,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { UNSPELLED_ID, UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { compact } from "../../../../src/request/util.ts";
+import { documentRead } from "../../../helpers/atif/stream.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   expectReadsBackAs,
@@ -480,8 +481,8 @@ test("a thread's provider is its newest file's last decodable settings event's, 
     expect(settings?.payload.thread_settings).toMatchObject({
       model_provider_id: "later-provider",
     });
-    const again = await harness.session.read(target, thread);
-    expect(again?.trajectory.trajectories[0]?.trajectory.agent.model?.provider).toBe(
+    const again = await documentRead(harness.session, target, thread);
+    expect(again.trajectory.trajectories[0]?.trajectory.agent.model?.provider).toBe(
       "later-provider",
     );
   });
@@ -1162,8 +1163,8 @@ test("to(from(a reverted pair)) keeps the lineage: the child byte for byte under
     );
     expect(harness.session.files(home, REVERTED.thread)).toEqual([base, child]);
 
-    const back = await harness.session.read(home, REVERTED.thread);
-    expectReadsBackAs(back as SessionDocument, document);
+    const back = await documentRead(harness.session, home, REVERTED.thread);
+    expectReadsBackAs(back, document);
   });
 });
 

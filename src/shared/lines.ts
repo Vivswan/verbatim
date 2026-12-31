@@ -10,8 +10,13 @@ import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { access, chmod, lstat, open, rename, writeFile } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
+import { comp, map, wordWrap } from "@thi.ng/transducers";
+import { iterator } from "@thi.ng/transducers-async";
 import { beside, hasLastComponent, isMissing } from "./fs.ts";
 import { stagedPath } from "./temp.ts";
+
+// How much text a piece gathers before it goes out, about one write stream buffer.
+const CHUNK_CHARS = 64 * 1024;
 
 /**
  * The JSON Lines frame of `values`: each spelled by `spell` with its newline, one chunk per value. No JSON Lines
@@ -120,6 +125,26 @@ export async function stageWrite(
     commit: () => rename(staged, destination.path),
     discard: () => sibling[Symbol.dispose](),
   };
+}
+
+/**
+ * The text of `lines` in pieces of about `size` characters: lines gather until the next would pass the size, and
+ * a line past it on its own is a piece of its own, so fewer chunks reach the destination than a line at a time
+ * hands it (a write stream and writeFile submit each chunk they are given). The gathering is wordWrap over the
+ * lines with no delimiter between them, each piece one partition, run over the async source by
+ * @thi.ng/transducers-async's iterator.
+ */
+export function chunked(
+  lines: AsyncIterable<string> | Iterable<string>,
+  size = CHUNK_CHARS,
+): AsyncIterableIterator<string> {
+  return iterator(
+    comp(
+      wordWrap(size, { delim: 0 }),
+      map((piece: readonly string[]) => piece.join("")),
+    ),
+    lines,
+  );
 }
 
 /**

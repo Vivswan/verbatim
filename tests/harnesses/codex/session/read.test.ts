@@ -34,6 +34,7 @@ import { walk } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { versionNotice } from "../../../../src/harnesses/contract/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
+import { documentRead } from "../../../helpers/atif/stream.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   type Line,
@@ -1183,7 +1184,9 @@ test("a rollout written by another version reads, carries that version, and is n
   expect(header?.agent.version).toBe("0.178.0");
   expect(data.harness).toEqual({ name: "codex", version: "0.178.0" });
   expect(document.writtenBy).toEqual(["0.178.0"]);
-  expect(versionNotice(harness, document)).toMatch(withVersions(/^codex session/, "0.178.0"));
+  expect(versionNotice(harness, document.writtenBy)).toMatch(
+    withVersions(/^codex session/, "0.178.0"),
+  );
   expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
 });
 
@@ -1368,9 +1371,9 @@ test("a reverted rollout held under archived_sessions alone reads by the thread 
   layPair(home.path);
   renameSync(join(home.path, "sessions"), join(home.path, "archived_sessions"));
 
-  const byId = await harness.session.read(home.path, REVERTED.thread);
+  const byId = await documentRead(harness.session, home.path, REVERTED.thread);
 
-  const read = byId?.trajectory.trajectories[0]?.steps.flatMap(texts);
+  const read = byId.trajectory.trajectories[0]?.steps.flatMap(texts);
   expect(read).toContain("Third question.");
   expect(read).not.toContain("Second question.");
 });
@@ -1396,13 +1399,12 @@ test("a reverted rollout under a home reads through the home's sessions tree, th
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
   const laid = layPair(home.path);
   const byPath = await read(laid.child);
-  const byId = await harness.session.read(home.path, REVERTED.thread);
+  const byId = await documentRead(harness.session, home.path, REVERTED.thread);
 
-  expect(byId).toBeDefined();
-  expect(byId?.trajectory.trajectories[0]?.steps.flatMap(texts)).toEqual(
+  expect(byId.trajectory.trajectories[0]?.steps.flatMap(texts)).toEqual(
     byPath.trajectory.trajectories[0]?.steps.flatMap(texts),
   );
-  expect(byId?.trajectory.trajectories[0]?.steps.flatMap(texts)).toContain("Third question.");
+  expect(byId.trajectory.trajectories[0]?.steps.flatMap(texts)).toContain("Third question.");
 });
 
 // Each refusal names the file and what the base does not give: the retained prefix is the base's bytes before the

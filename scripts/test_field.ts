@@ -44,6 +44,7 @@ import type { Harness } from "../src/harnesses/contract/harness.ts";
 import { headerLines } from "../src/harnesses/contract/launch.ts";
 import type { Endpoint, Header, Roots } from "../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../src/harnesses/contract/registry.ts";
+import { sessionDocumentOf } from "../src/harnesses/contract/stream.ts";
 import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
 import { DIALECTS } from "../src/request/dialects.ts";
 import { KEY_HEADERS, type KeyHeader, requestHeaders } from "../src/request/records.ts";
@@ -378,7 +379,7 @@ function childEnvironment(own: Readonly<Record<string, string>>): Record<string,
 function stepsHeld(plugin: Harness, home: string, sessionId: string): Promise<number> {
   return plugin.session
     .read(home, sessionId)
-    .then((held) => (held === undefined ? 0 : stepCount(held)));
+    .then(async (held) => (held === undefined ? 0 : stepCount(await sessionDocumentOf(held))));
 }
 
 // The error's class a provider's reply carries, never its message, which may quote the request.

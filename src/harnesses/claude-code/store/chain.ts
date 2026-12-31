@@ -8,12 +8,18 @@
 // index of the rows, a node of ids and links per chain row, so a file is indexed in one pass and no row is held.
 
 import { flat } from "tree-visit";
-import type { ChainRow, Row, StoreRow } from "../harness/records.ts";
-import { COMPACT_BOUNDARY, isChainRow, LAST_PROMPT_KIND } from "../harness/records.ts";
+import type { ChainRow, Row, StoreRow, UserRow } from "../harness/records.ts";
+import {
+  COMPACT_BOUNDARY,
+  isChainRow,
+  isSyntheticRow,
+  LAST_PROMPT_KIND,
+} from "../harness/records.ts";
+import { headResultsOf, isCallBlock } from "./parts.ts";
 import { callIdsOf, resultIdsOf } from "./retained.ts";
 import type { Line } from "./rows.ts";
 
-/** What the walk reads of a chain row, held in place of the row: its line, its links, and the ids it carries. */
+/** What the walk reads of a chain row, held in place of the row: its line, its links, the ids it carries, and what the reader makes of it. */
 interface Node {
   readonly line: number;
   readonly uuid: string;
@@ -21,10 +27,19 @@ interface Node {
   readonly logicalParentUuid: string | undefined;
   /** Whether the row is a compaction's boundary, which starts a tree of its own. */
   readonly boundary: boolean;
-  /** The response a row of a response belongs to, by its message id. */
+  /** The response a row of the model's belongs to, by its message id; none for any other row, the harness's own response included. */
   readonly messageId: string | undefined;
+  /** The calls the row makes as the harness answers them, by every `tool_use` block's id (pulledResults). */
   readonly callIds: readonly string[];
+  /** The calls the row makes as the reader reads them, the blocks that read as actions alone (isCallBlock), which a result joins. */
+  readonly actionIds: readonly string[];
   readonly resultIds: readonly string[];
+  /**
+   * Whether the row's kind, read on the chain, ends a compaction's wait for its summary (closesCompaction). A
+   * response's later rows add to the draft the reader holds for it (session/read.ts Builder), so of a response
+   * only the row opening it closes one, which settledLines tells apart.
+   */
+  readonly closes: boolean;
 }
 
 /** The forest: every chain row in file order, found by uuid, with the later rows each one is the parent of. */
@@ -40,6 +55,37 @@ interface Tree {
   readonly members: readonly Node[];
 }
 
+// Whether a user row read on the chain gives a step of the user's: a plain turn, a summary (which joins its
+// compaction instead), or the turn after a result row's results; a turn the harness wrote (`isMeta`, a summary
+// without a compaction to join) is the system's, and a row of results alone gives no step.
+function userRowCloses(row: UserRow): boolean {
+  const { content } = row.message;
+  if (typeof content === "string") return row.isCompactSummary === true || row.isMeta !== true;
+
+  const results = headResultsOf(content);
+  if (results.length > 0) {
+    return content.length > results.length && row.isMeta !== true && row.isCompactSummary !== true;
+  }
+
+  return row.isMeta !== true && row.isCompactSummary !== true;
+}
+
+// Whether the row, read on the chain, ends the latest compaction's wait for its summary (session/read.ts
+// openCompaction): a step of the user's or the model's ends it, a summary joins it, a later boundary stands in
+// front of it; the system's steps, an attachment's and a notice's among them, leave it open.
+function closesCompaction(row: ChainRow): boolean {
+  switch (row.type) {
+    case "assistant":
+      return !isSyntheticRow(row);
+    case "system":
+      return row.subtype === COMPACT_BOUNDARY;
+    case "attachment":
+      return false;
+    case "user":
+      return userRowCloses(row);
+  }
+}
+
 function nodeOf(row: ChainRow, line: number): Node {
   return {
     line,
@@ -48,9 +94,14 @@ function nodeOf(row: ChainRow, line: number): Node {
     logicalParentUuid:
       typeof row.logicalParentUuid === "string" ? row.logicalParentUuid : undefined,
     boundary: row.type === "system" && row.subtype === COMPACT_BOUNDARY,
-    messageId: row.type === "assistant" ? row.message.id : undefined,
+    messageId: row.type === "assistant" && !isSyntheticRow(row) ? row.message.id : undefined,
     callIds: callIdsOf(row),
+    actionIds:
+      row.type === "assistant"
+        ? row.message.content.filter(isCallBlock).map((block) => block.id)
+        : [],
     resultIds: resultIdsOf(row),
+    closes: closesCompaction(row),
   };
 }
 
@@ -239,6 +290,75 @@ export class ChainIndex {
     const live = new Set([...chain, ...pulledResults(forest, chain)]);
 
     return new Set(forest.nodes.flatMap((node) => (live.has(node) ? [] : [node.line])));
+  }
+
+  /**
+   * For each chain row on the chain (the lines `dead` names left out), by its line, the line after which no later
+   * row changes the step that row opens, so the reader gives the step away then: a response settles at the last of
+   * its rows and of the result rows answering its calls (each result to the response whose action the reader
+   * joins it to, the latest response making the call among those opened so far), a boundary at the next row that
+   * ends its wait for a summary (closesCompaction, of a response's rows the one opening it), else at the chain's
+   * last row, and any other row at itself.
+   */
+  settledLines(dead: ReadonlySet<number>): ReadonlyMap<number, number> {
+    const live = this.#nodes.filter((node) => !dead.has(node.line));
+    const settled = new Map<number, number>();
+    const closing = new Set<number>();
+    const responses = new Responses();
+    for (const node of live) {
+      const opened = responses.opened(node);
+      settled.set(opened, node.line);
+      if (node.closes && opened === node.line) closing.add(node.line);
+      for (const id of node.resultIds) {
+        const answered = responses.holding(id);
+        if (answered !== undefined) settled.set(answered, node.line);
+      }
+    }
+    settleBoundaries(live, closing, settled);
+
+    return settled;
+  }
+}
+
+// Walked from the end, each boundary meets the closing row nearest after it; none leaves it at the chain's end.
+function settleBoundaries(
+  live: readonly Node[],
+  closing: ReadonlySet<number>,
+  settled: Map<number, number>,
+): void {
+  let close = live.at(-1)?.line;
+  for (const node of live.toReversed()) {
+    if (node.boundary) settled.set(node.line, close ?? node.line);
+    if (closing.has(node.line)) close = node.line;
+  }
+}
+
+/** The responses opened so far by their first row's line, and the response each call was last made by, as the reader keeps them (session/read.ts Builder). */
+class Responses {
+  readonly #opened = new Map<string, number>();
+  readonly #holder = new Map<string, string>();
+
+  /** Takes a row and gives the line the step it adds to opened at: a response row its response's first row (the row's actions pass to that response where no later-opened one holds them), any other row its own. */
+  opened(node: Node): number {
+    if (node.messageId === undefined) return node.line;
+
+    const first = this.#opened.get(node.messageId) ?? node.line;
+    this.#opened.set(node.messageId, first);
+    for (const id of node.actionIds) {
+      const held = this.#holder.get(id);
+      if (held === undefined || (this.#opened.get(held) ?? 0) <= first) {
+        this.#holder.set(id, node.messageId);
+      }
+    }
+
+    return first;
+  }
+
+  /** The line the response holding call `id` opened at; none where no response made it. */
+  holding(id: string): number | undefined {
+    const held = this.#holder.get(id);
+
+    return held === undefined ? undefined : this.#opened.get(held);
   }
 }
 

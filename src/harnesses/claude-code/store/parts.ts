@@ -118,10 +118,25 @@ function mediaPartOf(
   };
 }
 
-function toolUsePartOf(block: Block): ReadPart | undefined {
-  if (typeof block.id !== "string" || typeof block.name !== "string") return undefined;
-  if (!isJsonObject(block.input)) return undefined;
+/** A `tool_use` block that reads as a call (an action part): a string id, a string name, and an object input. */
+export interface CallBlock extends Block {
+  readonly type: "tool_use";
+  readonly id: string;
+  readonly name: string;
+  readonly input: JsonObject;
+}
 
+/** Whether a block reads as a call (an action part, CallBlock); any other `tool_use` reads as data. */
+export function isCallBlock(block: Block): block is CallBlock {
+  return (
+    block.type === "tool_use" &&
+    typeof block.id === "string" &&
+    typeof block.name === "string" &&
+    isJsonObject(block.input)
+  );
+}
+
+function toolUsePartOf(block: CallBlock): ReadPart {
   const extras = extrasOf(block, BUILT_KEYS.action);
   // An empty input is the block's spelling of no arguments, so the reader gives none back.
   const action: Action = {
@@ -151,10 +166,7 @@ export function partOfBlock(block: Block, injected?: string): ReadPart {
     if (read !== undefined) return read;
   }
 
-  if (block.type === "tool_use") {
-    const read = toolUsePartOf(block);
-    if (read !== undefined) return read;
-  }
+  if (isCallBlock(block)) return toolUsePartOf(block);
 
   return { part: { type: "data", data: { ...block } as unknown as JsonObject } };
 }
