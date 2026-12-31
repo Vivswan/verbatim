@@ -615,6 +615,15 @@ test(
       expect(callers(off)).toEqual(callers(on).map(() => "absent"));
       expect(on.headers["anthropic-beta"]).toBe(betas);
       expect(off.headers["anthropic-beta"]).toBe("example-beta-2026-01-01,fixture-beta-2026-02-02");
+      // The turn's system message announces the deferred listing with tool search on and not with it off (fenced
+      // resumes of a hand-authored session the harness reads as its own, under fable); the fixture's heading spells
+      // the listing's opening. Without the derive's piece filter under such a row the off case announces it.
+      const announcesListing = (request: Request): boolean =>
+        texts((request.messages ?? []).at(-1)).some((text) =>
+          text.includes("deferred tools are now available via ToolSearch"),
+        );
+      expect(announcesListing(on)).toBe(true);
+      expect(announcesListing(off)).toBe(false);
 
       // A name the row lacks, deferred or own, comes from the member request as the binary's own (a planted row
       // without ToolSearch and Write under fable); a profile without the member, or a name neither holds, refuses.
