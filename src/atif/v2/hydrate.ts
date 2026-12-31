@@ -75,9 +75,9 @@ type CostFields = Pick<Mutable<FinalMetrics>, "total_cost_usd" | "cost_source">;
 
 // Whether the step's content holds a part besides its action markers: the one thing hydration reads of a step's
 // content, so a summary keeps it as at most one empty data part and reads no part's payload, one missing or null
-// included; the writer's check judges the step's own line.
+// included, nor a part that is null; the writer's check judges the step's own line.
 function hasModelContent(step: Step): boolean {
-  return (step.content ?? []).some((part) => part.type !== "action");
+  return (step.content ?? []).some((part) => part?.type !== "action");
 }
 
 const MODEL_CONTENT: ContentPart = { type: "data", data: {} };

@@ -29,6 +29,7 @@ import {
   type Step,
 } from "../../../src/atif/document/records.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
+import { EXIT_USAGE } from "../../../src/cli/app/records.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
@@ -46,6 +47,10 @@ import {
 const V8_MAX_STRING_LENGTH = 0x1fffffe8;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";
 const WRITE_SESSION_ID = "44444444-4444-4444-8444-444444444444";
+const LONG_LINE_SESSION_ID = "55555555-5555-4555-8555-555555555556";
+// The pieces of the one line past the cap: 1 MiB of text each, one more than the cap holds.
+const LONG_LINE_PIECE = 1024 * 1024;
+const LONG_LINE_PIECES = Math.floor(V8_MAX_STRING_LENGTH / LONG_LINE_PIECE) + 1;
 const WORKSPACE = "/home/example/project";
 const PAD_BYTES = 100 * 1024 * 1024;
 const PAD_LINES = 6;
@@ -171,6 +176,25 @@ function* paddedLines(): Generator<string> {
   yield `${JSON.stringify(USER_ROW)}\n`;
   const pad = " ".repeat(PAD_BYTES);
   for (let index = 0; index < PAD_LINES; index += 1) yield `${pad}\n`;
+}
+
+// The long line's pieces: the first row, then a second user row whose text runs past the cap, spelled in pieces so
+// no string here holds the line either.
+function* longLinePieces(): Generator<string> {
+  const first = { ...USER_ROW, sessionId: LONG_LINE_SESSION_ID };
+  yield `${JSON.stringify(first)}\n`;
+  const second = {
+    ...first,
+    parentUuid: first.uuid,
+    uuid: "00000000-0000-4000-8000-000000000002",
+    timestamp: "2026-03-04T09:00:01.000Z",
+    message: { role: "user", content: "MARK" },
+  };
+  const [head = "", tail = ""] = JSON.stringify(second).split('"MARK"');
+  yield `${head}"`;
+  const piece = "x".repeat(LONG_LINE_PIECE);
+  for (let index = 0; index < LONG_LINE_PIECES; index += 1) yield piece;
+  yield `"${tail}\n`;
 }
 
 // The write's lines: RETAINED_ROWS user rows chained by uuid, each carrying RETAINED_BYTES of text the reader keeps.
@@ -333,6 +357,36 @@ test(
       .split("\n")
       .map((line) => JSON.parse(line) as { type: string });
     expect(records.filter((record) => record.type === "step")).toHaveLength(1);
+  },
+  CAP,
+);
+
+// A line past what one string holds here stopped the reader with the engine's own RangeError at the line join; the
+// store refuses it at its file and line instead, the named boundary a file past the cap (the test above) stands
+// inside of; lines.test.ts pins the limit's edge, the line number and the decoder's last bytes at a small limit.
+test(
+  "the built CLI under node refuses a session file whose one line is past the engine's maximum string length, naming the file and the line",
+  async () => {
+    const home = join(scratch.path, "long-line-home");
+    const path = await plantSession(home, WORKSPACE, LONG_LINE_SESSION_ID, longLinePieces());
+    expect(statSync(path).size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
+
+    const read = node([
+      join(dist, "cli.js"),
+      "from",
+      "claude-code",
+      "--home",
+      home,
+      "--id",
+      LONG_LINE_SESSION_ID,
+    ]);
+    expect(read.code).toBe(EXIT_USAGE);
+    expect(read.stderr).toContain(
+      `${path}:2: a line of more than ${V8_MAX_STRING_LENGTH} UTF-16 code units, more than this reader holds as one string`,
+    );
+    expect(read.stderr).not.toContain("Invalid string length");
+
+    rmSync(home, { recursive: true, force: true });
   },
   CAP,
 );

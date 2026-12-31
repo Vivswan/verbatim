@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { getInUnsafe } from "@thi.ng/paths";
+import { maxBy } from "es-toolkit";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import type { ReferenceField } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
@@ -359,6 +360,20 @@ function number(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
+// The row of a response the reader takes the counts from: the one with the highest block index (the reader
+// refuses a repeated index), each row of a response carrying its own usage.
+function lastRowOf(group: readonly Row[]): Row | undefined {
+  return maxBy(group, (row) => number(row.apiBlockIndex));
+}
+
+// The output a usage stands for: the thinking tokens the row counts apart are inside it (session/counts.ts), so
+// a step below its row's raw output, or below the thinking count, is still a violation.
+function outputOf(usage: Record<string, unknown>): number {
+  const details = isJsonObject(usage.output_tokens_details) ? usage.output_tokens_details : {};
+
+  return Math.max(number(usage.output_tokens), number(details.thinking_tokens));
+}
+
 // The agent steps of the trajectory against the response rows on the chain the reader takes (store/chain.ts; a
 // response on a branch the harness left is no step, nor is the harness's own synthetic row), in order: the counts
 // the step speaks for and the text of every text part are in the rows.
@@ -381,7 +396,7 @@ function contentViolations(steps: readonly Step[], rows: readonly Row[]): string
 
   agents.forEach((step, index) => {
     const group = responses[index] ?? [];
-    const usage = usageOf(group[0] ?? { type: "assistant" });
+    const usage = usageOf(lastRowOf(group) ?? { type: "assistant" });
     const metrics = step.metrics;
     const total =
       number(usage.input_tokens) +
@@ -389,7 +404,7 @@ function contentViolations(steps: readonly Step[], rows: readonly Row[]): string
       number(usage.cache_creation_input_tokens);
     const checks: [string, number | undefined, number][] = [
       ["input_tokens", metrics?.input_tokens, total],
-      ["output_tokens", metrics?.output_tokens, number(usage.output_tokens)],
+      ["output_tokens", metrics?.output_tokens, outputOf(usage)],
       ["cache_read_tokens", metrics?.cache_read_tokens, number(usage.cache_read_input_tokens)],
       [
         "cache_write_tokens",

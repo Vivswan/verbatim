@@ -11,7 +11,7 @@ import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { fileLines, lines } from "../../../shared/lines.ts";
+import { fileLines, lines, namedLines } from "../../../shared/lines.ts";
 import { verifiedAt } from "../../contract/harness/harness.ts";
 import {
   type BodyLine,
@@ -191,7 +191,8 @@ function placed(
 
 // A rollout from its rows, each a line of the file: the first the header, held to its shape, the rest body lines
 // held to theirs, numbered from 1 as the file numbers them; no string ever holds more than one row.
-async function rolloutOf(path: string, rows: AsyncGenerator<string>): Promise<Rollout> {
+async function rolloutOf(path: string, given: AsyncGenerator<string>): Promise<Rollout> {
+  const rows = namedLines(given, (error) => refusal(`${path}:${error.line}`, error.detail));
   const head = await rows.next();
   const header = checkedHeader(`${path}:1`, parseJson(`${path}:1`, head.done ? "" : head.value));
   const paginated = header.payload.history_mode === PAGINATED;

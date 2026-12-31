@@ -46,6 +46,7 @@ import {
   standingOutput,
 } from "./parts.ts";
 import {
+  ABOVE_OUTPUT,
   ACTION_ORDER,
   ALL_REFUSED,
   BELOW_CACHE,
@@ -197,6 +198,9 @@ function checkMetrics(
   knownRecord(out, metrics, at, { kept: KEPT.metrics, noField: NO_FIELD });
   for (const count of ZERO_COUNTS) {
     if (metrics[count] === 0) refuseField(out, [...at, count], ZERO_COUNT);
+  }
+  if ((metrics.reasoning_tokens ?? 0) > output) {
+    refuseField(out, [...at, "reasoning_tokens"], ABOVE_OUTPUT);
   }
   const { cache_read_tokens = 0, cache_write_tokens = 0 } = metrics;
   if (input >= cache_read_tokens + cache_write_tokens) return;

@@ -70,6 +70,8 @@ export const NO_STEP =
   "a session file holds at least one row, and this trajectory has no step left to write";
 export const ZERO_COUNT =
   "a zero cache or reasoning count reads back as absent; name no count or a positive one";
+export const ABOVE_OUTPUT =
+  "reasoning_tokens is above output_tokens, which includes it, so the step reads back with the output raised to it";
 export const BOUNDARY_FIELDS =
   "a boundary row writes the compaction's trigger, tokens_before, and tokens_after; this one lacks one, so the step has no row";
 export const NO_BLOCK = "has no block in the Messages API";

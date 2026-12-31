@@ -6,6 +6,7 @@
 //                                   line arrives in 1600 chunks of 64 KiB)
 //   @std/streams DelimiterStream -> its npm distribution names no license, which the notices gate requires, and types
 //                                   its streams as the DOM's, which neither typecheck takes for node's pipeThrough
+import { constants as bufferConstants } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { access, chmod, lstat, open, rename, writeFile } from "node:fs/promises";
@@ -147,35 +148,93 @@ export function chunked(
   );
 }
 
+/** The words for a line past `limit` UTF-16 code units, which this reader cannot hold as one string. */
+export function tooLongText(limit: number): string {
+  return `a line of more than ${limit} UTF-16 code units, more than this reader holds as one string`;
+}
+
+/** A line past what this reader holds as one string (the engine's maximum, in UTF-16 code units): named by its number in place of the engine's own RangeError. */
+export class LineTooLongError extends RangeError {
+  readonly line: number;
+  readonly limit: number;
+  /** The words without the line, for a reader that names the file and line itself. */
+  readonly detail: string;
+
+  constructor(line: number, limit: number) {
+    const detail = tooLongText(limit);
+    super(`line ${line}: ${detail}`);
+    this.name = "LineTooLongError";
+    this.line = line;
+    this.limit = limit;
+    this.detail = detail;
+  }
+}
+
+/**
+ * The lines of `lines` with a LineTooLongError raised among them replaced by `name` of it: a reader names the file
+ * it reads in its own refusal, whichever draw of the lines (the first one included) meets the line.
+ */
+export async function* namedLines(
+  lines: AsyncIterable<string>,
+  name: (error: LineTooLongError) => Error,
+): AsyncGenerator<string> {
+  try {
+    yield* lines;
+  } catch (error) {
+    throw error instanceof LineTooLongError ? name(error) : error;
+  }
+}
+
 /**
  * The lines of `chunks` decoded as UTF-8, without their newlines: a carriage return stays, an empty line between two
  * newlines is given, a final newline ends the last line, and a last line without one is given as it stands.
+ *
+ * @throws {LineTooLongError} a line holds more than `limit` UTF-16 code units (the engine's maximum string, where
+ *   none is given), named by its number before the engine refuses to join it
  */
-export async function* lines(chunks: AsyncIterable<Buffer>): AsyncGenerator<string> {
+export async function* lines(
+  chunks: AsyncIterable<Buffer>,
+  limit = bufferConstants.MAX_STRING_LENGTH,
+): AsyncGenerator<string> {
   const decoder = new StringDecoder("utf8");
   const pieces: string[] = [];
+  let held = 0;
+  let line = 1;
+  const take = (text: string): void => {
+    if (held + text.length > limit) throw new LineTooLongError(line, limit);
+    held += text.length;
+    pieces.push(text);
+  };
   for await (const chunk of chunks) {
     let text = decoder.write(chunk);
     for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n")) {
-      pieces.push(text.slice(0, at));
+      take(text.slice(0, at));
       yield pieces.join("");
       pieces.length = 0;
+      held = 0;
+      line += 1;
       text = text.slice(at + 1);
     }
-    if (text.length > 0) pieces.push(text);
+    if (text.length > 0) take(text);
   }
 
-  const last = pieces.join("") + decoder.end();
+  take(decoder.end());
+  const last = pieces.join("");
   if (last.length > 0) yield last;
 }
 
 /**
  * The lines of the file at `path`, as `lines` gives them, read in pieces of `highWaterMark` bytes (the stream's
- * default when none); the file is closed when the iteration ends, a refusal that ends it early included.
+ * default when none) and held to `limit` UTF-16 code units each (the engine's maximum string when none); the file
+ * is closed when the iteration ends, a refusal that ends it early included.
  */
-export async function* fileLines(path: string, highWaterMark?: number): AsyncGenerator<string> {
+export async function* fileLines(
+  path: string,
+  highWaterMark?: number,
+  limit?: number,
+): AsyncGenerator<string> {
   // autoClose is off: the stream's end leaves the descriptor open and the handle's disposal closes it; an early exit
   // destroys the stream, which closes it on its own.
   await using handle = await open(path);
-  yield* lines(handle.createReadStream({ highWaterMark, autoClose: false }));
+  yield* lines(handle.createReadStream({ highWaterMark, autoClose: false }), limit);
 }

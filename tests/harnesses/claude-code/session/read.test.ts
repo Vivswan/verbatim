@@ -48,6 +48,13 @@ import {
   WORKSPACE,
   withScratch,
 } from "../harness/fixtures.ts";
+import {
+  callsSession,
+  cutShortRows,
+  expectWrittenByteEqual,
+  sessionPath,
+  uuidAt,
+} from "../harness/hand-built.ts";
 
 const HELLO_DIGEST = "urn:sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
@@ -664,5 +671,31 @@ test.each([
     await expect(
       readSession(join(home, relative(UNLINKED_HOME, UNLINKED_SESSION))),
     ).rejects.toMatchObject({ name: "StoreError", refusal: { rule: "meta-shape", field } });
+  });
+});
+
+// A response the harness cut short on 2.1.353 writes its usage with output_tokens 0 beside the thinking count it
+// kept (output_tokens_details.thinking_tokens); the Messages API counts thinking tokens as output, and ATIF admits
+// reasoning only inside output, so the step's output includes them, read from the response's last row, the
+// writer admits the document, and each row's own counters on its record write back unchanged (counts.ts).
+test("a response whose rows' output_tokens stand below their thinking tokens reads as output including them from its last row, writes, and writes back unchanged", async () => {
+  await withScratch(async (home) => {
+    const session = await callsSession(
+      home,
+      ["toolu_a"],
+      [{ ids: ["toolu_a"] }],
+      cutShortRows([uuidAt(7), uuidAt(8)], "2026-03-04T09:00:03.000Z"),
+    );
+    const last = session.trajectory.trajectories[0]?.steps.at(-1);
+
+    expect(last?.metrics).toEqual({
+      input_tokens: 4,
+      output_tokens: 9,
+      cache_read_tokens: 3,
+      reasoning_tokens: 9,
+      response_id: "msg_cut",
+    });
+    expect(() => atifText(session.trajectory)).not.toThrow();
+    await expectWrittenByteEqual(session, sessionPath(home), join(home, "out"));
   });
 });

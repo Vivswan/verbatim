@@ -11,7 +11,7 @@ import { pick } from "es-toolkit";
 import pointer from "json-pointer";
 import { beside } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, ownValue } from "../../shared/json.ts";
-import { lines } from "../../shared/lines.ts";
+import { lines, namedLines } from "../../shared/lines.ts";
 import {
   ARCHIVE_MAGIC_BYTES,
   type BlobStore,
@@ -1193,9 +1193,14 @@ async function* fromStart(
 // reads; every other format is read whole, a v1 document being one JSON value and the two events formats refused
 // by name.
 async function parseLines(
-  lines: AsyncIterableIterator<string>,
+  given: AsyncIterableIterator<string>,
   path: string,
 ): Promise<AtifReadResult & { readonly format: AtifFormat }> {
+  // A line past what one string holds is a framing refusal at its line, from whichever draw meets it.
+  const lines = namedLines(
+    given,
+    (error) => new AtifError("invalid-document-framing", `${path}: ${error.detail}`, error.line),
+  );
   const first = await lines.next();
   const opening = first.done ? "" : first.value;
   const format = detectAtifFormat(opening);

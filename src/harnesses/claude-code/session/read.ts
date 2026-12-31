@@ -31,7 +31,6 @@ import {
   verbatimExtension,
 } from "../../../atif/document/records.ts";
 import { endAfter } from "../../../atif/v2/hydrate.ts";
-import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   SessionDocument,
@@ -79,6 +78,7 @@ import {
 } from "../store/parts.ts";
 import { type Line, readJson, readRows, StoreError, type Where, whereOf } from "../store/rows.ts";
 import { faultOf } from "../store/schema.ts";
+import { countsOf } from "./counts.ts";
 import { locate } from "./locate.ts";
 
 const SUBAGENT_REASON = "subagent";
@@ -223,19 +223,9 @@ function recordOf(step: Step): RowRecord {
   return verbatimExtension("step", step)?.record as unknown as RowRecord;
 }
 
-// A zero cache or reasoning count is the count's absence; leaving it out keeps a step equal to one that never had it.
+// The row's counts as countsOf reads them (the output including the thinking tokens), with the response's id.
 function metricsOf(last: ResponseRow): StepMetrics {
-  const usage = anthropic.parseUsage(last.usage);
-  const { cache_read_tokens, cache_write_tokens, reasoning_tokens } = usage;
-
-  return {
-    input_tokens: usage.input_tokens,
-    output_tokens: usage.output_tokens,
-    ...(cache_read_tokens === 0 ? {} : { cache_read_tokens }),
-    ...(cache_write_tokens === 0 ? {} : { cache_write_tokens }),
-    ...(reasoning_tokens === 0 ? {} : { reasoning_tokens }),
-    response_id: last.messageId,
-  };
+  return { ...countsOf(last.usage), response_id: last.messageId };
 }
 
 function responseRowOf(row: AssistantRow): ResponseRow {

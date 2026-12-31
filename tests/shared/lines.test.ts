@@ -15,7 +15,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { chunked, framed, lines, writeStaged } from "../../src/shared/lines.ts";
+import {
+  chunked,
+  fileLines,
+  framed,
+  LineTooLongError,
+  lines,
+  namedLines,
+  writeStaged,
+} from "../../src/shared/lines.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../helpers/host/child.ts";
 
 // A child under node, the shipped runtime, writing lines that never end, so a signal finds the write in flight:
@@ -49,6 +57,58 @@ async function* pieces(text: string, width: number): AsyncGenerator<Buffer> {
 
 test.each(WIDTHS)("the lines come whole from pieces of %d bytes", async (width) => {
   expect(await Array.fromAsync(lines(pieces(TEXT, width)))).toEqual(LINES);
+});
+
+// A line past what one string holds is named by its number before the engine's own RangeError at the join: a
+// line at the limit passes, one code unit past it throws, the count restarts at each newline, and the decoder's
+// last bytes (an incomplete sequence ending the file, read back as U+FFFD) count toward the last line.
+test("a line past the limit throws LineTooLongError naming its line, at the limit's edge and at the decoder's last bytes", async () => {
+  async function* chunks(parts: readonly Buffer[]): AsyncGenerator<Buffer> {
+    yield* parts;
+  }
+  const all = (parts: readonly Buffer[], limit: number) =>
+    Array.fromAsync(lines(chunks(parts), limit));
+
+  await expect(all([Buffer.from("abcdefgh\nij")], 8)).resolves.toEqual(["abcdefgh", "ij"]);
+  await expect(all([Buffer.from("abcdefghi\n")], 8)).rejects.toThrow(new LineTooLongError(1, 8));
+  await expect(all([Buffer.from("ab\ncdefghijk")], 8)).rejects.toThrow(new LineTooLongError(2, 8));
+  await expect(
+    all([Buffer.from("abcd"), Buffer.from("efgh"), Buffer.from([0xe2])], 8),
+  ).rejects.toThrow(new LineTooLongError(1, 8));
+  await expect(all([Buffer.from("abcdefg"), Buffer.from([0xe2])], 8)).resolves.toEqual([
+    "abcdefg\ufffd",
+  ]);
+});
+
+// A reader names the file in its own refusal through namedLines, whichever draw meets the line: the first draw
+// (an opening line past the limit) and a later one map alike, another error passes through as it is, and a file
+// read through fileLines at a limit names the line it meets.
+test("namedLines maps LineTooLongError from the first draw and a later one, passes other errors through, and fileLines holds its lines to the limit", async () => {
+  async function* tooLong(after: readonly string[]): AsyncGenerator<string> {
+    yield* after;
+    throw new LineTooLongError(after.length + 1, 8);
+  }
+  async function* broken(): AsyncGenerator<string> {
+    yield "a";
+    throw new Error("the disk went away");
+  }
+  const name = (error: LineTooLongError) => new Error(`file.jsonl:${error.line}: ${error.detail}`);
+
+  await expect(namedLines(tooLong([]), name).next()).rejects.toThrow(
+    `file.jsonl:1: ${new LineTooLongError(1, 8).detail}`,
+  );
+  await expect(Array.fromAsync(namedLines(tooLong(["a", "b"]), name))).rejects.toThrow(
+    "file.jsonl:3: a line of more than 8 UTF-16 code units",
+  );
+  await expect(Array.fromAsync(namedLines(broken(), name))).rejects.toThrow("the disk went away");
+
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
+  const file = join(dir.path, "rows.jsonl");
+  writeFileSync(file, "ab\ncdefghijk\n");
+  await expect(Array.fromAsync(fileLines(file, undefined, 8))).rejects.toThrow(
+    new LineTooLongError(2, 8),
+  );
+  await expect(Array.fromAsync(fileLines(file))).resolves.toEqual(["ab", "cdefghijk"]);
 });
 
 // The pieces gather whole lines up to the size and split none: a piece reaching the size exactly ends there, the

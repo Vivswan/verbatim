@@ -201,6 +201,15 @@ const REFUSED: readonly (readonly [name: string, step: Step, rule: RuleSlug])[] 
     },
     "invalid-content-part",
   ],
+  [
+    "a part that is null",
+    {
+      source: "user",
+      start_time: "2026-03-04T10:00:00Z",
+      content: [null as unknown as ContentPart],
+    },
+    "invalid-content-part",
+  ],
 ];
 
 test.each(REFUSED)(

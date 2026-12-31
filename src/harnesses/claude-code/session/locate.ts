@@ -17,7 +17,7 @@ import { Schema } from "effect";
 import { v5 } from "uuid";
 import { isDirectorySync, isPresent } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { fileLines } from "../../../shared/lines.ts";
+import { fileLines, type LineTooLongError, namedLines } from "../../../shared/lines.ts";
 import { isChainKind, PROJECTS_DIR, SESSION_SUFFIX } from "../harness/records.ts";
 import { taskDirectory } from "../store/tasks.ts";
 
@@ -128,13 +128,19 @@ export function files(home: string, id: string): readonly string[] {
   return [path, ...filesUnder(join(dirname(path), id)), ...filesUnder(taskDirectory(home, id))];
 }
 
+// A line past what one string holds, named with the file as the store names it (store/rows.ts).
+function tooLong(file: string): (error: LineTooLongError) => Error {
+  return (error) =>
+    new Error(`${file}:${error.line}: ${error.detail}, so the file is no session file`);
+}
+
 // The first chain row's identity, the two fields that place a session file, read no further than that row; a
 // line that is no JSON refuses the whole file, since the reader would read nothing after it either.
 async function identityOf(
   file: string,
 ): Promise<{ readonly sessionId: string; readonly cwd: string }> {
   let index = 0;
-  for await (const text of fileLines(file)) {
+  for await (const text of namedLines(fileLines(file), tooLong(file))) {
     index += 1;
     if (text.trim() === "") continue;
 

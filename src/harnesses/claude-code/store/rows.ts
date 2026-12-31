@@ -6,7 +6,12 @@
 import { readFileSync } from "node:fs";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { fileLines } from "../../../shared/lines.ts";
+import {
+  fileLines,
+  type LineTooLongError,
+  namedLines,
+  tooLongText,
+} from "../../../shared/lines.ts";
 import { verifiedAt } from "../../contract/harness/harness.ts";
 import {
   type ChainKind,
@@ -51,6 +56,7 @@ export interface Where {
  */
 export type StoreRefusal =
   | { readonly rule: "unreadable"; readonly detail: string }
+  | { readonly rule: "line-too-long"; readonly limit: number }
   | { readonly rule: "not-json"; readonly detail: string }
   | { readonly rule: "no-row" }
   | { readonly rule: "unknown-row"; readonly row: string }
@@ -70,6 +76,8 @@ function refusalText(refusal: StoreRefusal): string {
   switch (refusal.rule) {
     case "unreadable":
       return `cannot be read: ${refusal.detail}`;
+    case "line-too-long":
+      return tooLongText(refusal.limit);
     case "not-json":
       return `not JSON: ${refusal.detail}`;
     case "no-row":
@@ -197,11 +205,14 @@ export function readJson(where: Where): unknown {
  * The rows of a session file, in file order, each given as its line is read (a session file can outgrow one string,
  * and a reader that keeps none holds no more than one row); blank lines are skipped.
  *
- * @throws {StoreError} a line is not JSON, or not a row of a kind the store has in that kind's shape
+ * @throws {StoreError} a line holds more UTF-16 code units than this reader holds as one string, is not JSON, or
+ *   is not a row of a kind the store has in that kind's shape
  */
 export async function* readRows(file: string, highWaterMark = CHUNK_BYTES): AsyncGenerator<Line> {
+  const tooLong = (error: LineTooLongError): Error =>
+    new StoreError({ file, line: error.line }, { rule: "line-too-long", limit: error.limit });
   let line = 0;
-  for await (const raw of fileLines(file, highWaterMark)) {
+  for await (const raw of namedLines(fileLines(file, highWaterMark), tooLong)) {
     line += 1;
     if (raw.trim() === "") continue;
 

@@ -10,7 +10,7 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { validate } from "uuid";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { fileLines } from "../../../shared/lines.ts";
+import { fileLines, type LineTooLongError, namedLines } from "../../../shared/lines.ts";
 import { ARCHIVED_SESSIONS_DIR, SESSIONS_DIR } from "../harness/records.ts";
 import {
   freshRolloutName,
@@ -105,7 +105,8 @@ export type SessionMetaHead = JsonObject & { readonly id: string; readonly times
 
 // The first line that says anything, read no further.
 async function openingLine(file: string): Promise<string | undefined> {
-  for await (const line of fileLines(file)) {
+  const named = (error: LineTooLongError) => new Error(`${file}:${error.line}: ${error.detail}`);
+  for await (const line of namedLines(fileLines(file), named)) {
     if (line.trim() !== "") return line;
   }
 

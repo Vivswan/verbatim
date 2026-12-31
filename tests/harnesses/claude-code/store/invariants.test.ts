@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { maxBy, omit } from "es-toolkit";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
@@ -303,8 +303,21 @@ test("a usage count written from the record while the step speaks is named again
     const written = await writeChecked(edited, profile(), placed(home));
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
-    const index = at(rows, (row) => row.type === "assistant");
-    const message = rows[index]?.message as Record<string, unknown>;
+    // The checker reads a response's counts from its highest-indexed row, as the reader does.
+    const first = rows[at(rows, (row) => row.type === "assistant")]?.message as Record<
+      string,
+      unknown
+    >;
+    const response = rows.flatMap((row, index) =>
+      row.type === "assistant" && (row.message as Record<string, unknown>).id === first.id
+        ? [{ row, index }]
+        : [],
+    );
+    const { row, index } = maxBy(response, ({ row }) => Number(row.apiBlockIndex ?? 0)) ?? {
+      row: rows[0] as Row,
+      index: 0,
+    };
+    const message = row.message as Record<string, unknown>;
     const usage = message.usage as Record<string, unknown>;
     await writeRows(
       path,

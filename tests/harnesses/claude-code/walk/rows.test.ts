@@ -20,6 +20,7 @@ import {
   identityBlocksOf,
   injectedKindOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
+import { ABOVE_OUTPUT } from "../../../../src/harnesses/claude-code/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type {
   Placement,
@@ -41,6 +42,7 @@ import {
 import {
   boundaryRow,
   callsSession,
+  cutShortRows,
   expectWrittenByteEqual,
   namingAfterResults,
   noticeRow,
@@ -691,6 +693,226 @@ test("a notice going back among a later span's rows is judged by that span alone
       const back = await writtenBack(past, join(home, `${name}-out`));
       expect(stepsOf(back).map((step) => step.source)).toEqual(sources);
     }
+  });
+});
+
+// Under an edit beside the output (the input), a cut-short response's rows each keep their output_tokens 0 and
+// their own thinking count, the step's output and reasoning being the response's reading (its final row's), and
+// take the step's input fields; the written rows read back with the edit and the same counts. Reasoning above the
+// output it must stand inside is refused by its path: a document saying so would read back with the output raised
+// to it.
+test("an edit beside a cut-short response's output keeps the row's zero, and reasoning above the output is refused by path", async () => {
+  await withScratch(async (home) => {
+    const session = await callsSession(
+      home,
+      ["toolu_a"],
+      [{ ids: ["toolu_a"] }],
+      cutShortRows([uuidAt(7), uuidAt(8)], "2026-03-04T09:00:03.000Z"),
+    );
+    const last = stepsOf(session).length - 1;
+    // The reading is the final row's: input 1 beside 3 cached reads as 4; an input edit to 6 writes the step's input
+    // fields onto every row, the uncached 3 beside the step's 3 cached reads.
+    const metrics = {
+      input_tokens: 6,
+      output_tokens: 9,
+      cache_read_tokens: 3,
+      reasoning_tokens: 9,
+      response_id: "msg_cut",
+    };
+    const edited = withStep(session, last, (step) => ({ ...step, metrics }));
+
+    expect(unsupportedFields(edited.trajectory, WORKSPACE, edited.blobs)).toEqual([]);
+    const back = await writtenBack(edited, join(home, "out"));
+    const step = stepsOf(back)[last];
+    expect(step?.metrics).toEqual(metrics);
+    const rows = entriesOf(recordOf(step as Step)).map((entry) => entry.row as JsonObject);
+    expect(rows.map((row) => (row.message as JsonObject).usage)).toEqual([
+      {
+        input_tokens: 3,
+        cache_read_input_tokens: 3,
+        output_tokens: 0,
+        output_tokens_details: { thinking_tokens: 4 },
+      },
+      {
+        input_tokens: 3,
+        cache_read_input_tokens: 3,
+        output_tokens: 0,
+        output_tokens_details: { thinking_tokens: 9 },
+      },
+    ]);
+
+    // An edit of the output alone leaves each row's own input and cache where the step's are the reading's.
+    const raisedOutput = withStep(session, last, (step) => ({
+      ...step,
+      metrics: {
+        input_tokens: 4,
+        output_tokens: 10,
+        cache_read_tokens: 3,
+        reasoning_tokens: 9,
+        response_id: "msg_cut",
+      },
+    }));
+    const outputBack = stepsOf(await writtenBack(raisedOutput, join(home, "output")))[last];
+    expect(outputBack?.metrics).toEqual({
+      input_tokens: 4,
+      output_tokens: 10,
+      cache_read_tokens: 3,
+      reasoning_tokens: 9,
+      response_id: "msg_cut",
+    });
+    expect(
+      entriesOf(recordOf(outputBack as Step)).map(
+        (entry) => ((entry.row as JsonObject).message as JsonObject).usage,
+      ),
+    ).toEqual([
+      {
+        input_tokens: 2,
+        cache_read_input_tokens: 1,
+        output_tokens: 10,
+        output_tokens_details: { thinking_tokens: 4 },
+      },
+      {
+        input_tokens: 1,
+        cache_read_input_tokens: 3,
+        output_tokens: 10,
+        output_tokens_details: { thinking_tokens: 9 },
+      },
+    ]);
+
+    const raised = withStep(session, last, (step) => ({
+      ...step,
+      metrics: { ...metrics, output_tokens: 8 },
+    }));
+    const refused = unsupportedFields(raised.trajectory, WORKSPACE, raised.blobs);
+    expect(refused.map((field) => field.why)).toEqual([ABOVE_OUTPUT]);
+    expect(refused[0]?.path).toBe(`steps[${last}].metrics.reasoning_tokens`);
+  });
+});
+
+// An edited input or cache count writes the step's input fields onto every row, so a row whose own cache stood
+// above the edited input carries the step's cache and a zero or positive uncached input, never a negative one;
+// the walk's rule over the step's cache counts is the only guard the writer needs.
+test("an input edit below a cut-short row's own cache writes the step's input fields onto that row", async () => {
+  await withScratch(async (home) => {
+    const session = await callsSession(
+      home,
+      ["toolu_a"],
+      [{ ids: ["toolu_a"] }],
+      cutShortRows([uuidAt(7), uuidAt(8)], "2026-03-04T09:00:03.000Z", [
+        [1, 5],
+        [3, 3],
+      ]),
+    );
+    const last = stepsOf(session).length - 1;
+    const reading = {
+      input_tokens: 6,
+      output_tokens: 9,
+      cache_read_tokens: 3,
+      reasoning_tokens: 9,
+      response_id: "msg_cut",
+    };
+    expect(stepsOf(session)[last]?.metrics).toEqual(reading);
+
+    const lowered = withStep(session, last, (step) => ({
+      ...step,
+      metrics: { ...reading, input_tokens: 4 },
+    }));
+    expect(unsupportedFields(lowered.trajectory, WORKSPACE, lowered.blobs)).toEqual([]);
+    const back = stepsOf(await writtenBack(lowered, join(home, "out")))[last];
+    expect(back?.metrics).toEqual({ ...reading, input_tokens: 4 });
+    expect(
+      entriesOf(recordOf(back as Step)).map(
+        (entry) => ((entry.row as JsonObject).message as JsonObject).usage,
+      ),
+    ).toEqual([
+      {
+        input_tokens: 1,
+        cache_read_input_tokens: 3,
+        output_tokens: 0,
+        output_tokens_details: { thinking_tokens: 4 },
+      },
+      {
+        input_tokens: 1,
+        cache_read_input_tokens: 3,
+        output_tokens: 0,
+        output_tokens_details: { thinking_tokens: 9 },
+      },
+    ]);
+  });
+});
+
+// The response's final row carries the step's counts whatever row it was rendered from: a text appended to a
+// cut-short response (a new row from the first row's template) or its final text removed reads back with the
+// step's metrics, not the template row's.
+test("a cut-short response with a text appended or its final text removed reads back with the step's counts", async () => {
+  await withScratch(async (home) => {
+    const session = await callsSession(
+      home,
+      ["toolu_a"],
+      [{ ids: ["toolu_a"] }],
+      cutShortRows([uuidAt(7), uuidAt(8)], "2026-03-04T09:00:03.000Z"),
+    );
+    const last = stepsOf(session).length - 1;
+    const metrics = stepsOf(session)[last]?.metrics;
+    const appended = withStep(session, last, (step) => ({
+      ...step,
+      content: [...(step.content ?? []), { type: "text", text: "More." }],
+    }));
+    const trimmed = withStep(session, last, (step) => ({
+      ...step,
+      content: (step.content ?? []).slice(0, 1),
+    }));
+
+    expect(metrics).toMatchObject({ output_tokens: 9, reasoning_tokens: 9 });
+    expect(stepsOf(await writtenBack(appended, join(home, "appended")))[last]?.metrics).toEqual(
+      metrics,
+    );
+    expect(stepsOf(await writtenBack(trimmed, join(home, "trimmed")))[last]?.metrics).toEqual(
+      metrics,
+    );
+  });
+});
+
+// A cache count the step dropped leaves every row without its field, a zero a row spelled included: the final row
+// a new text is rendered from (the first row's template) carries no spelled zero beside rows that lost the count.
+test("a cache count dropped from a cut-short response leaves no row with its field, the templated final row's spelled zero included", async () => {
+  await withScratch(async (home) => {
+    const session = await callsSession(
+      home,
+      ["toolu_a"],
+      [{ ids: ["toolu_a"] }],
+      cutShortRows([uuidAt(7), uuidAt(8)], "2026-03-04T09:00:03.000Z", [
+        [4, 0],
+        [1, 3],
+      ]),
+    );
+    const last = stepsOf(session).length - 1;
+    const metrics = {
+      input_tokens: 4,
+      output_tokens: 9,
+      reasoning_tokens: 9,
+      response_id: "msg_cut",
+    };
+    expect(stepsOf(session)[last]?.metrics).toEqual({ ...metrics, cache_read_tokens: 3 });
+
+    const dropped = withStep(session, last, (step) => ({
+      ...step,
+      metrics,
+      content: [...(step.content ?? []), { type: "text", text: "More." }],
+    }));
+    expect(unsupportedFields(dropped.trajectory, WORKSPACE, dropped.blobs)).toEqual([]);
+    const back = stepsOf(await writtenBack(dropped, join(home, "out")))[last];
+    expect(back?.metrics).toEqual(metrics);
+    const usages = entriesOf(recordOf(back as Step)).map(
+      (entry) => ((entry.row as JsonObject).message as JsonObject).usage as JsonObject,
+    );
+    expect(usages.map((usage) => [usage.input_tokens, "cache_read_input_tokens" in usage])).toEqual(
+      [
+        [4, false],
+        [4, false],
+        [4, false],
+      ],
+    );
   });
 });
 

@@ -142,6 +142,47 @@ export function textRow(
   });
 }
 
+// A response the harness cut short, as 2.1.353 writes one, in two rows of one message: a thinking block, then a
+// text, each row's usage its own (its uncached input and cache read, `inputs` per row), output_tokens 0 beside the
+// thinking count the harness had kept by then.
+export function cutShortRows(
+  uuids: readonly [string, string],
+  time: string,
+  inputs: readonly [readonly [number, number], readonly [number, number]] = [
+    [2, 1],
+    [1, 3],
+  ],
+): StoreRow[] {
+  const blocks: readonly [Block, number][] = [
+    [{ type: "thinking", thinking: "Weighing it.", signature: "sig" }, 4],
+    [{ type: "text", text: "Cut." }, 9],
+  ];
+
+  return blocks.map(([block, thinking], index) =>
+    chainRow({
+      type: "assistant",
+      uuid: uuids[index],
+      timestamp: time,
+      apiBlockIndex: index,
+      message: {
+        id: "msg_cut",
+        type: "message",
+        role: "assistant",
+        model: "example-model",
+        content: [block],
+        stop_reason: "end_turn",
+        stop_sequence: null,
+        usage: {
+          input_tokens: inputs[index]?.[0],
+          cache_read_input_tokens: inputs[index]?.[1],
+          output_tokens: 0,
+          output_tokens_details: { thinking_tokens: thinking },
+        },
+      },
+    }),
+  );
+}
+
 // A compaction's boundary row preserving nothing, linked into the chain where it is written.
 export function boundaryRow(uuid: string, time: string): StoreRow {
   return chainRow({
