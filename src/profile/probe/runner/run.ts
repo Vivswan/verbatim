@@ -30,7 +30,8 @@ import type { Fence } from "../../store/records.ts";
 import type { ModelStep, ProbeFile, ProbeSuite } from "./records.ts";
 import { beforeCompaction, type Segment, segmentsOf } from "./segments.ts";
 
-// What every reply reports, except the last one before a compact step, which reports the plug-in's own number.
+// What a reply reports when its step names no counts of its own; the last reply before a compact step reports the
+// plug-in's own number over either.
 const BASE_USAGE: Metrics = {
   input_tokens: 1200,
   output_tokens: 40,
@@ -168,8 +169,8 @@ function scriptedTurn(
   };
 }
 
-// `beforeCompact` is the usage of the segment's last reply when a compact step follows, else absent.
-function scriptedTurns(
+/** The recorder's answers for one segment: a reply per model step under its own counts, else the base; `beforeCompact` is the usage of the segment's last reply when a compact step follows, else absent; a segment with no reply gets the summary. */
+export function scriptedTurns(
   segment: Segment,
   index: number,
   beforeCompact: Metrics | undefined,
@@ -179,7 +180,8 @@ function scriptedTurns(
 
   return segment.replies.map((reply, at) => {
     const last = at === segment.replies.length - 1;
-    const usage = last ? (beforeCompact ?? BASE_USAGE) : BASE_USAGE;
+    const own = reply.usage ?? BASE_USAGE;
+    const usage = last ? (beforeCompact ?? own) : own;
 
     return scriptedTurn(reply, `call_${index + 1}_${at + 1}`, usage, placement);
   });

@@ -1126,6 +1126,77 @@ test(
   REPOSITORY_CAP,
 );
 
+// A response of `tokens` input tokens and ten output tokens, calling one read that answers.
+function readingStep(id: string, tokens: number): Step {
+  const call = toolAction(id, "Read", { file_path: "/tmp/notes.txt" }, "1\tnotes\n2\t");
+
+  return {
+    source: "agent",
+    content: [{ type: "action", action_id: call.action_id }],
+    actions: [call],
+    stop_reason: "tools",
+    metrics: { input_tokens: tokens, output_tokens: 10 },
+  };
+}
+
+// The budget figures a derived request carries, in message order, wherever a budget piece or row stands.
+function budgetsOf(request: Request): string[] {
+  return (request.messages ?? [])
+    .flatMap((message) => texts(message))
+    .flatMap((text) => [...text.matchAll(/<total_tokens>(\d+) tokens left<\/total_tokens>/g)])
+    .map((match) => match[1] ?? "");
+}
+
+// The harness re-anchors the budget's countdown at each person's turn and never raises the figure within one (its
+// words on totalTokensReminderAfterUserTurn; fenced at 2.1.358 over a second turn whose anchor counted 1240: a reply
+// of 1540 left 14999700, one of 1040 after it 14999700 still, where the first turn's 1240 from nothing had left
+// 14998760), so a batch's rows carry the full budget less the most any response of the turn has counted over the
+// latest response before the prompt, none before the first.
+test("under the continuous history the budget after a batch of results counts the turn's peak over the response before its prompt: the first turn's from nothing, a later turn's from its predecessor, which refuses without metrics; a fall never raises the figure", async () => {
+  await withScratch((scratch) => {
+    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const turn = { type: "user", text: "Next." } as const;
+    const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
+    const steps = (closing: Step): Step[] => [
+      userStep("Read it."),
+      readingStep("call_1", 1200),
+      closing,
+      userStep("Again."),
+      readingStep("call_2", 1550),
+      readingStep("call_3", 1100),
+      readingStep("call_4", 1400),
+      readingStep("call_5", 1700),
+      agentStep("Done again."),
+    ];
+    const derived = (document: SessionDocument): Request =>
+      deriveRequest(document, profile, turn, placement, fixtureValues(placement, {}), "continuous");
+
+    const closing: Step = {
+      ...agentStep("Done."),
+      metrics: { input_tokens: 1300, output_tokens: 50 },
+    };
+    const request = derived(suiteDocument("anchored-budget", steps(closing)));
+    // The opening's budget; the first batch's, 1210 from nothing; the second prompt's; the second turn's four
+    // batches over the 1350 before its prompt: 1560 counts 210, 1110 and 1410 leave the 210 standing, 1710 counts
+    // 360; and the new turn's.
+    expect(budgetsOf(request)).toEqual([
+      "15000000",
+      "14998790",
+      "15000000",
+      "14999790",
+      "14999790",
+      "14999790",
+      "14999640",
+      "15000000",
+    ]);
+
+    const unmetered = suiteDocument("bare-anchor", steps(omit(agentStep("Done."), ["metrics"])));
+    expect(() => derived(unmetered)).toThrow(
+      /^step 3's response carries no input and output token metrics, which the budget after a batch of results counts under the continuous history/,
+    );
+  });
+});
+
 // A detached checkout names `HEAD`, a clean tree `(clean)`, a user no configuration names no line, and no remote
 // `main`; an unborn branch names itself over no commits, and a status past 2,000 characters is cut with the note.
 test(

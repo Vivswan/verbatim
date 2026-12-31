@@ -117,6 +117,7 @@ import {
 } from "./blocks.ts";
 import {
   answersCalls,
+  budgetGrowthOf,
   exemplarsOf,
   type Opened,
   refuseCompactedHistory,
@@ -292,7 +293,7 @@ const TASK_OPENING = "The task tools haven't been used recently";
 const TASK_REMINDER_ROWS = 10;
 
 // The budget's value in its piece: a person's turn carries the full budget, the profile's own, and the rows after
-// a batch of results that budget less the response's input and output tokens (GAPS `token-budget`).
+// a batch of results that budget less the context's growth since the turn's prompt (GAPS `token-budget`).
 const BUDGET_VALUE = /^(<total_tokens>)(\d+)( tokens left<\/total_tokens>)/;
 
 // The task tools the harness lists among the deferred tools once a settings file turns them on under a model that
@@ -1763,19 +1764,11 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
   };
 }
 
-// The budget text after a response's results: the profile's full budget less the response's input and output
-// tokens (the cache counted in the input, as the reader sums it: 1200 and 40 left 14998760 under sonnet-4-5 and
-// fable at 2.1.353). A response without metrics has no value to give, and refuses.
-function budgetAfter(piece: SystemPiece, step: Step, stepId: number): string {
-  const input = step.metrics?.input_tokens;
-  const output = step.metrics?.output_tokens;
-  if (input === undefined || output === undefined) {
-    throw new Error(
-      `step ${stepId}'s response carries no input and output token metrics, so the budget the rows after its results carry under the continuous history (the full budget less the two, GAPS token-budget) has no value; run under the resumed history`,
-    );
-  }
-
-  const used = input + output;
+// The budget text after a response's results: the profile's full budget less the context's growth since the
+// turn's prompt (`budgetGrowthOf`). Measured: 1200 and 40 from none left 14998760 under sonnet-4-5 and fable at
+// 2.1.353, and the same counts from the same left 15000000 at 2.1.358.
+function budgetAfter(piece: SystemPiece, trajectory: TrajectoryWithSteps, index: number): string {
+  const used = budgetGrowthOf(trajectory, index);
   const match = BUDGET_VALUE.exec(piece.text);
   if (match === null) {
     throw new Error(
@@ -1786,7 +1779,7 @@ function budgetAfter(piece: SystemPiece, step: Step, stepId: number): string {
   const [, open, full, close] = match;
   if (used > Number(full)) {
     throw new Error(
-      `step ${stepId}'s response used ${used} tokens, past the ${full} the profile's budget opens with, so the budget after its results has no count (GAPS token-budget); run under the resumed history`,
+      `the turn's responses through step ${stepIdAt(trajectory, index)} used ${used} tokens over the turn's prompt, more than the ${full} the profile's budget opens with, so the budget after that step's results has no count (GAPS token-budget); run under the resumed history`,
     );
   }
 
@@ -1794,7 +1787,7 @@ function budgetAfter(piece: SystemPiece, step: Step, stepId: number): string {
 }
 
 // The rows after a response's results in a history one process wrote: the task reminder where it fired there,
-// then the budget less the response's usage, each where the string draws it.
+// then the budget less the context's growth since the turn's prompt, each where the string draws it.
 function resultRowsAt(
   inputs: TurnInputs,
   budget: SystemPiece | undefined,
@@ -1805,7 +1798,7 @@ function resultRowsAt(
     task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
   if (budget === undefined) return taskRows;
 
-  const text = budgetAfter(budget, place.step, stepIdAt(inputs.trajectory, place.index));
+  const text = budgetAfter(budget, inputs.trajectory, place.index);
 
   return [...taskRows, ...rowsOn("system", [{ type: TEXT, text }], BUDGET_KIND)];
 }
@@ -1813,7 +1806,8 @@ function resultRowsAt(
 // The rows one process from the first step wrote at each place of the history (GAPS `continuous-history`): at the
 // first person's turn the opening's rows, as the turn gets them on a session verbatim wrote; at a later person's
 // turn what one more turn carries (the task reminder where due, the budget); after a response's results the task
-// reminder where due and the budget less that response's usage, each where the string draws it.
+// reminder where due and the budget less the context's growth since the turn's prompt, each where the string
+// draws it.
 function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachment[] {
   const { trajectory, messages, pieces, deferred, placement, fires, settings } = inputs;
   const first = trajectory.steps.findIndex(isPersonsTurn);

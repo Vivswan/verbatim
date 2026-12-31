@@ -8,6 +8,7 @@ import type {
   ProbeSuite,
   ToolCall,
 } from "../../../profile/probe/runner/records.ts";
+import type { Metrics } from "../../../request/records.ts";
 import type { Placement } from "../../contract/records/records.ts";
 import { memoryPathAt } from "../request/blocks.ts";
 
@@ -94,14 +95,45 @@ const GREET_DESCRIBED_ANEW: ToolCall = {
   },
   expect: { result_contains: "has been updated" },
 };
+// The counts the description turn's replies report, against the 1200 and 40 every other reply reports, so the
+// budget rows after its batches are measured over a context that grows past the turn's prompt, falls under it,
+// and grows again under its peak (GAPS `token-budget`).
+
+// The read's count, above the turn before's last reply.
+const GROWN_USAGE: Metrics = {
+  input_tokens: 1500,
+  output_tokens: 40,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  reasoning_tokens: 0,
+};
+
+// The edit's count, below that reply.
+const SHRUNK_USAGE: Metrics = { ...GROWN_USAGE, input_tokens: 1000 };
+
+// The second read's count, between the two.
+const REGROWN_USAGE: Metrics = { ...GROWN_USAGE, input_tokens: 1300 };
+
 const DESCRIPTION_TURN: readonly ProbeStep[] = [
   { type: "user", text: "Make the greet skill say it greets by name." },
   {
     type: "model",
     text: "Reading the skill first.",
     tool_calls: [read("{workspace}/.claude/skills/greet/SKILL.md", "Greets the probe")],
+    usage: GROWN_USAGE,
   },
-  { type: "model", text: "Editing the skill's description.", tool_calls: [GREET_DESCRIBED_ANEW] },
+  {
+    type: "model",
+    text: "Editing the skill's description.",
+    tool_calls: [GREET_DESCRIBED_ANEW],
+    usage: SHRUNK_USAGE,
+  },
+  {
+    type: "model",
+    text: "Checking the edit.",
+    tool_calls: [read("{workspace}/.claude/skills/greet/SKILL.md", "Greets the probe by name")],
+    usage: REGROWN_USAGE,
+  },
   { type: "model", text: "The skill now says it greets by name.", tool_calls: [] },
 ];
 

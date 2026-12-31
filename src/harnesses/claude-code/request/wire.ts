@@ -242,7 +242,6 @@ type PieceSide = RenderedRole | "prompt";
 
 /** A place in the history where one process from the first step wrote rows of its own: a person's turn, or the results of a response. */
 export interface HistoryPlace {
-  readonly step: Step;
   readonly index: number;
   readonly at: "turn" | "results";
 }
@@ -992,7 +991,11 @@ function renderedAtRequest(step: Step): RenderedAtRequest | undefined {
   return undefined;
 }
 
-/** Whether a system step carries content of its own: a rendered attachment row's parts, which go out as its row says; none on a row the harness kept unrendered, which `renderedAtRequest` renders where it renders the kind, and which the derive's note rule reads as announcing nothing. */
+/**
+ * Whether a system step carries content of its own: a rendered attachment row's parts, which go out as its row
+ * says; none on a row the harness kept unrendered, which `renderedAtRequest` renders where it renders the kind, and
+ * which the derive's note rule reads as announcing nothing.
+ */
 export function hasOwnContent(step: Step): boolean {
   return (step.content?.length ?? 0) > 0;
 }
@@ -1142,7 +1145,7 @@ class Composer {
       case "user": {
         const persons = isPersonsTurn(step);
         this.#items.push(this.#item("user", null, step, stepId, persons));
-        if (persons) this.#addHistoryRows({ step, index, at: "turn" });
+        if (persons) this.#addHistoryRows({ index, at: "turn" });
         return;
       }
       case "agent":
@@ -1404,7 +1407,7 @@ class Composer {
         rows.filter((uuid) => this.#launches.has(uuid)),
       ),
     );
-    this.#addHistoryRows({ step, index, at: "results" });
+    this.#addHistoryRows({ index, at: "results" });
   }
 
   // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction

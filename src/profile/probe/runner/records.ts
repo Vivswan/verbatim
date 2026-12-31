@@ -7,6 +7,7 @@ import type {
   PlacementPath,
   Turn,
 } from "../../../harnesses/contract/records/records.ts";
+import type { Metrics } from "../../../request/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 
 /** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */
@@ -21,11 +22,12 @@ export interface ToolCall {
   readonly expect: ToolCallExpectation;
 }
 
-/** The recorder's reply. Use empty text for calls alone and an empty call list for text alone. */
+/** The recorder's reply. Use empty text for calls alone and an empty call list for text alone; `usage` is the token counts the reply reports, the runner's base counts when absent. */
 export interface ModelStep {
   readonly type: "model";
   readonly text: string;
   readonly tool_calls: readonly ToolCall[];
+  readonly usage?: Metrics;
 }
 
 /**

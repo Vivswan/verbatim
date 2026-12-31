@@ -3,6 +3,7 @@
 // the refusals the history earns by name, and the task reminder's text (GAPS continuous-history).
 
 import { omit } from "es-toolkit";
+import { stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { LiveRequests, Profile } from "../../../profile/store/records.ts";
 import type { SessionDocument, Turn } from "../../contract/records/records.ts";
@@ -10,7 +11,7 @@ import type { Block } from "../harness/records.ts";
 import { BUILT_KEYS, responseBlocks } from "../store/parts.ts";
 import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { type RequestSettings, refusedBy } from "./settings.ts";
-import type { WireMessage } from "./wire.ts";
+import { isPersonsTurn, type WireMessage } from "./wire.ts";
 
 // The part kind a response block is read as, whose built keys (BUILT_KEYS) are the block's own; what the API puts
 // beside them on a returned block (`citations` null on a text, a direct `caller` on a tool_use at 2.1.353) the
@@ -140,6 +141,61 @@ export function rowsAfterResponse(
 // Whether a response's results follow it: a call of its carries an output.
 export function answersCalls(step: Step): boolean {
   return (step.actions ?? []).some((action) => action.output !== undefined);
+}
+
+// The latest step before `index` that `matches`, walking back without copying the prefix: es-toolkit/compat's
+// findLastIndex copies the prefix it searches, and reads a negative fromIndex from the array's end.
+function lastBefore(
+  steps: readonly Step[],
+  index: number,
+  matches: (step: Step) => boolean,
+): number | undefined {
+  for (let at = index - 1; at >= 0; at--) {
+    const step = steps[at];
+    if (step !== undefined && matches(step)) return at;
+  }
+
+  return undefined;
+}
+
+function isResponse(step: Step | undefined): boolean {
+  return step?.source === "agent";
+}
+
+// The tokens the response at `index` counts toward the budget: its input and output (the cache counted in the
+// input, as the reader sums it). A response without them has no value to give, and refuses.
+function budgetTokensOf(trajectory: TrajectoryWithSteps, index: number): number {
+  const metrics = trajectory.steps[index]?.metrics;
+  const input = metrics?.input_tokens;
+  const output = metrics?.output_tokens;
+  if (input === undefined || output === undefined) {
+    throw new Error(
+      `step ${stepIdAt(trajectory, index)}'s response carries no input and output token metrics, which the budget after a batch of results counts under the continuous history (GAPS token-budget); run under the resumed history`,
+    );
+  }
+
+  return input + output;
+}
+
+/**
+ * The context's growth the budget after the results of `trajectory`'s step at `index` counts, in tokens: the most
+ * any response of the turn through that step counted over the response before the turn's prompt, never less than
+ * nothing; before the session's first prompt a response's count stands whole (GAPS `token-budget`).
+ */
+export function budgetGrowthOf(trajectory: TrajectoryWithSteps, index: number): number {
+  const { steps } = trajectory;
+  const prompt = lastBefore(steps, index, isPersonsTurn);
+  const anchor = prompt === undefined ? undefined : lastBefore(steps, prompt, isResponse);
+  const anchored = anchor === undefined ? 0 : budgetTokensOf(trajectory, anchor);
+
+  // The harness re-anchors its countdown at each person's turn (its own words on
+  // `totalTokensReminderAfterUserTurn`) and never raises the figure within one, so the peak counts, not the latest.
+  let peak = 0;
+  for (let at = (prompt ?? -1) + 1; at <= index; at++) {
+    if (isResponse(steps[at])) peak = Math.max(peak, budgetTokensOf(trajectory, at) - anchored);
+  }
+
+  return peak;
 }
 
 // A settings file turned the task tools on under a string whose profile never drew the reminder, and it is due at

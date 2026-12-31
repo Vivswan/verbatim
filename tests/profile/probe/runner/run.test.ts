@@ -17,7 +17,9 @@ import {
   type ProbeOptions,
   runProbe,
   runTurn,
+  scriptedTurns,
 } from "../../../../src/profile/probe/runner/run.ts";
+import { segmentsOf } from "../../../../src/profile/probe/runner/segments.ts";
 import type { Answered } from "../../../../src/recorder/records.ts";
 import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import type { PickedFence } from "../../../../src/sandbox/fence/select/records.ts";
@@ -374,4 +376,36 @@ test("evidence of a turn with no model call keeps the session files and no log; 
     "session",
     "tree",
   ]);
+});
+
+// A suite measures the harness's token arithmetic through the counts the recorder reports, so a reply's own counts
+// must reach its answer over the base, and the plug-in's number must win on the last reply before a compact step
+// whatever the step names; the harness's session is the only place the counts show, so the script is pinned here.
+test("a model step's own counts reach the recorder's answer, the base stands where a step names none, and the plug-in's number wins on the last reply before a compact step", () => {
+  const own = {
+    input_tokens: 1500,
+    output_tokens: 40,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    reasoning_tokens: 0,
+  };
+  const compacting = { ...own, input_tokens: 90000 };
+  const placement = { home: "/h", userHome: "/h", workspace: "/w", tree: "/w" };
+  const [segment] = segmentsOf({
+    name: "counts",
+    files: () => [],
+    steps: [
+      { type: "user", text: "Go." },
+      { type: "model", text: "Own.", tool_calls: [], usage: own },
+      { type: "model", text: "Base.", tool_calls: [] },
+      { type: "model", text: "Last.", tool_calls: [], usage: own },
+      { type: "compact" },
+    ],
+  });
+  if (segment === undefined) throw new Error("the suite has no segment");
+
+  const plain = scriptedTurns(segment, 0, undefined, placement).map((turn) => turn.usage);
+  expect(plain).toEqual([own, { ...own, input_tokens: 1200 }, own]);
+  const compacted = scriptedTurns(segment, 0, compacting, placement).map((turn) => turn.usage);
+  expect(compacted).toEqual([own, { ...own, input_tokens: 1200 }, compacting]);
 });
