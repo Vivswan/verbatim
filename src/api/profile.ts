@@ -142,7 +142,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     ...keyProvider(plugin, options.provider),
   };
   const stored = await readProfile(cacheRoot(process.env), key);
-  const binary = await binaryFor(options.harness, notice);
+  const binary = await binaryFor(plugin, options.harness, notice);
   const drift = await checkProfile({
     plugin,
     binary,

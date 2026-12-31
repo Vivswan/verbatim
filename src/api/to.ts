@@ -84,8 +84,8 @@ async function written(
 ): Promise<ToResult> {
   const fence = options.isolate ?? "auto";
   const model = modelOf(session.trajectory) ?? PROBE_MODEL;
-  const profile = await profileFor(options.harness, model, fence, notice);
-  const under = profilesUnder(options.harness, profile, fence, notice);
+  const profile = await profileFor(plugin, options.harness, model, fence, notice);
+  const under = profilesUnder(plugin, options.harness, profile, fence, notice);
   const chosen = workspaceOf(options.workspace, session.trajectory);
   const workspace =
     chosen.source === "given"

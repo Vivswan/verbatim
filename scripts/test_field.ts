@@ -673,7 +673,7 @@ async function realVerdicts(
 
   let resume: Verdict<"resume">;
   try {
-    const binary = await binaryFor(harness, SILENT);
+    const binary = await binaryFor(plugin, harness, SILENT);
     resume = await resumeVerdict(plugin, wiring, {
       binary: binary.path,
       endpoint,

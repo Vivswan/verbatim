@@ -142,11 +142,14 @@ export async function resolveHarness(options: ResolveHarnessOptions): Promise<Re
  * The installed binary of the settled version, or the cache's fetched one, fetched there on the first call that
  * needs it.
  *
- * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
+ * @param plugin - the plug-in the settled harness names, as pluginOf gave it to the caller
  * @throws {Error} the fetch failed
  */
-export async function binaryFor(resolved: ResolvedHarness, notice: Notice): Promise<Binary> {
-  const plugin = pluginOf(resolved);
+export async function binaryFor(
+  plugin: Plugin,
+  resolved: ResolvedHarness,
+  notice: Notice,
+): Promise<Binary> {
   if (resolved.binary !== undefined) return resolved.binary;
 
   return cachedBinary(plugin, resolved.version, cacheRoot(process.env), notice);
@@ -190,18 +193,19 @@ export function declaredProvider(
  * The stored profile of the version under `model` and `provider`, built under them on first use when the binary is
  * installed; one built under other probe suites, slot rules, or derive rules is unproven and rebuilt the same way.
  *
+ * @param plugin - the plug-in the settled harness names, as pluginOf gave it to the caller
  * @throws {MissingProfileError} no profile is stored under the key and no binary of that version is installed
  * @throws {StaleProfileError} the stored profile was built under other probe suites, slot rules, or derive rules
  *   and no binary of that version is installed
  */
 export async function profileFor(
+  plugin: Plugin,
   resolved: ResolvedHarness,
   model: string,
   fence: FenceChoice,
   notice: Notice,
   provider?: string,
 ): Promise<Profile> {
-  const plugin = pluginOf(resolved);
   const root = cacheRoot(process.env);
   const key: ProfileKey = {
     harness: harnessId(resolved),
@@ -243,9 +247,11 @@ export async function profileFor(
  * harness: `own`, the document's own profile, stands for its string, and every other is read or built as
  * `profileFor` does under the same provider.
  *
+ * @param plugin - the plug-in the settled harness names, as pluginOf gave it to the caller
  * @throws as `profileFor` throws, at the first string with no profile stored and no binary to build one
  */
 export function profilesUnder(
+  plugin: Plugin,
   resolved: ResolvedHarness,
   own: Profile,
   fence: FenceChoice,
@@ -256,7 +262,9 @@ export function profilesUnder(
     const recorded = new Map<string, Profile>();
     for (const model of models) {
       const profile =
-        model === own.model ? own : await profileFor(resolved, model, fence, notice, provider);
+        model === own.model
+          ? own
+          : await profileFor(plugin, resolved, model, fence, notice, provider);
       recorded.set(model, profile);
     }
 

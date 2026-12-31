@@ -446,7 +446,7 @@ async function prepare(
         : await freshDirectory(given.keep, "a kept session goes into an empty directory"),
   };
   const provider = writtenProvider(plugin, settings);
-  const profile = await profileFor(resolved, settings.model, fence, notice, provider);
+  const profile = await profileFor(plugin, resolved, settings.model, fence, notice, provider);
 
   const kept = stack.move();
 
@@ -688,9 +688,9 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   const { resolved, plugin, settings, fence, notice, profile, placement: given } = run;
   // The live run writes the session, whose store reads a profile under every string its request index records; the
   // derive composes no index and reads none.
-  const under = profilesUnder(resolved, profile, fence, notice, run.provider);
+  const under = profilesUnder(plugin, resolved, profile, fence, notice, run.provider);
   await fetchForFence(fence, notice);
-  const binary = await binaryFor(resolved, notice);
+  const binary = await binaryFor(plugin, resolved, notice);
   const claim = claimOf(settings);
   const files = await placementLayout(plugin, given);
   // The fence is asked for the workspace the session claims when the trajectory records one or the caller named
