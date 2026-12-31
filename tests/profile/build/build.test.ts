@@ -67,6 +67,7 @@ import {
   profileSlots,
   rendererOf,
   rulesOf,
+  SLOT_RULES,
   type SlotValues,
   unmarkedPrintedSlots,
 } from "../../../src/profile/measure/slots.ts";
@@ -1934,7 +1935,14 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
     shell: "zsh",
     git: "true",
   };
-  const marking = { prompt: values, turn: values, compact: values, members: {}, process: values };
+  const markingOf = (slots: SlotValues) => ({
+    prompt: slots,
+    turn: slots,
+    compact: slots,
+    members: {},
+    process: slots,
+  });
+  const marking = markingOf(values);
   // The draft as the build holds it before the live bodies are marked: the live texts, an empty request.
   const unmarked = (live: Profile): Profile => ({
     ...live,
@@ -1960,20 +1968,23 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
   expect(() =>
     markedDraft("claude-code", unmarked(disagreeing), disagreeing.request, marking, render, rules),
   ).toThrow("claude-code printed none of git true where it prints the slot");
+  // The remedy is each unvalued slot's own rule's: claude-code's git rule carries none, so the refusal ends at the
+  // freeze (its shell rule neither, and that slot never lacks a value); under the shared rules, whose shell rule
+  // carries one, the clause renders.
+  const withoutShell = omit(values, ["shell"]);
+  expect(() =>
+    markedDraft("claude-code", unmarked(live), live.request, markingOf(withoutGit), render, rules),
+  ).toThrow(
+    /^claude-code prints the git slot, which has no value on this host \(.*\): a profile built now would freeze the harness's own spelling in its place$/,
+  );
   expect(() =>
     markedDraft(
       "claude-code",
       unmarked(live),
       live.request,
-      {
-        prompt: withoutGit,
-        turn: withoutGit,
-        compact: withoutGit,
-        members: {},
-        process: withoutGit,
-      },
+      markingOf(withoutShell),
       render,
-      rules,
+      SLOT_RULES,
     ),
-  ).toThrow("claude-code prints the git slot, which has no value on this host");
+  ).toThrow(`in its place; ${SLOT_RULES.shell.remedy} and build again`);
 });

@@ -21,6 +21,7 @@ import { mapcat } from "@thi.ng/transducers-async";
 import { Effect, identity, Result, Semaphore } from "effect";
 import {
   clamp,
+  compact,
   difference,
   isEqual,
   memoize,
@@ -1723,7 +1724,8 @@ interface DraftFields {
 }
 
 // A slot `harness` prints that has no value on this host, refused before the mark: the harness's own spelling
-// would freeze in its place. The notes are the plug-in's rules', a reader of its own replacing the shared note.
+// would freeze in its place. The notes and the remedies are the plug-in's rules', a reader of its own replacing the
+// shared note; a rule with no remedy adds none.
 function refuseUnvalued(
   harness: string,
   values: SlotValues,
@@ -1734,8 +1736,10 @@ function refuseUnvalued(
   if (unvalued.length === 0) return;
 
   const notes = unvalued.map((name) => rules[name].note).join("; ");
+  const remedies = compact(unvalued.map((name) => rules[name].remedy));
+  const remedy = remedies.length === 0 ? "" : `; ${remedies.join("; ")} and build again`;
   throw new Error(
-    `${harness} prints the ${unvalued.join(" and ")} slot, which has no value on this host (${notes}): a profile built now would freeze the harness's own spelling in its place`,
+    `${harness} prints the ${unvalued.join(" and ")} slot, which has no value on this host (${notes}): a profile built now would freeze the harness's own spelling in its place${remedy}`,
   );
 }
 
