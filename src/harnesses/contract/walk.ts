@@ -1,0 +1,1138 @@
+// The walk every store's writer runs before it creates anything: the refusal helpers, the shared rules (the
+// document's own records, the encoding, the derived fields, verbatim's namespace), the fold, and the fixed point
+// (refusalOf) the writer's one refusal is. The field grammar is paths.ts; the plug-in contract is records.ts, which
+// imports this module and never the other way.
+
+import { isDeepStrictEqual } from "node:util";
+import { difference, omit, pick } from "es-toolkit";
+import { rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
+import {
+  type AtifTrajectory,
+  type Extensible,
+  type ExtensionRecord,
+  type Session,
+  type SessionRecord,
+  type Step,
+  type Trajectory,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../atif/document/records.ts";
+import { compareTimestamps, isTimestamp, parseTimestamp } from "../../atif/document/util.ts";
+import type { SchemaKind } from "../../atif/schema/position.ts";
+import { hydrate } from "../../atif/v2/hydrate.ts";
+import { isJsonObject, type JsonObject } from "../../shared/json.ts";
+import {
+  atOrUnder,
+  documentKeys,
+  EXTENSIONS,
+  type FieldKey,
+  fieldPath,
+  goneIds,
+  HEADER,
+  holds,
+  isEmptyRecord,
+  keysBeforeRemoval,
+  META,
+  pathOfKeys,
+  pathUnder,
+  rootIndex,
+  SESSION,
+  SESSION_ID,
+  SESSIONS,
+  STEPS,
+  schemaAt,
+  strictlyUnder,
+  stripFields,
+  TRAJECTORIES,
+  TRAJECTORY_ID,
+  trajectoryKeys,
+  valueAt,
+} from "./paths.ts";
+
+const MAX_PASSES = 100;
+
+/** The reason every writer gives an extension under a namespace verbatim does not write. */
+export const OTHER_NAMESPACE = "an extension under a namespace verbatim does not write";
+
+const HEADER_EXTENSION = "no store writes an extension on the document header";
+
+const DOCUMENT_RECORD = "an extension record the store does not read";
+
+const OTHER_SESSION_RECORD =
+  "a session record other than the root trajectory's; a store holds the root's session";
+
+const OTHER_SESSION =
+  "a session other than the root trajectory's; a store holds the root's session";
+
+const SESSION_FIELD = "a session record's field the writer carries nowhere in the store";
+
+const HARNESS_MARK = "harness";
+
+const HARNESS_MARK_KEYS = ["name", "version"];
+
+/**
+ * The header fields the ATIF layer derives on every written file and every read root (the end from the steps,
+ * the first step id, the lineage indices): every writer takes them as the store's own, neither refused nor read
+ * back as given.
+ */
+export const OWN_HEADER = [
+  "end_time",
+  "first_step_id",
+  "ancestor_trajectory_ids",
+  "child_trajectory_ids",
+  "trajectory_depth",
+] as const;
+
+/**
+ * The header fields the ATIF layer fills from the steps on every file that declares none: a declared value equal
+ * to what the next file would say passes, and one that differs is refused. For most stores that is the derivation,
+ * since they keep no status or rollup of their own; a store whose kept record settles a status (an end event) gives
+ * it to `refuseDerived` through its hook, and the declared value is held to that first.
+ */
+export const DERIVED_HEADER = ["status", "final_metrics"] as const;
+
+/**
+ * Every field of the session record, by what the file does with it: `file` for one the ATIF layer fills from the
+ * trajectories that name the session on every file that declares none (their earliest start, their latest end,
+ * the rollup of their native steps), held to that derivation as DERIVED_HEADER is, a time by its instant;
+ * `store` for one no store has a place for unless its writer names it as carried. A field the Session interface
+ * gains is classified here before anything compiles.
+ */
+const SESSION_FIELD_KINDS = {
+  title: "store",
+  principal: "store",
+  start_time: "file",
+  end_time: "file",
+  final_metrics: "file",
+  tags: "store",
+  extensions: "store",
+} as const satisfies Record<keyof Session, "file" | "store">;
+
+/** The session record's fields the file derives, held to the derivation. */
+export const SESSION_DERIVED = sessionFieldsOf("file");
+
+/** The session record's fields a store carries only where its writer says so, refused by path otherwise. */
+export const SESSION_STORE_FIELDS = sessionFieldsOf("store");
+
+/** The keys from a holder to the record the reader kept on it: under verbatim's namespace, every store's one place for it. */
+export const RECORD_KEYS: readonly FieldKey[] = [
+  "extensions",
+  VERBATIM_EXTENSION_NAMESPACE,
+  "record",
+];
+
+const DERIVED =
+  "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation";
+
+const ENCODED_NUMBER =
+  "a number no store's encoding gives back as given: not finite, a negative zero, or an integer past 2^53 - 1";
+
+const NOTHING_LEFT = "none of it would stand, so it goes whole";
+
+/** Why an empty payload under a namespace is refused: a namespace holds a record or nothing, never a map with no key. */
+export const EMPTY_NAMESPACE =
+  "an empty payload under the namespace, which no reader gives back: a namespace holds a record or nothing";
+
+/** Why a payload under a namespace that is no record is refused: a namespace holds a record or nothing. */
+export const NON_RECORD_NAMESPACE =
+  "a payload under the namespace that is no record, which no reader gives back: a namespace holds a record or nothing";
+
+/** Why verbatim's payload is refused at a holder the reader writes nothing under: it would be dropped in silence. */
+export const UNWRITTEN_NAMESPACE =
+  "a payload under verbatim's namespace on a record the reader writes nothing under, which no write would keep";
+
+/** Why an empty extensions map at the document's own records is refused: no store carries one, no reader gives one back. */
+export const EMPTY_EXTENSIONS =
+  "an empty extensions map, which no store carries and no reader gives back; a map with no namespace is absence";
+
+const ENCODED_TEXT =
+  "a string that is not well formed (a lone surrogate), which no encoding gives back as given";
+
+/**
+ * Why a trajectory id holding a lone surrogate is refused by a store that hashes it (uuid v5 to a session or
+ * thread id when it is no UUID), keys a session by it, or spells it into a file name: none gives such an id back.
+ * A store that mints an id in its place never asks.
+ */
+export const UNSPELLED_ID =
+  "the id is not well formed (a lone surrogate), and the store hashes it or spells it as a name, neither of which gives it back";
+
+// The fraction digits a store's count of a time keeps.
+const COUNT_DIGITS: Readonly<Record<TimeCount, number>> = { milliseconds: 3, nanoseconds: 9 };
+
+// The last year an RFC 3339 text spells, so the last a count's reader gives back as text.
+const LAST_SPELLED_YEAR = 9999;
+
+// The session record's fields of one kind in SESSION_FIELD_KINDS, by name.
+type SessionFieldOf<K> = {
+  [P in keyof typeof SESSION_FIELD_KINDS]: (typeof SESSION_FIELD_KINDS)[P] extends K ? P : never;
+}[keyof typeof SESSION_FIELD_KINDS];
+
+/** One of the session record's fields a store may carry. */
+export type SessionStoreField = (typeof SESSION_STORE_FIELDS)[number];
+
+/** A plug-in's walk: every field of the document its store has no place for, each by its path. */
+export type Walk = (document: AtifTrajectory) => UnsupportedField[];
+
+/** What a store counts a time in, where it keeps one as an epoch count: an integer column, a protobuf timestamp. */
+export type TimeCount = "milliseconds" | "nanoseconds";
+
+/**
+ * What a store's encoding keeps of a string: JSON read back by a JavaScript parser keeps a lone surrogate as its
+ * escape (`any`); a UTF-8 column, a protobuf string, or JSON read by another language does not (`wellFormed`).
+ * And of a time: the RFC 3339 text as written (`text`), or an epoch count, which gives back no finer fraction, no
+ * leap second, and no UTC year outside 0000 to 9999.
+ */
+export interface EncodingLimits {
+  readonly strings: "any" | "wellFormed";
+  readonly times: "text" | TimeCount;
+}
+
+/** How a leaf walk spells a field's keys as a path of the grammar. */
+export type Spell = (keys: readonly FieldKey[]) => string;
+
+/** Whether a leaf walk leaves a field alone: its path, or an ancestor's, is already named. */
+export type Skip = (keys: readonly FieldKey[]) => boolean;
+
+/**
+ * Where a leaf walk starts: at the document's own records (`document`), where an empty extensions map is a value
+ * no store carries; or at a retained record or another payload (`payload`), the store's own replay data, where
+ * every value is data and only the encoding is judged.
+ */
+export type LeafRoot = "document" | "payload";
+
+/** One leaf walk: what it passes over, how it spells a path, the store's encoding, and where it starts. */
+export interface LeafWalk {
+  readonly skip: Skip;
+  readonly spell: Spell;
+  readonly limits: EncodingLimits;
+  readonly root: LeafRoot;
+}
+
+/** A field the store has no place for: its path in the grammar of paths.ts, and why the store cannot carry it. */
+export interface UnsupportedField {
+  readonly path: string;
+  readonly why: string;
+}
+
+// One reason of a fold: the keys under the folded field it was named at (none at the field itself), and why.
+interface FoldReason {
+  readonly at: readonly FieldKey[];
+  readonly why: string;
+}
+
+// A field as the fold carries it: its keys, whether a container took its children's place, the reasons named at
+// the field itself, and the reasons folded in from beneath it, kept apart so its own come first.
+interface Folding {
+  readonly keys: readonly FieldKey[];
+  readonly whole: boolean;
+  readonly own: readonly FoldReason[];
+  readonly under: readonly FoldReason[];
+}
+
+// The session record's fields SESSION_FIELD_KINDS puts under `kind`, in the table's order; a function declaration,
+// so the two lists above read it before it is reached.
+function sessionFieldsOf<K extends "file" | "store">(kind: K): readonly SessionFieldOf<K>[] {
+  return Object.entries(SESSION_FIELD_KINDS).flatMap(([field, own]) =>
+    own === kind ? [field as SessionFieldOf<K>] : [],
+  );
+}
+
+// One entry per path: a path a writer names twice (two rules meeting at one part) carries both reasons, so a
+// list that drops by path drops each once.
+function byPath(fields: readonly UnsupportedField[]): UnsupportedField[] {
+  const reasons = new Map<string, string[]>();
+  for (const { path, why } of fields) {
+    const own = reasons.get(path) ?? [];
+    if (!own.includes(why)) own.push(why);
+    reasons.set(path, own);
+  }
+
+  return [...reasons].map(([path, why]) => ({ path, why: why.join("; ") }));
+}
+
+/**
+ * The refusal every writer gives before it creates anything: the harness, and every such field at once, one entry
+ * per path with every reason the writer gave it.
+ */
+export class UnsupportedFieldsError extends Error {
+  readonly harness: string;
+  readonly fields: readonly UnsupportedField[];
+  readonly of: string;
+
+  constructor(harness: string, fields: readonly UnsupportedField[], of = "the trajectory") {
+    const unique = byPath(fields);
+    const count = unique.length === 1 ? "one field" : `${unique.length} fields`;
+    super(
+      [
+        `${harness} has no place for ${count} of ${of}:`,
+        ...unique.map((field) => `  ${field.path}: ${field.why}`),
+      ].join("\n"),
+    );
+    this.name = "UnsupportedFieldsError";
+    this.harness = harness;
+    this.fields = unique;
+    this.of = of;
+  }
+
+  /** Every refused path, in the order the writer named them. */
+  get paths(): string[] {
+    return this.fields.map((field) => field.path);
+  }
+}
+
+/** Name a field the store has no place for, at `keys`, with the reason. */
+export function refuseField(out: UnsupportedField[], keys: readonly FieldKey[], why: string): void {
+  out.push({ path: fieldPath(...keys), why });
+}
+
+/** Name every key of `record` outside `kept`, each under `at`, with the one reason. */
+export function refuseKeys(
+  out: UnsupportedField[],
+  record: object,
+  kept: readonly string[],
+  at: readonly FieldKey[],
+  why: string,
+): void {
+  for (const key of difference(Object.keys(record), kept)) refuseField(out, [...at, key], why);
+}
+
+/** A record that may carry an `extensions` map: every ATIF record, and a plug-in's own view of one. */
+export interface NamespaceOwner {
+  readonly extensions?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * A plug-in's words for verbatim's namespace on a record: why a key past what the reader wrote there goes, and,
+ * where the plug-in names them, why the payload goes whole where the reader writes nothing there (`unwritten`)
+ * and where it is no record (`shapeless`); a case without a word is another rule's.
+ */
+export interface NamespaceWords {
+  readonly key: string;
+  readonly unwritten?: string;
+  readonly shapeless?: string;
+}
+
+/**
+ * Verbatim's namespace on a record holds what the reader wrote there and nothing else, since the writer reads the
+ * written keys alone and the rest would vanish without a word: a key past `written` goes by its path; where the
+ * reader writes nothing there the payload goes whole, and so does a payload that is no record, each by the
+ * plug-in's word for it where it gives one.
+ */
+export function refuseNamespaceKeys(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  written: readonly string[],
+  words: NamespaceWords,
+): void {
+  const extensions = owner.extensions;
+  if (!isJsonObject(extensions) || !Object.hasOwn(extensions, VERBATIM_EXTENSION_NAMESPACE)) return;
+
+  const payload = extensions[VERBATIM_EXTENSION_NAMESPACE];
+  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE];
+  if (words.unwritten !== undefined && written.length === 0) {
+    refuseField(out, here, words.unwritten);
+    return;
+  }
+  if (!isJsonObject(payload)) {
+    if (words.shapeless !== undefined) refuseField(out, here, words.shapeless);
+    return;
+  }
+  refuseKeys(out, payload, written, here, words.key);
+}
+
+/** A plug-in's words for a mark the reader writes with a value of its own: the mark off that value (`shape` for one that is no record, `value` otherwise) goes whole, a key past the value's by its path. */
+export interface MarkWords {
+  readonly value: string;
+  readonly shape?: string;
+  readonly key: string;
+}
+
+/** A mark's value as a record, with its path; nothing where the owner carries no such mark, or where the value is no record, which is refused whole. */
+interface MarkValue {
+  readonly value: JsonObject;
+  readonly here: readonly FieldKey[];
+}
+
+function markValue(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  name: string,
+  words: MarkWords,
+): MarkValue | undefined {
+  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  if (!isJsonObject(payload) || !Object.hasOwn(payload, name)) return undefined;
+
+  const value = payload[name];
+  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, name];
+  if (!isJsonObject(value)) {
+    refuseField(out, here, words.shape ?? words.value);
+    return undefined;
+  }
+
+  return { value, here };
+}
+
+/**
+ * A mark under verbatim's namespace that the reader writes with a value of its own (a header's harness, a block's
+ * injected kind): the reader gives its own back either way, so a value naming the reader's keys with a key beside
+ * goes by that key, and any other value whole.
+ */
+export function checkMark(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  name: string,
+  own: JsonObject,
+  words: MarkWords,
+): void {
+  const mark = markValue(out, owner, at, name, words);
+  if (mark === undefined) return;
+
+  if (Object.keys(own).some((key) => !isDeepStrictEqual(mark.value[key], own[key]))) {
+    refuseField(out, mark.here, words.value);
+    return;
+  }
+  refuseKeys(out, mark.value, Object.keys(own), mark.here, words.key);
+}
+
+/**
+ * The header's harness mark as a reader whose store stamps its rows writes it: the plug-in's name and the version
+ * the rows say, any string. Another name, or no version string, is no reader's record and goes whole; a key beside
+ * the two goes by its path.
+ */
+export function checkHarnessMark(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  name: string,
+  words: MarkWords,
+): void {
+  const mark = markValue(out, owner, at, HARNESS_MARK, words);
+  if (mark === undefined) return;
+
+  if (mark.value.name !== name || typeof mark.value.version !== "string") {
+    refuseField(out, mark.here, words.value);
+    return;
+  }
+  refuseKeys(out, mark.value, HARNESS_MARK_KEYS, mark.here, words.key);
+}
+
+/**
+ * Whether nothing of `record` would be carried, so the record goes whole: every key outside `kept`, and an
+ * extensions map without verbatim's own namespace, which is the one a writer keeps; an empty record, which no
+ * store writes and no reader gives back.
+ */
+export function allRefused(record: object, kept: readonly string[]): boolean {
+  const ownNamespace = (record as Extensible).extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+
+  return Object.keys(record).every((key) =>
+    key === "extensions" ? ownNamespace === undefined : !kept.includes(key),
+  );
+}
+
+/** Name every extension of `owner` under a namespace but verbatim's own, each under `at`. */
+export function refuseNamespaces(
+  out: UnsupportedField[],
+  owner: Extensible,
+  at: readonly FieldKey[],
+): void {
+  for (const namespace of Object.keys(owner.extensions ?? {})) {
+    if (namespace !== VERBATIM_EXTENSION_NAMESPACE) {
+      refuseField(out, [...at, "extensions", namespace], OTHER_NAMESPACE);
+    }
+  }
+}
+
+// The document as the ATIF layer derives it from the steps and the lineage alone: each header less the layer's own
+// and derived fields (a declared start_time stays, as hydrate keeps one on every write and the rollup's duration
+// counts from it), each session record less its derived fields, hydrated. Every record the store keeps comes back
+// in the root's session, so each child is read in it here, whatever session it named.
+function derivedDocument(document: AtifTrajectory): AtifTrajectory {
+  const filled = [...OWN_HEADER, ...DERIVED_HEADER];
+  const root = rootTrajectory(document);
+
+  return hydrate({
+    ...document,
+    sessions: document.sessions.map((record) => ({
+      ...record,
+      session: omit(record.session, SESSION_DERIVED),
+    })),
+    trajectories: document.trajectories.map((entry) => ({
+      ...entry,
+      session_id: root.session_id,
+      trajectory: omit(entry.trajectory, filled),
+    })),
+  });
+}
+
+// Whether a declared value is the derived one: a time by its instant (a respelled equal instant is no other
+// value), anything else as given.
+function derivedAlike(declared: unknown, derived: unknown): boolean {
+  const times =
+    typeof declared === "string" &&
+    typeof derived === "string" &&
+    isTimestamp(declared) &&
+    isTimestamp(derived);
+
+  return times ? compareTimestamps(declared, derived) === 0 : isDeepStrictEqual(declared, derived);
+}
+
+/** Name the field at `keys` whole for `why`, taking out of `out` whatever was named at or beneath it: one judgment per holder. */
+export function refuseWhole(out: UnsupportedField[], keys: readonly FieldKey[], why: string): void {
+  const kept = out.filter((field) => !pathUnder(field.path, keys));
+  out.splice(0, out.length, ...kept);
+  refuseField(out, keys, why);
+}
+
+// Name a field whole, by its grammar keys, and take out of `out` what the earlier rules named beneath it, so no
+// path sits under another; both spellings are read through the document (documentKeys), so a path a writer spelled
+// with the root's explicit `trajectories[k]` folds under the root's bare name all the same.
+function refuseAbove(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  ancestor: readonly FieldKey[],
+  why: string,
+): void {
+  const wanted = documentKeys(document, fieldPath(...ancestor));
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (strictlyUnder(documentKeys(document, (out[i] as UnsupportedField).path), wanted))
+      out.splice(i, 1);
+  }
+  refuseField(out, ancestor, why);
+}
+
+/**
+ * What a store itself gives back of one trajectory's derived fields: `steps`, its steps as the written file reads
+ * them back (a dropped stop reason filled with the store's own, its lines' times), which every derivation then
+ * counts from; `header`, the fields its kept record settles or its writer chooses: a `start_time` the writer puts
+ * on the file, which the derivation counts from, and a status from an end event, which a declared value is held
+ * to before the derivation.
+ */
+export interface StoreView {
+  readonly steps?: readonly Step[];
+  readonly header?: Partial<Pick<Trajectory, (typeof DERIVED_HEADER)[number] | "start_time">>;
+}
+
+/** A store's view of each trajectory the document keeps, read once per trajectory; the default views the document as given. */
+export type StoreViewOf = (entry: TrajectoryWithSteps) => StoreView;
+
+/**
+ * Name each derived field a record declares with a value other than the file would derive once the fields `out`
+ * already names are dropped: a trajectory header's status and rollup (DERIVED_HEADER), a session record's times
+ * and rollup (SESSION_DERIVED, from the trajectories that name the session). A drop that takes a stop reason or a
+ * step moves the derivation, so a writer calls this last and names the consequence in the same pass. A record
+ * refused whole is not looked at. A field named whole takes with it what the earlier rules named beneath it (a
+ * leaf of its extensions, say), so nothing in `out` sits under another path.
+ */
+export function refuseDerived(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  viewOf: StoreViewOf = () => ({}),
+): void {
+  const { document: kept, removed } = stripFields(
+    document,
+    out.map((field) => field.path),
+  );
+  // Each kept record's place on the document as given, the records dropped whole counted back in.
+  const before = keysBeforeRemoval(removed);
+  // The document as the file gives it back: each trajectory's steps and start as the store views them, so the
+  // session's start and every rollup count from what the file will hold.
+  const views = kept.trajectories.map((entry) => viewOf(entry));
+  const readBack = {
+    ...kept,
+    trajectories: kept.trajectories.map((entry, index) => ({
+      ...entry,
+      trajectory: { ...entry.trajectory, ...pick(views[index]?.header ?? {}, ["start_time"]) },
+      steps: views[index]?.steps ?? entry.steps,
+    })),
+  };
+  const derived = derivedDocument(readBack);
+  for (const [index, entry] of kept.trajectories.entries()) {
+    const [, given] = before([TRAJECTORIES, index]);
+    const expected = { ...derived.trajectories[index]?.trajectory, ...views[index]?.header };
+    refuseDerivedFields(out, document, trajectoryKeys(document, given as number), {
+      declared: entry.trajectory,
+      expected,
+      keys: DERIVED_HEADER,
+    });
+  }
+  for (const [index, record] of kept.sessions.entries()) {
+    refuseDerivedFields(out, document, [...before([SESSIONS, index]), SESSION], {
+      declared: record.session,
+      expected: derived.sessions[index]?.session ?? {},
+      keys: SESSION_DERIVED,
+    });
+  }
+}
+
+/** One record's derived fields: each `keys` member `declared` carries with another value than `expected` holds, named whole under `at`. */
+function refuseDerivedFields<K extends string>(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  at: readonly FieldKey[],
+  record: {
+    readonly declared: Partial<Record<K, unknown>>;
+    readonly expected: Partial<Record<K, unknown>>;
+    readonly keys: readonly K[];
+  },
+): void {
+  for (const key of record.keys) {
+    const declared = record.declared[key];
+    if (declared !== undefined && !derivedAlike(declared, record.expected[key])) {
+      refuseAbove(out, document, [...at, key], DERIVED);
+    }
+  }
+}
+
+/**
+ * What a plug-in's reader gives back of the document's own records: the extension records it keeps (none by
+ * default), and the session record's fields its store has a column for (none by default).
+ */
+export interface DocumentRecordsKept {
+  readonly extension?: (record: ExtensionRecord) => boolean;
+  readonly session?: readonly SessionStoreField[];
+}
+
+/**
+ * The session record a store holds: the first naming the root trajectory's session, wherever it sits.
+ *
+ * @returns the record, or undefined when the root names no session or no record names the root's
+ */
+export function storeSession(document: AtifTrajectory): SessionRecord | undefined {
+  const root = rootTrajectory(document).session_id;
+  if (root === undefined) return undefined;
+
+  return document.sessions.find((record) => record.session_id === root);
+}
+
+// The session records: on the store's each of SESSION_STORE_FIELDS the store has no column for goes by path, an
+// empty extensions map by the shared rule; every other record goes whole.
+function refuseSessionRecords(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  carried: readonly SessionStoreField[],
+): void {
+  const kept = storeSession(document);
+  for (const [index, record] of document.sessions.entries()) {
+    if (record !== kept) {
+      refuseField(out, [SESSIONS, index], OTHER_SESSION_RECORD);
+      continue;
+    }
+    for (const key of SESSION_STORE_FIELDS) {
+      const value = record.session[key];
+      if (value === undefined || carried.includes(key)) continue;
+      const empty = key === EXTENSIONS && isEmptyRecord(value);
+      refuseField(out, [SESSIONS, index, SESSION, key], empty ? EMPTY_EXTENSIONS : SESSION_FIELD);
+    }
+  }
+}
+
+// A trajectory record naming a session other than the root's: the id goes by its path, unless the record is
+// already named whole (the one-pass law); a record the store keeps comes back in the root's session.
+function refuseOtherSessions(out: UnsupportedField[], document: AtifTrajectory): void {
+  const root = rootTrajectory(document);
+  const skip = skipNamed(out, document);
+  for (const [index, entry] of document.trajectories.entries()) {
+    const other =
+      entry !== root && entry.session_id !== undefined && entry.session_id !== root.session_id;
+    if (other && !skip([TRAJECTORIES, index, SESSION_ID])) {
+      refuseField(out, [TRAJECTORIES, index, SESSION_ID], OTHER_SESSION);
+    }
+  }
+}
+
+/**
+ * Name the document's own records no store carries: every extension on the header; every session record but the
+ * root trajectory's, whole (a store holds the root's session), and on the root's each of SESSION_STORE_FIELDS the
+ * store has no column for (an empty extensions map by the shared rule); a trajectory record's session other than
+ * the root's, by its id; and each extension record but the ones `kept.extension` names.
+ */
+export function refuseDocumentRecords(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  kept: DocumentRecordsKept = {},
+): void {
+  if (isEmptyRecord(document.meta.extensions))
+    refuseField(out, [META, EXTENSIONS], EMPTY_EXTENSIONS);
+  for (const namespace of Object.keys(document.meta.extensions ?? {})) {
+    refuseField(out, [META, EXTENSIONS, namespace], HEADER_EXTENSION);
+  }
+  refuseSessionRecords(out, document, kept.session ?? []);
+  refuseOtherSessions(out, document);
+  const keeps = kept.extension ?? (() => false);
+  for (const [index, record] of document.extensions.entries()) {
+    if (!keeps(record)) refuseField(out, [EXTENSIONS, index], DOCUMENT_RECORD);
+  }
+}
+
+/**
+ * Whether a number comes back from JSON and from an integer column as given: finite, no negative zero, and an
+ * integer within the range both keep exactly (a fraction is kept as JSON spells it). The one exact-number rule.
+ */
+export function encodable(value: number): boolean {
+  if (!Number.isFinite(value) || Object.is(value, -0)) return false;
+
+  return !Number.isInteger(value) || Number.isSafeInteger(value);
+}
+
+// The RFC 3339 grammar is the read boundary's (checkTimestamp in src/atif/schema/validate.ts, ajv-formats then the
+// stricter regex); this judges only what the count cannot give back, by the digits as written, which a Date
+// library parses to the millisecond and so cannot judge finer. The one exact-time rule, beside `encodable`.
+function counted(text: string, count: TimeCount): boolean {
+  const parsed = parseTimestamp(text);
+  if (parsed === undefined || parsed.leap) return false;
+  if (/[1-9]/.test(parsed.fraction.slice(COUNT_DIGITS[count]))) return false;
+
+  const year = new Date(parsed.seconds * 1000).getUTCFullYear();
+
+  return year >= 0 && year <= LAST_SPELLED_YEAR;
+}
+
+function encodedTime(count: TimeCount): string {
+  return `a time the store's count of ${count} does not give back as given: a finer fraction, a leap second, a UTC year outside 0000 to 9999, or no RFC 3339 date-time`;
+}
+
+function refuseLeaf(
+  out: UnsupportedField[],
+  value: unknown,
+  keys: readonly FieldKey[],
+  walk: LeafWalk,
+  timed: boolean,
+): void {
+  const { spell, limits } = walk;
+  if (typeof value === "number" && !encodable(value)) {
+    out.push({ path: spell(keys), why: ENCODED_NUMBER });
+  } else if (
+    typeof value === "string" &&
+    limits.strings === "wellFormed" &&
+    !value.isWellFormed()
+  ) {
+    out.push({ path: spell(keys), why: ENCODED_TEXT });
+  } else if (
+    typeof value === "string" &&
+    timed &&
+    limits.times !== "text" &&
+    !counted(value, limits.times)
+  ) {
+    out.push({ path: spell(keys), why: encodedTime(limits.times) });
+  }
+}
+
+// What the schema types at `keys` under a document root, by position; nothing under a payload root, whose keys
+// are the store's own.
+function kindAt(keys: readonly FieldKey[], root: LeafRoot): SchemaKind | undefined {
+  return root === "document" ? schemaAt(keys) : undefined;
+}
+
+// Whether `keys` name a header field the ATIF layer derives on every read (OWN_HEADER), which no store encodes.
+function ownHeaderAt(keys: readonly FieldKey[]): boolean {
+  const [first, index, section, key, ...rest] = keys;
+
+  return (
+    first === TRAJECTORIES &&
+    typeof index === "number" &&
+    section === HEADER &&
+    typeof key === "string" &&
+    rest.length === 0 &&
+    (OWN_HEADER as readonly string[]).includes(key)
+  );
+}
+
+// A payload under a namespace of such a map that is no record, or an empty one, named by the namespace's path
+// unless already named; undefined where the payload is a record with a key, which the walk goes on into. Every
+// namespace is judged, not verbatim's alone: no reader gives such a payload back under any namespace at the
+// document's own records (foreign namespaces a writer does not carry are named whole before this walk runs).
+function namespaceFault(payload: unknown): string | undefined {
+  if (!isJsonObject(payload)) return NON_RECORD_NAMESPACE;
+
+  return isEmptyRecord(payload) ? EMPTY_NAMESPACE : undefined;
+}
+
+// The entries of a list or a record, each walked on its own through `refuseLeaves` below; under an extensions
+// map of the document's own records a payload that is no record with a key is named instead of walked.
+function refuseEntries(
+  out: UnsupportedField[],
+  value: readonly unknown[] | Record<string, unknown>,
+  keys: readonly FieldKey[],
+  walk: LeafWalk,
+  extensions: boolean,
+): void {
+  const entries: Iterable<[FieldKey, unknown]> = Array.isArray(value)
+    ? value.entries()
+    : Object.entries(value);
+  for (const [key, inner] of entries) {
+    const at = [...keys, key];
+    const fault = extensions ? namespaceFault(inner) : undefined;
+    if (fault === undefined) refuseLeaves(out, inner, at, walk);
+    else if (!walk.skip(at)) out.push({ path: walk.spell(at), why: fault });
+  }
+}
+
+// Whether a value's own key would be given back as given: an index, or a key the store's strings can spell.
+function spelledKey(key: FieldKey | undefined, limits: EncodingLimits): boolean {
+  return typeof key !== "string" || limits.strings !== "wellFormed" || key.isWellFormed();
+}
+
+/**
+ * Name every leaf under `value` the store's encoding would not give back as given (the rule of `refuseEncoding`),
+ * at `keys` spelled and passed over as `walk` says, the empty extensions map named under a document root alone; a
+ * plug-in walks a retained payload with it under the payload root.
+ */
+export function refuseLeaves(
+  out: UnsupportedField[],
+  value: unknown,
+  keys: readonly FieldKey[],
+  walk: LeafWalk,
+): void {
+  const { skip, spell, limits, root } = walk;
+  if (skip(keys)) return;
+  // An extensions map here is where an empty map or an empty namespace payload is a value no reader gives back; a
+  // time field is one the store encodes, the header's own fields aside, which every writer derives on read.
+  const kind = kindAt(keys, root);
+  const extensions = kind === "namespaces";
+  const timed = kind === "timestamp" && !ownHeaderAt(keys);
+  if (!spelledKey(keys.at(-1), limits)) {
+    out.push({ path: spell(keys), why: ENCODED_TEXT });
+  } else if (extensions && isEmptyRecord(value)) {
+    out.push({ path: spell(keys), why: EMPTY_EXTENSIONS });
+  } else if (Array.isArray(value) || isJsonObject(value)) {
+    refuseEntries(out, value, keys, walk, extensions);
+  } else {
+    refuseLeaf(out, value, keys, walk, timed);
+  }
+}
+
+/**
+ * Every holder of the document's own records under `value` that carries verbatim's namespace, by the holder's keys
+ * from the document's root (`keys` being `value`'s own): a record the schema gives an extensions map; a payload the
+ * schema types as free JSON is the store's own data, with no holder in it.
+ */
+export function verbatimHolders(
+  value: unknown,
+  keys: readonly FieldKey[],
+): (readonly FieldKey[])[] {
+  if (schemaAt(keys) === "free") return [];
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => verbatimHolders(item, [...keys, index]));
+  }
+  if (!isJsonObject(value)) return [];
+
+  const map = value[EXTENSIONS];
+  const namespaces = schemaAt([...keys, EXTENSIONS]) === "namespaces";
+  const marked = isJsonObject(map) && Object.hasOwn(map, VERBATIM_EXTENSION_NAMESPACE);
+  const own = namespaces && marked ? [keys] : [];
+
+  return [
+    ...own,
+    ...Object.entries(value).flatMap(([key, inner]) =>
+      namespaces && key === EXTENSIONS ? [] : verbatimHolders(inner, [...keys, key]),
+    ),
+  ];
+}
+
+/**
+ * Name, at the namespace's path, verbatim's own payload on every holder of the document's own records where
+ * `written` says the plug-in's reader writes nothing under the namespace (given the holder's keys, from
+ * `trajectories` down), since a write would drop it in silence; where the reader writes a record, the plug-in's
+ * record check holds the payload instead. Nothing is named under a path `out` already names.
+ */
+export function refuseUnwrittenNamespace(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  written: (holder: readonly FieldKey[]) => boolean,
+): void {
+  const skip = skipNamed(out, document);
+  for (const [index, entry] of document.trajectories.entries()) {
+    const holders = [
+      ...verbatimHolders(entry.trajectory, [TRAJECTORIES, index, HEADER]),
+      ...verbatimHolders(entry.steps, [TRAJECTORIES, index, STEPS]),
+    ];
+    for (const holder of holders) {
+      const at = [...holder, EXTENSIONS, VERBATIM_EXTENSION_NAMESPACE];
+      if (!written(holder) && !skip(at)) {
+        out.push({ path: pathOfKeys(document, at), why: UNWRITTEN_NAMESPACE });
+      }
+    }
+  }
+}
+
+/** Whether keys (the document's own, `trajectories[k]` first) are at or under a path `out` already names, so a later rule names nothing twice or beneath. */
+export function skipNamed(out: readonly UnsupportedField[], document: AtifTrajectory): Skip {
+  const named = out.map((field) => documentKeys(document, field.path));
+
+  return (keys) => named.some((prefix) => atOrUnder(keys, prefix));
+}
+
+/**
+ * Name, by path, every leaf of the trajectory and extension records, and of a session record's fields, whose value
+ * the store's encoding would not give back as given: a number that is not finite, a negative zero, or an integer
+ * past 2^53 - 1; where the store keeps strings well formed alone, a string or key with a lone surrogate; and where
+ * it counts a time, a time field the count would not give back as given (the header's own fields aside, which
+ * every reader derives). Nothing is named under a path `out` already names, so a writer calls this after its own
+ * rules (a retained record's own validation first) and the one-pass law holds; the document header and a session
+ * record's own id are identity and not walked.
+ */
+export function refuseEncoding(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  limits: EncodingLimits,
+): void {
+  const skip = skipNamed(out, document);
+  const spell = (keys: readonly FieldKey[]) => pathOfKeys(document, keys);
+  const walk: LeafWalk = { skip, spell, limits, root: "document" };
+  for (const [index, entry] of document.trajectories.entries()) {
+    refuseLeaves(out, entry.trajectory, [TRAJECTORIES, index, HEADER], walk);
+    refuseLeaves(out, entry.steps, [TRAJECTORIES, index, STEPS], walk);
+  }
+  for (const [index, record] of document.sessions.entries()) {
+    refuseLeaves(out, record.session, [SESSIONS, index, SESSION], walk);
+  }
+  for (const [index, record] of document.extensions.entries()) {
+    refuseLeaves(out, record, [EXTENSIONS, index], walk);
+  }
+}
+
+/**
+ * The positions among `carried` whose trajectory id is not well-formed UTF-16 (`String.prototype.isWellFormed`),
+ * for a store that keys a child by its id to refuse whole with `UNSPELLED_ID` where its order meets them (a store
+ * judging a child at the name it mints passes none); the root's such id, which no drop removes, is the writer's
+ * own error at its path.
+ *
+ * @throws {UnwritableDocumentError} the root trajectory's id is not well formed, or the document holds no trajectory
+ */
+export function unspelledIds(
+  document: AtifTrajectory,
+  harness: string,
+  carried: Iterable<number> = [],
+): ReadonlySet<number> {
+  const root = rootIndex(document);
+  const unspelled = (index: number): boolean =>
+    document.trajectories[index]?.trajectory_id.isWellFormed() === false;
+  if (unspelled(root)) {
+    throw new UnwritableDocumentError(UNSPELLED_ID, {
+      harness,
+      path: pathOfKeys(document, [TRAJECTORIES, root, TRAJECTORY_ID]),
+    });
+  }
+
+  return new Set([...carried].filter(unspelled));
+}
+
+// A container the pass's drops would leave empty: a list or record under a step or a header (never the step, the
+// header, or a record list itself) whose every element or own key the pass names.
+function emptiedBy(
+  document: AtifTrajectory,
+  parent: readonly FieldKey[],
+  named: ReadonlySet<string>,
+): boolean {
+  const record = parent[2] === STEPS ? 4 : 3;
+  if (parent[0] !== TRAJECTORIES || parent.length <= record) return false;
+
+  const holder = valueAt(document, parent);
+  const children: FieldKey[] = [];
+  if (Array.isArray(holder)) children.push(...holder.keys());
+  else if (isJsonObject(holder)) children.push(...Object.keys(holder));
+
+  return (
+    children.length > 0 && children.every((child) => named.has(JSON.stringify([...parent, child])))
+  );
+}
+
+// The fields with each container `named` would leave empty taking its children's place, once: the children's
+// reasons move under the container by their keys, a container named on its own keeps its own reasons first, and
+// one entry stands per container however many children fold into it or how deep the fold goes.
+function foldedOnce(document: AtifTrajectory, fields: readonly Folding[]): Folding[] {
+  const named = new Set(fields.map((field) => JSON.stringify(field.keys)));
+  const merged = new Map<string, Folding>();
+  const put = (entry: Folding) => {
+    const key = JSON.stringify(entry.keys);
+    const had = merged.get(key);
+    merged.set(
+      key,
+      had === undefined
+        ? entry
+        : {
+            keys: had.keys,
+            whole: had.whole || entry.whole,
+            own: [...had.own, ...entry.own],
+            under: [...had.under, ...entry.under],
+          },
+    );
+  };
+  let folded = false;
+  for (const field of fields) {
+    const parent = field.keys.slice(0, -1);
+    if (!emptiedBy(document, parent, named)) {
+      put(field);
+      continue;
+    }
+
+    folded = true;
+    const last = field.keys.at(-1) as FieldKey;
+    const beneath = (reason: FoldReason): FoldReason => ({
+      at: [last, ...reason.at],
+      why: reason.why,
+    });
+    put({
+      keys: parent,
+      whole: !named.has(JSON.stringify(parent)),
+      own: [],
+      under: [...field.own.map(beneath), ...field.under.map(beneath)],
+    });
+  }
+
+  const out = [...merged.values()];
+
+  return folded ? foldedOnce(document, out) : out;
+}
+
+/**
+ * The fields with every container the drops would leave empty named in its children's place: the only part of a
+ * content, the last call of a list, the one key of an arguments record go as the container whole, with each
+ * child's reason folded in by its place under it, once, since no reader gives an empty container back. One rule
+ * for every walk, applied to each pass of `refusalOf` and to the one-pass assertion of the differentials.
+ */
+export function foldEmptied(
+  document: AtifTrajectory,
+  fields: readonly UnsupportedField[],
+): UnsupportedField[] {
+  const folded = foldedOnce(
+    document,
+    fields.map((field) => ({
+      keys: documentKeys(document, field.path),
+      whole: false,
+      own: [{ at: [], why: field.why }],
+      under: [],
+    })),
+  );
+
+  return folded.flatMap((field) => {
+    const path = pathOfKeys(document, field.keys);
+    // Own reasons first, then the folded ones nearest first, siblings as the pass named them.
+    const reasons = [
+      ...field.own.map((reason) => ({ path, why: reason.why })),
+      ...field.under
+        .toSorted((a, b) => a.at.length - b.at.length)
+        .map((reason) => ({ path, why: `${fieldPath(...reason.at)}: ${reason.why}` })),
+    ];
+
+    return field.whole ? [{ path, why: NOTHING_LEFT }, ...reasons] : reasons;
+  });
+}
+
+/**
+ * The fields with none under another: a field under a record refused whole goes with the record, and says so in
+ * the record's reason; an extension record of a trajectory refused whole goes with the trajectory, since the drop
+ * takes it, unless a surviving record carries the same id.
+ */
+export function withoutDescendants(
+  document: AtifTrajectory,
+  fields: readonly UnsupportedField[],
+): UnsupportedField[] {
+  const keyed = fields.map((field) => ({ field, keys: documentKeys(document, field.path) }));
+  const gone = goneIds(
+    document,
+    keyed.map((entry) => entry.keys),
+  );
+  // A record whose link the union names apart stays when its trajectory goes, so it is no descendant.
+  const unlinked = new Set(
+    keyed.flatMap(({ keys }) =>
+      keys[0] === EXTENSIONS && keys.length === 3 && keys[2] === "trajectory_id" ? [keys[1]] : [],
+    ),
+  );
+  const under = (keys: readonly FieldKey[], ancestor: readonly FieldKey[]): boolean => {
+    if (strictlyUnder(keys, ancestor)) return true;
+    if (ancestor.length !== 2 || ancestor[0] !== TRAJECTORIES || keys[0] !== EXTENSIONS)
+      return false;
+
+    const index = keys[1] as number;
+    const id = document.extensions[index]?.trajectory_id;
+
+    return (
+      id !== undefined &&
+      gone.has(id) &&
+      !unlinked.has(index) &&
+      document.trajectories[ancestor[1] as number]?.trajectory_id === id
+    );
+  };
+  const top = keyed
+    .filter(({ keys }) => !keyed.some((other) => under(keys, other.keys)))
+    .map(({ field, keys }) => {
+      const below = keyed.filter((other) => under(other.keys, keys));
+      const first = Math.min(
+        ...[field, ...below.map((other) => other.field)].map((one) => fields.indexOf(one)),
+      );
+
+      return { field, keys, below, first };
+    })
+    .toSorted((a, b) => a.first - b.first);
+
+  return top.flatMap(({ field, keys, below }) => [
+    field,
+    ...below.map((other) => {
+      // A header field under a record refused whole is spelled as the grammar does, without the record's key; an
+      // extension record under its trajectory keeps its own path.
+      const relative = strictlyUnder(other.keys, keys) ? other.keys.slice(keys.length) : other.keys;
+      const header = keys.length === 2 && keys[0] === TRAJECTORIES && relative[0] === HEADER;
+
+      return {
+        path: field.path,
+        why: `${fieldPath(...(header ? relative.slice(1) : relative))}: ${other.field.why}`,
+      };
+    }),
+  ]);
+}
+
+/**
+ * The refusal a writer gives, or nothing when the store carries the whole document: `walk` run on the document,
+ * then on the document less what it named, until a walk names nothing, so one refusal names every field the
+ * drops would meet. Every path is spelled on the document as given, and none under a record refused whole. A
+ * walk that names a field the document does not hold is a defect of that walk, and a plain error here.
+ */
+export function refusalOf(
+  harness: string,
+  document: AtifTrajectory,
+  walk: Walk,
+): UnsupportedFieldsError | undefined {
+  const named: UnsupportedField[] = [];
+  let current = document;
+  let before = (keys: readonly FieldKey[]): FieldKey[] => [...keys];
+  let passes = 0;
+  for (let found = walk(current); found.length > 0; found = walk(current)) {
+    const keyed = found.map((field) => documentKeys(current, field.path));
+    const missing = found.find((_field, index) => !holds(current, keyed[index] as FieldKey[]));
+    if (missing !== undefined) {
+      throw new Error(
+        `the ${harness} writer named ${missing.path}, which the document does not hold: ${missing.why}`,
+      );
+    }
+    // Every pass drops a field the document holds, so the walk settles; a bound stands against a drop that did not.
+    passes += 1;
+    if (passes > MAX_PASSES) {
+      throw new Error(`the ${harness} writer's walk did not settle in ${MAX_PASSES} passes`);
+    }
+
+    found = foldEmptied(current, found);
+    const onDocument = found.map((field) => before(documentKeys(current, field.path)));
+    named.push(
+      ...found.map((field, index) => ({
+        ...field,
+        path: pathOfKeys(document, onDocument[index] as FieldKey[]),
+      })),
+    );
+    const next = stripFields(
+      current,
+      found.map((field) => field.path),
+    );
+    const earlier = before;
+    const translate = keysBeforeRemoval(next.removed);
+    before = (keys) => earlier(translate(keys));
+    current = next.document;
+  }
+
+  return named.length === 0
+    ? undefined
+    : new UnsupportedFieldsError(harness, withoutDescendants(document, named));
+}

@@ -10,10 +10,8 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
-import {
-  type SessionDocument,
-  UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { type AtifField, type AtifShape, atifFields, shaped } from "../../census/atif-schema.ts";
 import {
   expectCoveredByPosition,

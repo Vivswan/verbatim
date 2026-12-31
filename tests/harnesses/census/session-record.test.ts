@@ -19,12 +19,14 @@ import { harness as codex } from "../../../src/harnesses/codex/harness/harness.t
 import { rootIndex } from "../../../src/harnesses/contract/paths.ts";
 import {
   type Harness,
-  SESSION_STORE_FIELDS,
   type SessionDocument,
-  type SessionStoreField,
-  UnsupportedFieldsError,
   writeLessRefused,
 } from "../../../src/harnesses/contract/records.ts";
+import {
+  SESSION_STORE_FIELDS,
+  type SessionStoreField,
+  UnsupportedFieldsError,
+} from "../../../src/harnesses/contract/walk.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";

@@ -11,8 +11,8 @@ import {
   droppedBefore,
   type Harness,
   type SessionDocument,
-  type UnsupportedField,
 } from "../harnesses/contract/records.ts";
+import type { UnsupportedField } from "../harnesses/contract/walk.ts";
 import type { Remainder } from "../profile/measure/compare.ts";
 import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";

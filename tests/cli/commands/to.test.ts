@@ -11,12 +11,9 @@ import type { Action, AtifTrajectory } from "../../../src/atif/document/records.
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
-import {
-  parseHarnessRef,
-  printHarnessRef,
-  UNSPELLED_ID,
-} from "../../../src/harnesses/contract/records.ts";
+import { parseHarnessRef, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { UNSPELLED_ID } from "../../../src/harnesses/contract/walk.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";

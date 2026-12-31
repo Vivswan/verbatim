@@ -20,10 +20,8 @@ import {
   blockIdentities,
   identityBlocksOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
-import {
-  type SessionDocument,
-  UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";

@@ -1,6 +1,8 @@
 // A Delta grandchild through an empty Delta child, hand-authored: the child's parent step comes from hydration, and
 // the rule that the grandchild's omitted steps are supplied reads it, so the writer's first pass and a reader
 // judging the document as given both depend on the derived lineage.
+// twoTrajectories is the contract tests' plain pair: a root with two steps and a subagent child listed before it,
+// with its own extension record and no session record; the path tests lean on that order.
 import type {
   AtifTrajectory,
   Step,
@@ -51,5 +53,56 @@ export function deltaGrandchild(): AtifTrajectory {
     sessions: [],
     trajectories: [root, delta("child", "root", []), delta("grandchild", "child", [step], 3)],
     extensions: [],
+  };
+}
+
+/** A hand-written document: a root with two steps and a subagent child with its own extension record. */
+export function twoTrajectories(): AtifTrajectory {
+  const child: TrajectoryWithSteps = {
+    type: "trajectory",
+    trajectory_id: "child",
+    trajectory: { parent_trajectory_id: "root", agent: { name: "worker" } },
+    steps: [{ source: "user", content: [{ type: "text", text: "go" }], citations: [{ uri: "u" }] }],
+  };
+  const root: TrajectoryWithSteps = {
+    type: "trajectory",
+    trajectory_id: "root",
+    trajectory: {
+      status: "running",
+      agent: { name: "a", version: "1", model: { name: "m", provider: "p" } },
+      extensions: { "com.example.one": { x: 1 }, "com.github.vivswan.verbatim": { harness: {} } },
+    },
+    steps: [
+      {
+        source: "agent",
+        content: [
+          { type: "text", text: "hi", extensions: { "com.example.two": { y: 2 } } },
+          { type: "data", data: { k: "v" } },
+          { type: "text", text: "bye" },
+        ],
+        metrics: { cost_usd: 1 },
+        stop_reason: "end_turn",
+      },
+      { source: "user", content: [{ type: "text", text: "ok" }] },
+    ],
+  };
+
+  return {
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions: [],
+    // The child first, so a bare path must find the root by its rule, not by position.
+    trajectories: [child, root],
+    extensions: [
+      {
+        type: "extension",
+        trajectory_id: "child",
+        extension: { namespace: "com.example", data: {} },
+      },
+      {
+        type: "extension",
+        trajectory_id: "root",
+        extension: { namespace: "com.example", data: {} },
+      },
+    ],
   };
 }

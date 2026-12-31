@@ -14,7 +14,8 @@ import { CHAIN_KINDS } from "../../../../src/harnesses/claude-code/harness/recor
 import { sessionIdOf } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { type SessionDocument, UNSPELLED_ID } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { UNSPELLED_ID } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {

@@ -35,7 +35,8 @@ import {
   schemaAt,
   withoutFields,
 } from "../../../src/harnesses/contract/paths.ts";
-import { type SessionDocument, verbatimHolders } from "../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
+import { verbatimHolders } from "../../../src/harnesses/contract/walk.ts";
 import { type DiffEntry, renderDiff, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import { compact } from "../../../src/request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";

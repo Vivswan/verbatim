@@ -34,11 +34,11 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   SESSION_DERIVED,
-  type SessionDocument,
   UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/walk.ts";
 import {
   HARNESS_NAME,
   isAttachment,

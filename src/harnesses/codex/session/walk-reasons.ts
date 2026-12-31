@@ -4,7 +4,7 @@
 
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
-import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
+import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/walk.ts";
 import type { KeptNameFate } from "../store/util.ts";
 
 // The reason each rule gives, in the words the refusal carries.

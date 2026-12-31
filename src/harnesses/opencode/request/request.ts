@@ -53,10 +53,10 @@ import {
   claimedPath,
   type HomePath,
   type Placement,
-  RECORD_KEYS,
   type SessionDocument,
   type Turn,
 } from "../../contract/records.ts";
+import { RECORD_KEYS } from "../../contract/walk.ts";
 import { spellingOf, withCalls } from "../harness/end-state.ts";
 import {
   attachmentBytes,

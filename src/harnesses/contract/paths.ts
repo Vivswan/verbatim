@@ -1,4 +1,4 @@
-// A path into the document, apart from the rules that name one (records.ts): the grammar every writer spells a
+// A path into the document, apart from the rules that name one (walk.ts): the grammar every writer spells a
 // refusal in and `withoutFields` reads back, the keys a path names on the document, the prefix tests over named
 // paths, and the drop that takes the named fields off.
 

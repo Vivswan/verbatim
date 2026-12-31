@@ -23,11 +23,8 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import {
-  type Placement,
-  RECORD_KEYS,
-  type SessionDocument,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   compactionOutcome,

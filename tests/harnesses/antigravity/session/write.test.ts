@@ -25,10 +25,8 @@ import {
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import {
-  type SessionDocument,
-  UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";

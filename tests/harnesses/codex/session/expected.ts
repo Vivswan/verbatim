@@ -56,12 +56,12 @@ import {
   schemaAt,
   withoutFields,
 } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   DERIVED_HEADER,
   foldEmptied,
   SESSION_DERIVED,
-  type SessionDocument,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/walk.ts";
 import { compact } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import {

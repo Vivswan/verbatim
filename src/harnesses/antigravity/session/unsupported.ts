@@ -43,6 +43,7 @@ import {
   trajectoryKeys,
   withoutFields,
 } from "../../contract/paths.ts";
+import type { SessionWalk } from "../../contract/records.ts";
 import {
   allRefused,
   checkMark,
@@ -61,11 +62,10 @@ import {
   refuseNamespaceKeys,
   refuseNamespaces,
   refuseWhole,
-  type SessionWalk,
   skipNamed,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import { enumNameOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ConversationHeader,

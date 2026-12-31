@@ -39,12 +39,12 @@ import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type { FieldKey } from "../../../../src/harnesses/contract/paths.ts";
-import {
-  type Placement,
-  RECORD_KEYS,
-  type SessionDocument,
-  type Turn,
+import type {
+  Placement,
+  SessionDocument,
+  Turn,
 } from "../../../../src/harnesses/contract/records.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { localDate } from "../../../../src/profile/measure/slots.ts";
 import { LONG_STEPS } from "../../../../src/profile/probe/suite/long.ts";
 import {

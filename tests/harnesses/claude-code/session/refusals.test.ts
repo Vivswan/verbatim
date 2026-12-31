@@ -23,11 +23,8 @@ import {
   identityBlocksOf,
   injectedKindOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
-import {
-  EMPTY_NAMESPACE,
-  type Placement,
-  type SessionDocument,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { EMPTY_NAMESPACE } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";

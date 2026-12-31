@@ -30,6 +30,7 @@ import {
   rootIndex,
   trajectoryKeys,
 } from "../../contract/paths.ts";
+import type { SessionWalk } from "../../contract/records.ts";
 import {
   checkHarnessMark,
   refuseDerived,
@@ -41,13 +42,12 @@ import {
   refuseNamespaces,
   refuseUnwrittenNamespace,
   refuseWhole,
-  type SessionWalk,
   type Skip,
   skipNamed,
   UNSPELLED_ID,
   type UnsupportedField,
   unspelledIds,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import {
   type ApiRequestShapeRow,
   type Attachment,

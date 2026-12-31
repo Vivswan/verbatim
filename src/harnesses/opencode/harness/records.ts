@@ -21,13 +21,13 @@ import {
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { FieldKey } from "../../contract/paths.ts";
+import { underLimit } from "../../contract/records.ts";
 import {
   type EncodingLimits,
   RECORD_KEYS,
   refuseLeaves,
   type UnsupportedField,
-  underLimit,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The name this harness goes by in the registry and in the extension payloads. */

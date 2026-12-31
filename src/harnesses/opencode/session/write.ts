@@ -53,8 +53,8 @@ import {
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
-  storeSession,
 } from "../../contract/records.ts";
+import { storeSession } from "../../contract/walk.ts";
 import { spellingOf, stopReasonOf, withCalls } from "../harness/end-state.ts";
 import {
   attachmentBytes,

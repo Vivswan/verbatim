@@ -23,13 +23,13 @@ import type { Profile } from "../../../profile/store/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { framed, type StagedWrite, stageWrite } from "../../../shared/lines.ts";
-import {
-  type Placement,
-  refusalOf,
-  type SessionDocument,
-  type SessionFiles,
-  type SessionTarget,
+import type {
+  Placement,
+  SessionDocument,
+  SessionFiles,
+  SessionTarget,
 } from "../../contract/records.ts";
+import { refusalOf } from "../../contract/walk.ts";
 import {
   type Compacted,
   type CompactionExtension,

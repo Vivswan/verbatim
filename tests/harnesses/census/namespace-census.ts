@@ -13,7 +13,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
 import { type FieldKey, fieldPath } from "../../../src/harnesses/contract/paths.ts";
-import type { Walk } from "../../../src/harnesses/contract/records.ts";
+import type { Walk } from "../../../src/harnesses/contract/walk.ts";
 import type { JsonValue } from "../../../src/shared/json.ts";
 import { expectOnePass } from "../contract/one-pass.ts";
 import { atifFields } from "./atif-schema.ts";
@@ -53,7 +53,7 @@ export function namespacePath(holderExtensions: string): string {
  * The control every plug-in runs: an empty extensions map under a modified_fields entry named `arguments`, on the
  * first call of the root trajectory's first step with one, is covered on the walk's first pass, with nothing left
  * for a second. Every plug-in refuses modified_fields whole today, so the cover is the holder's; the reading by
- * position is pinned on the shared walk in tests/harnesses/contract/records.test.ts.
+ * position is pinned on the shared walk in tests/harnesses/contract/walk.test.ts.
  */
 export function expectCoveredByPosition(walk: Walk, trajectory: AtifTrajectory): void {
   const root = rootTrajectory(trajectory);

@@ -18,7 +18,7 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { FieldKey } from "../../contract/paths.ts";
-import { RECORD_KEYS } from "../../contract/records.ts";
+import { RECORD_KEYS } from "../../contract/walk.ts";
 import {
   type Block,
   COMPACT_BOUNDARY,

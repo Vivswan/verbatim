@@ -14,9 +14,9 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import {
   type SessionDocument,
-  UnsupportedFieldsError,
   writeLessRefused,
 } from "../../../../src/harnesses/contract/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { SUITE_TRAJECTORIES } from "../../../../src/profile/probe/suite/trajectories.ts";
 import { underModel } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";

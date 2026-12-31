@@ -22,7 +22,7 @@ import {
   refuseKeys,
   refuseNamespaces,
   refuseWhole,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import { BASE_INSTRUCTIONS, blockEligible, blockKind } from "../harness/blocks.ts";
 import { spellingOf } from "../harness/end-state.ts";
 import type {

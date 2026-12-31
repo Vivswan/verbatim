@@ -55,11 +55,11 @@ import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   type Placement,
-  refusalOf,
   type SessionDocument,
   type SessionFiles,
   versionNotice,
 } from "../../../../src/harnesses/contract/records.ts";
+import { refusalOf } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";

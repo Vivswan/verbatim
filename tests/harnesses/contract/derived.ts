@@ -4,7 +4,7 @@
 // steps; a declared value equal to it passes (a time by its instant), and another is refused by its path. The
 // document handed here is the one the writer's other refusals leave, since a dropped stop reason or step moves the
 // derivation. This restates the contract's own setup on purpose, as the differentials' expectation of it; the
-// spec's values are pinned by hand in tests/harnesses/contract/records.test.ts, which is where a wrong header
+// spec's values are pinned by hand in tests/harnesses/contract/walk.test.ts, which is where a wrong header
 // choice would show.
 import { isDeepStrictEqual } from "node:util";
 import { omit } from "es-toolkit";
@@ -24,7 +24,7 @@ import {
   SESSION_DERIVED,
   SESSION_STORE_FIELDS,
   storeSession,
-} from "../../../src/harnesses/contract/records.ts";
+} from "../../../src/harnesses/contract/walk.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 
 const FILLED = [...OWN_HEADER, ...DERIVED_HEADER];

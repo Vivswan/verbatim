@@ -32,7 +32,7 @@ import {
   refuseNamespaces,
   refuseWhole,
   type UnsupportedField,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import { readsBackAs } from "../harness/end-state.ts";
 import {
   type Attachment,

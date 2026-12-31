@@ -12,7 +12,7 @@ import {
   KNOWN,
   WRITERS_OWN,
 } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
-import { DERIVED_HEADER } from "../../../../src/harnesses/contract/records.ts";
+import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";

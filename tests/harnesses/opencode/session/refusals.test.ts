@@ -18,11 +18,13 @@ import {
 import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
 import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
-  RECORD_KEYS,
   type SessionDocument,
-  type UnsupportedFieldsError,
   writeLessRefused,
 } from "../../../../src/harnesses/contract/records.ts";
+import {
+  RECORD_KEYS,
+  type UnsupportedFieldsError,
+} from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";

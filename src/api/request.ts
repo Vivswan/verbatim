@@ -30,17 +30,16 @@ import type {
   SessionDocument,
   SlotInputs,
   Turn,
-  UnsupportedField,
 } from "../harnesses/contract/records.ts";
 import {
   printHarnessRef,
   reduceSession,
-  refusalOf,
-  UnsupportedFieldsError,
   verifiedClauseFor,
   withDropped,
   writeSession,
 } from "../harnesses/contract/records.ts";
+import type { UnsupportedField } from "../harnesses/contract/walk.ts";
+import { refusalOf, UnsupportedFieldsError } from "../harnesses/contract/walk.ts";
 import { fetchForFence } from "../profile/build/build.ts";
 import {
   type Alignment,

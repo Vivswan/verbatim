@@ -26,11 +26,11 @@ import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { messageKeptAcrossCompaction } from "../../../../src/harnesses/codex/store/items.ts";
 import { injectedKinds } from "../../../../src/harnesses/codex/store/plan.ts";
 import { extensionOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   SESSION_DERIVED,
-  type SessionDocument,
   UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { without } from "../../census/record-contract.ts";

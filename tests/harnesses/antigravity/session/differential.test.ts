@@ -26,10 +26,8 @@ import { storedRecord } from "../../../../src/harnesses/antigravity/session/reta
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { atOrUnder, fieldKeys } from "../../../../src/harnesses/contract/paths.ts";
-import {
-  type SessionDocument,
-  UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";

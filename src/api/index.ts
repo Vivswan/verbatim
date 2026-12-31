@@ -79,14 +79,13 @@ export {
   printHarnessRef,
   type SessionDocument,
   type Turn,
-  type UnsupportedField,
-  UnsupportedFieldsError,
   type UserTurn,
   verifiedClause,
   verifiedClauseFor,
   WriteAfterDropError,
   withDropped,
 } from "../harnesses/contract/records.ts";
+export { type UnsupportedField, UnsupportedFieldsError } from "../harnesses/contract/walk.ts";
 export {
   type Concurrency,
   ConcurrencyError,

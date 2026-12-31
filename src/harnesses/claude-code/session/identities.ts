@@ -17,7 +17,7 @@ import {
   refuseField,
   refuseWhole,
   type UnsupportedField,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import {
   isChainKind,
   type RowRecord,

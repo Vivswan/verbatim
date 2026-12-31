@@ -33,6 +33,7 @@ import {
   trajectoryKeys,
   withoutFields,
 } from "../../contract/paths.ts";
+import type { SessionWalk } from "../../contract/records.ts";
 import {
   allRefused,
   checkHarnessMark,
@@ -49,14 +50,13 @@ import {
   refuseLeaves,
   refuseNamespaceKeys,
   refuseNamespaces,
-  type SessionWalk,
   storeSession,
   UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   unspelledIds,
   withoutDescendants,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import { spellingOf } from "../harness/end-state.ts";
 import {
   absentAction,

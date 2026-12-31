@@ -35,6 +35,7 @@ import {
   trajectoryKeys,
   withoutFields,
 } from "../../contract/paths.ts";
+import type { SessionWalk } from "../../contract/records.ts";
 import {
   allRefused,
   foldEmptied,
@@ -46,10 +47,9 @@ import {
   refuseNamespaces,
   refuseUnwrittenNamespace,
   refuseWhole,
-  type SessionWalk,
   type UnsupportedField,
   unspelledIds,
-} from "../../contract/records.ts";
+} from "../../contract/walk.ts";
 import { type TurnEnd, turnEndOf } from "../harness/end-state.ts";
 import type {
   ActionExtension,

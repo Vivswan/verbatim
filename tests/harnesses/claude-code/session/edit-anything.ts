@@ -23,7 +23,8 @@ import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/rec
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { foldEmptied } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import { type AtifShape, atifPaths, shaped } from "../../census/atif-schema.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";

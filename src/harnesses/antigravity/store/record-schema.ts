@@ -9,7 +9,7 @@ import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.
 import protobuf from "protobufjs";
 import { deepestError } from "../../../shared/ajv.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import { encodable } from "../../contract/records.ts";
+import { encodable } from "../../contract/walk.ts";
 import { BLOB_COLUMNS, SIDE_TABLES, SIZED_TABLE } from "../harness/records.ts";
 import { base64ToBlob, blobToBase64 } from "../session/util.ts";
 import { protoRoot } from "./schema.ts";

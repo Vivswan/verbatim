@@ -11,7 +11,7 @@ import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
 import commonDefs from "../../../atif/schema/common-defs.schema.json" with { type: "json" };
 import { deepestError } from "../../../shared/ajv.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import { refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
+import { refuseLeaves, type UnsupportedField } from "../../contract/walk.ts";
 import { ENCODING, MEDIA_REF, type MessageModel } from "../harness/records.ts";
 
 /** The kinds of retained record, by the owner the reader hung it on. */

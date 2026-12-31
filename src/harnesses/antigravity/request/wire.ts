@@ -23,7 +23,7 @@ import {
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import { fieldPath } from "../../contract/paths.ts";
-import { RECORD_KEYS } from "../../contract/records.ts";
+import { RECORD_KEYS } from "../../contract/walk.ts";
 import {
   type CapturedRequest,
   HARNESS_NAME,

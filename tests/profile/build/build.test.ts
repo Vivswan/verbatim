@@ -13,14 +13,14 @@ import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
-import {
-  type Binary,
-  type Harness,
-  type Placement,
-  type SessionDocument,
-  type Turn,
-  UnsupportedFieldsError,
+import type {
+  Binary,
+  Harness,
+  Placement,
+  SessionDocument,
+  Turn,
 } from "../../../src/harnesses/contract/records.ts";
+import { UnsupportedFieldsError } from "../../../src/harnesses/contract/walk.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,

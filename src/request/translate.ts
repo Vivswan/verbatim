@@ -11,7 +11,7 @@ import { compareNumber } from "lossless-json";
 import { visit } from "tree-visit";
 import type { Mutable } from "../atif/document/util.ts";
 import { fieldPath } from "../harnesses/contract/paths.ts";
-import { refuseField, refuseKeys, type UnsupportedField } from "../harnesses/contract/records.ts";
+import { refuseField, refuseKeys, type UnsupportedField } from "../harnesses/contract/walk.ts";
 import { childrenOf, isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts";
 import { spellsBlockText } from "./openai-chat.ts";
 import type {

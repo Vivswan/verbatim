@@ -17,13 +17,12 @@ import { fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
   admitByWalk,
   type Placement,
-  refuseField,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
   type SessionWalk,
-  type UnsupportedField,
 } from "../../contract/records.ts";
+import { refuseField, type UnsupportedField } from "../../contract/walk.ts";
 
 import {
   EXAMPLE_NAME,

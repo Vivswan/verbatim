@@ -36,11 +36,8 @@ import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsup
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf, threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import {
-  type SessionDocument,
-  UNSPELLED_ID,
-  UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { UNSPELLED_ID, UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { compact } from "../../../../src/request/util.ts";
 import {
