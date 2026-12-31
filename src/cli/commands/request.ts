@@ -107,6 +107,10 @@ function line() {
     )
     .optionsGroup("Run:")
     .option("--live", "the real binary inside the fence, instead of the derivation")
+    .option(
+      "--keep-session <dir>",
+      "with --live, copy the session files the harness left in the sandbox home into this directory, laid as the store lays them under a home, so `from --home <dir>` reads them (made when absent, refused unless empty)",
+    )
     .addOption(isolateOption("--live, --check, and the profile built on first use"));
 }
 
@@ -119,6 +123,16 @@ function turnOf(flags: Flags, command: CommandUnknownOpts): Turn {
   if (flags.compact === true) return { type: "compact" };
 
   return command.error("one of --turn <text> or --compact is required");
+}
+
+// A flag that needs another, which commander cannot hold either (it holds a conflict, and an implied value), so
+// the command raises the usage error in commander's words: a kept session is a live run's.
+function keptOf(flags: Flags, command: CommandUnknownOpts): string | undefined {
+  if (flags.keepSession !== undefined && flags.live !== true) {
+    return command.error("option '--keep-session <dir>' needs option '--live'");
+  }
+
+  return flags.keepSession;
 }
 
 // Wire is the body as sent; the other shapes print for reading, a provider's with where it goes and what rides
@@ -168,14 +182,16 @@ function withFlag(error: unknown, dated: boolean): unknown {
   return error;
 }
 
-// Commander has read the whole line and named any wrong flag or conflict; the turn is the one rule it cannot hold,
-// so it is checked first, then the harness settles, and only then is anything read, built, or run.
+// Commander has read the whole line and named any wrong flag or conflict; the turn, and the flag that needs --live,
+// are the two rules it cannot hold, so they are checked first, then the harness settles, and only then is anything
+// read, built, or run.
 async function runRequest(
   text: string,
   flags: Flags,
   command: CommandUnknownOpts,
 ): Promise<number> {
   const turn = turnOf(flags, command);
+  const keepSession = keptOf(flags, command);
   const harness = await resolveHarness({ harness: parseHarnessRef(text) });
   const inputs = {
     harness,
@@ -189,9 +205,12 @@ async function runRequest(
     isolate: flags.isolate,
     notice,
   };
-  // --date conflicts with --live, so a live request takes none and a derived one takes the flag's.
+  // --date conflicts with --live, so a live request takes none and a derived one takes the flag's; a kept session
+  // is a live run's alone.
   const options: RequestOptions =
-    flags.live === true ? { ...inputs, live: true } : { ...inputs, live: false, date: flags.date };
+    flags.live === true
+      ? { ...inputs, live: true, keepSession }
+      : { ...inputs, live: false, date: flags.date };
   try {
     if (flags.check === true) {
       const remainder = await requestCheck(inputs);

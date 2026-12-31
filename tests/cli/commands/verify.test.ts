@@ -4,12 +4,14 @@
 // green; a codex rollout under a planted profile, with no binary to be had, shows the rows up to the check that
 // cannot run.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { VERIFY_STEPS, type VerifyResult } from "../../../src/api/index.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { isPresent } from "../../../src/shared/fs.ts";
+import { listed, spelledDirectory } from "../../helpers/host/fs.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -68,6 +70,34 @@ test(
     expect(existsSync(join(kept, "target-home", ".example", "sessions", "probe-fresh.json"))).toBe(
       true,
     );
+  },
+  BUILD_CAP,
+);
+
+// A kept folder spelled through a linked directory and `..` names one directory to the kernel and another to a
+// lexical join: the homes land where the kernel put it, the laid session is found there, and nothing appears at
+// the collapsed spelling.
+test(
+  "--out-dir spelled through a linked directory and `..` keeps the homes where the kernel resolves it, and nothing lands at the collapsed spelling",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(fx.work, "verify-spelled-"));
+    const { spelled, physical, laid } = spelledDirectory(scratch.path, "linked and `..`");
+    if (typeof physical !== "string")
+      throw new Error("the spelling names a directory outside UTF-8");
+
+    const outcome = await verbatim("verify", "example", raw, "--out-dir", spelled);
+
+    expect(outcome.code).toBe(0);
+    expect(listed(scratch.path)).toEqual([...laid]);
+    const laidSession = join(
+      physical,
+      basename(raw),
+      "source-home",
+      ".example",
+      "sessions",
+      "probe-fresh.json",
+    );
+    expect(isPresent(laidSession)).toBe(true);
   },
   BUILD_CAP,
 );

@@ -7,19 +7,23 @@
 // as `to` does and the one flag drops and lists.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
-import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
-import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import { rootTrajectory } from "../../../src/atif/document/model.ts";
+import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
+import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
   READ_FILE_TOOL,
 } from "../../../src/harnesses/example/harness/records.ts";
+import { splitSessionFile } from "../../../src/harnesses/example/session/read.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/walk/walk.ts";
+import { SUMMARY_TURN } from "../../../src/profile/probe/runner/run.ts";
 import { LONG_STEPS } from "../../../src/profile/probe/suite/long.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import {
@@ -30,6 +34,7 @@ import {
 } from "../../../src/profile/probe/suite/util.ts";
 import { type Profile, profileOf } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { isPresent } from "../../../src/shared/fs.ts";
 import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
@@ -168,16 +173,32 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
     ["--atif", "ATIF", "--turn", "x", "--map", "--as", "wire"],
     /option '--map' cannot be used with option '--as <shape>'/,
   ],
+  [
+    "--keep-session without --live, whose run writes the session it keeps",
+    ["--atif", "ATIF", "--turn", "x", "--keep-session", "/nonexistent/kept"],
+    /^verbatim request: option '--keep-session <dir>' needs option '--live'\nSee: verbatim request --help$/m,
+  ],
+  [
+    "--keep-session with --check, which runs the binary under no --live",
+    ["--atif", "ATIF", "--turn", "x", "--check", "--keep-session", "/nonexistent/kept"],
+    /^verbatim request: option '--keep-session <dir>' needs option '--live'/,
+  ],
 ];
 
 // Two faults at once, and which the command names first: the line parses whole, in commander's order (a wrong value
-// as it is read, then a required flag missing, then a conflict), before the action runs; the action checks the turn,
-// which the parser cannot require, then settles the harness, and only then reads a file or a profile.
+// as it is read, then a required flag missing, then a conflict), before the action runs; the action checks the turn
+// and the flag that needs another, which the parser cannot hold, then settles the harness, and only then reads a
+// file or a profile.
 const FIRST_ERRORS: readonly [name: string, args: string[], stderr: RegExp][] = [
   [
     "a missing turn before an unknown harness",
     ["nope", "--atif", "ATIF"],
     /^verbatim request: one of --turn <text> or --compact is required/,
+  ],
+  [
+    "--keep-session without --live before an unknown harness",
+    ["nope", "--atif", "ATIF", "--turn", "x", "--keep-session", "/nonexistent/kept"],
+    /^verbatim request: option '--keep-session <dir>' needs option '--live'/,
   ],
   [
     "a missing --atif before the --check and --live conflict",
@@ -1223,4 +1244,35 @@ test("a workspace inside a repository is refused by name in every mode, before a
     });
     expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
   }
+});
+
+// What a live run's harness wrote went with the sandbox, so a store measurement had nothing to read. The kept
+// directory is the harness home the store laid the session under, as the harness left it after the turn: the
+// store's own listing finds the session there, `from` reads it back with the turn and the reply appended, and its
+// home note names the sandbox home, which is gone. The run without the flag is the control for what the flag
+// changes on the wire: nothing.
+test("request --live --keep-session keeps the session as the harness left it, a home the store lists and `from` reads with the turn and the reply appended, the sandbox gone, and prints what --live prints", async () => {
+  const kept = join(fx.work, "kept-cli");
+  const turn = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--as", "wire", "--live"];
+  const plain = await verbatim("request", "example", ...turn);
+  const keeping = await verbatim("request", "example", ...turn, "--keep-session", kept);
+  const read = await verbatim("from", "example", "--home", kept);
+
+  expect(plain.code).toBe(0);
+  expect([keeping.code, keeping.stdout]).toEqual([0, plain.stdout]);
+  expect(read.code).toBe(0);
+  const fresh = rootTrajectory((await readAtifFile(fx.atif("fresh"))).document).steps;
+  const steps = rootTrajectory(parseAtifV2(read.stdout).document).steps;
+  expect(steps.slice(0, fresh.length).map((step) => step.content)).toEqual(
+    fresh.map((step) => step.content),
+  );
+  expect(steps.slice(fresh.length).map((step) => [step.source, step.content?.[0]])).toEqual([
+    ["user", { type: "text", text: "Next." }],
+    ["agent", { type: "text", text: SUMMARY_TURN.text }],
+  ]);
+  const [file, ...more] = exampleHarness.session.files(kept, "probe-fresh");
+  if (file === undefined) throw new Error("the store lists no session under the kept directory");
+  expect(more).toEqual([]);
+  const note = splitSessionFile(await readFile(file, "utf8"), file);
+  expect(isPresent(note.home)).toBe(false);
 });

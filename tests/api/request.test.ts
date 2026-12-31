@@ -13,8 +13,9 @@ import {
   test,
   vi,
 } from "bun:test";
+import { mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import {
   calendarDay,
@@ -62,6 +63,7 @@ import { readProfile, storedProfile, writeProfile } from "../../src/profile/stor
 import { type Origin, type Request, systemText } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { messageOf } from "../../src/shared/error.ts";
+import { isPresent } from "../../src/shared/fs.ts";
 import * as temp from "../../src/shared/temp.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { endedDocument } from "../harnesses/opencode/harness/refusals.ts";
@@ -69,6 +71,7 @@ import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store
 import { atifText } from "../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../helpers/host/constants.ts";
 import { tmpdirScope } from "../helpers/host/env.ts";
+import { listed, pathsUnder, spelledDirectory } from "../helpers/host/fs.ts";
 import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import {
@@ -954,6 +957,108 @@ test(
     expect(notices).toContain(
       `isolate: ${CLAIMING.fence} (${CLAIMING.tool}), the workspace at ${CLAIM}`,
     );
+  },
+  BUILD_CAP,
+);
+
+// A live run's harness writes stay in the sandbox and go with it, so a store measurement (the rows a resumed turn
+// appends) had nothing to read. `keepSession` copies the files the store lists for the session, as the harness
+// left them after the turn, each at its path under the sandbox's harness home, so the directory is a home the
+// store reads; the sandbox goes as before. The listing the copy read is the control for the bytes: a call-through
+// spy on the store's `files` snapshots each file as listed.
+test(
+  "keepSession on a live request copies the files the store lists after the turn, byte for byte at their paths under the harness home, and the sandbox is gone; a taken directory is refused before any write; a turn with no call copies nothing",
+  async () => {
+    const listing = exampleHarness.session.files;
+    const snapshots: { home: string; files: [path: string, bytes: Buffer][] }[] = [];
+    using files = spyOn(exampleHarness.session, "files").mockImplementation((home, id) => {
+      const paths = listing(home, id);
+      snapshots.push({ home, files: paths.map((path) => [path, readFileSync(path)]) });
+
+      return paths;
+    });
+    using root = tmpdirScope("verbatim-request-kept-");
+    const kept = join(fx.work, "kept");
+
+    const result = await request({
+      harness: example,
+      atif: fx.atif("fresh"),
+      turn: TURN,
+      live: true,
+      keepSession: kept,
+    });
+
+    const last = snapshots.at(-1);
+    if (last === undefined) throw new Error("the store listed no files");
+    expect(files).toHaveBeenCalled();
+    expect(result.request.messages?.at(-1)?.parts).toEqual([{ type: "text", text: "Next." }]);
+    expect(last.files.length).toBeGreaterThan(0);
+    expect(isPresent(last.home)).toBe(false);
+    expect(root.leftovers()).toEqual([]);
+    const under = (path: string) => relative(last.home, path).split(sep).join("/");
+    expect(pathsUnder(kept, (entry) => entry.isFile())).toEqual(
+      last.files.map(([path]) => under(path)).sort(),
+    );
+    for (const [path, bytes] of last.files) {
+      expect(readFileSync(join(kept, under(path))).equals(bytes)).toBe(true);
+    }
+
+    const taken = join(fx.work, "kept-taken");
+    await mkdir(taken, { recursive: true });
+    await writeFile(join(taken, "note.txt"), "");
+    using write = spyOn(exampleHarness.session, "write");
+    await expect(
+      request({
+        harness: example,
+        atif: fx.atif("fresh"),
+        turn: TURN,
+        live: true,
+        keepSession: taken,
+      }),
+    ).rejects.toThrow(`${taken} is not empty; a kept session goes into an empty directory`);
+    expect(write).not.toHaveBeenCalled();
+
+    const unasked = join(fx.work, "kept-unasked");
+    await expect(
+      request({
+        harness: example,
+        atif: fx.atif("fresh"),
+        turn: { type: "user", text: "/help" },
+        live: true,
+        keepSession: unasked,
+      }),
+    ).rejects.toThrow("the harness made no model call for this user turn");
+    expect(readdirSync(unasked)).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+// The kept directory as the caller spells it may name one directory to the kernel (a linked directory, then `..`)
+// and another to a lexical join, where the copy would land beside a session the check never saw. The copy lands in
+// the directory the check reached, `from` by the same spelling reads the session back, and nothing appears at the
+// collapsed spelling; the plain spelling is the control.
+test.each(["plain", "linked and `..`"] as const)(
+  "keepSession spelled %s lands the copy in the directory the kernel reaches, which from reads by the same spelling, and the scratch holds nothing more",
+  async (spelling) => {
+    using scratch = mkdtempDisposableSync(join(fx.work, "spelled-"));
+    const { spelled, physical, laid } = spelledDirectory(scratch.path, spelling);
+    if (typeof physical !== "string")
+      throw new Error(`${spelling} names a directory outside UTF-8`);
+
+    await request({
+      harness: example,
+      atif: fx.atif("fresh"),
+      turn: TURN,
+      live: true,
+      keepSession: spelled,
+    });
+    const read = await from({ harness: { name: "example" }, home: spelled });
+
+    expect(listed(scratch.path)).toEqual([...laid]);
+    expect(exampleHarness.session.files(physical, "probe-fresh")).toHaveLength(1);
+    expect(rootTrajectory(read.trajectory).steps.at(-2)?.content).toEqual([
+      { type: "text", text: "Next." },
+    ]);
   },
   BUILD_CAP,
 );

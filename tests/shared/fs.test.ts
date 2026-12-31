@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, sep, win32 } from "node:path";
 import {
   ancestorsOf,
+  freshDirectory,
   hasLastComponent,
   isDirectorySync,
   isFile,
@@ -30,6 +31,15 @@ import {
   repositoryDirectories,
   within,
 } from "../../src/shared/fs.ts";
+import {
+  byteNamesTaken,
+  listed,
+  needsByteNames,
+  SPELLINGS,
+  spelledDirectory,
+} from "../helpers/host/fs.ts";
+
+const BYTE_NAMES = byteNamesTaken();
 
 test("a missing path is absent, a present one present, and a path under a file is neither: its lookup is raised; a regular file is a file, a directory or a missing path is not", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
@@ -295,3 +305,36 @@ test("linkHolders names the real directory holding each link a lookup passes, wa
   expect(linkHolders(real)).toEqual([]);
   expect(linkHolders(join(root, "missing", "node"))).toEqual([]);
 });
+
+// A directory a caller hands over to be filled is handed back as the kernel reaches it, so a path joined under it
+// lands where the check looked: a linked directory then `..` names one directory to the kernel and another to a
+// lexical join, and a name outside UTF-8 has no text a join carries, so it is refused by name before anything is
+// copied into it. The plain spelling is the control; a spelling that needs a name outside UTF-8 runs where the file
+// system takes one.
+for (const spelling of SPELLINGS) {
+  test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+    `freshDirectory on a directory spelled ${spelling} hands back the kernel's directory, where a file joined under it lands and a second call refuses, or refuses a name outside UTF-8`,
+    async () => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fresh-"));
+      const { spelled, physical, laid } = spelledDirectory(scratch.path, spelling);
+
+      if (typeof physical !== "string") {
+        await expect(freshDirectory(spelled, "a test fills it")).rejects.toThrow(
+          "resolves to a name outside UTF-8",
+        );
+        expect(listed(scratch.path)).toEqual([...laid]);
+        return;
+      }
+
+      const real = await freshDirectory(spelled, "a test fills it");
+      writeFileSync(join(real, "file"), "");
+
+      expect(real).toBe(realpathSync.native(physical));
+      expect(listed(physical)).toEqual(["file"]);
+      expect(listed(scratch.path)).toEqual([...laid]);
+      await expect(freshDirectory(spelled, "a test fills it")).rejects.toThrow(
+        `${spelled} is not empty; a test fills it`,
+      );
+    },
+  );
+}

@@ -3,7 +3,7 @@
 // `writeAtif` lays it out by the path's suffix.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { readFile, utimes } from "node:fs/promises";
+import { readFile, symlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { from, resolveHarness, serializeAtif, to, writeAtif } from "../../src/api/index.ts";
@@ -88,3 +88,24 @@ test("from gives notice one line naming a session's version against the verified
     "example session written by 0.9.0; this plug-in is verified at 1.0.0",
   ]);
 });
+
+// A home the kernel finds nothing at holds no session, and its spelling must never reach the store: `missing/..`,
+// and `dangling/..` through a link to nowhere, under the home that holds the sessions collapse under the store's
+// join onto that home and would read its session. The refusal names the home as spelled, by id when one is given.
+test.each([
+  ["missing/..", false],
+  ["dangling/..", true],
+])(
+  "a home spelled %s under a home holding sessions is refused as holding none, never read as that home",
+  async (tail, dangling) => {
+    if (dangling) await symlink(join(home, "nowhere"), join(home, "dangling"));
+    const spelled = `${home}/${tail}`;
+
+    await expect(from({ harness: EXAMPLE, home: spelled })).rejects.toThrow(
+      `no example session under ${spelled}`,
+    );
+    await expect(from({ harness: EXAMPLE, home: spelled, id: "probe-fresh" })).rejects.toThrow(
+      `no example session probe-fresh under ${spelled}`,
+    );
+  },
+);

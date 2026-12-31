@@ -2,7 +2,7 @@
 // derived request, and the fenced check, one verdict table per file, counts and classes only. A step that fails is
 // a row naming the error's class, never a crash, so a file the reader refuses by shape reads as that class and the
 // files after it still run; exit 1 when any row of any file failed.
-import { basename, join } from "node:path";
+import { basename, format } from "node:path";
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   DEFAULT_TURN,
@@ -191,7 +191,12 @@ async function runVerify(
       home: flags.home,
       workspace: flags.workspace,
       dropUnsupported: flags.dropUnsupported === true,
-      outDir: flags.outDir === undefined ? undefined : join(flags.outDir, basename(file)),
+      // The file's folder under --out-dir as spelled (format, not join), so a `..` after a linked directory is the
+      // kernel's to walk where join would collapse it into another directory.
+      outDir:
+        flags.outDir === undefined
+          ? undefined
+          : format({ dir: flags.outDir, base: basename(file) }),
       isolate: flags.fence,
       notice,
     });

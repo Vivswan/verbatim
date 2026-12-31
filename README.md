@@ -130,6 +130,8 @@ A live run whose trajectory records a cwd, or whose caller names a directory, ha
 
 Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--isolate none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
 
+`--live --keep-session <dir>` (`keepSession` in the library) copies the session files the harness left in the sandbox home into `<dir>` once the request is captured and before the sandbox goes, laid as the store lays them under a home, so `from --home <dir>` reads the session as the harness left it. The directory is made when absent and refused unless empty. Without `--live` the flag is refused.
+
 `request --as` renders a provider's shape instead: `wire` is the provider's body as sent; `anthropic`, `openai-responses`, or `openai-chat` is the path, the query, the headers, and the body in that provider's words.
 
 The query and the headers are the harness's own as the build measured them under the model string: every header it sent (the content type, the API version, the betas, the user agent, its client and session headers, the last filled by the derive) but the credential (`x-api-key`, `authorization`) and the connection's own (`host`, `content-length`, `connection` and the options it names, `keep-alive`, `proxy-connection`, `te`, `transfer-encoding`, `upgrade`).

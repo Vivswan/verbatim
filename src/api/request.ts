@@ -7,6 +7,8 @@
 //
 // The derive numbers steps and parts on the document as written; every coordinate a caller reads, a refusal's path
 // included, is mapped back to the caller's document.
+import { cp } from "node:fs/promises";
+import { join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import {
@@ -76,6 +78,7 @@ import { layoutOf, placementLayout, placementOf } from "../sandbox/process/place
 import type { SlotReading } from "../sandbox/process/records.ts";
 import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
+import { freshDirectory, within } from "../shared/fs.ts";
 import type { JsonObject } from "../shared/json.ts";
 import { sessionOf } from "./atif.ts";
 import {
@@ -124,16 +127,22 @@ export interface RequestInputs {
   readonly notice?: Notice;
 }
 
-/** A derived request's inputs: the date slot is the caller's to fix, today's by default. */
+/** A derived request's inputs: the date slot is the caller's to fix, today's by default; it writes no session, so it keeps none. */
 export interface DerivedRequestOptions extends RequestInputs {
   readonly live?: false;
   readonly date?: CalendarDay;
+  readonly keepSession?: never;
 }
 
-/** A live request's inputs: the real binary keeps its own clock, so it takes no date. */
+/**
+ * A live request's inputs: the real binary keeps its own clock, so it takes no date. `keepSession` is a directory
+ * the session files the harness left in the sandbox's home are copied into once the request is captured, each at
+ * its path under that home, so the directory is a home the store reads; made when absent, refused unless empty.
+ */
 export interface LiveRequestOptions extends RequestInputs {
   readonly live: true;
   readonly date?: never;
+  readonly keepSession?: string;
 }
 
 /** What a request runs with: derived from the profile, or with `live` captured from the real binary. */
@@ -206,6 +215,7 @@ interface Settings {
   readonly osHome: string | undefined;
   readonly workspace: string | undefined;
   readonly drop: boolean;
+  readonly keep: string | undefined;
 }
 
 /** What both paths run with, settled before either runs: the harness and its plug-in, the placement, the profile, the inputs; disposed, the placement's scratch roots go. */
@@ -293,10 +303,12 @@ export function calendarDay(text: string): CalendarDay {
   return text as CalendarDay;
 }
 
-// `date` is a derived request's alone, read by the operation at its boundary, so no other shape carries one in.
+// `date` is a derived request's alone and `keep` a live one's, each read by the operation at its boundary, so no
+// other shape carries them in.
 async function settingsOf(
   options: RequestInputs,
   date: CalendarDay | undefined,
+  keep: string | undefined,
 ): Promise<Settings> {
   const day = date ?? calendarDay(localDate());
   const session = await sessionOf(options.atif);
@@ -304,6 +316,12 @@ async function settingsOf(
   rootTrajectory(session.trajectory);
   const model = (options.model || undefined) ?? modelOf(session.trajectory);
   if (model === undefined) throw new MissingModelError();
+  // The kept directory is checked after the document and before the profile, and held as the kernel resolves it,
+  // so the copy lands in the directory checked.
+  const kept =
+    keep === undefined
+      ? undefined
+      : await freshDirectory(keep, "a kept session goes into an empty directory");
 
   return {
     session,
@@ -314,12 +332,18 @@ async function settingsOf(
     osHome: options.osHome,
     workspace: options.workspace,
     drop: options.dropUnsupported === true,
+    keep: kept,
   };
 }
 
 // A derived request's date; a live one takes none, the real binary keeping its own clock.
 function dateOf(options: RequestOptions): CalendarDay | undefined {
   return options.live === true ? undefined : options.date;
+}
+
+// A live request's kept directory; a derived one writes no session, so it keeps none.
+function keptOf(options: RequestOptions): string | undefined {
+  return options.live === true ? options.keepSession : undefined;
 }
 
 // The cwd the trajectory records, which the session claims as `to` claims it; with none, the workspace claims its
@@ -348,14 +372,19 @@ function writtenProvider(plugin: Plugin, settings: Settings): string | undefined
 }
 
 // The plug-in is looked up first, then the inputs are read, then the placement is made, then the profile: an
-// unknown harness is named before a fault in the file or the document, that before a workspace the fence
-// cannot carry, and that before a missing profile, whose build would run a sandbox and a live path fetch a binary.
-async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prepared> {
+// unknown harness is named before a fault in the file or the document, that before a kept directory that is
+// taken or a workspace the fence cannot carry, and that before a missing profile, whose build would run a
+// sandbox and a live path fetch a binary.
+async function prepare(
+  options: RequestInputs,
+  date?: CalendarDay,
+  keep?: string,
+): Promise<Prepared> {
   const notice = options.notice ?? SILENT;
   const resolved = options.harness;
   const plugin = pluginOf(resolved);
   const fence = options.isolate ?? "auto";
-  const settings = await settingsOf(options, date);
+  const settings = await settingsOf(options, date, keep);
   await using stack = new AsyncDisposableStack();
   const placement = stack.use(
     await placementOf(
@@ -547,9 +576,35 @@ async function afterDrop<T>(
   }
 }
 
+// The files the store lists for the session, as the harness left them after the turn, each copied to its path
+// under the sandbox's harness home, so the directory is a home the store reads back. A file the store names
+// outside its home is its defect, refused before anything lands outside the directory.
+async function keepSessionFiles(
+  plugin: Plugin,
+  placement: Placement,
+  sessionId: string,
+  into: string,
+): Promise<void> {
+  const files = plugin.session.files(placement.home, sessionId);
+  if (files.length === 0) {
+    throw new Error(
+      `the ${plugin.name} store lists no file for session ${sessionId} under ${placement.home} after the turn`,
+    );
+  }
+
+  for (const file of files) {
+    if (!within(placement.home, file)) {
+      throw new Error(`the ${plugin.name} store lists ${file} outside its home ${placement.home}`);
+    }
+
+    await cp(file, join(into, relative(placement.home, file)), { recursive: true });
+  }
+}
+
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
 // plug-in reads), the session written into the sandbox's home as `to` writes it, one turn taken, the first scripted
-// call kept. The sandbox goes on the caller's stack, so a comparison that follows reads the placement the turn ran
+// call kept, and the session files kept where the caller asked, once the call is in hand and before the sandbox
+// goes. The sandbox goes on the caller's stack, so a comparison that follows reads the placement the turn ran
 // in. A harness home the caller named apart from its default place is laid apart from the OS home, as
 // the caller has it, so a file under the OS home's default tree never lands on one of its files. A cwd the
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
@@ -597,6 +652,11 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       new Error(`the harness made no model call for this ${settings.turn.type} turn`),
       dropped,
     );
+  }
+
+  if (settings.keep !== undefined) {
+    const into = settings.keep;
+    await afterDrop(dropped, () => keepSessionFiles(plugin, placement, written.sessionId, into));
   }
 
   // The call's instant in the zone the sandbox handed the harness as TZ (this process's) is the day the harness
@@ -679,10 +739,11 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {WriteAfterDropError} the write less the fields the writer refused failed
  * @throws {TurnExitError | NoFenceError} live: the turn exited non-zero, or, under `auto`, no fence shows the workspace at the cwd the session claims (the refusal carries every fence's probe, each failed by kind)
  * @throws {Error} a workspace inside a repository, which the fence does not carry, named with the repository
+ * @throws {Error} live with `keepSession`: the directory holds anything, or the store lists no file for the session after the turn
  * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {
-  await using run = await prepare(options, dateOf(options));
+  await using run = await prepare(options, dateOf(options), keptOf(options));
 
   return await (options.live === true ? liveRequest(run) : derivedRequest(run));
 }
@@ -728,7 +789,7 @@ async function liveMapped(run: Prepared): Promise<Mapped> {
  * @throws as `request`
  */
 export async function requestMap(options: RequestMapOptions): Promise<RequestMapResult> {
-  await using run = await prepare(options, dateOf(options));
+  await using run = await prepare(options, dateOf(options), keptOf(options));
   const mapped = options.live === true ? await liveMapped(run) : await derivedOf(run);
   const alignment = await afterDrop(mapped.reduced.dropped, async () =>
     callerAlignmentOf(run.settings.session.trajectory, mapped),

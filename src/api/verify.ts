@@ -4,7 +4,7 @@
 // or a class with the reason's first line, never the session's content as such: a step's failure is a row, not a
 // thrown error, and a step whose input step failed is skipped. Both homes sit in the plug-in's default layout under
 // one root, the caller's `outDir` kept as it is, else a temp root removed before this returns.
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { modelOf } from "../atif/document/model.ts";
 import {
@@ -18,6 +18,7 @@ import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { firstLine } from "../sandbox/process/util.ts";
 import { messageOf } from "../shared/error.ts";
+import { freshDirectory } from "../shared/fs.ts";
 import { tempRoot } from "../shared/temp.ts";
 import { writeAtif } from "./atif.ts";
 import { from } from "./from.ts";
@@ -105,7 +106,7 @@ export interface VerifyLayout {
  * `model`, `home`, and `workspace` are as `request` takes them (`model` the string the request is for over the
  * trajectory's, an empty one none; `home` a copy of the user's harness home the derive reads and the live side lays,
  * a scratch home when absent), `dropUnsupported` holds for every write, and `outDir` is an empty or absent
- * directory the homes and the ATIF file are kept under in place of a temp root.
+ * directory the homes and the ATIF file are kept under in place of a temp root, where the kernel resolves it.
  */
 export interface VerifyOptions {
   readonly harness: ResolvedHarness;
@@ -185,18 +186,21 @@ export function stepCount(document: SessionDocument): number {
   return document.trajectory.trajectories.reduce((sum, entry) => sum + entry.steps.length, 0);
 }
 
-// A kept folder is made and must be empty, so `from` never reads an earlier run's session as this file's; a
-// folder that cannot be made or is not empty is the lay row, nothing of it touched.
-async function keptFolder(root: string): Promise<FailedVerdict<"lay"> | undefined> {
-  try {
-    await mkdir(root, { recursive: true });
-    if ((await readdir(root)).length > 0) {
-      throw new Error(`${root} is not empty; verify lays into an empty folder`);
-    }
+/** Where a run's files go: its root, and, for a kept folder that refused, the lay row, the root then spelled as given. */
+interface Rooted {
+  readonly root: string;
+  readonly refused?: FailedVerdict<"lay">;
+}
 
-    return undefined;
+// A kept folder is made and must be empty, so `from` never reads an earlier run's session as this file's, and the
+// layout is built where the kernel put it, so a folder spelled through a link and `..` lays where it was checked;
+// one that cannot be made or is not empty is the lay row, nothing of it touched, the layout spelled as given, which
+// no step then uses.
+async function keptFolder(outDir: string): Promise<Rooted> {
+  try {
+    return { root: await freshDirectory(outDir, "verify lays into an empty folder") };
   } catch (error) {
-    return failedVerdict("lay", error);
+    return { root: resolve(outDir), refused: failedVerdict("lay", error) };
   }
 }
 
@@ -204,11 +208,8 @@ async function keptFolder(root: string): Promise<FailedVerdict<"lay"> | undefine
 async function layInto(
   plugin: Harness,
   options: VerifyOptions,
-  root: string,
   source: HomePair,
 ): Promise<Verdict<"lay">> {
-  const kept = options.outDir === undefined ? undefined : await keptFolder(root);
-  if (kept !== undefined) return kept;
   try {
     await plugin.session.lay(options.file, source.home);
 
@@ -269,11 +270,11 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const override = options.model || undefined;
   let model = override;
   await using stack = new AsyncDisposableStack();
-  const root =
+  const rooted: Rooted =
     options.outDir === undefined
-      ? stack.use(tempRoot("verbatim-verify-")).path
-      : resolve(options.outDir);
-  const layout = layoutUnder(plugin.launch.homeUnder, root);
+      ? { root: stack.use(tempRoot("verbatim-verify-")).path }
+      : await keptFolder(options.outDir);
+  const layout = layoutUnder(plugin.launch.homeUnder, rooted.root);
   const result = (steps: VerifySteps): VerifyResult => ({
     harness: harnessId(options.harness),
     file: options.file,
@@ -282,7 +283,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     steps,
   });
 
-  const lay = await layInto(plugin, options, root, layout.source);
+  const lay = rooted.refused ?? (await layInto(plugin, options, layout.source));
   if (lay.outcome !== "ok") return result(restAfter(lay, skippedVerdict("from", "lay"), "lay"));
 
   let read: Verdict<"from">;

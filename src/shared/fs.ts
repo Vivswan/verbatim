@@ -2,8 +2,9 @@
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
 // The one directory predicate adds one case: a file standing where a directory was asked for (ENOTDIR) is no
 // directory there, since the callers that take a folder's contents take none from a file.
+import { isUtf8 } from "node:buffer";
 import { constants, lstatSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
-import { copyFile, mkdir, stat } from "node:fs/promises";
+import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
 import { dirname, format, join, parse, resolve, sep } from "node:path";
 import { up } from "empathic/walk";
 
@@ -409,6 +410,40 @@ export async function isDirectory(path: string): Promise<boolean> {
 
     throw error;
   }
+}
+
+/**
+ * The directory at `given` as the kernel resolves it, so a path joined under it reaches the directory the kernel
+ * reached: node 24's own realpath collapses a `..` lexically before it resolves the link ahead of it, so the native
+ * one is asked, over bytes. A resolved name outside UTF-8 has no text a join can carry, so it is refused by name,
+ * `remedy` naming the way out.
+ *
+ * @throws {Error} the path resolves to a name outside UTF-8; the kernel's own error, its code and path kept, when the path cannot be resolved
+ */
+export function resolvedDirectory(given: string, remedy: string): string {
+  const real = realpathSync.native(Buffer.from(given), { encoding: "buffer" });
+  if (!isUtf8(real)) {
+    throw new Error(
+      `${given} resolves to a name outside UTF-8, which no path string carries; ${remedy}`,
+    );
+  }
+
+  return real.toString();
+}
+
+/**
+ * The directory a caller hands over to be filled: made when absent, refused unless empty, and handed back as the
+ * kernel resolves it (resolvedDirectory), so what fills it lands in the directory checked and never beside an
+ * earlier run's files. `filling` names what fills it, for the refusal.
+ *
+ * @throws {Error} the directory holds anything (`<path> is not empty; <filling>`), resolves to a name outside UTF-8, or could not be made
+ */
+export async function freshDirectory(path: string, filling: string): Promise<string> {
+  await mkdir(path, { recursive: true });
+  const real = resolvedDirectory(path, "name a directory whose resolved path is UTF-8");
+  if ((await readdir(real)).length > 0) throw new Error(`${path} is not empty; ${filling}`);
+
+  return real;
 }
 
 /**
