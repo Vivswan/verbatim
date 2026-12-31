@@ -6,10 +6,10 @@
 // edited-rows.test.ts; what the writer refuses, refusals.test.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Hash } from "@opencode/util/hash";
 import { omit } from "es-toolkit";
 import {
   type Action,
@@ -67,7 +67,7 @@ const U1 = "msg_example0000000000000000u1";
 const U3 = "msg_example0000000000000000u3";
 // What git runs with in the project id cases, and the id an origin at example.com/octocat/Example resolves to.
 const PATH = process.env.PATH ?? "";
-const REMOTE_ID = createHash("sha1").update("git-remote:example.com/octocat/Example").digest("hex");
+const REMOTE_ID = Hash.fast("git-remote:example.com/octocat/Example");
 const ROOT = "ses_example000000000000000000root";
 
 test("to(from(s)) writes the fixture rows back byte for byte", async () => {
@@ -123,12 +123,10 @@ test("a destination holding the recorded project id under another worktree gets 
   const projects = tableRows(files.paths[0] ?? "", "project", "worktree");
   expect(projects.map((row) => [row.worktree, row.id])).toEqual([
     ["/home/example/clone", project.id],
-    [WORKSPACE, createHash("sha1").update(`directory:${WORKSPACE}`).digest("hex")],
+    [WORKSPACE, directoryId(WORKSPACE)],
   ]);
   const sessions = tableRows(files.paths[0] ?? "", "session_v2", "id");
-  expect(new Set(sessions.map((row) => row.project_id))).toEqual(
-    new Set([createHash("sha1").update(`directory:${WORKSPACE}`).digest("hex")]),
-  );
+  expect(new Set(sessions.map((row) => row.project_id))).toEqual(new Set([directoryId(WORKSPACE)]));
 });
 
 test("a document written to an ATIF file and parsed back, the derived fields the file carries included, writes and reads back as itself", async () => {
@@ -950,7 +948,7 @@ test("to(from(s)) of a row whose finish says stop beside its tool parts writes t
 // repository built here under a home of its own, so no global configuration reaches git.
 
 function directoryId(path: string): string {
-  return createHash("sha1").update(`directory:${path}`).digest("hex");
+  return Hash.fast(`directory:${path}`);
 }
 
 interface ProjectScratch {

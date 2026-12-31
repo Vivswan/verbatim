@@ -23,10 +23,10 @@
 // refuses any other HOME).
 
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Hash } from "@opencode/util/hash";
 import { difference } from "es-toolkit";
 import { sessionOf } from "../../../src/api/session/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
@@ -125,7 +125,7 @@ const ORIGIN_HEADERS: ReadonlyMap<string, { readonly name: string; readonly valu
       "opencode",
       {
         name: "x-opencode-project",
-        value: createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex"),
+        value: Hash.fast(`git-remote:${NORMALIZED_ORIGIN}`),
       },
     ],
   ]);
