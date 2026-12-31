@@ -31,7 +31,7 @@ import {
   type SlotValueRule,
   type Turn,
 } from "./records.ts";
-import { refusalOf, type UnsupportedField, UnsupportedFieldsError } from "./walk.ts";
+import { admit, type UnsupportedField, UnsupportedFieldsError } from "./walk.ts";
 
 declare const BEFORE_COMPACT: unique symbol;
 
@@ -693,8 +693,8 @@ export function admitByWalk(
   document: SessionDocument,
   target: SessionTarget,
 ): void {
-  const refusal = refusalOf(harness, document.trajectory, (reduced) =>
-    walk({ ...document, trajectory: reduced }, target),
-  );
-  if (refusal !== undefined) throw refusal;
+  admit(harness, document.trajectory, (reduced) => ({
+    fields: walk({ ...document, trajectory: reduced }, target),
+    settled: undefined,
+  }));
 }

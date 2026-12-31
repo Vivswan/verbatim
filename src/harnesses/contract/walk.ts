@@ -247,14 +247,28 @@ export interface RecordKeyRule {
   readonly fault: (record: unknown, at: readonly FieldKey[]) => string | undefined;
 }
 
-/** A holder after its record key was stripped: its own fields, the extensions map no longer promising the key. */
-export type Stripped<Holder extends Extensible> = Omit<Holder, "extensions"> & Extensible;
+/** How a store whose record is the whole payload under verbatim's namespace reads it at a holder: present by the namespace key's existence on the extensions map; a faulty one leaves the holder without the payload, and without the map that empties. */
+export interface NamespaceRecordRule {
+  readonly at: "namespace";
+  /** The strip is the payload's and the map's, never a choice: no namespace rule carries one. */
+  readonly strip?: never;
+  /** Why the payload goes whole, given the payload and the holder's keys; nothing where it stands. */
+  readonly fault: (payload: unknown, at: readonly FieldKey[]) => string | undefined;
+}
 
-/** The holder a refused record leaves under `strip`: as given under `none`, stripped under `key`. */
-export type Left<
-  Holder extends Extensible,
-  Strip extends RecordKeyRule["strip"],
-> = Strip extends "none" ? Holder : Stripped<Holder>;
+/** How a store reads its retained record: at the record key, or as the namespace payload. */
+export type RetainedRule = RecordKeyRule | NamespaceRecordRule;
+
+/** A holder after its record was stripped: its own fields, the extensions map no longer promising the key or the payload. */
+export type Stripped<Holder extends NamespaceOwner> = Omit<Holder, "extensions"> & NamespaceOwner;
+
+/** The holder a refused record leaves under the rule: as given under the record key rule with strip `none`, stripped under strip `key` and under the namespace rule. */
+export type Left<Holder extends NamespaceOwner, Rule extends RetainedRule> = Rule extends {
+  readonly at: "record";
+  readonly strip: "none";
+}
+  ? Holder
+  : Stripped<Holder>;
 
 /** A retained record judged: absent or standing with the record as read, the holder as given; or refused with why, the holder as the rule's strip leaves it (`Refused`). */
 export type JudgedRecord<Holder, Refused = Holder> =
@@ -489,15 +503,35 @@ export function knownRecord(
 }
 
 /**
- * The record under verbatim's namespace at `at`, read as `rule.present` says and judged by `rule.fault`: the
- * holder comes back as `rule.strip` leaves it, a copy and never a mutation, and nothing is named here.
+ * The record under verbatim's namespace at `at`, read where and as the rule says and judged by `rule.fault`: the
+ * holder comes back as the rule's strip leaves it, the owner itself where nothing is stripped and a copy where
+ * something is, never a mutation; nothing is named here.
  */
-export function judgedRecord<Holder extends Extensible, Strip extends RecordKeyRule["strip"]>(
+export function judgedRecord<Holder extends NamespaceOwner, Rule extends RetainedRule>(
   owner: Holder,
   at: readonly FieldKey[],
-  rule: RecordKeyRule & { readonly strip: Strip },
-): JudgedRecord<Holder, Left<Holder, Strip>> {
-  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  rule: Rule,
+): JudgedRecord<Holder, Left<Holder, Rule>> {
+  const extensions = owner.extensions;
+  if (rule.at === "namespace") {
+    if (!isJsonObject(extensions) || !Object.hasOwn(extensions, VERBATIM_EXTENSION_NAMESPACE)) {
+      return { kind: "absent", holder: owner };
+    }
+    const payload = extensions[VERBATIM_EXTENSION_NAMESPACE];
+    const fault = rule.fault(payload, at);
+    if (fault === undefined) return { kind: "standing", holder: owner, record: payload };
+
+    // The payload goes, and the map with it where nothing else was there.
+    const rest = omit(extensions, [VERBATIM_EXTENSION_NAMESPACE]);
+    const holder = { ...owner, extensions: isEmptyObject(rest) ? undefined : rest } as Left<
+      Holder,
+      Rule
+    >;
+
+    return { kind: "refused", holder, fault };
+  }
+
+  const payload = extensions?.[VERBATIM_EXTENSION_NAMESPACE];
   const present =
     isJsonObject(payload) &&
     (rule.present === "own"
@@ -512,26 +546,37 @@ export function judgedRecord<Holder extends Extensible, Strip extends RecordKeyR
   // The strip's branch is the type's: as given under none, the key removed under key.
   const holder = (rule.strip === "none" ? owner : deleteInUnsafe(owner, RECORD_KEYS)) as Left<
     Holder,
-    Strip
+    Rule
   >;
 
   return { kind: "refused", holder, fault };
 }
 
-// The refusal of a retained record: at the record key under the holder's namespace.
-function refuseRetained(out: UnsupportedField[], at: readonly FieldKey[], why: string): void {
-  refuseField(out, [...at, ...RECORD_KEYS], why);
+/** The refusal of a retained record, where the rule reads it: at the record key, or at the namespace payload. */
+export function refuseRetained(
+  out: UnsupportedField[],
+  at: readonly FieldKey[],
+  rule: Pick<RetainedRule, "at">,
+  why: string,
+): void {
+  refuseField(
+    out,
+    rule.at === "record"
+      ? [...at, ...RECORD_KEYS]
+      : [...at, EXTENSIONS, VERBATIM_EXTENSION_NAMESPACE],
+    why,
+  );
 }
 
-/** judgedRecord with a refused record's fault named at the record key. */
-export function heldRecord<Holder extends Extensible, Strip extends RecordKeyRule["strip"]>(
+/** judgedRecord with a refused record's fault named where the rule reads it. */
+export function heldRecord<Holder extends NamespaceOwner, Rule extends RetainedRule>(
   out: UnsupportedField[],
   owner: Holder,
   at: readonly FieldKey[],
-  rule: RecordKeyRule & { readonly strip: Strip },
-): JudgedRecord<Holder, Left<Holder, Strip>> {
+  rule: Rule,
+): JudgedRecord<Holder, Left<Holder, Rule>> {
   const judged = judgedRecord(owner, at, rule);
-  if (judged.kind === "refused") refuseRetained(out, at, judged.fault);
+  if (judged.kind === "refused") refuseRetained(out, at, rule, judged.fault);
 
   return judged;
 }
@@ -1159,6 +1204,37 @@ export function withoutFolded(
     document,
     foldEmptied(document, fields).map((field) => field.path),
   );
+}
+
+/** What one pass of a store's walk returns: the fields it named, and what the writer reads from the pass. */
+export interface WalkResult<Settled> {
+  readonly fields: UnsupportedField[];
+  readonly settled: Settled;
+}
+
+/**
+ * The writer's fixed point over a store's pass: refusalOf over the pass's fields, the refusal thrown, the last
+ * pass's settled value returned (the pass on the document the drops leave, the one the writer builds from).
+ *
+ * @throws {UnsupportedFieldsError} a pass named a field, after the fixed point ran on the reduced document
+ */
+export function admit<Settled>(
+  harness: string,
+  trajectory: AtifTrajectory,
+  pass: (reduced: AtifTrajectory) => WalkResult<Settled>,
+): Settled {
+  const passes: Settled[] = [];
+  const refusal = refusalOf(harness, trajectory, (reduced) => {
+    const result = pass(reduced);
+    passes.push(result.settled);
+
+    return result.fields;
+  });
+  if (refusal !== undefined) throw refusal;
+  if (passes.length === 0)
+    throw new Error(`the ${harness} walk ran no pass, which refusalOf never does`);
+
+  return passes[passes.length - 1] as Settled;
 }
 
 /**

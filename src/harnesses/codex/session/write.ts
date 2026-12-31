@@ -29,7 +29,7 @@ import type {
   SessionFiles,
   SessionTarget,
 } from "../../contract/records.ts";
-import { refusalOf } from "../../contract/walk.ts";
+import { admit as admitWalk } from "../../contract/walk.ts";
 import {
   type Compacted,
   type CompactionExtension,
@@ -1034,28 +1034,23 @@ export async function writeSeed(
 // the turn contexts and usage records carry, none when the document writes neither, the kept name of each
 // segment, and the steps as admitted, the one way the writer and the derivation reach the item builder.
 export function admitted(document: SessionDocument, profile: Profile, now: string): Admission {
-  const passes: Admission[] = [];
   const under = profile.provider === undefined ? "" : ` under the provider ${profile.provider}`;
   const noRecord =
     profile.exemplars[COMPACTED] === undefined
       ? `the profile of ${profile.harness.name}@${profile.harness.version}${under} holds no compacted record, ` +
         "Codex compacting through the provider's own route there, which no fenced run measures (remote-compaction)"
       : undefined;
-  const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) => {
+  return admitWalk(HARNESS_NAME, document.trajectory, (reduced) => {
     const pass = admission(reduced, document.blobs, now);
-    passes.push(pass);
 
-    return noRecord === undefined
-      ? pass.fields
-      : [...pass.fields, ...unwritableCompactions(reduced, noRecord)];
+    return {
+      fields:
+        noRecord === undefined
+          ? pass.fields
+          : [...pass.fields, ...unwritableCompactions(reduced, noRecord)],
+      settled: pass,
+    };
   });
-  if (refusal !== undefined) throw refusal;
-
-  const last = passes.at(-1);
-  if (last === undefined)
-    throw new Error("the walk ran no pass, which the shared helper never does");
-
-  return last;
 }
 
 /**

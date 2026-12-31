@@ -38,17 +38,16 @@ import {
 } from "../../contract/paths.ts";
 import {
   allRefused,
-  foldEmptied,
+  knownRecord,
   refuseDerived,
   refuseDocumentRecords,
   refuseEncoding,
   refuseField,
-  refuseKeys,
-  refuseNamespaces,
   refuseUnwrittenNamespace,
   refuseWhole,
   type UnsupportedField,
   unspelledIds,
+  withoutFolded,
 } from "../../contract/walk.ts";
 import { type TurnEnd, turnEndOf } from "../harness/end-state.ts";
 import type {
@@ -175,8 +174,10 @@ function checkAgentModel(
     return;
   }
 
-  refuseKeys(out, agent.model, KEPT.agentModel, [...at, "model"], AGENT_MODEL_ONLY);
-  refuseNamespaces(out, agent.model, [...at, "model"]);
+  knownRecord(out, agent.model, [...at, "model"], {
+    kept: KEPT.agentModel,
+    noField: AGENT_MODEL_ONLY,
+  });
 }
 
 // The base developer step is the one source of the base instructions: the first base part the drops leave, as
@@ -632,14 +633,17 @@ function checkUniqueIds(
 }
 
 function checkHeader(out: Out, root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
-  refuseKeys(out, root.trajectory, KEPT.trajectory, at, NO_FIELD);
-  refuseNamespaces(out, root.trajectory, at);
+  knownRecord(out, root.trajectory, at, { kept: KEPT.trajectory, noField: NO_FIELD });
   if (root.trajectory.error !== undefined) {
-    refuseKeys(out, root.trajectory.error, KEPT.error, [...at, "error"], NO_FIELD);
-    refuseNamespaces(out, root.trajectory.error, [...at, "error"]);
+    knownRecord(out, root.trajectory.error, [...at, "error"], {
+      kept: KEPT.error,
+      noField: NO_FIELD,
+    });
   }
-  refuseKeys(out, root.trajectory.agent, KEPT.agent, [...at, "agent"], NO_FIELD);
-  refuseNamespaces(out, root.trajectory.agent, [...at, "agent"]);
+  knownRecord(out, root.trajectory.agent, [...at, "agent"], {
+    kept: KEPT.agent,
+    noField: NO_FIELD,
+  });
   if (!isSpelled(root.trajectory.agent.system_instructions)) {
     refuseField(out, [...at, "agent", "system_instructions"], `the text ${UNSPELLED}`);
   }
@@ -1085,15 +1089,6 @@ function admitSteps(out: Out, at: readonly FieldKey[], walked: readonly StepWalk
   return kept;
 }
 
-// The document the drops so far leave: less every field the pass named, and the containers the drops empty with
-// them.
-function reduced(document: AtifTrajectory, out: Out): AtifTrajectory {
-  return withoutFields(
-    document,
-    foldEmptied(document, out).map((field) => field.path),
-  );
-}
-
 /** The plan of the body the drops so far leave, and the given index of each context line the plan reads. */
 interface PlannedBody {
   readonly plan: Plan;
@@ -1110,7 +1105,7 @@ function plannedBody(
   id: string,
   blobs: Blobs,
 ): PlannedBody {
-  const left = reduced(document, out);
+  const left = withoutFolded(document, out);
   const kept = left.extensions.find((record) => isKeptRecord(record, id));
   const context = (kept?.extension.data as TrajectoryExtension | undefined)?.rollout.lines ?? [];
   const named = namedKeys(out);
@@ -1260,7 +1255,7 @@ export function admission(
   // The thread's start is judged before the times, on the first surviving step as the writer lays it (its first
   // line's time), so the times judged against a refused start stand.
   const [position] = kept;
-  const first = rootTrajectory(reduced(document, out)).steps[0];
+  const first = rootTrajectory(withoutFolded(document, out)).steps[0];
   checkStart(
     out,
     root,
@@ -1278,7 +1273,7 @@ export function admission(
   refuseEncoding(out, document, ENCODING);
   refuseUnwrittenNamespace(out, document, recordWritten(document));
   // A step's times and stop reason are judged last, on the step the other drops leave it.
-  const settled = reduced(document, out);
+  const settled = withoutFolded(document, out);
   checkTimes(out, settled, kept, at, blobs);
   checkStopReasons(out, settled, kept, at, blobs);
   // The run's end is the last turn's kept end event's, as the written file orders the lines the drops leave;

@@ -21,9 +21,13 @@ import type { JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
   allRefused,
+  heldRecord,
+  judgedRecord,
+  knownRecord,
   refuseField,
   refuseKeys,
   refuseNamespaces,
+  refuseRetained,
   refuseWhole,
 } from "../../contract/walk.ts";
 import { BASE_INSTRUCTIONS, blockEligible, blockKind } from "../harness/blocks.ts";
@@ -153,34 +157,38 @@ import {
   ZERO_ONLY,
 } from "./reasons.ts";
 
+// The record a holder keeps is the whole payload under verbatim's namespace (the shared namespace rule).
+const NAMESPACE_RECORD = { at: "namespace" } as const;
+
 // A holder as the rules read it: itself while its record is one the reader wrote (the schema's shape, and the
-// fit `fits` names for the holder's place), else without the record, the fault noted against the copy.
+// fit `fits` names for the holder's place), else without the record, the fault noted against the copy and
+// refused where the holder is checked and stands (refuseStripped).
 function holdRecord<T extends Holder>(
   holder: T,
+  at: readonly FieldKey[],
   kind: RecordKind,
   faults: Map<object, string>,
   fits: (record: unknown) => string | undefined = () => undefined,
 ): T {
-  const record = extensionOf<unknown>(holder);
-  const fault = record === undefined ? undefined : (recordFault(kind, record) ?? fits(record));
-  if (fault === undefined) return holder;
+  const judged = judgedRecord(holder, at, {
+    ...NAMESPACE_RECORD,
+    fault: (record) => {
+      const fault = recordFault(kind, record) ?? fits(record);
 
-  const held = unrecorded(holder);
-  faults.set(held, fault);
+      return fault === undefined ? undefined : `${RECORD_FAULT} (${fault})`;
+    },
+  });
+  if (judged.kind !== "refused") return holder;
 
-  return held;
+  faults.set(judged.holder, judged.fault);
+
+  return judged.holder as T;
 }
 
-// Refuse the record a holder was stripped of, whole at the holder's path.
+// Refuse the record a holder was stripped of, whole at the holder's namespace.
 function refuseStripped(out: Out, holder: object, faults: Faults, at: readonly FieldKey[]): void {
   const fault = faults.get(holder);
-  if (fault === undefined) return;
-
-  refuseField(
-    out,
-    [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE],
-    `${RECORD_FAULT} (${fault})`,
-  );
+  if (fault !== undefined) refuseRetained(out, at, NAMESPACE_RECORD, fault);
 }
 
 // A step's record fits its kind: a compaction keeps its compacted line and nothing else, a step of another kind
@@ -237,34 +245,22 @@ export function bareBesideContent(step: Step, survivors: readonly ContentPart[])
 
 // A step with its own record as the rules read it: the record when the reader wrote it and it fits the step,
 // else none, refused here (a step that goes whole names nothing beneath it, its own refusals dropped with it).
-function heldStepRecord(
-  out: Out,
-  given: Step,
-  at: readonly FieldKey[],
-  faults: Map<object, string>,
-): Step {
-  const own = holdRecord(given, "step", faults);
-  const stripped = faults.get(own);
-  if (stripped !== undefined) {
-    refuseField(
-      out,
-      [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE],
-      `${RECORD_FAULT} (${stripped})`,
-    );
-    return own;
-  }
+function heldStepRecord(out: Out, given: Step, at: readonly FieldKey[]): Step {
+  const judged = heldRecord(out, given, at, {
+    ...NAMESPACE_RECORD,
+    fault: (record) => {
+      const shape = recordFault("step", record);
+      if (shape !== undefined) return `${RECORD_FAULT} (${shape})`;
 
-  const record = extensionOf<StepExtension | CompactionExtension>(own);
-  const fault =
-    record === undefined
-      ? undefined
-      : (recordKindFault(own, record) ??
-        (unstampedLine(record) ? RECORD_LINE_UNSTAMPED : undefined));
-  if (fault === undefined) return own;
+      const held = record as StepExtension | CompactionExtension;
 
-  refuseField(out, [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE], fault);
+      return (
+        recordKindFault(given, held) ?? (unstampedLine(held) ? RECORD_LINE_UNSTAMPED : undefined)
+      );
+    },
+  });
 
-  return unrecorded(own);
+  return judged.kind === "refused" ? (judged.holder as Step) : given;
 }
 
 // Whether a step's record keeps a line Codex could not have stamped (stampedByCodex): its compacted line, or its
@@ -286,13 +282,17 @@ function unstampedLine(record: StepExtension | CompactionExtension): boolean {
 // when the reader wrote them, else none, refused where the holder is checked and stands.
 export function heldStep(out: Out, given: Step, at: readonly FieldKey[]): Held {
   const faults = new Map<object, string>();
-  const base = heldStepRecord(out, given, at, faults);
+  const base = heldStepRecord(out, given, at);
   const items = keptItemsOf(base);
   // The reader writes a content part's record with the item it came from (a fresh part the writer is given marks
   // its block alone), and none on an output part or on an action marker.
-  const parts = <T extends ContentPart>(list: readonly T[], inOutput: boolean) =>
-    list.map((part) =>
-      holdRecord(part, "part", faults, (record) => {
+  const parts = <T extends ContentPart>(
+    list: readonly T[],
+    listAt: readonly FieldKey[],
+    inOutput: boolean,
+  ) =>
+    list.map((part, index) =>
+      holdRecord(part, [...listAt, index], "part", faults, (record) => {
         if (inOutput || part.type === "action") return NO_PART_RECORD;
 
         const { item, injected } = record as PartExtension;
@@ -305,9 +305,12 @@ export function heldStep(out: Out, given: Step, at: readonly FieldKey[]): Held {
   // retained output is not what Codex pairs with the call (outputPairs) would read back as an output no call
   // made; the record requires the index, so any goes whole.
   const named = new Set<number>();
-  const actions = base.actions?.map((action) =>
+  const actions = base.actions?.map((action, index) =>
     holdRecord(
-      action.output === undefined ? action : { ...action, output: parts(action.output, true) },
+      action.output === undefined
+        ? action
+        : { ...action, output: parts(action.output, [...at, "actions", index, "output"], true) },
+      [...at, "actions", index],
       "action",
       faults,
       (record) => {
@@ -330,7 +333,9 @@ export function heldStep(out: Out, given: Step, at: readonly FieldKey[]): Held {
   return {
     step: {
       ...base,
-      ...(base.content === undefined ? {} : { content: parts(base.content, false) }),
+      ...(base.content === undefined
+        ? {}
+        : { content: parts(base.content, [...at, "content"], false) }),
       ...(actions === undefined ? {} : { actions }),
     },
     faults,
@@ -456,8 +461,7 @@ function checkText(
   }
 
   refuseStripped(out, part, read.faults, at);
-  refuseKeys(out, part, KEPT.text, at, NO_FIELD);
-  refuseNamespaces(out, part, at);
+  knownRecord(out, part, at, { kept: KEPT.text, noField: NO_FIELD });
 
   return part;
 }
@@ -508,8 +512,7 @@ function checkPart(
     }
 
     refuseStripped(out, part, read.faults, at);
-    refuseKeys(out, part, KEPT.marker, at, NO_FIELD);
-    refuseNamespaces(out, part, at);
+    knownRecord(out, part, at, { kept: KEPT.marker, noField: NO_FIELD });
 
     return { ...part, action };
   }
@@ -824,8 +827,7 @@ function checkAction(
   read: Read,
   at: readonly FieldKey[],
 ): AdmittedAction {
-  refuseKeys(out, action, KEPT.action, at, NO_FIELD);
-  refuseNamespaces(out, action, at);
+  knownRecord(out, action, at, { kept: KEPT.action, noField: NO_FIELD });
   refuseStripped(out, action, read.faults, at);
   // The arguments go once: an empty object the kind check named as no action of the kind's is not named again.
   const argumentsGone = checkKindArguments(out, action, retained, at);
@@ -909,8 +911,10 @@ function checkCheckpoint(out: Out, step: Step, at: readonly FieldKey[]): void {
     if (step[key] !== undefined) refuseField(out, [...at, key], COMPACTED_ONLY);
   }
   if (step.model !== undefined) refuseField(out, [...at, "model"], RESPONSE_ONLY);
-  refuseKeys(out, step.compaction ?? {}, KEPT.compaction, [...at, "compaction"], COMPACTED_ONLY);
-  refuseNamespaces(out, step.compaction ?? {}, [...at, "compaction"]);
+  knownRecord(out, step.compaction ?? {}, [...at, "compaction"], {
+    kept: KEPT.compaction,
+    noField: COMPACTED_ONLY,
+  });
   const payload = extensionOf<CompactionExtension>(step)?.compacted.payload;
   const entries = payload?.replacement_history_metadata ?? [];
   for (let j = payload?.replacement_history.length ?? 0; j < entries.length; j += 1) {
@@ -993,8 +997,10 @@ function checkResponse(out: Out, step: Step, at: readonly FieldKey[]): void {
   } else if (step.model !== undefined && !isSpelled(step.model.name)) {
     refuseField(out, [...at, "model"], `the name ${UNSPELLED}`);
   } else if (step.model !== undefined) {
-    refuseKeys(out, step.model, KEPT.stepModel, [...at, "model"], MODEL_NAME_ONLY);
-    refuseNamespaces(out, step.model, [...at, "model"]);
+    knownRecord(out, step.model, [...at, "model"], {
+      kept: KEPT.stepModel,
+      noField: MODEL_NAME_ONLY,
+    });
   }
   // The retained usage record rides on the usage line, so with none to write it goes by its path.
   if (!metricsLeft && extensionOf<StepExtension>(step)?.usage !== undefined) {
@@ -1008,8 +1014,7 @@ function checkResponse(out: Out, step: Step, at: readonly FieldKey[]): void {
     return;
   }
 
-  refuseKeys(out, step.metrics, KEPT.metrics, [...at, "metrics"], NO_FIELD);
-  refuseNamespaces(out, step.metrics, [...at, "metrics"]);
+  knownRecord(out, step.metrics, [...at, "metrics"], { kept: KEPT.metrics, noField: NO_FIELD });
   for (const count of CACHE_COUNTS) {
     if (step.metrics[count] === 0) refuseField(out, [...at, "metrics", count], ZERO_COUNT);
   }
@@ -1214,8 +1219,7 @@ function checkActions(
 // Returns what survives the drops, for the rules judged on what is left.
 export function checkStep(out: Out, read: Read, at: readonly FieldKey[]): Checked {
   const { step } = read;
-  refuseKeys(out, step, KEPT.step, at, NO_FIELD);
-  refuseNamespaces(out, step, at);
+  knownRecord(out, step, at, { kept: KEPT.step, noField: NO_FIELD });
   if (step.compaction !== undefined && step.source === "system") {
     checkCheckpoint(out, step, at);
     return { survivors: [], admitted: [] };

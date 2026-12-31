@@ -15,6 +15,7 @@ import {
 } from "../../../src/atif/document/records.ts";
 import { type FieldKey, fieldPath, withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
+  admit,
   allRefused,
   EMPTY_EXTENSIONS,
   EMPTY_NAMESPACE,
@@ -22,9 +23,11 @@ import {
   heldRecord,
   judgedRecord,
   knownRecord,
+  type NamespaceRecordRule,
   NON_RECORD_NAMESPACE,
   OTHER_NAMESPACE,
   RECORD_KEYS,
+  type RecordKeyRule,
   refusalOf,
   refuseDerived,
   refuseDocumentRecords,
@@ -1571,14 +1574,10 @@ test("judgedRecord reads the record as present says and leaves the holder as str
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: undefined } },
   } as unknown as Extensible;
   expect(judgedRecord(keyAlone, at, { ...rule, fault: () => "off shape" }).kind).toBe("absent");
-  expect(
-    judgedRecord(keyAlone, at, { ...rule, present: "own", fault: () => "off shape" }).kind,
-  ).toBe("refused");
+  const own: RecordKeyRule = { ...rule, present: "own", fault: () => "off shape" };
+  expect(judgedRecord(keyAlone, at, own).kind).toBe("refused");
   const bare: Extensible = { extensions: {} };
-  expect(judgedRecord(bare, at, { ...rule, present: "own", fault: () => "off shape" })).toEqual({
-    kind: "absent",
-    holder: bare,
-  });
+  expect(judgedRecord(bare, at, own)).toEqual({ kind: "absent", holder: bare });
 
   const out: UnsupportedField[] = [];
   expect(heldRecord(out, bare, at, { ...rule, fault: () => "off shape" }).kind).toBe("absent");
@@ -1609,4 +1608,109 @@ test("withoutFolded takes the container every child of which the pass named, whe
       ),
     )?.content,
   ).toEqual([]);
+});
+
+test("judgedRecord under the namespace rule reads the payload by the key's existence, and a refused one leaves the holder without the payload and without the map that empties, where the record key's strip leaves the payload empty", () => {
+  const at: FieldKey[] = ["trajectories", 0, "steps", 2];
+  const rule: NamespaceRecordRule = {
+    at: "namespace",
+    fault: (payload) =>
+      (payload as { items?: unknown[] }).items?.length === 0 ? "no item" : undefined,
+  };
+  const alone: Extensible = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] } } };
+  const refused = judgedRecord(alone, at, rule);
+  expect(refused.kind).toBe("refused");
+  expect(refused.holder.extensions).toBeUndefined();
+  expect(alone.extensions?.[VERBATIM_EXTENSION_NAMESPACE]).toEqual({ items: [] });
+
+  const beside: Extensible = {
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] }, "com.example.one": { x: 1 } },
+  };
+  expect(judgedRecord(beside, at, rule).holder).toEqual({
+    extensions: { "com.example.one": { x: 1 } },
+  });
+  const standing: Extensible = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [1] } } };
+  expect(judgedRecord(standing, at, rule)).toEqual({
+    kind: "standing",
+    holder: standing,
+    record: { items: [1] },
+  });
+  expect(judgedRecord({ extensions: {} }, at, rule).kind).toBe("absent");
+  // The key's existence is the presence: an own key holding undefined is a record, judged and refused.
+  const ownUndefined = {
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: undefined },
+  } as unknown as Extensible;
+  const undefinedRule: NamespaceRecordRule = {
+    at: "namespace",
+    fault: (payload) => (payload === undefined ? "no payload" : undefined),
+  };
+  expect(judgedRecord(ownUndefined, at, undefinedRule)).toEqual({
+    kind: "refused",
+    holder: { extensions: undefined },
+    fault: "no payload",
+  });
+
+  const out: UnsupportedField[] = [];
+  heldRecord(out, alone, at, rule);
+  expect(out).toEqual([
+    { path: fieldPath(...at, "extensions", VERBATIM_EXTENSION_NAMESPACE), why: "no item" },
+  ]);
+
+  // The record key's strip beside it: the payload stays, emptied.
+  const keyed: Extensible = {
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { items: [] } } },
+  };
+  expect(
+    judgedRecord(keyed, at, {
+      at: "record",
+      present: "defined",
+      strip: "key",
+      fault: () => "no item",
+    }).holder,
+  ).toEqual({ extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } });
+});
+
+test("a namespace rule carries no strip, and a refused holder promises its payload only under the record key rule with strip none", () => {
+  const at: FieldKey[] = ["trajectories", 0, "steps", 0];
+  const typed = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { items: [1] } } } };
+  const withStrip = { at: "namespace", strip: "none", fault: () => "refused" } as const;
+  // @ts-expect-error a namespace rule with a strip is no RetainedRule, so Left never reads it as the holder as given
+  expect(judgedRecord(typed, at, withStrip).kind).toBe("refused");
+
+  const namespaced = judgedRecord(typed, at, { at: "namespace", fault: () => "refused" });
+  if (namespaced.kind !== "refused") throw new Error("the namespace rule refused");
+  // @ts-expect-error the holder a namespace rule leaves promises no payload
+  expect(namespaced.holder.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record).toBeUndefined();
+
+  const kept = judgedRecord(typed, at, {
+    at: "record",
+    present: "own",
+    strip: "none",
+    fault: () => "refused",
+  });
+  if (kept.kind !== "refused") throw new Error("the record key rule refused");
+  expect(kept.holder.extensions[VERBATIM_EXTENSION_NAMESPACE].record.items).toEqual([1]);
+});
+
+test("admit runs the pass to the fixed point: a first pass that names a field is followed by one on the reduced document before the refusal is thrown, and a walk that names nothing returns its one pass's settled value", () => {
+  const document = twoTrajectories();
+  const seen: number[] = [];
+  const childSteps = (left: AtifTrajectory) =>
+    (left.trajectories[0] as TrajectoryWithSteps).steps.length;
+  const pass = (left: AtifTrajectory) => {
+    const steps = childSteps(left);
+    seen.push(steps);
+
+    return {
+      fields:
+        steps === 1 ? [{ path: fieldPath("trajectories", 0, "steps", 0), why: "no step" }] : [],
+      settled: steps,
+    };
+  };
+
+  expect(() => admit("example", document, pass)).toThrow(UnsupportedFieldsError);
+  expect(seen).toEqual([1, 0]);
+  expect(
+    admit("example", withoutFields(document, [fieldPath("trajectories", 0, "steps", 0)]), pass),
+  ).toBe(0);
 });
