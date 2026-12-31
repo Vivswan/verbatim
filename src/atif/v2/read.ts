@@ -9,7 +9,6 @@ import { isAbsolute } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { pick } from "es-toolkit";
 import pointer from "json-pointer";
-import { messageOf } from "../../shared/error.ts";
 import { beside } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, ownValue } from "../../shared/json.ts";
 import { lines } from "../../shared/lines.ts";
@@ -232,15 +231,7 @@ function firstLine(raw: string, warnings: Finding[]): string {
 function parseLine(raw: string, line: number): JsonObject {
   if (raw.trim() === "") throw new AtifError("invalid-json", "the line is empty", line);
 
-  let value: unknown;
-  try {
-    value = parseJson(raw, line);
-  } catch (error) {
-    if (error instanceof AtifError) throw error;
-    const reason = messageOf(error);
-    throw new AtifError("invalid-json", reason, line);
-  }
-
+  const value = parseJson(raw, { line });
   if (!isJsonObject(value)) {
     throw new AtifError("invalid-document-framing", "the line is not a JSON object", line);
   }

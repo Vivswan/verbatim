@@ -1,11 +1,12 @@
 // Small helpers the ATIF stages share: BOM stripping, the text as bytes, exact JSON parsing, number predicates, the
 // RFC 3339 clock, and the text of a step's content joined.
+import { isInteger } from "lossless-json";
+import { messageOf } from "../../shared/error.ts";
 import { AtifError, type AtifText, type ContentPart, type RuleSlug } from "./records.ts";
 
 // RFC 3339 date-time: the spec's Timestamp. The regex is the whole grammar, so Date never guesses a format.
 const RFC3339 =
   /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
-const INTEGER_LITERAL = /^-?\d+$/;
 const INT64_LIMIT = 2 ** 63;
 const INT64_MAX_LITERAL = 2n ** 63n - 1n;
 const INT64_MIN_LITERAL = -(2n ** 63n);
@@ -32,6 +33,12 @@ export interface ParsedTimestamp {
   readonly seconds: number;
   readonly leap: boolean;
   readonly fraction: string;
+}
+
+/** Where a parsed text came from, as a refusal names it: its NDJSON line, and the label a parent reads the document by. */
+interface ParseOrigin {
+  readonly line?: number;
+  readonly label?: string;
 }
 
 /** A value as a refusal spells it: its JSON, or `absent` for undefined. */
@@ -93,35 +100,43 @@ export function floatLiteral(holder: object, key: string): string | undefined {
  * magnitude; its spelling is kept for floatLiteral, so an integer-typed field can refuse it. A non-finite
  * result is refused.
  *
- * @param line - the NDJSON line the text came from, named in the refusal
+ * @param origin - where the text came from, named in a refusal: its NDJSON line, and the label a parent reads the document by
  * @throws {AtifError} `invalid-json` for malformed JSON, a non-finite number, or an integer literal a JSON
  *   number cannot hold exactly; `integer-out-of-range` for an integer literal outside int64
  */
-export function parseJson(text: string, line?: number): unknown {
-  return JSON.parse(text, function reviver(this: object, key, value, context) {
-    if (typeof value !== "number") return value;
+export function parseJson(text: string, origin: ParseOrigin = {}): unknown {
+  const { line, label } = origin;
+  try {
+    return JSON.parse(text, function reviver(this: object, key, value, context) {
+      if (typeof value !== "number") return value;
 
-    const source = context.source ?? String(value);
-    if (!Number.isFinite(value)) {
-      refuseNumber(key, "invalid-json", `is not a finite number (${source})`, line);
-    }
-    if (!INTEGER_LITERAL.test(source)) {
-      recordFloatLiteral(this, key, source);
-      return value;
-    }
-    if (Number.isSafeInteger(value)) return value;
+      const source = context.source ?? String(value);
+      if (!Number.isFinite(value)) {
+        refuseNumber(key, "invalid-json", `is not a finite number (${source})`, line);
+      }
+      if (!isInteger(source)) {
+        recordFloatLiteral(this, key, source);
+        return value;
+      }
+      if (Number.isSafeInteger(value)) return value;
 
-    const literal = BigInt(source);
-    if (literal > INT64_MAX_LITERAL || literal < INT64_MIN_LITERAL) {
-      refuseNumber(key, "integer-out-of-range", `${source} is outside int64`, line);
-    }
-    refuseNumber(
-      key,
-      "invalid-json",
-      `${source} exceeds 2^53 - 1, the largest integer a JSON number holds exactly; inside int64, refused rather than changed`,
-      line,
-    );
-  });
+      const literal = BigInt(source);
+      if (literal > INT64_MAX_LITERAL || literal < INT64_MIN_LITERAL) {
+        refuseNumber(key, "integer-out-of-range", `${source} is outside int64`, line);
+      }
+      refuseNumber(
+        key,
+        "invalid-json",
+        `${source} exceeds 2^53 - 1, the largest integer a JSON number holds exactly; inside int64, refused rather than changed`,
+        line,
+      );
+    });
+  } catch (error) {
+    if (error instanceof AtifError) throw error;
+
+    const reason = messageOf(error);
+    throw new AtifError("invalid-json", label === undefined ? reason : `${label}: ${reason}`, line);
+  }
 }
 
 /**
