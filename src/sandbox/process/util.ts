@@ -1,14 +1,16 @@
 // What every sandbox module spawns with and resolves scripts by: a spawn that collects both streams and the exit
 // code, the environment a git reading of a tree runs under, the package root, the sandbox's own scripts and the
-// shipped copy of any script, which is dist/ in the published package and src/ on a checkout, and the first line
-// of a stream for a diagnostic.
+// shipped copy of any script, which is dist/ in the published package and src/ on a checkout, the first line of
+// a stream for a diagnostic, and the lock a process waits for on a folder another process holds.
 
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa, execaSync, type Result, type SyncResult } from "execa";
+import pRetry from "p-retry";
 import { packageDirectorySync } from "package-directory";
+import { type LockOptions, lock } from "proper-lockfile";
 import { within } from "../../shared/fs.ts";
 import { rootWriter, stopGroup } from "../../shared/temp.ts";
 
@@ -72,6 +74,17 @@ export async function answerFiles<
     process.exitCode = 1;
   }
 }
+
+// A waiter tries a lock every half second for as long as another process holds it, and for that alone: any other
+// failure to make the lock (a folder this process cannot write) is the caller's at once. A holder that died leaves
+// a lock the library reads as stale after its ten seconds without a touch.
+const LOCK_WAIT = {
+  retries: Number.POSITIVE_INFINITY,
+  factor: 1,
+  minTimeout: 500,
+  maxTimeout: 500,
+};
+const HELD = "ELOCKED";
 
 /** The sandbox's own shipped scripts, each named by its path under src/ without the extension. */
 export const SANDBOX_SCRIPTS = {
@@ -407,4 +420,30 @@ export function runCollectedSync(
   const [command, args] = argvOf(argv, "runCollectedSync");
 
   return collectedOf(execaSync(command, args, spawnOptions(options)));
+}
+
+/**
+ * `folder`'s lock, taken through proper-lockfile once no other process holds it and released when disposed;
+ * `lockfilePath` puts the lock file elsewhere than beside the folder, and `held` is told once when the first try
+ * finds it held.
+ *
+ * @throws {Error} the lock could not be made for any reason but a holder
+ */
+export async function lockedFolder(
+  folder: string,
+  options: { readonly lockfilePath?: string; readonly held?: () => void } = {},
+): Promise<AsyncDisposable> {
+  const isHeld = (error: Error): boolean => "code" in error && error.code === HELD;
+  const lockOptions: LockOptions = { realpath: false };
+  if (options.lockfilePath !== undefined) lockOptions.lockfilePath = options.lockfilePath;
+
+  const release = await pRetry(() => lock(folder, lockOptions), {
+    ...LOCK_WAIT,
+    shouldRetry: ({ error }) => isHeld(error),
+    onFailedAttempt: ({ error, attemptNumber }) => {
+      if (attemptNumber === 1 && isHeld(error)) options.held?.();
+    },
+  });
+
+  return { [Symbol.asyncDispose]: release };
 }

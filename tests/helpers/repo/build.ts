@@ -6,24 +6,13 @@
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import pRetry from "p-retry";
-import { lock } from "proper-lockfile";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
-import { runCollected } from "../../../src/sandbox/process/util.ts";
+import { lockedFolder, runCollected } from "../../../src/sandbox/process/util.ts";
 import { scaled } from "../host/constants.ts";
 
 // The run's one build, under the launcher's temp directory, which goes with the run; read at load, before a test
 // points TMPDIR elsewhere.
 const SHARED = join(tmpdir(), "verbatim-built-package");
-// A waiter tries the lock every half second for as long as another worker holds it, as the binary cache's lock
-// waits (src/profile/store/binaries.ts); any other failure to make the lock is the caller's at once.
-const LOCK_WAIT = {
-  retries: Number.POSITIVE_INFINITY,
-  factor: 1,
-  minTimeout: 500,
-  maxTimeout: 500,
-};
-const HELD = "ELOCKED";
 
 /** The build script, the one entry every built package comes from. */
 export const BUILD = join(REPO_ROOT, "scripts", "build.ts");
@@ -31,7 +20,7 @@ export const BUILD = join(REPO_ROOT, "scripts", "build.ts");
 /** The milliseconds a package build and its programs' runs get before the scale, far over what they take alone. */
 export const PACKAGE_BUILD_MS = 60_000;
 
-/** How long a test that builds the package and runs its programs may take, in milliseconds. */
+/** How long a test that takes the built package (the run's first caller builds it) and runs its programs may take, in milliseconds. */
 export const PACKAGE_BUILD_CAP = scaled(PACKAGE_BUILD_MS);
 
 // The build script run to completion with the event loop free, so the lock's refresh keeps running meanwhile: a
@@ -54,19 +43,13 @@ export async function builtDist(): Promise<string> {
   const dist = join(SHARED, "dist");
   const building = join(SHARED, "building");
   mkdirSync(SHARED, { recursive: true });
-  const release = await pRetry(() => lock(SHARED, { realpath: false }), {
-    ...LOCK_WAIT,
-    shouldRetry: ({ error }) => "code" in error && error.code === HELD,
-  });
-  try {
-    if (existsSync(dist)) return dist;
+  await using stack = new AsyncDisposableStack();
+  stack.use(await lockedFolder(SHARED));
+  if (existsSync(dist)) return dist;
 
-    rmSync(building, { recursive: true, force: true });
-    await runBuild(building);
-    renameSync(building, dist);
-  } finally {
-    await release();
-  }
+  rmSync(building, { recursive: true, force: true });
+  await runBuild(building);
+  renameSync(building, dist);
 
   return dist;
 }

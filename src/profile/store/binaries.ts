@@ -9,8 +9,6 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { dirname, join, relative } from "node:path";
 import { Option, Schema } from "effect";
 import pMemoize from "p-memoize";
-import pRetry from "p-retry";
-import { lock as lockFolder } from "proper-lockfile";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import {
   type Binary,
@@ -18,6 +16,7 @@ import {
   printHarnessRef,
 } from "../../harnesses/contract/records/records.ts";
 import type { HarnessId } from "../../request/records.ts";
+import { lockedFolder } from "../../sandbox/process/util.ts";
 import { isMissing, isPresent, within } from "../../shared/fs.ts";
 import { stagedPath } from "../../shared/temp.ts";
 import { binaryDir, type CacheRoot } from "./records.ts";
@@ -29,16 +28,6 @@ const RECORD = "binary.json";
 const NOT_THERE = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 // The binaries folder comes from the contract's path function, asked for a version that names no folder.
 const ANY_VERSION: HarnessId = { name: "any", version: "0" };
-// A waiter tries the lock every half second for as long as another process holds it, and for that alone: any other
-// failure to make the lock (a cache this process cannot write) is the caller's at once. A holder that died leaves a
-// lock the library reads as stale after its ten seconds without a touch.
-const LOCK_WAIT = {
-  retries: Number.POSITIVE_INFINITY,
-  factor: 1,
-  minTimeout: 500,
-  maxTimeout: 500,
-};
-const HELD = "ELOCKED";
 // What the record keeps of the binary the folder holds: its path and root relative to the folder's real path, so
 // the record survives the rename from the staging sibling, and the version the binary reports.
 const BinaryRecord = Schema.Struct({
@@ -190,22 +179,15 @@ async function fetched(
 
   const ref = printHarnessRef({ name: plugin.name, version });
   await mkdir(dirname(folder), { recursive: true });
-  const lockfilePath = join(dirname(folder), `.${ref}.lock`);
-  const held = (error: Error): boolean => "code" in error && error.code === HELD;
-  const release = await pRetry(() => lockFolder(folder, { realpath: false, lockfilePath }), {
-    ...LOCK_WAIT,
-    shouldRetry: ({ error }) => held(error),
-    onFailedAttempt: ({ error, attemptNumber }) => {
-      if (attemptNumber === 1 && held(error)) {
-        notice(`${folder} is held by another process; waiting for it`);
-      }
-    },
-  });
-  try {
-    return await published(plugin, version, folder, ref, notice);
-  } finally {
-    await release();
-  }
+  await using stack = new AsyncDisposableStack();
+  stack.use(
+    await lockedFolder(folder, {
+      lockfilePath: join(dirname(folder), `.${ref}.lock`),
+      held: () => notice(`${folder} is held by another process; waiting for it`),
+    }),
+  );
+
+  return await published(plugin, version, folder, ref, notice);
 }
 
 // One lookup and one download per folder at a time: a call for a folder whose lookup or fetch is running joins it,
