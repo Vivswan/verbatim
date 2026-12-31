@@ -226,7 +226,7 @@ function layUnderHome(home: string, path: string, text: string): void {
 }
 
 // The derive with the day and environment the rows record, so only the case's own change is announced.
-function derive(
+function derivedAt(
   document: SessionDocument,
   placement: Placement,
   slots: SlotValues = {},
@@ -273,7 +273,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] }>([
       const document = await written(home, asIs);
       const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
-      expect(tail(derive(document, placement, slots))).toEqual({
+      expect(tail(derivedAt(document, placement, slots))).toEqual({
         user: [
           `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
           "And now?",
@@ -304,7 +304,7 @@ test("an OS version other than the snapshot's draws the whole environment piece 
     expect(tail(deriveRequest(document, filled, TURN, moved, slots)).system).toEqual([
       ENVIRONMENT_PIECE("bash", "linux").replace("Linux 6.6.0-example", "Linux 7.0.0-example"),
     ]);
-    expect(tail(derive(document, here))).toEqual({ user: ["And now?"], system: undefined });
+    expect(tail(derivedAt(document, here))).toEqual({ user: ["And now?"], system: undefined });
   });
 });
 
@@ -400,7 +400,7 @@ test.each<{
       );
       const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
-      expect(tail(derive(document, placement, slots)).system).toEqual([
+      expect(tail(derivedAt(document, placement, slots)).system).toEqual([
         [UPDATE_HEADING, CWD_LINE, ...lines(dirs)].join("\n"),
       ]);
     });
@@ -415,7 +415,7 @@ test("the environment piece lists the launch's directories after its git line, a
     const dirs = launchingWith(home, ({ beta, alpha }) => [beta, alpha]);
     const listed = `\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.beta}\n  - ${dirs.alpha}\n - Platform: linux`;
     const opening = placed(home, WORKSPACE, NO_FILES);
-    const openingTurn = tail(derive(foreignDocument(), opening, { git: "false" })).system?.[0];
+    const openingTurn = tail(derivedAt(foreignDocument(), opening, { git: "false" })).system?.[0];
     expect(openingTurn?.split("\n\n")[0]).toBe(
       `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${listed}\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
     );
@@ -425,7 +425,7 @@ test("the environment piece lists the launch's directories after its git line, a
       withSnapshot({ additionalWorkingDirectories: [dirs.beta, dirs.alpha] }),
     );
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    expect(tail(derive(storing, moved, { shell: "zsh", git: "false" })).system).toEqual([
+    expect(tail(derivedAt(storing, moved, { shell: "zsh", git: "false" })).system).toEqual([
       ENVIRONMENT_PIECE("zsh", "linux").replace(
         "\n - Is a git repository: true\n - Platform: linux",
         listed,
@@ -434,7 +434,7 @@ test("the environment piece lists the launch's directories after its git line, a
 
     const document = await written(home, asIs);
     const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
-    expect(tail(derive(document, here)).system).toEqual([
+    expect(tail(derivedAt(document, here)).system).toEqual([
       [UPDATE_HEADING, ADDED, entry(dirs.beta), entry(dirs.alpha)].join("\n"),
     ]);
   });
@@ -490,7 +490,7 @@ test.each<{
       const document = await written(home, withSnapshot(stored(dirs)));
       const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
-      expect(tail(derive(document, placement, slots)).system).toEqual([
+      expect(tail(derivedAt(document, placement, slots)).system).toEqual([
         [UPDATE_HEADING, CWD_LINE, ...lines(dirs)].join("\n"),
       ]);
     });
@@ -503,14 +503,15 @@ test("the environment piece carries the worktree lines before its git line, at a
   const worktreeLines = `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true`;
   await withScratch(async (home) => {
     const opening = placed(home, WORKSPACE, NO_FILES);
-    const openingTurn = tail(derive(foreignDocument(), opening, { worktree: "true" })).system?.[0];
+    const openingTurn = tail(derivedAt(foreignDocument(), opening, { worktree: "true" }))
+      .system?.[0];
     expect(openingTurn?.split("\n\n")[0]).toBe(
       `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${worktreeLines}\n - Platform: linux\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
     );
 
     const storing = await written(home, withSnapshot({ isWorktree: true }));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    expect(tail(derive(storing, moved, { shell: "zsh", worktree: "true" })).system).toEqual([
+    expect(tail(derivedAt(storing, moved, { shell: "zsh", worktree: "true" })).system).toEqual([
       ENVIRONMENT_PIECE("zsh", "linux").replace("\n - Is a git repository: true", worktreeLines),
     ]);
   });
@@ -547,7 +548,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] | undefined }>([
       const document = await written(home, withSnapshot({ isWorktree: true }));
       const placement = placed(home, WORKSPACE, PROJECT_FILE);
 
-      expect(tail(derive(document, placement, slots)).system).toEqual(system);
+      expect(tail(derivedAt(document, placement, slots)).system).toEqual(system);
     });
   },
 );
@@ -558,14 +559,14 @@ test("a day other than the date row's adds the date line last in the system turn
     const document = await written(home, asIs);
     const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
 
-    expect(tail(derive(document, here, { date: "2026-03-05" }))).toEqual({
+    expect(tail(derivedAt(document, here, { date: "2026-03-05" }))).toEqual({
       user: ["And now?"],
       system: [DATE_LINE],
     });
-    expect(tail(derive(document, here, { date: "2026-03-05", model: PROBE_MODEL })).system).toEqual(
-      [`${SWITCH_PIECES}\n\n${DATE_LINE}`],
-    );
-    expect(tail(derive(document, here, { model: PROBE_MODEL })).system).toEqual([SWITCH_PIECES]);
+    expect(
+      tail(derivedAt(document, here, { date: "2026-03-05", model: PROBE_MODEL })).system,
+    ).toEqual([`${SWITCH_PIECES}\n\n${DATE_LINE}`]);
+    expect(tail(derivedAt(document, here, { model: PROBE_MODEL })).system).toEqual([SWITCH_PIECES]);
   });
 });
 
@@ -713,7 +714,7 @@ test.each<{
     if (memory) layUnderHome(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
     if (userFile !== undefined) layUnderHome(home, "CLAUDE.md", userFile);
 
-    expect(tail(derive(document, placement))).toEqual({
+    expect(tail(derivedAt(document, placement))).toEqual({
       user: user.map((text) =>
         text
           .replace("MEMORY_REPLACED", memoryReplaced(home))
@@ -738,7 +739,7 @@ test("the turn message goes out as a list of three text blocks with the notice a
     const turnOf = (request: Request): JsonValue | undefined =>
       (anthropic.render(request).messages as JsonObject[]).at(-2)?.content;
 
-    expect(turnOf(derive(document, moved))).toEqual([
+    expect(turnOf(derivedAt(document, moved))).toEqual([
       {
         type: "text",
         text: wrapped(
@@ -749,7 +750,7 @@ test("the turn message goes out as a list of three text blocks with the notice a
       { type: "text", text: "And now?" },
     ]);
     const unmoved = await written(home, withFiles([STORED_PROJECT]));
-    const control = anthropic.render(derive(unmoved, here)).messages as JsonObject[];
+    const control = anthropic.render(derivedAt(unmoved, here)).messages as JsonObject[];
     expect(control.at(-1)?.content).toEqual([
       { type: "text", text: "And now?", cache_control: { type: "ephemeral" } },
     ]);
@@ -784,7 +785,7 @@ test("an @path inside a code span or a fenced block, wherever Markdown places it
     ].join("\n");
     const placement = placed(home, ELSEWHERE, { "CLAUDE.md": `\uFEFF${content}` });
 
-    expect(tail(derive(document, placement)).user[0]).toStartWith(
+    expect(tail(derivedAt(document, placement)).user[0]).toStartWith(
       wrapped(
         `${REREAD_CHANGED}\n\nContents of ${ELSEWHERE}/CLAUDE.md (project instructions, checked into the codebase):\n\n${content.trimEnd()}`,
       ),
@@ -804,7 +805,7 @@ test("a fence opening the file after a byte-order mark keeps its comment, and a 
       memoryPath(ELSEWHERE),
       "---\n---\n# Keep\n\n- kept after an empty frontmatter.\n",
     );
-    const { user } = tail(derive(document, placement));
+    const { user } = tail(derivedAt(document, placement));
 
     expect(user[0]).toBe(
       wrapped(
@@ -829,7 +830,7 @@ test("a regular file at .claude/rules holds no rules, and a directory named CLAU
     };
     writeFileSync(join(placement.tree, "AGENTS.md"), "# Agents project\n\nAnswer kindly.\n");
 
-    expect(tail(derive(document, placement))).toEqual(expected);
+    expect(tail(derivedAt(document, placement))).toEqual(expected);
   });
 });
 
@@ -842,12 +843,12 @@ test("a stored instructions entry without its content, or a files field that is 
       home,
       withFiles([STORED_PROJECT, { path: "/home/example/x.md", type: "User" }]),
     );
-    expect(() => derive(short, placement)).toThrow(
+    expect(() => derivedAt(short, placement)).toThrow(
       /instructions row [0-9a-f-]+ stores an entry at index 1/,
     );
 
     const bad = await written(home, withFiles("bad"));
-    expect(() => derive(bad, placement)).toThrow(
+    expect(() => derivedAt(bad, placement)).toThrow(
       /instructions row [0-9a-f-]+ stores files that are no list/,
     );
   });
@@ -890,7 +891,7 @@ test("a stored project location is held to the latest environment row's working 
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
     expect(document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe(first);
-    expect(tail(derive(document, placement))).toEqual({
+    expect(tail(derivedAt(document, placement))).toEqual({
       user: [
         `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\nInstructions no longer present: ${latest}/CLAUDE.md`)}\n`,
         "And now?",
@@ -912,7 +913,7 @@ test("a stored .claude/CLAUDE.md is held to the recorded cwd with the config dir
     mkdirSync(join(tree, ".claude"), { recursive: true });
     writeFileSync(join(tree, ".claude", "CLAUDE.md"), "# Dot project\n\nAnswer softly.\n");
 
-    expect(tail(derive(document, placement)).user[0]).toBe(
+    expect(tail(derivedAt(document, placement)).user[0]).toBe(
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`,
     );
   });
@@ -930,7 +931,7 @@ test("a stored project location under a claim spelled through a link is matched 
     );
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
-    expect(tail(derive(document, placement)).user[0]).toContain(
+    expect(tail(derivedAt(document, placement)).user[0]).toContain(
       `Instructions no longer present: ${spelled}/CLAUDE.md`,
     );
   });
@@ -1069,8 +1070,8 @@ test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; r
     );
     const placement = placed(home, WORKSPACE, tree);
 
-    expect(() => derive(document, placement)).toThrow(refused);
-    expect(() => derive(document, placement)).toThrow(/GAPS resume-announcements/);
+    expect(() => derivedAt(document, placement)).toThrow(refused);
+    expect(() => derivedAt(document, placement)).toThrow(/GAPS resume-announcements/);
   });
 });
 
@@ -1083,8 +1084,8 @@ test("the turn after the harness's compaction refuses an environment change and 
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
     const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
 
-    expect(() => derive(document, moved)).toThrow(/turn after the harness's own compaction/);
-    const { user, system } = tail(derive(document, here, { date: "2026-03-05" }));
+    expect(() => derivedAt(document, moved)).toThrow(/turn after the harness's own compaction/);
+    const { user, system } = tail(derivedAt(document, here, { date: "2026-03-05" }));
     expect(user.at(-1)).toBe("And now?");
     expect(
       user.some((text) => text.startsWith("<system-reminder>\nCodebase and user instructions")),
@@ -1101,8 +1102,8 @@ test("a compaction turn announces nothing: the request elsewhere on a later day 
     const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const compact: Turn = { type: "compact" };
 
-    const elsewhere = derive(document, moved, { date: "2026-03-05" }, compact);
-    expect(elsewhere.messages).toEqual(derive(document, here, {}, compact).messages);
+    const elsewhere = derivedAt(document, moved, { date: "2026-03-05" }, compact);
+    expect(elsewhere.messages).toEqual(derivedAt(document, here, {}, compact).messages);
     expect(JSON.stringify(elsewhere)).not.toContain(UPDATE_HEADING);
   });
 });
