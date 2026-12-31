@@ -14,7 +14,7 @@ import {
   namedErrors,
   type PlantedRow,
   plantedSource,
-} from "../helpers/lint/biome.ts";
+} from "../../helpers/lint/biome.ts";
 
 const RESTRICTED = "lint/style/noRestrictedImports";
 const COMMONJS = "lint/style/noCommonJs";

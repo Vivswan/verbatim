@@ -4,7 +4,7 @@
 // edges counted). The plants sit one folder down, where every module of a plug-in lives, so a scope cut to one
 // level shows.
 import { expect, test } from "bun:test";
-import { byLine, lintPlanted, namedErrors } from "../helpers/lint/biome.ts";
+import { byLine, lintPlanted, namedErrors } from "../../helpers/lint/biome.ts";
 
 const CYCLE = "lint/suspicious/noImportCycles";
 const OUTSIDE = "src/harnesses/example";

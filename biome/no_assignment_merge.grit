@@ -18,7 +18,7 @@
 // The scopes whose own statements are searched: a function body, a block, a static block, a switch clause on its
 // own (the floor refuses fall-through and clause declarations), and the module. A `for (;;)` head, a reassignment
 // after the declaration, a field, and an alias are out of scope.
-// biome.local.jsonc scopes the rule to src/, and tests/lint/no_assignment_merge.test.ts pins one case per row.
+// biome.local.jsonc scopes the rule to src/, and tests/lint/calls/no_assignment_merge.test.ts pins one case per row.
 language js(typescript)
 
 // The one null-prototype literal the rule recognizes is a direct `__proto__: null` member, bare or quoted: a

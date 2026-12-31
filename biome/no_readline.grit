@@ -4,7 +4,7 @@
 // no import shows; the module's own functions are refused by their import (noRestrictedImports in biome.local.jsonc,
 // which scopes both to src/). A reader of our own named readLines takes `// biome-ignore lint/plugin/no_readline:
 // <reason>`, which leaves the other plugins live on that line.
-// tests/lint/no_readline.test.ts plants each form.
+// tests/lint/calls/no_readline.test.ts plants each form.
 language js(typescript)
 
 predicate report($span) {

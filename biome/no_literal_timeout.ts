@@ -1,7 +1,7 @@
 // VERBATIM_TEST_CAP_SCALE reaches a test's cap only through `scaled` (tests/helpers/host/constants.ts), and a
 // per-test timeout argument beats the file's setDefaultTimeout, so a bare number in a timeout slot held its figure
 // under load, five times over. The span is the number, so `// biome-ignore lint/plugin/noLiteralTimeout: <reason>`
-// sits on the line above it. biome.local.jsonc scopes the rule to tests/, and tests/lint/no_literal_timeout.test.ts
+// sits on the line above it. biome.local.jsonc scopes the rule to tests/, and tests/lint/calls/no_literal_timeout.test.ts
 // plants each form.
 import {
   type AnyJsAstNode,

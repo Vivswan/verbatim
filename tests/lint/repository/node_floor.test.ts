@@ -6,9 +6,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { mapValues } from "es-toolkit";
 import { coerce, minVersion } from "semver";
 import { parse as parseYaml } from "yaml";
-import manifest from "../../package.json" with { type: "json" };
+import manifest from "../../../package.json" with { type: "json" };
 
-const GITHUB = new URL("../../.github/", import.meta.url);
+const GITHUB = new URL("../../../.github/", import.meta.url);
 const SETUP_NODE = "actions/setup-node@";
 // A file with this header arrives by the platform's sync, so its pins are the platform's, not the floor's readers.
 const MANAGED = "managed by Vivswan/repo-platform";

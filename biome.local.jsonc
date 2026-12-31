@@ -128,8 +128,8 @@
     //
     // The bun ban above is folded in; node's readline is named back out of the builtins for the src/** reason, and
     // the message sends a command to the library for a file's lines, since src/shared/lines.ts is not on this list;
-    // noCommonJs holds beside it for the reason the src/** message gives. tests/lint/cli_imports.test.ts plants each
-    // form; tests/lint/no_readline.test.ts plants the readline ones.
+    // noCommonJs holds beside it for the reason the src/** message gives. tests/lint/imports/cli_imports.test.ts plants each
+    // form; tests/lint/calls/no_readline.test.ts plants the readline ones.
     {
       "includes": ["src/cli/**"],
       "linter": {
@@ -179,7 +179,7 @@
     // The unit tier never runs tests/e2e/ (bunfig.toml ignores it), so a test outside it importing from it runs a
     // module of a tier it never runs. A helper both tiers read lives under tests/helpers/. noCommonJs stands beside
     // the rule as under src/, since the installed biome reads a require() for the rule's paths option and not for its
-    // patterns. tests/lint/e2e_imports.test.ts plants each form. A temp directory under tests/ comes from node's
+    // patterns. tests/lint/imports/e2e_imports.test.ts plants each form. A temp directory under tests/ comes from node's
     // disposable makers: the string makers' import is refused here and under tests/e2e/ below, their member call by
     // biome/no_mkdtemp.grit.
     {

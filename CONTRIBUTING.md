@@ -18,7 +18,7 @@ A temp directory the library makes comes from `src/shared/temp.ts` alone (`tests
 
 The unit tier measures that under bun and under the job's Node 24, through the sandbox's own spawn; what a fence does with its group's signal (bwrap's parent-death kill, the container client's stop) it does not.
 
-The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/cli_imports.test.ts`); `src/api/index.ts` is the surface the package exports.
+The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/imports/cli_imports.test.ts`); `src/api/index.ts` is the surface the package exports.
 
 | Tier       | Runs                                                                                                                                                                                       | What                                                                                                                                                                                                                                                                                                                          |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -105,6 +105,6 @@ A harness is one folder under `src/harnesses/`, its mirror under `tests/harnesse
 The layout test holds the shape:
 
 - no file bun would run as a test sits under `src/`, where the unit tier would never find it
-- every folder under `src/` has its mirror under `tests/`, and every folder under `tests/` outside its own six (e2e, fixtures, harnesses/census, helpers, lint, and scripts, as `tests/lint/layout.test.ts` lists them) mirrors one under `src/`
+- every folder under `src/` has its mirror under `tests/`, and every folder under `tests/` outside its own six (e2e, fixtures, harnesses/census, helpers, lint, and scripts, as `tests/lint/repository/layout.test.ts` lists them) mirrors one under `src/`
 - no folder holds both files and folders; `tests/fixtures/` is exempt
 - no folder lists more than eight names, a module and its test counting as one; the two roots and `tests/fixtures/` are exempt

@@ -13,7 +13,7 @@ import {
   namedErrors,
   type PlantedRow,
   plantedSource,
-} from "../helpers/lint/biome.ts";
+} from "../../helpers/lint/biome.ts";
 
 const RESTRICTED = "lint/style/noRestrictedImports";
 // Every plugin reports under `plugin`; each message names its own repair, which tells the two apart, so a suppressed
