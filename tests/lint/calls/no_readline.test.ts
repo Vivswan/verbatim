@@ -5,6 +5,7 @@
 // where readline stays allowed; beside them the spellings that are no use of it (a comment, a string, a local
 // function named readLines, the method taken as a reference) and the escape a reader of our own takes.
 import { expect, test } from "bun:test";
+import { mapValues } from "es-toolkit";
 import {
   type BiomeDiagnostic,
   byLine,
@@ -98,9 +99,7 @@ function byPlugin(entry: BiomeDiagnostic): BiomeDiagnostic {
 }
 
 test("biome refuses node's readline under src, the module's import and the readLines member call, and nowhere else", () => {
-  const files = Object.fromEntries(
-    Object.entries(MODULES).map(([module, named]) => [module, plantedSource(rows(named))]),
-  );
+  const files = mapValues(MODULES, (named) => plantedSource(rows(named)));
   const expected = Object.entries(MODULES)
     .flatMap(([module, named]) => expectedNamed(module, rows(named)))
     .sort(byLine);

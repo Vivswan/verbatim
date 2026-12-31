@@ -3,6 +3,7 @@
 // plugin runtime, a developer preview whose API may move in a patch release, and a plugin that stopped firing passes
 // `biome ci` as quietly as the ban it guards, so each form is planted here and linted through the installed biome.
 import { expect, test } from "bun:test";
+import { mapValues } from "es-toolkit";
 import {
   type BiomeDiagnostic,
   byLine,
@@ -168,9 +169,7 @@ function byPlugin(entry: BiomeDiagnostic): BiomeDiagnostic {
 }
 
 test("biome refuses a bare number in a registration's timeout slot under tests/, reads the exemption with its reason alone, and names nothing else", () => {
-  const files = Object.fromEntries(
-    Object.entries(MODULES).map(([module, rows]) => [module, plantedSource(rows)]),
-  );
+  const files = mapValues(MODULES, (rows) => plantedSource(rows));
   const expected = Object.entries(MODULES)
     .flatMap(([module, rows]) => expectedNamed(module, rows))
     .sort(byLine);

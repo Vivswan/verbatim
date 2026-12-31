@@ -1,6 +1,7 @@
 // A plugin that never fires, or one no longer wired, passes `biome ci` as quietly as a clean tree does, so each shape
 // is linted through the installed biome under a scratch config that extends the repository's own.
 import { expect, test } from "bun:test";
+import { mapValues } from "es-toolkit";
 import { lintPlanted } from "../../helpers/lint/biome.ts";
 
 const MERGE = "export function merge(source: Record<string, number>): Record<string, number> {";
@@ -264,9 +265,7 @@ function byLine(a: string, b: string): number {
 
 /** The plugin diagnostics per path: every planted path, and any other path biome reported one on. */
 function pluginDiagnostics(): Record<string, string[]> {
-  const files = Object.fromEntries(
-    Object.entries(PLANTED).map(([path, { source }]) => [path, `${source.join("\n")}\n`]),
-  );
+  const files = mapValues(PLANTED, ({ source }) => `${source.join("\n")}\n`);
   const found = new Map<string, string[]>(Object.keys(PLANTED).map((path) => [path, []]));
   for (const diagnostic of lintPlanted(files, "verbatim-merge-guard-")) {
     if (diagnostic.category !== "plugin") continue;
@@ -278,13 +277,11 @@ function pluginDiagnostics(): Record<string, string[]> {
   }
 
   // biome orders diagnostics by severity; the table reads in source order.
-  return Object.fromEntries([...found].map(([path, list]) => [path, list.sort(byLine)]));
+  return mapValues(Object.fromEntries(found), (list) => list.sort(byLine));
 }
 
 test("biome refuses Object.assign and element assignment into a plain object under src/, and nothing else", () => {
-  const expected = Object.fromEntries(
-    Object.entries(PLANTED).map(([path, { diagnostics }]) => [path, diagnostics]),
-  );
+  const expected = mapValues(PLANTED, ({ diagnostics }) => diagnostics);
 
   expect(pluginDiagnostics()).toEqual(expected);
 });
