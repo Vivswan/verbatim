@@ -42,6 +42,13 @@
   ],
   "overrides": [
     {
+      // A sidechain's meta fixture holds the harness's bytes, one line, which the store's round trip compares raw.
+      "includes": [
+        "tests/fixtures/sessions/claude-code/unlinked-sidechains/**/subagents/*.meta.json"
+      ],
+      "formatter": { "enabled": false }
+    },
+    {
       "includes": ["src/**"],
       "linter": {
         "rules": {

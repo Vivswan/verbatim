@@ -338,10 +338,13 @@ function walkSteps(
   return stepsGone;
 }
 
-// The meta file is written from the sidechain's parent action, which the reader takes back from the file, so a
-// retained meta naming another call cannot be restored as read: it goes whole, and the writer names the link's. A
-// call on a branch off the chain (`carried`, GAPS forked-chain) is no action of the trajectory, so the sidechain
-// names no parent action and the meta alone keeps the call; it stands.
+// The meta file is written from the sidechain's parent action, which the reader takes the link back from, so a
+// retained meta is judged against the action the sidechain names (GAPS forked-chain, `unlinked-sidechain`).
+//   an action named, the meta names it                      -> stands
+//   an action named, the meta names another call or none    -> goes whole; the writer names the link's
+//   no action, the meta names a call on a branch off the chain -> stands; the meta alone keeps the call
+//   no action, the meta names no call                        -> stands as read; the meta is unlinked
+//   no action, the meta names a call the file does not hold  -> goes whole; the sidechain writes no meta file
 function checkMetaLink(
   out: Out,
   trajectory: TrajectoryWithSteps,
@@ -353,12 +356,16 @@ function checkMetaLink(
   const recordAt = recordKeys(at);
   const record = gone(recordAt) ? undefined : recordOfTrajectory(trajectory.trajectory);
   if (record?.meta === undefined) return;
+
+  const named = record.meta.toolUseId;
   if (held === undefined) {
-    if (!carried.has(record.meta.toolUseId)) refuseField(out, [...recordAt, "meta"], META_UNLINKED);
+    if (named !== undefined && !carried.has(named)) {
+      refuseField(out, [...recordAt, "meta"], META_UNLINKED);
+    }
     return;
   }
 
-  if (record.meta.toolUseId !== trajectory.trajectory.parent_action_id) {
+  if (named !== trajectory.trajectory.parent_action_id) {
     refuseField(out, [...recordAt, "meta"], META_LINK);
   }
 }

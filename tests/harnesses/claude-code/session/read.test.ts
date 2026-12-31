@@ -3,7 +3,7 @@
 // a valid document.
 import { expect, test } from "bun:test";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
@@ -30,12 +30,19 @@ import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
   FORKED_SESSION,
+  FORKED_SKILL_AGENT_ID,
   FULL_SESSION,
   fullHomeWith,
+  metaPathOf,
   OWN_ROWS_SESSION,
   oneBlockSession,
   SESSION_ID,
   SEVERAL_BLOCK_SESSION,
+  TEAMMATE_AGENT_ID,
+  UNLINKED_HOME,
+  UNLINKED_SESSION,
+  UNLINKED_SESSION_ID,
+  UNLINKED_SIDECHAINS,
   WORKSPACE,
   withScratch,
 } from "../harness/fixtures.ts";
@@ -608,4 +615,58 @@ test("the forked home reads as the last row's chain, the parallel call's first r
     ["assistant", ["text"]],
   ]);
   expect(JSON.stringify(messages)).not.toMatch(/Understood|Go ahead|permission this time/);
+});
+
+// An in-process teammate's and a forked skill's meta files name no call, as the harness writes them at 2.1.353
+// (GAPS `unlinked-sidechain`); a reader refusing such a file, or deriving a link from the Skill call's result row,
+// would break on the harness's own sessions.
+test("a sidechain whose meta names no call is a sibling trajectory with its parent and no action link, the meta retained as read", async () => {
+  const read = await readSession(UNLINKED_SESSION);
+  const [session, ...sidechains] = read.trajectory.trajectories;
+  expect(read.trajectory.trajectories.map((item) => item.trajectory_id)).toEqual([
+    UNLINKED_SESSION_ID,
+    TEAMMATE_AGENT_ID,
+    FORKED_SKILL_AGENT_ID,
+  ]);
+  expect(session?.steps.flatMap((item) => item.actions ?? []).map((action) => action.name)).toEqual(
+    ["Agent", "Skill"],
+  );
+  for (const [index, sidechain] of sidechains.entries()) {
+    const file = UNLINKED_SIDECHAINS[index] ?? "";
+    expect(sidechain.trajectory, file).toMatchObject({
+      parent_trajectory_id: UNLINKED_SESSION_ID,
+      parent_reason: "subagent",
+    });
+    expect(sidechain.trajectory.parent_action_id, file).toBeUndefined();
+    expect(sidechain.trajectory.parent_step_id, file).toBeUndefined();
+    expect(recordOfTrajectory(sidechain.trajectory)?.meta, file).toEqual(
+      JSON.parse(readFileSync(metaPathOf(file), "utf8")),
+    );
+  }
+  expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+});
+
+// The meta file's one typed key, held at the boundary by the schema's rule: the key absent is an unlinked meta,
+// which reads; a file that is no object, or names the key as anything but a string, refuses by name.
+test.each([
+  ["an array", "[]", "subagent meta must be object"],
+  [
+    "a number for its toolUseId",
+    '{"agentType":"general-purpose","toolUseId":7}',
+    "subagent meta toolUseId: must be string",
+  ],
+  [
+    "a null toolUseId",
+    '{"agentType":"general-purpose","toolUseId":null}',
+    "subagent meta toolUseId: must be string",
+  ],
+])("a meta file holding %s refuses by name", async (_name, text, reason) => {
+  await withScratch(async (home) => {
+    cpSync(UNLINKED_HOME, home, { recursive: true });
+    const sidechain = join(home, relative(UNLINKED_HOME, UNLINKED_SIDECHAINS[1] ?? ""));
+    writeFileSync(metaPathOf(sidechain), text);
+    await expect(
+      readSession(join(home, relative(UNLINKED_HOME, UNLINKED_SESSION))),
+    ).rejects.toThrow(reason);
+  });
 });

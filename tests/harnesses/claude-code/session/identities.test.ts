@@ -17,6 +17,7 @@ import {
   rowsOf,
   SESSION_ID,
   sidechainPathOf,
+  UNLINKED_SESSION,
   WORKSPACE,
   withScratch,
   writeChecked,
@@ -55,10 +56,13 @@ const YIELDED_NO_DESTINATION =
 const DUPLICATE_ID =
   "another trajectory of the document carries its id, which names the sidechain's transcript; ATIF holds ids unique, so this one goes whole";
 const META_LINK =
-  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
+  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, or none, so it goes whole";
 
 const SECOND_ID = "aaaa000000000002";
 const THIRD_ID = "aaaa000000000003";
+
+// The session with a teammate and a forked-skill sidechain, whose meta files name no call (GAPS `unlinked-sidechain`).
+const UNLINKED_DOCUMENT = await readSession(UNLINKED_SESSION);
 
 // The sidechain again under another id: fresh, with no record of the first's rows, or as read, its records
 // carrying the first's rows. Its header names nothing a shape row or an environment row answers for, since
@@ -507,6 +511,20 @@ const IDENTITY_CASES: Case[] = [
       const meta = recordOf((back.trajectories[1] as TrajectoryWithSteps).trajectory)
         .meta as JsonObject;
       expect(meta.toolUseId).toBe("toolu_004");
+    },
+  },
+  // An unlinked meta names no call; given a parent action, the meta file written would name that call, so the
+  // retained meta goes whole and the fresh one names the link.
+  {
+    name: "a retained meta naming no call, once its sidechain names a parent action",
+    document: () => structuredClone(UNLINKED_DOCUMENT),
+    edit: (document) =>
+      withHeader(document, (header) => ({ ...header, parent_action_id: "toolu_902" }), 2),
+    refused: [{ path: `${recordPath("trajectories[2]")}.meta`, why: META_LINK }],
+    back: (_reduced, back) => {
+      const forked = back.trajectories[2] as TrajectoryWithSteps;
+      expect(forked.trajectory.parent_action_id).toBe("toolu_902");
+      expect((recordOf(forked.trajectory).meta as JsonObject).toolUseId).toBe("toolu_902");
     },
   },
   // A result row written fresh goes at the last line the step's rows and recorded results reach, before a recorded

@@ -1116,10 +1116,10 @@ function linkRefusals(
     ...(header.parent_step_id !== undefined && held !== header.parent_step_id
       ? [`${at}parent_step_id`]
       : []),
-    // With no call standing the sidechain writes no meta file, so a retained meta goes; with one, a meta naming
-    // another call goes whole.
-    ...(held === undefined && record?.meta !== undefined ? [meta] : []),
-    ...(held !== undefined && metaCall !== undefined && metaCall !== call ? [meta] : []),
+    // With no call standing the sidechain writes no meta file, so a retained meta naming a call goes, while an
+    // unlinked one (naming none) stands; with a call standing, a meta naming another call, or none, goes whole.
+    ...(held === undefined && metaCall !== undefined ? [meta] : []),
+    ...(held !== undefined && metaCall !== call ? [meta] : []),
   ];
 }
 

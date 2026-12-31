@@ -192,6 +192,43 @@ export const FORKED_SESSION = join(
   `${FORKED_SESSION_ID}.jsonl`,
 );
 
+/** The example session id the unlinked-sidechains home uses. */
+export const UNLINKED_SESSION_ID = "99999999-9999-4999-8999-999999999999";
+
+/** The example id of the unlinked-sidechains home's in-process teammate, the harness's form: `a`, the name, a dash, then hex. */
+export const TEAMMATE_AGENT_ID = "ahelper-one-eeee000000000001";
+
+/** The example id of the unlinked-sidechains home's forked-skill sidechain. */
+export const FORKED_SKILL_AGENT_ID = "dddd000000000001";
+
+/**
+ * The hand-authored home whose session has two sidechains with an unlinked meta (GAPS `unlinked-sidechain`): an
+ * in-process teammate under agent teams (an Agent invocation with a name, its meta the teammate's keys) and a
+ * skill with `context: fork` invoked through the Skill tool (the call's result row names the agent, its meta the
+ * linked keys less the toolUseId and the description).
+ */
+export const UNLINKED_HOME = join(ROOT, "unlinked-sidechains", "home");
+
+/** The session file inside the unlinked-sidechains home. */
+export const UNLINKED_SESSION = join(
+  UNLINKED_HOME,
+  "projects",
+  "-home-example-project",
+  `${UNLINKED_SESSION_ID}.jsonl`,
+);
+
+/** The two sidechain transcripts inside the unlinked-sidechains home, in the order the reader lists them; each meta file sits beside its transcript. */
+export const UNLINKED_SIDECHAINS = [TEAMMATE_AGENT_ID, FORKED_SKILL_AGENT_ID].map((id) =>
+  join(
+    UNLINKED_HOME,
+    "projects",
+    "-home-example-project",
+    UNLINKED_SESSION_ID,
+    "subagents",
+    `agent-${id}.jsonl`,
+  ),
+);
+
 /** The example session id the trailing-text home uses. */
 export const TRAILING_TEXT_SESSION_ID = "66666666-6666-4666-8666-666666666666";
 
@@ -428,7 +465,8 @@ export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
   });
 }
 
-function metaPathOf(transcript: string): string {
+/** The meta file beside a sidechain transcript, by the harness's naming. */
+export function metaPathOf(transcript: string): string {
   return transcript.replace(SESSION_FILE_SUFFIX, ".meta.json");
 }
 

@@ -307,12 +307,24 @@ function sidechainViolations(rows: readonly Row[], sidechain: boolean): string[]
   return violations;
 }
 
+// A sidechain's meta file names the call that spawned it under this field; an unlinked one (an in-process
+// teammate's, a forked skill's; GAPS `unlinked-sidechain`) has no key for it, and anything else there is the store's fault.
 function metaViolations(path: string, mainRows: readonly Row[]): string[] {
   const metaPath = path.replace(/\.jsonl(\.record)?$/, ".meta.json");
   if (!existsSync(metaPath)) return [];
 
-  const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Json;
-  const call = String(meta[META_CALL_FIELD] ?? "");
+  let meta: unknown;
+  try {
+    meta = JSON.parse(readFileSync(metaPath, "utf8"));
+  } catch {
+    return ["meta: not JSON"];
+  }
+  if (!isJsonObject(meta)) return ["meta: not a JSON object"];
+  if (!(META_CALL_FIELD in meta)) return [];
+
+  const call = meta[META_CALL_FIELD];
+  if (typeof call !== "string") return [`meta: ${META_CALL_FIELD} is no string`];
+
   const calls = new Set(callIdsOf(mainRows));
 
   return calls.has(call) ? [] : [`meta: ${META_CALL_FIELD} ${call} names no call of the session`];

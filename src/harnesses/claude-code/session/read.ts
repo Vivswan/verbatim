@@ -71,6 +71,7 @@ import {
   type ReadPart,
 } from "../store/parts.ts";
 import { type Line, readRows, StoreError, type Where, whereOf } from "../store/rows.ts";
+import { faultOf } from "../store/schema.ts";
 import { locate } from "./locate.ts";
 
 const SUBAGENT_REASON = "subagent";
@@ -712,7 +713,8 @@ function sidechainFiles(dir: string): string[] {
   return files;
 }
 
-// The meta file stamps no version of its own; its refusal names the one the sidechain's rows say.
+// The meta file stamps no version of its own; its refusal names the one the sidechain's rows say. The file is held
+// to the schema's subagentMeta, the one rule a retained meta is held to as well (GAPS `unlinked-sidechain`).
 function metaOf(file: string, version: string): SubagentMeta | undefined {
   const metaPath = file.replace(SESSION_FILE_SUFFIX, SUBAGENT_META_SUFFIX);
   if (!existsSync(metaPath)) return undefined;
@@ -725,9 +727,8 @@ function metaOf(file: string, version: string): SubagentMeta | undefined {
     throw new StoreError(where, `not JSON: ${messageOf(error)}`);
   }
 
-  if (!isJsonObject(parsed) || typeof parsed.toolUseId !== "string") {
-    throw new StoreError(where, "subagent meta lacks its toolUseId");
-  }
+  const fault = faultOf("subagentMeta", parsed);
+  if (fault !== undefined) throw new StoreError(where, `subagent meta ${fault}`);
 
   return parsed as SubagentMeta;
 }

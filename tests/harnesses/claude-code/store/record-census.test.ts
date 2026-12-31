@@ -28,6 +28,7 @@ import {
   OWN_ROWS_SESSION,
   profile,
   SEVERAL_BLOCK_SESSION,
+  UNLINKED_SESSION,
   WORKSPACE,
   withScratch,
   writeChecked,
@@ -286,6 +287,30 @@ test("every record of the own-rows fixture's harness steps is held: a mutation i
   const silent = await withScratch(async (home) => {
     const labels: string[] = [];
     for (const holder of own) labels.push(...(await silentAt(holder, read, home)));
+
+    return labels;
+  });
+
+  expect(silent).toEqual([]);
+});
+
+// The unlinked-sidechains home carries the sidechain records the full fixture cannot: a meta naming no call, on a
+// sidechain naming no parent action (GAPS unlinked-sidechain), so the walk's and the writer's unlinked branches
+// are inside the sweep: an emptied meta stays unlinked and comes back as planted, a key of another type is named.
+test("every object of the unlinked-sidechains fixture's sidechain headers is held: a mutation is named on pass one, or comes back as planted", async () => {
+  const read = await readSession(UNLINKED_SESSION);
+  const headers = holdersOf(read.trajectory).filter(
+    (holder) => holder.keys[0] !== 0 && holder.keys[1] === "trajectory",
+  );
+  expect(headers.map((holder) => holder.label)).toEqual([
+    "trajectory 1",
+    "harness 1",
+    "trajectory 2",
+    "harness 2",
+  ]);
+  const silent = await withScratch(async (home) => {
+    const labels: string[] = [];
+    for (const holder of headers) labels.push(...(await silentAt(holder, read, home)));
 
     return labels;
   });

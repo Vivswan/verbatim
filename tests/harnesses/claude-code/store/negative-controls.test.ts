@@ -408,5 +408,18 @@ test("the checker names a sidechain meta whose call the main session does not ma
       /meta: toolUseId toolu_nobody names no call of the session/,
     );
     expect(violationsOf(sidechain)).toEqual([]);
+
+    // The key of another type is named, as is a file that is no object; one lacking the key is unlinked and holds.
+    writeFileSync(meta, JSON.stringify({ ...parsed, toolUseId: 7 }));
+    expect(violationsOf(sidechain, main)).toEqual(["meta: toolUseId is no string"]);
+    for (const text of ["[]", "7", "null"]) {
+      writeFileSync(meta, text);
+      expect(violationsOf(sidechain, main), text).toEqual(["meta: not a JSON object"]);
+    }
+    writeFileSync(meta, "{");
+    expect(violationsOf(sidechain, main)).toEqual(["meta: not JSON"]);
+    const { toolUseId: _named, ...unlinked } = parsed;
+    writeFileSync(meta, JSON.stringify(unlinked));
+    expect(violationsOf(sidechain, main)).toEqual([]);
   });
 });

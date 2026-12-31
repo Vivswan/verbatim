@@ -1424,17 +1424,18 @@ function sidechainFile(trajectory: TrajectoryWithSteps, dir: string): string {
   return resolve(dir, destination);
 }
 
-// A sidechain's meta file names the call that spawned it, from the trajectory's parent action (the walk held it
-// to the calls the session makes), or from the retained meta where the call sits on a branch off the chain, which
-// the walk let stand: the recorded meta carries the rest where there is one, the exemplar's otherwise. A sidechain
-// that hangs on no call gets no meta file, since the reader takes the parent action from that file alone.
+// A sidechain's meta file names the call that spawned it, so the file written follows the link the walk held.
+//   a parent action                        -> the retained meta, or the exemplar, naming the action
+//   none, a retained meta naming a call    -> the retained meta (a call on a branch off the chain, GAPS forked-chain)
+//   none, a retained meta naming no call   -> the retained meta as read (unlinked, GAPS `unlinked-sidechain`)
+//   none, no retained meta                 -> no file, since the reader takes the parent action from that file alone
 function sidechainMeta(
   trajectory: TrajectoryWithSteps,
   context: Context,
 ): SubagentMeta | undefined {
   const meta = recordOfTrajectory(trajectory.trajectory)?.meta;
   const toolUseId = trajectory.trajectory.parent_action_id ?? meta?.toolUseId;
-  if (toolUseId === undefined) return undefined;
+  if (toolUseId === undefined) return meta;
 
   const base = meta ?? context.profile.exemplars[SUBAGENT_META_KIND] ?? {};
 

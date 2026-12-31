@@ -179,7 +179,7 @@ export const RESULT_SHARED_END =
 export const TAIL_RESULT_PART =
   "a tail's blocks go back after its row's results, where a tool_result reads as a result past the row's others and is refused";
 export const META_LINK =
-  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
+  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, or none, so it goes whole";
 export const NO_DESTINATION =
   "no record places its transcript, and its id carries a path separator, so it names none under the session folder's subagents/; the sidechain has no file";
 export const SYNTHETIC_RESPONSE =

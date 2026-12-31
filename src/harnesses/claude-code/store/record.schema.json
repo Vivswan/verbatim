@@ -1173,16 +1173,18 @@
           }
         },
         "meta": {
-          "type": "object",
-          "properties": {
-            "toolUseId": {
-              "type": "string"
-            }
-          },
-          "required": ["toolUseId"]
+          "$ref": "#/$defs/subagentMeta"
         }
       },
       "additionalProperties": false
+    },
+    "subagentMeta": {
+      "type": "object",
+      "properties": {
+        "toolUseId": {
+          "type": "string"
+        }
+      }
     },
     "rowTail": {
       "type": "object",

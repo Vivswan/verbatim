@@ -396,13 +396,29 @@ export const NAMESPACE_KEYS = {
 export type NamespaceKey<K extends keyof typeof NAMESPACE_KEYS> =
   (typeof NAMESPACE_KEYS)[K][number];
 
-/** The file beside a sidechain transcript: the agent's type, the tool call that spawned it, and its model. */
-export interface SubagentMeta {
+/**
+ * The file beside a sidechain transcript: the agent's type and model, and the call that spawned it where the file
+ * names one. The one discriminant is `toolUseId`: a linked meta names a call, and an unlinked one (an in-process
+ * teammate's, a forked skill's; GAPS `unlinked-sidechain`) has no key for it.
+ */
+export type SubagentMeta = LinkedMeta | UnlinkedMeta;
+
+/** The meta that names the call that spawned the sidechain, as the file and a retained meta both do. */
+export interface LinkedMeta {
   /** The agent's type, description, model, and whatever else the harness wrote beside the call. */
   readonly [key: string]: unknown;
 
-  /** The call that spawned the sidechain, which the file and a retained meta both name. */
+  /** The call that spawned the sidechain. */
   readonly toolUseId: string;
+}
+
+/** The meta that names no call: the teammate's or the forked skill's keys, carried as read. */
+export interface UnlinkedMeta {
+  /** The agent's type, model, and whatever else the harness wrote. */
+  readonly [key: string]: unknown;
+
+  /** Never present: a key here is the linked shape, and one of another type is refused on read. */
+  readonly toolUseId?: undefined;
 }
 
 /** What a turn's `tail` holds: the uuid of the result row the turn was read from, after its results. */

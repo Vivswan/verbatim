@@ -3,7 +3,7 @@
 // A writer that reordered rows, dropped a side row, or re-spelled a block would pass every other test.
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { deleteIn, setIn, updateIn } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import permutations from "just-permutations";
@@ -45,6 +45,7 @@ import {
   FULL_SIDECHAIN,
   foreignDocument,
   fullHomeWith,
+  metaPathOf,
   OWN_ROWS_HOME,
   OWN_ROWS_SESSION,
   oneBlockResponses,
@@ -58,6 +59,8 @@ import {
   SEVERAL_BLOCK_SIDECHAIN,
   sidechainPathOf,
   TRAILING_TEXT_SESSION,
+  UNLINKED_SESSION,
+  UNLINKED_SIDECHAINS,
   WORKSPACE,
   withResultRow,
   withScratch,
@@ -133,6 +136,29 @@ test("to(from(s)) writes the session, its sidechain, and the sidechain's meta by
     expect(JSON.parse(readFileSync(meta ?? "", "utf8"))).toEqual(
       JSON.parse(readFileSync(FULL_SIDECHAIN.replace(".jsonl", ".meta.json"), "utf8")),
     );
+  });
+});
+
+// An unlinked meta names no call, so the writer has no link to name it from and writes it back byte for byte
+// (GAPS `unlinked-sidechain`); a writer naming the Skill call, or writing no file, passes the full fixture's
+// round trip above.
+test("to(from(s)) writes a session with a teammate and a forked-skill sidechain back byte for byte, their meta files naming no call", async () => {
+  await withScratch(async (home) => {
+    const written = await writeChecked(await readSession(UNLINKED_SESSION), profile(), {
+      home,
+      workspace: WORKSPACE,
+    });
+    const writtenNamed = (name: string) =>
+      readFileSync(written.paths.find((path) => path.endsWith(name)) ?? "", "utf8");
+    expect(written.paths).toHaveLength(5);
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(
+      readFileSync(UNLINKED_SESSION, "utf8"),
+    );
+    for (const sidechain of UNLINKED_SIDECHAINS) {
+      const meta = metaPathOf(sidechain);
+      expect(writtenNamed(basename(sidechain)), sidechain).toBe(readFileSync(sidechain, "utf8"));
+      expect(writtenNamed(basename(meta)), meta).toBe(readFileSync(meta, "utf8"));
+    }
   });
 });
 
