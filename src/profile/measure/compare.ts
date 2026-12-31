@@ -8,8 +8,9 @@
 // before the render.
 //
 // A differing string leaf of the wire at a path the two probe runs showed vary (an id the harness mints at the
-// turn, a wall clock stamped into a message) is dropped from the diff when the two differ only in tokens the
-// plug-in's grammar owns on both sides.
+// turn, a wall clock stamped into a message), or at a leaf the plug-in's rules declare (a clock the two runs may
+// agree on), is dropped from the diff when the two differ only in tokens the plug-in's grammar owns on both sides,
+// a declared leaf's by its declaring rules alone.
 //
 // What remains is the open gaps that turn derived off, and the diff a check prints, each leaf headed by the step it
 // came from.

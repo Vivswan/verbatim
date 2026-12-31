@@ -122,7 +122,7 @@ async function written(
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
  * @throws {AtifError} the file or the document breaks a rule of ATIF, or a blob does not hash to its digest
  * @throws {Error} the kernel refuses the home's spelling, or the home or the workspace resolves to a name outside UTF-8
- * @throws {Error} the harness names no plug-in, or no binary can build a profile the cache lacks (MissingProfileError) or holds from other probe suites, slot rules, or derive rules (StaleProfileError)
+ * @throws {Error} the harness names no plug-in, or no binary can build a profile the cache lacks (MissingProfileError) or holds from other probe suites, slot rules, declared leaves, or derive rules (StaleProfileError)
  */
 export async function to(options: ToOptions): Promise<ToResult> {
   const notice = options.notice ?? SILENT;

@@ -3,8 +3,12 @@
 // against so that variation inside a span is never counted as mismatch.
 //
 // A differing string leaf at a path the two runs varied in is the harness's own where the plug-in's grammar owns
-// every difference: the one set-aside the build, `request --check`, and `profile check` share.
+// every difference: the one set-aside the build, `request --check`, and `profile check` share. A leaf a rule
+// declares is the harness's own with no measured disagreement, since the two runs of one build can stamp the same
+// second at every turn (measured on one harness's pinned version in the fence), and the declaring rule's grammar
+// alone owns it.
 import { diffWordsWithSpace } from "diff";
+import { uniq, uniqBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
 import type { NamedSpan, Prompt, Span, UnstableNamer, Variation } from "../store/records.ts";
 import { type DiffEntry, pathOf } from "./diff.ts";
@@ -37,10 +41,15 @@ export interface SpanPair {
   readonly second: Span;
 }
 
-/** One grammar of a harness's varying text: a global pattern, and the GAPS.md kind of what it matches. */
+/**
+ * One grammar of a harness's varying text: a global pattern, the GAPS.md kind of what it matches, and the wire
+ * leaves (spelled as `unstable_leaves` spell a path, an index as `*`) the harness stamps the token into on every
+ * run, which a build keeps unstable without waiting for its two runs to disagree there.
+ */
 export interface UnstableRule {
   readonly pattern: RegExp;
   readonly kind: string;
+  readonly leaves?: readonly string[];
 }
 
 /** The text two or more texts share at their ends: what every one opens with, and what every one closes with. */
@@ -79,7 +88,7 @@ interface MaskedPiece {
 /** The plug-in's grammar of what varies run to run, the one judge of a difference inside an unstable leaf. */
 export type SpanNamer = Pick<Plugin, "unstableSpan">;
 
-/** The paths the two probe runs showed vary, exact or with `*` for an index, and the grammar that settles a difference inside one. */
+/** The paths the two probe runs showed vary, exact or with `*` for an index, and the grammar that settles a difference inside one; the leaves the grammar's rules declare join the paths at every read, each settled by its declaring rules alone. */
 export interface UnstableLeaves {
   readonly paths: readonly string[];
   readonly namer: SpanNamer;
@@ -231,13 +240,6 @@ export function spanAround(
   return undefined;
 }
 
-/** A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds, nothing for a variation no rule holds; the rules' kinds beside it. */
-export function spanNamer(rules: readonly UnstableRule[]): UnstableNamer {
-  return Object.assign((variation: Variation) => spanAround(variation, rules), {
-    kinds: rules.map((rule) => rule.kind),
-  });
-}
-
 /** The prompt's text between its unstable spans. */
 export function stableShape(prompt: Pick<Prompt, "text" | "unstable">): StableShape {
   const segments: string[] = [];
@@ -341,19 +343,51 @@ export function leafCoverage(patterns: readonly string[]): (path: string) => boo
   return patternMatcher(patterns, "(?=$|\\.|\\[)");
 }
 
-/** Whether every place two texts disagree, given as spans of both, is a token the grammar owns on both sides. */
+/**
+ * A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds among the rules, or, given
+ * the wire path `at` of the leaf the variation sits in, among the rules declaring that leaf where any does; nothing
+ * for a variation no rule holds. The rules' kinds beside it, and the leaves each declares under its kind and its
+ * grammar, in rule order.
+ */
+export function spanNamer(rules: readonly UnstableRule[]): UnstableNamer {
+  const declaring = rules.map((rule) => ({ rule, matches: leafMatcher(rule.leaves ?? []) }));
+  const name = (variation: Variation, at?: string): NamedSpan | undefined => {
+    const owners = at === undefined ? [] : declaring.filter((entry) => entry.matches(at));
+
+    return spanAround(variation, owners.length === 0 ? rules : owners.map((entry) => entry.rule));
+  };
+  const leaves = rules.flatMap((rule) =>
+    (rule.leaves ?? []).map((path) => ({ path, kind: rule.kind, grammar: String(rule.pattern) })),
+  );
+
+  return Object.assign(name, {
+    kinds: rules.map((rule) => rule.kind),
+    leaves: uniqBy(leaves, (leaf) => `${leaf.grammar}\n${leaf.path}`),
+  });
+}
+
+/** The wire leaves a plug-in's rules declare, by path, each once in rule order: what every comparison reads beside the leaves a build measured. */
+export function declaredPaths(namer: SpanNamer): string[] {
+  return uniq(namer.unstableSpan.leaves.map((leaf) => leaf.path));
+}
+
+/** Whether every place two texts disagree, given as spans of both, is a token the grammar owns on both sides, among the rules declaring the leaf at the wire path `at` where one is given and any does. */
 export function ownedThroughout(
   reference: string,
   live: string,
   pairs: readonly SpanPair[],
   namer: SpanNamer,
+  at?: string,
 ): boolean {
   return pairs.every(
     (pair) =>
-      namer.unstableSpan({
-        first: { text: reference, span: pair.first },
-        second: { text: live, span: pair.second },
-      }) !== undefined,
+      namer.unstableSpan(
+        {
+          first: { text: reference, span: pair.first },
+          second: { text: live, span: pair.second },
+        },
+        at,
+      ) !== undefined,
   );
 }
 
@@ -371,32 +405,33 @@ function recordOf(entry: DiffEntry): string {
 
 /**
  * Whether a differing leaf is the grammar's own: two strings, or two numbers by their spellings, that differ only
- * in tokens the grammar owns on both sides. A difference of shape never is, and the diff shows it. Each caller
- * decides which paths, and which kinds of leaf, it asks about.
+ * in tokens the grammar owns on both sides, among the rules declaring the leaf at `at` where it is given and any
+ * does. A difference of shape never is, and the diff shows it. Each caller decides which paths, and which kinds of
+ * leaf, it asks about.
  */
-export function grammarOwned(entry: DiffEntry, namer: SpanNamer): boolean {
+export function grammarOwned(entry: DiffEntry, namer: SpanNamer, at?: string): boolean {
   const before = leafText(entry.before);
   const after = leafText(entry.after);
   if (before === undefined || after === undefined || typeof entry.before !== typeof entry.after) {
     return false;
   }
 
-  return ownedThroughout(before, after, variations(before, after), namer);
+  return ownedThroughout(before, after, variations(before, after), namer, at);
 }
 
 /**
  * Whether a differing leaf, among `entries` (the whole diff), is the harness's own variation: the grammar's own
- * at a path the runs showed vary. A number varies as the harness's own only in a record whose text the harness
- * also varied (the id minted beside a fresh item's creation time); a record's number that changes alone is drift,
- * a stored stamp rewritten.
+ * at a path the runs showed vary, or at one the grammar's rules declare, which its declaring rules alone own. A
+ * number varies as the harness's own only in a record whose text the harness also varied (the id minted beside a
+ * fresh item's creation time); a record's number that changes alone is drift, a stored stamp rewritten.
  */
 export function ownedVariation(
   unstable: UnstableLeaves,
   entries: readonly DiffEntry[],
 ): (entry: DiffEntry) => boolean {
-  const measured = leafMatcher(unstable.paths);
+  const matchesLeaf = leafMatcher([...unstable.paths, ...declaredPaths(unstable.namer)]);
   const ownedText = (entry: DiffEntry): boolean =>
-    measured(entry.path) && grammarOwned(entry, unstable.namer);
+    matchesLeaf(entry.path) && grammarOwned(entry, unstable.namer, entry.path);
   const minted = new Set(
     entries.filter((entry) => typeof entry.before === "string" && ownedText(entry)).map(recordOf),
   );

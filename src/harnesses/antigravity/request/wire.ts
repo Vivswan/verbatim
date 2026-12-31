@@ -5,6 +5,7 @@
 // the context summary that replaces everything before it, an injected system message wrapped as one. Every message
 // names the step it renders.
 
+import { format } from "date-fns";
 import { uniqBy } from "es-toolkit";
 import stableStringify from "json-stable-stringify";
 import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.ts";
@@ -61,6 +62,15 @@ export const OTHER_MODEL = "";
 
 /** What agy prints before the model's display name in the first turn's settings change, the one place a request names the model in prose: the build marks the name after it. */
 export const SETTINGS_FROM_NONE = "from None to ";
+
+/** What agy prints before the local time it stamps into a user turn's metadata block, the first of the three places its clock stands. */
+export const LOCAL_TIME_LABEL = "The current local time is: ";
+
+/** What agy prints before the UTC time it stamps into the restart notice, the second place its clock stands. */
+export const NOTICE_TIME_LABEL = "[Message] timestamp=";
+
+/** What agy prints before the local time it stamps into a context summary, the third place its clock stands. */
+export const SUMMARY_TIME_LABEL = "This summary was generated at ";
 
 // The stop that closes the settings change's sentence after the name.
 const SETTINGS_NAME_STOP = ". ";
@@ -207,22 +217,10 @@ export interface HistoryWalk {
   readonly written: readonly WrittenStep[];
 }
 
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-// agy prints the local wall-clock time with the machine's offset and no fraction; the year takes four digits.
+// agy prints the local wall-clock time with the machine's offset and no fraction, the year in four digits
+// (`fourDigitYears` holds the range `uuuu` pads to).
 function localTime(date: Date): string {
-  const offset = -date.getTimezoneOffset();
-  const sign = offset < 0 ? "-" : "+";
-  const hours = pad(Math.floor(Math.abs(offset) / 60));
-  const minutes = pad(Math.abs(offset) % 60);
-  const year = String(date.getFullYear()).padStart(4, "0");
-
-  return (
-    `${year}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${hours}:${minutes}`
-  );
+  return format(date, "uuuu-MM-dd'T'HH:mm:ssxxx");
 }
 
 function utcSeconds(date: Date): string {
@@ -242,7 +240,7 @@ export function userRequest(
   const request = `<USER_REQUEST>\n${text}\n</USER_REQUEST>`;
   if (time === undefined && mentions.length === 0) return request;
 
-  const clock = time === undefined ? "" : `The current local time is: ${localTime(time)}.\n`;
+  const clock = time === undefined ? "" : `${LOCAL_TIME_LABEL}${localTime(time)}.\n`;
   const listed = mentions.length === 0 ? "" : `${MENTIONS_HEADER}${mentions.join("")}`;
 
   return `${request}\n<ADDITIONAL_METADATA>\n${clock}${listed}</ADDITIONAL_METADATA>`;
@@ -450,7 +448,7 @@ export function systemMessage(text: string): string {
 
 /** The restart notice agy sends on a resumed conversation, stamped with `time` in UTC seconds. */
 export function resumeNotice(time: Date): string {
-  return `[Message] timestamp=${utcSeconds(time)} sender=system priority=MESSAGE_PRIORITY_LOW content=${RESUME_NOTICE}`;
+  return `${NOTICE_TIME_LABEL}${utcSeconds(time)} sender=system priority=MESSAGE_PRIORITY_LOW content=${RESUME_NOTICE}`;
 }
 
 // The block that stands in for everything before a compaction: when it was made, the user requests before it,
@@ -459,7 +457,7 @@ function contextSummary(step: Step, captured: readonly CapturedRequest[], time: 
   const listed = captured.map((request, index) => `${index + 1}. ${request.text ?? ""}`).join("\n");
 
   return (
-    `${CONTEXT_SUMMARY_HEAD}This summary was generated at ${localTime(time)}.\n\n` +
+    `${CONTEXT_SUMMARY_HEAD}${SUMMARY_TIME_LABEL}${localTime(time)}.\n\n` +
     `${CONTEXT_SUMMARY_REQUESTS}${listed}\n\n` +
     `# Previous Session Summary:\n${step.compaction?.summary ?? ""}\n\n${CONTEXT_SUMMARY_TAIL}`
   );

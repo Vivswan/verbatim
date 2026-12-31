@@ -77,7 +77,7 @@ export class MissingProfileError extends Error {
   }
 }
 
-/** A stored profile built under other probe suites, slot rules, or derive rules than the current ones, so unproven under them; the message names what changed and the command that rebuilds it. */
+/** A stored profile built under other probe suites, slot rules, declared leaves, or derive rules than the current ones, so unproven under them; the message names what changed and the command that rebuilds it. */
 export class StaleProfileError extends Error {
   readonly key: ProfileKey;
   readonly path: string;

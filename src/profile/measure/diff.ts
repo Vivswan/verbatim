@@ -1,8 +1,10 @@
 // The structural diff of two JSON-shaped values, a profile or a request: the leaves where they differ, each by
 // its path, and a human report of those leaves as unified patches of their pretty-printed text, so a changed
 // prompt reads as its changed lines and a changed tool as its changed keys.
+
 import { isDeepStrictEqual } from "node:util";
 import { createPatch, FILE_HEADERS_ONLY } from "diff";
+import { union } from "es-toolkit";
 import { isJsonObject, ownValue } from "../../shared/json.ts";
 
 const CONTEXT_LINES = 2;
@@ -51,7 +53,7 @@ function walk(
 
   // A key is read as each record's own: a parsed `__proto__` entry is one, which the other side has not.
   if (isJsonObject(before) && isJsonObject(after)) {
-    const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+    const names = union(Object.keys(before), Object.keys(after)).sort();
     for (const name of names) {
       walk(ownValue(before, name), ownValue(after, name), [...keys, name], ignore, out);
     }

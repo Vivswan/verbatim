@@ -17,7 +17,7 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Effect, identity, Result, Semaphore } from "effect";
-import { clamp, difference, memoize, partition, takeWhile, uniqBy, zip } from "es-toolkit";
+import { clamp, difference, memoize, partition, takeWhile, uniq, uniqBy, zip } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
 import pMemoize from "p-memoize";
 import { rootTrajectory } from "../../atif/document/model.ts";
@@ -247,7 +247,9 @@ export type VariedLeaf = NamedLeaf | UnnamedLeaf;
 /**
  * The leaf patterns a build keeps: `unstable`, the grammar-named leaves the profile persists for `request --check`;
  * `owned`, those among them the grammar owned throughout, which `profile check` holds to it; `varied`, every
- * disagreement but a reorder, which the check sets aside less the owned leaves, judged at their fixed text.
+ * disagreement but a reorder, which the check sets aside less the owned leaves, judged at their fixed text. A leaf
+ * the plug-in's rules declare is listed only where the runs disagreed there, as any leaf is: every comparison reads
+ * the declaration from the plug-in.
  */
 export interface LeafLists {
   readonly unstable: readonly string[];
@@ -323,14 +325,16 @@ function answered(turn: CapturedTurn): turn is AnsweredTurn {
 }
 
 /**
- * What the plug-in makes of the places two texts disagree: each place its grammar owns, widened to the token of
- * the first text and named by kind, the same token once, in text order; and the places no rule holds, as given.
+ * What the plug-in makes of the places two texts disagree: each place its grammar owns, among the rules declaring
+ * the leaf at the wire path `at` where one is given and any does, widened to the token of the first text and named
+ * by kind, the same token once, in text order; and the places no rule holds, as given.
  */
 export function namePlaces(
   plugin: Pick<Plugin, "unstableSpan">,
   first: string,
   second: string,
   pairs: readonly SpanPair[],
+  at?: string,
 ): NamedPlaces {
   const seen = new Map<string, NamedSpan>();
   const unnamed: Variation[] = [];
@@ -339,7 +343,7 @@ export function namePlaces(
       first: { text: first, span: pair.first },
       second: { text: second, span: pair.second },
     };
-    const named = plugin.unstableSpan(variation);
+    const named = plugin.unstableSpan(variation, at);
     if (named === undefined) {
       unnamed.push(variation);
       continue;
@@ -701,7 +705,7 @@ export function variedLeaves(
     const pairs = pairsOf(mine, theirs, pathOf(keys));
     if (pairs.length === 0) continue;
 
-    const { named, unnamed } = namePlaces(plugin, mine, theirs, pairs);
+    const { named, unnamed } = namePlaces(plugin, mine, theirs, pairs, pathOf(keys));
     const place: VariedPlace = {
       path: pathOf(keys),
       text: mine,
@@ -725,7 +729,7 @@ function leafRows(leaves: readonly VariedLeaf[], label: string): UnstableRow[] {
 
 // The leaves' paths with their indices opened, so a turn of another length is covered.
 function leafPatterns(leaves: readonly VariedLeaf[]): string[] {
-  return [...new Set(leaves.map((leaf) => leafPattern(leaf.path)))].sort();
+  return uniq(leaves.map((leaf) => leafPattern(leaf.path))).sort();
 }
 
 /**
@@ -1010,17 +1014,26 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   return Object.fromEntries(merged);
 }
 
-/** What the digests read of a plug-in: its name, for the sources its derive follows; its suites and dialect under the model, its own suite members, its slot declaration and rules, and its declared providers. */
+/** What the digests read of a plug-in: its name, for the sources its derive follows; its suites and dialect under the model, its own suite members, the leaves its grammar declares, its slot declaration and rules, and its declared providers. */
 export type Digested = Pick<
   Plugin,
-  "name" | "probe" | "dialect" | "slots" | "slotSite" | "slotRules" | "providers" | "suite"
+  | "name"
+  | "probe"
+  | "dialect"
+  | "slots"
+  | "slotSite"
+  | "slotRules"
+  | "unstableSpan"
+  | "providers"
+  | "suite"
 >;
 
 /**
  * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement, the
- * suite trajectories, the plug-in's own members, the slot rules' identity, and the declared providers (a provider
- * whose compaction policy moved has its profile rebuilt). A stored profile under another digest is unproven and is
- * rebuilt on first use.
+ * suite trajectories, the plug-in's own members, the slot rules' identity, the leaves the grammar's rules declare,
+ * each under its rule's grammar (a declaration, or the rule it sits on, moves what every comparison of the profile
+ * reads), and the declared providers (a provider whose compaction policy moved has its profile rebuilt). A stored
+ * profile under another digest is unproven and is rebuilt on first use.
  */
 export function probeDigest(plugin: Digested, model: string): string {
   const hash = createHash("sha256");
@@ -1036,6 +1049,7 @@ export function probeDigest(plugin: Digested, model: string): string {
       suite: SUITE_TRAJECTORIES,
       members: plugin.suite ?? {},
       slots: slotIdentity(plugin),
+      leaves: plugin.unstableSpan.leaves,
       providers: plugin.providers ?? [],
     }),
   );

@@ -30,7 +30,7 @@ export const DIGEST_KINDS: readonly DigestKind[] = ["probe", "rules"];
 
 // What each digest covers, as a refusal or a notice names what changed.
 const DIGEST_WORDS: Readonly<Record<DigestKind, string>> = {
-  probe: "the probe suites or slot rules",
+  probe: "the probe suites, slot rules or declared leaves",
   rules: "the derive rules",
 };
 
@@ -119,10 +119,27 @@ export interface Variation {
   readonly second: VariedText;
 }
 
-/** A plug-in's grammar of what varies run to run: the token around a variation by its kind, nothing where no rule holds; `kinds` are every kind its rules name. */
+/**
+ * One wire leaf a rule declares the harness stamps its token into on every run: the leaf's pattern (an index as
+ * `*`), the rule's kind, and the rule's grammar (its pattern with its flags, the rule's identity where two share a
+ * kind). Read beside the leaves a build measured, listed by a build only where its runs disagreed there as any leaf
+ * is, and owned by that rule alone.
+ */
+export interface DeclaredLeaf {
+  readonly path: string;
+  readonly kind: string;
+  readonly grammar: string;
+}
+
+/**
+ * A plug-in's grammar of what varies run to run: the token around a variation by its kind, nothing where no rule
+ * holds, among the rules declaring the leaf at the wire path `at` where one is given and any does; `kinds` are
+ * every kind its rules name, `leaves` the leaves its rules declare.
+ */
 export interface UnstableNamer {
-  (variation: Variation): NamedSpan | undefined;
+  (variation: Variation, at?: string): NamedSpan | undefined;
   readonly kinds: readonly string[];
+  readonly leaves: readonly DeclaredLeaf[];
 }
 
 /** The system prompt as the probe saw it, each slot value replaced by its `{name}` marker. */
@@ -240,7 +257,9 @@ export interface ProfileFields extends ProfileKey {
   /**
    * The wire paths (an index as `*`) of the string and number leaves the two probe runs disagreed in under a token
    * the grammar names (a number by its decimal spelling, a creation time): `request --check` settles a difference
-   * there by the grammar; `profile check` sets one aside whole unless `owned_leaves` has it.
+   * there by the grammar; `profile check` sets one aside whole unless `owned_leaves` has it. A leaf the plug-in's
+   * rules declare is listed only where the runs disagreed there, as any leaf is: every comparison reads the
+   * declaration from the plug-in beside these.
    */
   readonly unstable_leaves: readonly string[];
 

@@ -16,6 +16,7 @@ import { ownValue } from "../../shared/json.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
 import { sessionAt, undeclaredSiteLeaf } from "../measure/slots.ts";
 import {
+  declaredPaths,
   grammarOwned,
   leafMatcher,
   leafText,
@@ -161,14 +162,15 @@ function promptCopy(stored: string, rebuilt: string, prompt: Prompt): boolean {
 // Whether a request leaf's difference is the harness's own: a leaf a build measured as varying past its grammar,
 // whatever stands there (a per-home id the derive reads back, which no grammar names); else one that reads the
 // same with each side's own session masked, as the build read it; else, at a leaf a build measured as the grammar's
-// own throughout, a difference the grammar owns on both sides, the fixed text around the token judged; else a copy
-// of the prompt.
+// own throughout, a difference the grammar owns on both sides (a declared leaf's by its declaring rules alone), the
+// fixed text around the token judged; else a copy of the prompt.
 function leafMeasured(
   before: string,
   after: string,
   keys: RequestKeys,
   sides: Sides,
   measure: LeafMeasure,
+  leaf: string,
 ): boolean {
   if (measure === "unowned") return true;
 
@@ -179,7 +181,7 @@ function leafMeasured(
     sessionPlacements(after, sessionAt(sides.rebuilt.sessions, keys)),
   );
   if (pairs.length === 0) return true;
-  if (measure === "owned" && ownedThroughout(before, after, pairs, sides.namer)) return true;
+  if (measure === "owned" && ownedThroughout(before, after, pairs, sides.namer, leaf)) return true;
 
   return promptCopy(before, after, sides.stored.prompt);
 }
@@ -215,6 +217,8 @@ function measuredLeaves(sides: Sides): Set<string> {
 
 // How a request leaf was measured, by the builds' lists: one build's two runs may agree where another's did not, so a
 // leaf either side measured is measured, and one side's unowned reading sets the leaf aside whatever the other owned.
+// A leaf the plug-in's rules declare joins the owned matcher at every read, under the unowned precedence above; a
+// build lists it only where its runs disagreed there.
 function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
   const { stored, rebuilt, varied } = sides;
   const requests = requestsOf(sides);
@@ -222,7 +226,11 @@ function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
     requestPaths(requests, [...unownedLeaves(stored), ...unownedLeaves(rebuilt, varied)]),
   );
   const owned = leafMatcher(
-    requestPaths(requests, [...stored.owned_leaves, ...rebuilt.owned_leaves]),
+    requestPaths(requests, [
+      ...stored.owned_leaves,
+      ...rebuilt.owned_leaves,
+      ...declaredPaths(sides.namer),
+    ]),
   );
 
   return (path) => {
@@ -266,7 +274,9 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
       return false;
     }
 
-    return leafMeasured(before, after, keys, sides, measure(entry.path));
+    const leaf = pathOf(entry.keys.slice(1 + keys.length));
+
+    return leafMeasured(before, after, keys, sides, measure(entry.path), leaf);
   };
 }
 

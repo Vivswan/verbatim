@@ -164,7 +164,7 @@ async function buildAndKeep(
 }
 
 // The stored profile of a model when it stands: no build asked for, and built under the plug-in's probe suites, slot
-// rules, and derive rules as they are now; nothing when a build is due.
+// rules, declared leaves and derive rules as they are now; nothing when a build is due.
 async function standingProfile(
   plugin: Plugin,
   key: ProfileKey,

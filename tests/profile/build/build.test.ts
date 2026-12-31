@@ -53,6 +53,7 @@ import {
   type RunRequest,
   sandboxCap,
   settledInOrder,
+  type VariedLeaf,
   variedLeaves,
   withinReordered,
 } from "../../../src/profile/build/build.ts";
@@ -66,7 +67,7 @@ import {
   UNDECLARED_SITE_KIND,
   unmarkedPrintedSlots,
 } from "../../../src/profile/measure/slots.ts";
-import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
+import { ISO_TIMESTAMP, spanNamer, UUID_PATTERN } from "../../../src/profile/measure/unstable.ts";
 import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import type { SuiteMembers } from "../../../src/profile/probe/suite/records.ts";
@@ -103,7 +104,15 @@ import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { freshPool } from "../../helpers/profile/pool.ts";
 import { settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
 import { gapRows, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
-import { MINTED_KIND, MINTED_LEAF, MINTING_SCRIPT, mintingExample } from "./minting.ts";
+import {
+  MINTED_KIND,
+  MINTED_LEAF,
+  MINTING_NAMER,
+  MINTING_SCRIPT,
+  mintingExample,
+  STAMPED_LEAF,
+  UNDECLARED_NAMER,
+} from "./minting.ts";
 
 // The members by their root id: the document a writer gets after a drop is a copy, so identity names nothing.
 const SUITE_NAMES = new Map(
@@ -158,6 +167,11 @@ const COMPACT_TURNS = [
   }),
   ...SUITE_TRAJECTORIES.map((entry) => `writer ${entry.name} compact turn`),
 ];
+// Every turn the writer's suite derives, one user and one compact turn per member.
+const WRITER_TURNS = SUITE_TRAJECTORIES.flatMap((entry) => [
+  `writer ${entry.name} user turn`,
+  `writer ${entry.name} compact turn`,
+]);
 
 let binary: Binary;
 let exactBuilt: Promise<Profile> | undefined;
@@ -362,12 +376,11 @@ test.concurrent(
 );
 
 // The two probe runs vary in the minted leaf alone, so the profile keeps its pattern and names each probe turn's
-// variation by the grammar's kind; the writer's suite runs once, so its turns differ from the derive in that leaf
-// with no second run to measure against, and are judged by the pattern the probe runs left, as `request --check`
-// judges a turn after the build. A path of the build's own that read the leaf as a difference would open every
-// writer member on the wire key.
+// variation by the grammar's kind; the writer's suite runs once and is judged by the pattern the probe runs left,
+// as `request --check` judges a turn after the build. The stamp the runs agree on is owned by its rule's
+// declaration alone, in no list and with no row.
 test.concurrent(
-  "a wire id the harness mints at every call is the grammar's kind under unstable, once per probe turn, and nothing under open: the writer's suite is judged by the leaves the two probe runs measured, as the probe suites are",
+  "a minted wire id is the grammar's kind under unstable, once per probe turn, and nothing under open, the writer's suite judged by the leaves the probe runs measured; a declared clock leaf the runs agree on is owned in no list and with no row",
   async () => {
     const profile = await buildProfile(
       buildInput(mintingExample(), { path: MINTING_SCRIPT, version: binary.version }),
@@ -388,6 +401,30 @@ test.concurrent(
     expect(
       profile.gaps.unstable.every((row) => validate(row.excerpt) && version(row.excerpt) === 4),
     ).toBe(true);
+  },
+  BUILD_CAP,
+);
+
+// The two runs stamp one instant, so nothing measures the stamp's leaf; without its rule's declaration the derive's
+// own instant is a difference at every turn.
+test.concurrent(
+  "a clock the two runs agree on, under a grammar that owns it and declares no leaf for it, opens every turn at the stamp: the control for the declaration",
+  async () => {
+    const profile = await buildProfile(
+      buildInput(mintingExample(UNDECLARED_NAMER), {
+        path: MINTING_SCRIPT,
+        version: binary.version,
+      }),
+    );
+
+    expect(profile.derived_exact).toBe(false);
+    expect(profile.unstable_leaves).toEqual([MINTED_LEAF]);
+    expect(profile.owned_leaves).toEqual([MINTED_LEAF]);
+    expect(profile.gaps.open.map((gap) => `${gap.kind}: ${gap.note}`)).toEqual(
+      [...PROBE_TURNS, ...WRITER_TURNS].map(
+        (label) => `metadata: ${label}: derived differs from live at ${STAMPED_LEAF}`,
+      ),
+    );
   },
   BUILD_CAP,
 );
@@ -1034,7 +1071,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
         ...first.span,
         kind: `second at ${second.span.start}-${second.span.end}`,
       }),
-      { kinds: [] },
+      { kinds: [], leaves: [] },
     ),
   };
 
@@ -1370,10 +1407,47 @@ test(
   BUILD_CAP,
 );
 
+// The build names a declared leaf's variation as the compare and the check will name it, by its declaring rules
+// alone, so one rule set decides both sides: an id the two runs differ in inside the clock's leaf is unnamed and
+// the leaf unowned, while the clock itself is named and owned.
+test("a declared leaf's run-to-run variation is named at build time by its declaring rules alone, as the compare names it: an id inside the clock leaf is unnamed and unowned, the clock itself named and owned", () => {
+  const declaring = {
+    slots: [] as const,
+    slotSite: example.slotSite,
+    unstableSpan: spanNamer([
+      { pattern: UUID_PATTERN, kind: "id" },
+      { ...ISO_TIMESTAMP, leaves: ["body.messages[*].content"] },
+    ]),
+  };
+  const id = (last: string): string => `c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c${last}`;
+  const stamped = (last: string, clock: string): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: { messages: [{ content: `by ${id(last)} at 2026-03-04T09:00:${clock}Z` }] },
+    },
+    values: {},
+    sessionId: "",
+  });
+  const byId = variedLeaves(declaring, stamped("1", "07"), stamped("2", "07"));
+  const byClock = variedLeaves(declaring, stamped("1", "07"), stamped("1", "12"));
+  const read = (leaves: readonly VariedLeaf[]) =>
+    leaves.map((leaf) => [leaf.path, leaf.owned, leaf.named.map((span) => span.kind)]);
+
+  expect(read(byId)).toEqual([["body.messages[0].content", false, []]]);
+  expect(read(byClock)).toEqual([["body.messages[0].content", true, ["timestamp"]]]);
+  expect(leafLists(byId)).toEqual({
+    unstable: [],
+    owned: [],
+    varied: ["body.messages[*].content"],
+  });
+});
+
 // The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
-// declaration, how it spells a slot, and its own reading of one, and of the rules their kinds, which decide what a
-// build lists; a declaration's order is no fact, so a reordered one keeps every stored profile current.
-test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, and a rule of the plug-in's own, not with the declaration's order", () => {
+// declaration, how it spells a slot, and its own reading of one, and the leaves its rules declare under their
+// grammar, which every comparison of the profile reads; the slot declaration's order is no fact, so a reordered
+// one keeps every stored profile current.
+test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, and a declared leaf, not with the slot declaration's order", () => {
   const digest = probeDigest(example, PROBE_MODEL);
 
   // A plug-in that now routes the model to another dialect serves another body from the same suites: a stored
@@ -1402,6 +1476,19 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
       PROBE_MODEL,
     ),
   ).not.toBe(digest);
+  // The declaring rule's identity, not its kind alone: one path moved between two rules of one kind.
+  const clocks = (first: readonly string[], second: readonly string[]) =>
+    spanNamer([
+      { pattern: CLOCK, kind: "timestamp", leaves: first },
+      { ...ISO_TIMESTAMP, leaves: second },
+    ]);
+  expect(
+    probeDigest({ ...example, unstableSpan: clocks([MINTED_LEAF], []) }, PROBE_MODEL),
+  ).not.toBe(probeDigest({ ...example, unstableSpan: clocks([], [MINTED_LEAF]) }, PROBE_MODEL));
+  // The same grammar under both, the declared leaf alone apart.
+  expect(probeDigest({ ...example, ...UNDECLARED_NAMER }, PROBE_MODEL)).not.toBe(
+    probeDigest({ ...example, ...MINTING_NAMER }, PROBE_MODEL),
+  );
 });
 
 // The rules digest decides a rebuild too, so it covers the sources the derived request follows and nothing else: a

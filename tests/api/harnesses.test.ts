@@ -188,17 +188,17 @@ const STALE: readonly [
   clause: string,
 ][] = [
   [
-    "other probe suites or slot rules",
+    "other probe suites, slot rules or declared leaves",
     { probe_digest: "sha256:0" },
     ["probe"],
-    "the probe suites or slot rules changed",
+    "the probe suites, slot rules or declared leaves changed",
   ],
   ["other derive rules", { rules_digest: "sha256:0" }, ["rules"], "the derive rules changed"],
   [
     "other probe suites and other derive rules",
     { probe_digest: "sha256:0", rules_digest: "sha256:0" },
     ["probe", "rules"],
-    "the probe suites or slot rules and the derive rules changed",
+    "the probe suites, slot rules or declared leaves and the derive rules changed",
   ],
 ];
 
@@ -240,7 +240,7 @@ test(
     const again = await profileFor(pluginOf(example), example, PROBE_MODEL, "auto", hear);
 
     expect(notices[0]).toBe(
-      "the probe suites or slot rules and the derive rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding it",
+      "the probe suites, slot rules or declared leaves and the derive rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding it",
     );
     expect(rebuilt.probe_digest).toBe(probeDigest(exampleHarness, PROBE_MODEL));
     expect(rebuilt.rules_digest).toBe(rulesDigest(exampleHarness.name));

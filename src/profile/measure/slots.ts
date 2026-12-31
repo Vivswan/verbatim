@@ -7,7 +7,7 @@
 import { realpathSync } from "node:fs";
 import { platform, release, type, version } from "node:os";
 import { basename, resolve } from "node:path";
-import { mapValues, sortBy, uniqBy } from "es-toolkit";
+import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
 import type {
   Harness as Plugin,
   SlotInputs,
@@ -921,9 +921,9 @@ function nameSpellings(
   return slotEntries(values).flatMap(([name, value]) => {
     if (SLOT_RULES[name].kind !== "name") return [];
 
-    const spellings = new Set([value, ...render(name, value).map((site) => site.text)]);
+    const spellings = uniq([value, ...render(name, value).map((site) => site.text)]);
 
-    return [...spellings].map((spelling) => ({ name, spelling }));
+    return spellings.map((spelling) => ({ name, spelling }));
   });
 }
 

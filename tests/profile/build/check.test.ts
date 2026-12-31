@@ -42,6 +42,7 @@ import {
   MINTING_NAMER,
   MINTING_SCRIPT,
   mintingExample,
+  STAMPED_LEAF,
 } from "./minting.ts";
 
 // A stored prompt with one unstable span, and two ids the minting grammar owns.
@@ -870,4 +871,25 @@ test("a settled gap that appeared is drift of the settled list alone: derived_ex
   expect(drift.entries.map((entry) => entry.path)).toEqual(["gaps.settled"]);
   expect(drift.report).toContain("--- gaps.settled\tstored\n+++ gaps.settled\trebuilt\n");
   expect(drift.report).toContain('+    "note": "writer fresh: steps[1].stop_reason"\n');
+});
+
+// A declared leaf is owned in the check by its declaring rule alone, in no list: the minting grammar declares the
+// clock's leaf for its timestamp rule, so another instant there is no drift and an id in its place is.
+test("a declared leaf's difference is the declaring rule's alone in the check, in no list: another instant in the stamp is no drift, an id there is", () => {
+  const stamped = (value: string): Profile =>
+    exampleProfile({
+      request: {
+        turn: live({ model: "{model}", metadata: { stamped_at: value } }),
+        compact: null,
+        members: {},
+      },
+    });
+
+  expect(
+    profileDrift(stamped("2026-01-02T10:00:00Z"), stamped("2026-01-02T10:00:01Z"), MINTING_NAMER)
+      .entries,
+  ).toEqual([]);
+  expect(
+    profileDrift(stamped(ONE), stamped(TWO), MINTING_NAMER).entries.map((entry) => entry.path),
+  ).toEqual([`request.turn.${STAMPED_LEAF}`]);
 });

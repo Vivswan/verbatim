@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { type DiffEntry, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import {
+  ISO_TIMESTAMP,
   leafCoverage,
   matchesShape,
   ownedThroughout,
@@ -15,6 +16,14 @@ import {
   variations,
 } from "../../../src/profile/measure/unstable.ts";
 import { vary } from "../../helpers/profile/variation.ts";
+
+/** The diff entry at `path`, which the case must hold. */
+function entryAt(entries: readonly DiffEntry[], path: string): DiffEntry {
+  const found = entries.find((entry) => entry.path === path);
+  if (found === undefined) throw new Error(`no entry at ${path}`);
+
+  return found;
+}
 
 const SPANS: readonly [name: string, first: string, second: string, spans: [number, number][]][] = [
   ["identical runs", "same text", "same text", []],
@@ -182,12 +191,6 @@ test("a number pair at a measured path is owned by its spellings beside its reco
     body(1798603765.1653333, "1", 1772643600.5, 1798603765.1653333),
     body(1798603771.5691824, "2", 1772643601.5, "1798603771.5691824"),
   );
-  const at = (path: string): DiffEntry => {
-    const found = entries.find((entry) => entry.path === path);
-    if (found === undefined) throw new Error(`no entry at ${path}`);
-
-    return found;
-  };
   const owned = ownedVariation(
     {
       paths: ["input[*].passthrough.create_time", "input[*].passthrough.turn_id"],
@@ -196,11 +199,11 @@ test("a number pair at a measured path is owned by its spellings beside its reco
     entries,
   );
 
-  expect(owned(at("input[1].passthrough.turn_id"))).toBe(true);
-  expect(owned(at("input[1].passthrough.create_time"))).toBe(true);
-  expect(owned(at("input[2].passthrough.create_time"))).toBe(false);
-  expect(owned(at("input[3].passthrough.create_time"))).toBe(false);
-  expect(owned(at("input[0].id"))).toBe(false);
+  expect(owned(entryAt(entries, "input[1].passthrough.turn_id"))).toBe(true);
+  expect(owned(entryAt(entries, "input[1].passthrough.create_time"))).toBe(true);
+  expect(owned(entryAt(entries, "input[2].passthrough.create_time"))).toBe(false);
+  expect(owned(entryAt(entries, "input[3].passthrough.create_time"))).toBe(false);
+  expect(owned(entryAt(entries, "input[0].id"))).toBe(false);
 });
 
 // A v7 id's first group is the top 32 bits of its millisecond clock, so two ids minted 65,536 ms apart differ there,
@@ -260,4 +263,36 @@ test("no pattern covers nothing, and a pattern outside the grammar is refused by
   ]) {
     expect(() => leafCoverage([bad])).toThrow(`malformed leaf pattern ${JSON.stringify(bad)}`);
   }
+});
+
+// A declared leaf joins the measured paths at every read and is the declaring rule's alone: a token another
+// rule's grammar holds in it, of another kind (an id) or of the same kind (a bare clock), is a difference, while
+// the same token at a leaf the runs measured is owned by every rule.
+test("a difference at a declared leaf, in no measured list, is owned by the declaring rule alone, a same-kind rule included; at a measured leaf every rule owns it", () => {
+  const grammar = {
+    unstableSpan: spanNamer([
+      { pattern: UUID_PATTERN, kind: "id" },
+      { pattern: /\d{2}:\d{2}:\d{2}/g, kind: "timestamp" },
+      { ...ISO_TIMESTAMP, leaves: ["messages[*].content"] },
+    ]),
+  };
+  const paths = ["metadata.user_id"];
+  const id = (last: string): string => `c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c${last}`;
+  const body = (stamp: string, last: string, since: string) => ({
+    messages: [{ content: `at ${stamp} by ${id(last)} since ${since}` }],
+    metadata: { user_id: id(last) },
+  });
+  const first = body("2026-03-04T09:00:07Z", "1", "08:00:00");
+  const diffs = {
+    both: structuralDiff(first, body("2026-03-04T09:00:12Z", "2", "08:00:00")),
+    clock: structuralDiff(first, body("2026-03-04T09:00:12Z", "1", "08:00:00")),
+    bare: structuralDiff(first, body("2026-03-04T09:00:07Z", "1", "08:00:05")),
+  };
+  const ownedIn = (entries: readonly DiffEntry[], path: string): boolean =>
+    ownedVariation({ paths, namer: grammar }, entries)(entryAt(entries, path));
+
+  expect(ownedIn(diffs.both, "metadata.user_id")).toBe(true);
+  expect(ownedIn(diffs.both, "messages[0].content")).toBe(false);
+  expect(ownedIn(diffs.clock, "messages[0].content")).toBe(true);
+  expect(ownedIn(diffs.bare, "messages[0].content")).toBe(false);
 });

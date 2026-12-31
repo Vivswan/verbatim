@@ -191,11 +191,11 @@ export function declaredProvider(
 
 /**
  * The stored profile of the version under `model` and `provider`, built under them on first use when the binary is
- * installed; one built under other probe suites, slot rules, or derive rules is unproven and rebuilt the same way.
+ * installed; one built under other probe suites, slot rules, declared leaves, or derive rules is unproven and rebuilt the same way.
  *
  * @param plugin - the plug-in the settled harness names, as pluginOf gave it to the caller
  * @throws {MissingProfileError} no profile is stored under the key and no binary of that version is installed
- * @throws {StaleProfileError} the stored profile was built under other probe suites, slot rules, or derive rules
+ * @throws {StaleProfileError} the stored profile was built under other probe suites, slot rules, declared leaves, or derive rules
  *   and no binary of that version is installed
  */
 export async function profileFor(
