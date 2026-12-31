@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { asyncNoop, countBy, omit, takeWhile, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
+import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
@@ -295,9 +296,88 @@ function failingFill(): Harness {
   };
 }
 
+// claude-code's walk takes no session without a step (requireModels), and the probe's first turn starts from one:
+// the build's drop cannot reduce such a session, so the first turn derives the document as given and the build
+// stays exact. The example's own admission takes an empty session; this one refuses it the way claude-code does.
+function refusingEmptySession(): Harness {
+  return {
+    ...example,
+    session: {
+      ...example.session,
+      admit: (document, profile, target) => {
+        if (document.trajectory.trajectories[0]?.steps.length === 0) {
+          throw new UnwritableDocumentError("a session with no step", { harness: example.name });
+        }
+
+        return example.session.admit(document, profile, target);
+      },
+    },
+  };
+}
+
+// A store whose walk refuses a field of the fresh document the probe's first turn starts from (antigravity's and
+// codex's refuse the agent's model on a trajectory with no model step or turn context), its derive admitting the
+// document as its writer does: the build's drop takes the field first, so the first turn derives from the document
+// the store would write and the build stays exact. The example's own walk takes the fresh document; this one
+// refuses its model the way those stores do.
+function refusingFreshModel(): Harness {
+  const refuse = (document: SessionDocument) => {
+    const root = document.trajectory.trajectories[0];
+    if (
+      root !== undefined &&
+      root.steps.length === 0 &&
+      root.trajectory.agent.model !== undefined
+    ) {
+      throw new UnsupportedFieldsError(example.name, [
+        { path: "agent.model", why: "no model step carries the agent's model" },
+      ]);
+    }
+  };
+
+  return {
+    ...example,
+    session: {
+      ...example.session,
+      admit: (document, profile, target) => {
+        refuse(document);
+
+        return example.session.admit(document, profile, target);
+      },
+    },
+    deriveRequest: (document, ...rest) => {
+      refuse(document);
+
+      return example.deriveRequest(document, ...rest);
+    },
+  };
+}
+
 beforeAll(async () => {
   binary = await exampleBinary();
 });
+
+test.concurrent(
+  "a store whose walk refuses a field of the fresh document still derives the first turn: the build's drop takes it first",
+  async () => {
+    const profile = await buildProfile(input(refusingFreshModel()));
+
+    // `request` refuses under any open gap of the resumed history (refuseInexact), so that list is held empty.
+    expect(profile.gaps.open.filter((gap) => gap.history === "resumed")).toEqual([]);
+    expect(profile.derived_exact).toBe(true);
+  },
+  BUILD_CAP,
+);
+
+test.concurrent(
+  "a store that cannot write an empty session still derives the first turn: the build's drop leaves the fresh document as given",
+  async () => {
+    const profile = await buildProfile(input(refusingEmptySession()));
+
+    expect(profile.gaps.open.filter((gap) => gap.kind === "derive")).toEqual([]);
+    expect(profile.derived_exact).toBe(true);
+  },
+  BUILD_CAP,
+);
 
 test.concurrent(
   "the example builds exact: the live prompt, tools, compaction prompt, and marked request bodies",

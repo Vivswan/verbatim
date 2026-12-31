@@ -50,7 +50,6 @@ import {
   replacing,
   stepsOf,
   withHome,
-  withModel,
   withRoot,
   withSteps,
 } from "../harness/fixtures.ts";
@@ -1025,18 +1024,6 @@ function kindCases(document: SessionDocument): Case[] {
       },
       ["steps[0].metrics.cache_read_tokens"],
     ),
-    // The turn contexts carry the trajectory's model; a document of the harness's steps alone writes none, and
-    // the session record's end and rollup, derived from the steps that are gone, go by their paths.
-    {
-      name: "keep the harness's steps alone, with the agent naming a model",
-      document: withModel(
-        withSteps(foreign("text-turn.atif.jsonl"), () => [
-          { source: "system", content: [{ type: "text", text: "You are terse." }] },
-        ]),
-        "example-model",
-      ),
-      refused: ["agent.model", "sessions[0].session.end_time", "sessions[0].session.final_metrics"],
-    },
     ...(reasoned === -1
       ? []
       : [
@@ -1768,3 +1755,23 @@ for (const [name, families] of VOCABULARY) {
     });
   }
 }
+
+// A document of the harness's steps alone writes no turn context, so the name goes by its path and a record of
+// the name alone folds whole; an empty provider beside it goes by its path, the record emptied of both folding
+// whole. The session record's end and rollup, derived from the steps gone, go by their paths. One edit of the
+// foreign fixture, so each model runs once.
+test("the harness's steps alone, the agent naming a model with and without an empty provider: the record folds whole", async () => {
+  const alone = withSteps(foreign("text-turn.atif.jsonl"), () => [
+    { source: "system", content: [{ type: "text", text: "You are terse." }] },
+  ]);
+  const models = [{ name: "example-model" }, { name: "example-model", provider: "" }];
+  await withHome(async (home) => {
+    for (const [index, model] of models.entries()) {
+      await runCase(
+        join(home, String(index)),
+        planted(alone, ["trajectories", 0, "trajectory", "agent", "model"], model),
+        ["agent.model", "sessions[0].session.end_time", "sessions[0].session.final_metrics"],
+      );
+    }
+  });
+});

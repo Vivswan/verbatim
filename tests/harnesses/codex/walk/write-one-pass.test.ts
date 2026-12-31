@@ -31,8 +31,10 @@ import {
 } from "../../../../src/harnesses/codex/session/assignments.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { EMPTY_PROVIDER, NO_TURN_LINE } from "../../../../src/harnesses/codex/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { pathUnder } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
@@ -53,6 +55,7 @@ import {
   uncounted,
   withElementType,
   withHome,
+  withModel,
   withSteps,
   writeInto,
   writeRollout,
@@ -443,7 +446,7 @@ test("a kept turn context between two kept items of one step is written, and the
   const between = withLineMoved(alone, Number(turn.ordinal), second);
   const paths = unsupportedFields(between.trajectory, between.blobs).map((field) => field.path);
 
-  expect(paths).not.toContain("agent.model");
+  expect(paths.filter((path) => pathUnder(path, "agent.model"))).toEqual([]);
   await withHome(async (home) => {
     await runCase(home, between);
   });
@@ -534,8 +537,8 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
   const refuses = (document: SessionDocument, path: string) =>
     unsupportedFields(document.trajectory, document.blobs).some((field) => field.path === path);
 
-  expect(refuses(omitted, "agent.model")).toBe(true);
-  expect(refuses(disordered, "agent.model")).toBe(true);
+  expect(refuses(omitted, "agent.model.name")).toBe(true);
+  expect(refuses(disordered, "agent.model.name")).toBe(true);
   await withHome(async (home) => {
     // The fresh reasoning item takes position 0, so the kept text's index is no longer the one the reader gives.
     await runCase(join(home, "prefix"), prefix, [
@@ -1373,62 +1376,73 @@ test("a retained usage record on a response that writes no usage line is refused
   });
 });
 
-// A kept turn context that no item follows goes with the steps the trajectory removed, and the turn contexts
-// alone name the model: a document with steps whose every kept turn is emptied, and that opens none, writes no
-// turn context, so its agent's model is refused by its path and the file reads back naming none.
-test("every kept turn emptied and none opened: the agent's model is refused by its path, and the file reads back without one", async () => {
-  const secondTurn = await readFixtureDocument("second-turn.jsonl");
-  const compaction = await readFixtureDocument("compaction.jsonl");
-  const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
-  const trimmed: [string, SessionDocument][] = [
-    ["blocks", withSteps(secondTurn, (steps) => steps.slice(0, 1))],
-    ["compaction", withSteps(compaction, (steps) => [steps[compacted] as Step])],
-  ];
+// Codex fills an empty provider with its default, so an empty one would not read back: the walk refuses it by its
+// path under a turn context, and beside the name on a stepless document (the differential holds the fold whole).
+test("an empty provider is refused by its path, under a turn context and beside a refused name", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const emptied = planted(
+    document,
+    ["trajectories", 0, "trajectory", "agent", "model", "provider"],
+    "",
+  );
+  const modelPaths = (given: SessionDocument) =>
+    unsupportedFields(given.trajectory, given.blobs)
+      .filter((field) => pathUnder(field.path, "agent.model"))
+      .map((field) => [field.path, field.why]);
+
+  expect(modelPaths(emptied)).toEqual([["agent.model.provider", EMPTY_PROVIDER]]);
+  expect(modelPaths(withSteps(emptied, () => []))).toEqual([
+    ["agent.model.name", NO_TURN_LINE],
+    ["agent.model.provider", EMPTY_PROVIDER],
+  ]);
+  // Through the one pass under the turn context: the provider goes by its path and the kept session_meta's
+  // model_provider with it (checkKeptProvider), the name standing, and the file reads back as the drops leave it.
   await withHome(async (home) => {
-    for (const [name, document] of trimmed) {
-      const paths = unsupportedFields(document.trajectory, document.blobs).map(
-        (field) => field.path,
-      );
-      expect([name, paths]).toEqual([name, expect.arrayContaining(["agent.model"])]);
-      await runCase(join(home, name), document);
-      // The file written from the reduced document names no model: read back, the agent has none (not an empty
-      // record), so the reading is writable as it is.
-      const { reduced } = expectOnePass(
-        (current) => unsupportedFields(current, document.blobs),
-        document.trajectory,
-        name,
-      );
-      const written = await writeInto(join(home, name, "again"), {
-        ...document,
-        trajectory: reduced,
-      });
-      const back = await read(written.path);
-      expect([name, rootTrajectory(back.trajectory).trajectory.agent.model]).toEqual([
-        name,
-        undefined,
-      ]);
-    }
+    await runCase(join(home, "emptied"), emptied);
   });
 });
 
-// A stepless document is the session before its first turn, whose turn context will carry the model: the walk
-// leaves the model standing (the build derives the first turn from such a document, the probe runner's
-// freshDocument), and the file written meanwhile names no model (the fresh document's is session_meta alone; the
-// emptied fixture keeps its event and state lines, its kept turn context, which no item follows, going), so the
-// read-back holds the name absent (heldTrajectory, through runCase).
-test("a stepless document keeps its model: the walk leaves agent.model standing, and the file reads back without the name", async () => {
+// A document whose every kept turn is emptied, and that opens none, writes no turn context, so its agent's model
+// name is refused by its path and the file reads back naming none; a stepless document (the probe runner's fresh
+// one among them) is the same case, session_meta carrying the provider alone, and one with no provider anywhere
+// (the foreign fixture, stepless) loses the record whole.
+test("every kept turn emptied and none opened: the agent's model name is refused by its path, and the file reads back without one", async () => {
+  const secondTurn = await readFixtureDocument("second-turn.jsonl");
+  const compaction = await readFixtureDocument("compaction.jsonl");
   const textTurn = await readFixtureDocument("text-turn.jsonl");
-  const stepless: [string, SessionDocument][] = [
-    ["fresh", freshDocument("00000000-0000-4000-8000-00000000aa01", "codex", "m", "openai")],
-    ["emptied", withSteps(textTurn, () => [])],
+  const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
+  // Each with whether a provider stands beside the refused name; where none does, the record emptied folds whole
+  // in the refusal (refusalOf, through runCase), the walk's own pass naming the name.
+  const trimmed: [string, SessionDocument, boolean][] = [
+    ["blocks", withSteps(secondTurn, (steps) => steps.slice(0, 1)), true],
+    ["compaction", withSteps(compaction, (steps) => [steps[compacted] as Step]), true],
+    ["none", withSteps(textTurn, () => []), true],
+    ["fresh", freshDocument("00000000-0000-4000-8000-00000000aa01", "codex", "m", "openai"), true],
+    [
+      "providerless",
+      withModel(
+        withSteps(foreign("text-turn.atif.jsonl"), () => []),
+        "m",
+      ),
+      false,
+    ],
   ];
   await withHome(async (home) => {
-    for (const [name, document] of stepless) {
+    for (const [name, document, providerStands] of trimmed) {
       const paths = unsupportedFields(document.trajectory, document.blobs).map(
         (field) => field.path,
       );
-      expect([name, paths.includes("agent.model")]).toEqual([name, false]);
-      await runCase(join(home, name), document);
+      expect([name, paths]).toEqual([name, expect.arrayContaining(["agent.model.name"])]);
+      // runCase reads the written file back: heldTrajectory holds the model name absent there, key by key, so the
+      // record gone whole is held here: the reader gives no model, never an empty record (gaps/codex.md: a model
+      // record none of whose keys has a field goes whole).
+      const back = await runCase(join(home, name), document);
+      if (!providerStands) {
+        expect([name, rootTrajectory(back.trajectory).trajectory.agent.model]).toEqual([
+          name,
+          undefined,
+        ]);
+      }
     }
   });
 });
@@ -1456,7 +1470,7 @@ test("a retained output record of no shape is refused whole and read as none: th
   const paths = unsupportedFields(moved.trajectory, moved.blobs).map((field) => field.path);
 
   expect(paths.filter((path) => path.startsWith("steps[0].actions[0].extensions"))).toHaveLength(1);
-  expect(paths).not.toContain("agent.model");
+  expect(paths.filter((path) => pathUnder(path, "agent.model"))).toEqual([]);
   await withHome(async (home) => {
     await runCase(home, moved);
   });
@@ -1826,13 +1840,9 @@ test("a kept usage line no turn context precedes in the plan goes by its path, w
   const [alone, aloneUsageAt] = withLine(blocks, usageLineOf(document, second));
   await withHome(async (home) => {
     await runCase(join(home, "response"), withResponse, [...turns(withResponse), responseUsageAt]);
-    // Without any step to open a turn, no turn context is written, and the agent's model goes with it.
-    await runCase(join(home, "alone"), alone, [
-      ...turns(alone),
-      aloneUsageAt,
-      "agent.model",
-      `extensions[${kept}].extension.data.rollout.meta.payload.model_provider`,
-    ]);
+    // Without any step to open a turn, no turn context is written, and the agent's model name goes with it; the
+    // provider stands, session_meta carrying it, so the kept record's model_provider stands with it.
+    await runCase(join(home, "alone"), alone, [...turns(alone), aloneUsageAt, "agent.model.name"]);
   });
 });
 
@@ -2672,8 +2682,7 @@ test("the start candidates before the one that stands go by their own fields in 
     ]);
     await runCase(join(home, "in-turn"), inTurn, [
       "steps[0].extensions",
-      "agent.model",
-      "extensions[0].extension.data.rollout.meta.payload.model_provider",
+      "agent.model.name",
       "extensions[0].extension.data.rollout.lines[2]",
     ]);
   });

@@ -43,12 +43,12 @@ import {
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { type FieldKey, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
-import { planted } from "../../census/record-contract.ts";
+import { edited, planted } from "../../census/record-contract.ts";
 import { brokenInvariants } from "../store/invariants.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
@@ -256,20 +256,17 @@ export function foreign(name: string): SessionDocument {
   return { trajectory: withoutFields(document, [...paths, ...DERIVED_HEADER]), blobs: new Map() };
 }
 
+// The fixtures put the root trajectory first; a document with none is no fixture, so an edit under it refuses
+// rather than planting one (the census editors would).
+function rootKeys(document: SessionDocument): FieldKey[] {
+  if (document.trajectory.trajectories[0] === undefined) throw new Error("no trajectory");
+
+  return ["trajectories", 0];
+}
+
 /** The document with its root agent naming `name` as its model, for a fixture that names none. */
 export function withModel(document: SessionDocument, name: string): SessionDocument {
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  const agent = { ...root.trajectory.agent, model: { name } };
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }, ...rest],
-    },
-  };
+  return planted(document, [...rootKeys(document), "trajectory", "agent", "model"], { name });
 }
 
 /** The read document with its root trajectory's steps replaced, as a caller editing a trajectory would do. */
@@ -277,16 +274,7 @@ export function withSteps(
   document: SessionDocument,
   edit: (steps: readonly Step[]) => Step[],
 ): SessionDocument {
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...root, steps: edit(root.steps) }, ...rest],
-    },
-  };
+  return edited(document, [...rootKeys(document), "steps"], edit);
 }
 
 /** The document with its root trajectory replaced by what `edit` returns, the trajectories after it kept. */
@@ -294,13 +282,7 @@ export function withRoot(
   document: SessionDocument,
   edit: (root: TrajectoryWithSteps) => TrajectoryWithSteps,
 ): SessionDocument {
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  return {
-    ...document,
-    trajectory: { ...document.trajectory, trajectories: [edit(root), ...rest] },
-  };
+  return edited(document, rootKeys(document), edit);
 }
 
 /** The thread under another id, as a caller moving one renames it: the root trajectory's, its session's, and its records' alike. */
@@ -639,13 +621,7 @@ export function heldTrajectory(
       trajectory.trajectory.start_time,
       edited.trajectory.start_time ?? edited.steps[0]?.start_time ?? STORE,
     ),
-    // A stepless document's model rides no line (the first turn's context would carry it), so its file reads
-    // back without the name.
-    model: sideValue(
-      side,
-      trajectory.trajectory.agent.model?.name,
-      edited.steps.length === 0 ? undefined : model,
-    ),
+    model: side === "expected" ? model : trajectory.trajectory.agent.model?.name,
     provider:
       side === "expected"
         ? edited.trajectory.agent.model?.provider

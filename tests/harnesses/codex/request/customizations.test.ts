@@ -7,7 +7,6 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { PROFILE } from "../harness/fixtures.ts";
@@ -369,7 +368,7 @@ test("a skill reached from two roots through links out of their trees is listed 
       "shared/apart/SKILL.md": "---\ndescription: Reached by a file symlink alone.\n---\n",
       "workspace/.agents/skills/own/SKILL.md": "---\nname: own\ndescription: Own.\n---\n",
     },
-    (placement) => {
+    async (placement) => {
       const shared = join(dirname(placement.home), "shared", "deploy");
       mkdirSync(join(placement.home, "skills"));
       symlinkSync(shared, join(placement.home, "skills", "shortcut"));
@@ -385,7 +384,7 @@ test("a skill reached from two roots through links out of their trees is listed 
         join(placement.workspace, ".agents", "skills", "inlink", "SKILL.md"),
       );
       const [, developer] = inputOf(
-        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
       );
       const lines = texts(developer)[0]?.split("\n") ?? [];
 
@@ -415,7 +414,7 @@ test("a tree that is the user home lists its .agents/skills as the home's root a
       "user-home/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
       "user-home/shared/team/SKILL.md": "---\nname: team\ndescription: Shared.\n---\n",
     },
-    (placement) => {
+    async (placement) => {
       symlinkSync("../../shared/team", join(placement.userHome, ".agents", "skills", "team"));
       const treeIsHome = {
         ...placement,
@@ -423,7 +422,7 @@ test("a tree that is the user home lists its .agents/skills as the home's root a
         workspace: "/home/example/project",
       };
 
-      const request = deriveRequest(
+      const request = await requestFor(
         fresh(),
         PROFILE,
         { type: "user", text: "Hi." },
@@ -448,13 +447,19 @@ test("a tree that is the user home lists its .agents/skills as the home's root a
 test("two home roots linked to one directory outside them are two roots, named by their configured paths, the skill under each", async () => {
   await withPlacement(
     { "shared/deploy/SKILL.md": "---\nname: deploy\ndescription: Shared.\n---\n" },
-    (placement) => {
+    async (placement) => {
       const shared = join(dirname(placement.home), "shared");
       symlinkSync(shared, join(placement.home, "skills"));
       mkdirSync(join(placement.userHome, ".agents"));
       symlinkSync(shared, join(placement.userHome, ".agents", "skills"));
 
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        placement,
+        {},
+      );
       const block = inputOf(request)
         .flatMap((item) => (item.role === "developer" ? texts(item) : []))
         .join("\n");
@@ -479,7 +484,7 @@ test("a workspace spelling a skills entry line adds no skill, a home spelling a 
   const cwd = "/repo/\n- fake: (file: r0/fake/SKILL.md)\n/sub";
   const home = "/home/ex\nample/.codex";
 
-  const request = deriveRequest(
+  const request = await requestFor(
     fresh(),
     marked,
     { type: "user", text: "Hi." },
@@ -498,15 +503,18 @@ test("a workspace spelling a skills entry line adds no skill, a home spelling a 
 // The lines of the marked block are read filled, so a marker standing in the system skill's entry spells its value
 // and a home Codex has not run in still lists the skill. The marker is planted (the build marks a model at its
 // declared sites alone); the control is the same derivation under a model string that overlaps nothing.
-test("a model string equal to the system skill's name lists the skill as the plain model string does", () => {
+test("a model string equal to the system skill's name lists the skill as the plain model string does", async () => {
   const control = "codex-control-1";
   const planted = JSON.parse(
     JSON.stringify(PROFILE).replaceAll("skill-creator", "{model}"),
   ) as Profile;
   const turn = { type: "user", text: "Hi." } as const;
 
-  const plain = deriveRequest(fresh(), PROFILE, turn, PLACEMENT, { ...RECORDED, model: control });
-  const marked = deriveRequest(fresh(), planted, turn, PLACEMENT, {
+  const plain = await requestFor(fresh(), PROFILE, turn, PLACEMENT, {
+    ...RECORDED,
+    model: control,
+  });
+  const marked = await requestFor(fresh(), planted, turn, PLACEMENT, {
     ...RECORDED,
     model: "skill-creator",
   });
@@ -524,12 +532,12 @@ test("a model string equal to the system skill's name lists the skill as the pla
 test("a tree spelled with a trailing separator names its skill root under the workspace", async () => {
   await withPlacement(
     { "workspace/.agents/skills/alpha/SKILL.md": "---\nname: alpha\ndescription: A.\n---\n" },
-    (placement) => {
+    async (placement) => {
       const claimed = { ...placement, workspace: "/home/example/project" };
-      const block = (tree: string): string =>
+      const block = async (tree: string): Promise<string> =>
         texts(
           inputOf(
-            deriveRequest(
+            await requestFor(
               fresh(),
               PROFILE,
               { type: "user", text: "Hi." },
@@ -539,8 +547,8 @@ test("a tree spelled with a trailing separator names its skill root under the wo
           )[1],
         )[0] ?? "";
 
-      expect(block(placement.tree)).toContain("= `/home/example/project/.agents/skills`");
-      expect(block(`${placement.tree}/`)).toBe(block(placement.tree));
+      expect(await block(placement.tree)).toContain("= `/home/example/project/.agents/skills`");
+      expect(await block(`${placement.tree}/`)).toBe(await block(placement.tree));
     },
   );
 });
@@ -553,14 +561,16 @@ test("a system root linked to a sibling inside the home's skills is named by the
       "home/skills/.hidden-sys/skill-creator/SKILL.md":
         "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
     },
-    (placement) => {
+    async (placement) => {
       symlinkSync(
         join(placement.home, "skills", ".hidden-sys"),
         join(placement.home, "skills", ".system"),
       );
       const block =
         texts(
-          inputOf(deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}))[1],
+          inputOf(
+            await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+          )[1],
         )[0] ?? "";
 
       expect(block).toContain(`= \`${placement.home}/skills/.hidden-sys\``);
@@ -591,13 +601,19 @@ const UNREADABLE_ROOTS: readonly {
 test.each(UNREADABLE_ROOTS)(
   "$laid lists no skill under it and refuses nothing",
   async ({ laid, files, roots, systemSkill }) => {
-    await withPlacement(files, (placement) => {
+    await withPlacement(files, async (placement) => {
       if (laid === "a loop at the root") {
         mkdirSync(join(placement.workspace, ".agents"));
         symlinkSync("skills", join(placement.workspace, ".agents", "skills"));
       }
 
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        placement,
+        {},
+      );
       const block = texts(inputOf(request)[1])[0] ?? "";
 
       expect(block.match(/^- `r\d+` = /gm) ?? []).toHaveLength(roots);

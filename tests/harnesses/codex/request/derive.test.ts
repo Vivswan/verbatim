@@ -31,10 +31,10 @@ import {
   slotSite,
 } from "../../../../src/harnesses/codex/request/derive.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
-import { MIRROR } from "../../../../src/harnesses/codex/walk/reasons.ts";
+import { MIRROR, NO_TURN_LINE } from "../../../../src/harnesses/codex/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
+import { writeLessRefused } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
@@ -347,19 +347,23 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
 });
 
 // The build derives the first turn from the session before it, the probe runner's fresh document (a model and a
-// provider on no steps); the walk admits it whole, the first turn's context being where the model will ride, and
-// the request's model is the trajectory's where the slots name none.
-test("the probe's fresh document, a model and a provider on no steps, derives whole under the trajectory's model", () => {
+// provider on no steps). The walk refuses the model's name by its path (session_meta carries the provider and no
+// model), so the build and the CLI's request take the one drop and ask under the slot's model, the document's
+// where the slots name none, the provider standing.
+test("the probe's fresh document, a model and a provider on no steps, has its model name refused and derives through the one drop under the slot's model", async () => {
   const document = freshDocument(FRESH_THREAD, "codex", "m", "openai");
-  const request = deriveRequest(
+  const direct = () =>
+    deriveRequest(document, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  expect(direct).toThrow(UnsupportedFieldsError);
+  expect(direct).toThrow(`agent.model.name: ${NO_TURN_LINE}`);
+  const request = await requestFor(
     document,
     PROFILE_OPENAI,
     { type: "user", text: "x" },
     PLACEMENT,
     RECORDED,
   );
-
-  expect(unsupportedFields(document.trajectory, document.blobs)).toEqual([]);
   expect(bodyOf(request).model).toBe("m");
 });
 
@@ -1010,7 +1014,15 @@ test("a trajectory id shaped like a UUID that RFC 9562 does not accept (a varian
   expect(isUuid(key, 5)).toBe(true);
   expect(key).not.toBe("11111111-1111-1111-1111-111111111111");
   await withPlacement({}, async (placement) => {
-    expect((await write(document, PROFILE, placement)).sessionId).toBe(key);
+    // The one drop takes the stepless document's model name, which no line carries.
+    const dropped = await writeLessRefused(
+      harness,
+      document,
+      PROFILE,
+      placement,
+      async () => new Map(),
+    );
+    expect(dropped.written.sessionId).toBe(key);
   });
 });
 
@@ -1033,7 +1045,13 @@ test("a trajectory id that is no UUID becomes the thread the writer names the fi
 
   expect(isUuid(extras.prompt_cache_key, 5)).toBe(true);
   await withPlacement({}, async (placement) => {
-    const written = await write(document, PROFILE, placement);
+    const { written } = await writeLessRefused(
+      harness,
+      document,
+      PROFILE,
+      placement,
+      async () => new Map(),
+    );
 
     expect(written.sessionId).toBe(String(extras.prompt_cache_key));
     expect(written.paths[0]).toContain(written.sessionId);

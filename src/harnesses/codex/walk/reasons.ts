@@ -89,6 +89,8 @@ export const MIRROR =
   "the base developer step is the source of the base instructions, and this mirror differs from it";
 export const NO_TURN_LINE =
   "the turn contexts carry the trajectory's model, and this document writes none: no step opens a turn, and no kept turn context keeps an item";
+export const EMPTY_PROVIDER =
+  "codex fills an empty provider with its default, so an empty one would not read back";
 export const UNNAMEABLE_START =
   "the rollout file is named by the start's UTC day and clock with a four-digit year, which this text names none of";
 export const UNRESUMABLE_START =

@@ -99,6 +99,7 @@ import {
   BASE_FROM_TRAJECTORY,
   DUPLICATE_ITEM_ID,
   DUPLICATE_RESPONSE_ID,
+  EMPTY_PROVIDER,
   END_EVENT_ONLY,
   type IdCensus,
   KEPT,
@@ -149,31 +150,25 @@ import {
   writtenBaseText,
 } from "./steps.ts";
 
-// The agent's model: whole when no line will carry it (`carried`), when nothing in it has a field, or when its
-// name or provider JSON would spell otherwise (the turn contexts and session_meta cannot name it), else its keys
-// outside the table. A turn context the document writes carries it; a document no step of which stands is the
-// session before its first turn, whose context will, so its model stands (the probe derives the first turn from
-// one) and the file written meanwhile reads back without the name (gaps/codex.md).
+// The agent's model: whole when nothing in it has a field; its name by its path when the document writes no line
+// that names it (the turn contexts carry the name, session_meta the provider); its provider by its path when it is
+// empty; its keys outside the table. A name or provider the encoding would not give back is the leaf walk's, at
+// its path.
 function checkAgentModel(
   out: Out,
   agent: AgentMetadata,
   at: readonly FieldKey[],
-  carried: boolean,
+  modelLine: boolean,
 ): void {
   if (agent.model === undefined) return;
 
-  if (!carried) {
-    refuseField(out, [...at, "model"], NO_TURN_LINE);
-    return;
-  }
   if (allRefused(agent.model, KEPT.agentModel)) {
     refuseField(out, [...at, "model"], ALL_REFUSED);
     return;
   }
-  if (![agent.model.name, agent.model.provider].every(isSpelled)) {
-    refuseField(out, [...at, "model"], `the name or provider ${UNSPELLED}`);
-    return;
-  }
+  const { name, provider } = agent.model;
+  if (!modelLine && name !== undefined) refuseField(out, [...at, "model", "name"], NO_TURN_LINE);
+  if (provider === "") refuseField(out, [...at, "model", "provider"], EMPTY_PROVIDER);
 
   knownRecord(out, agent.model, [...at, "model"], {
     kept: KEPT.agentModel,
@@ -1268,12 +1263,13 @@ export function admission(
       : { position, candidates: startCandidates(first, body.plan.byStep[0] ?? [], now) },
   );
   const modelLine = writesTurnContext(body.plan);
-  checkAgentModel(out, root.trajectory.agent, [...at, "agent"], modelLine || kept.length === 0);
-  checkKeptProvider(out, rollout, root, at);
+  checkAgentModel(out, root.trajectory.agent, [...at, "agent"], modelLine);
   if (rollout !== undefined) checkUsageLines(out, rollout, body);
   checkUsageBeforeTurn(out, rollout, body);
   checkRemovedLines(out, rollout, body);
   refuseEncoding(out, document, ENCODING);
+  // After the leaf walk, so a provider it named counts as gone.
+  checkKeptProvider(out, rollout, root, at);
   refuseUnwrittenNamespace(out, document, recordWritten(document));
   // A step's times and stop reason are judged last, on the step the other drops leave it.
   const settled = withoutFolded(document, out);

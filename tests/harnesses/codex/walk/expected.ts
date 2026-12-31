@@ -1874,17 +1874,18 @@ function expectedDocumentPaths(document: AtifTrajectory, rootId: string): string
   return [...header, ...sessions, ...records];
 }
 
-// The agent's model: whole when nothing in it has a field, when its name or provider JSON would spell otherwise
-// (the turn contexts and session_meta cannot name it), or when no line will carry it (a turn context the document
-// writes, or the first turn's of a document no step of which stands), else its refused keys.
-function expectedAgentModelPaths(model: object | undefined, carried: boolean): string[] {
+// The agent's model: whole when nothing in it has a field; its name when the document writes no line that names
+// it (session_meta carries the provider alone); its provider when it is empty; and its refused keys. A key the
+// encoding would not give back is the leaf walk's (encodingPaths), as in the walk.
+function expectedAgentModelPaths(model: object | undefined, modelLine: boolean): string[] {
   if (model === undefined) return [];
-  if (!carried || wholeWhenAllRefused(model, AGENT_MODEL_KEPT)) return ["agent.model"];
+  if (wholeWhenAllRefused(model, AGENT_MODEL_KEPT)) return ["agent.model"];
 
   const { name, provider } = model as { name?: unknown; provider?: unknown };
-  if (![name, provider].every(spelledLeaf)) return ["agent.model"];
 
   return [
+    ...(!modelLine && name !== undefined ? ["agent.model.name"] : []),
+    ...(provider === "" ? ["agent.model.provider"] : []),
     ...refusedKeys(model, "agent.model", "agent.model"),
     ...otherNamespaces(model as Owner, "agent.model"),
   ];
@@ -3009,12 +3010,8 @@ export async function expectedUnsupported(document: SessionDocument): Promise<st
   const body = plannedBody(document.trajectory, named, record, root.trajectory_id, document.blobs);
   const paths = [
     ...named,
-    ...expectedAgentModelPaths(
-      header.agent.model,
-      writesTurnContext(body.plan) || kept.length === 0,
-    ),
+    ...expectedAgentModelPaths(header.agent.model, writesTurnContext(body.plan)),
   ];
-  paths.push(...keptProviderPaths(document.trajectory, index, root, paths));
   paths.push(...usageLinePaths(record, body));
   paths.push(...usageBeforeTurnPaths(record, body, paths));
   paths.push(...removedLinePaths(record, body, paths));
@@ -3028,6 +3025,8 @@ export async function expectedUnsupported(document: SessionDocument): Promise<st
       encodingPaths(entry, ["extensions", position], paths),
     ),
   );
+  // After the encoding, as the walk runs it, so a provider the encoding named counts as gone.
+  paths.push(...keptProviderPaths(document.trajectory, index, root, paths));
   paths.push(...unwrittenNamespacePaths(document.trajectory, paths));
   // A step's times and stop reason are judged last, on the step the other paths leave it.
   const settled = reduced(document.trajectory, paths);

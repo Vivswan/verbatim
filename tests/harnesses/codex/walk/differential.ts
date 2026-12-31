@@ -113,13 +113,13 @@ async function derivation(
 /**
  * One edit: refused by every unsupported path at once, then, with those dropped as the CLI drops them, written
  * and read back as the reduced document; a second typed refusal there, or any error, is a writer defect and
- * fails here.
+ * fails here. Returns the file as read back.
  */
 export async function runCase(
   home: string,
   edited: SessionDocument,
   stated?: readonly string[],
-): Promise<void> {
+): Promise<SessionDocument> {
   // Two rules may name one path (a marker on a person's step that names no action); the refusal names it once.
   // A case that states its paths holds the expectation model to them too, so the model never drifts unseen.
   const modeled = [...new Set(await expectedUnsupported(edited))].toSorted();
@@ -148,6 +148,8 @@ export async function runCase(
   expect([...back.blobs.keys()].toSorted()).toEqual(expectedBlobs(document));
   const keptIds = keptIdsOf(document);
   expect(await derivation(back, keptIds)).toEqual(await derivation(document, keptIds));
+
+  return back;
 }
 
 /** The blobs a reading carries: one per image by digest or base64 data URL in a step's content or a tool output. */

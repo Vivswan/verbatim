@@ -12,10 +12,12 @@
 // by the grammar or not, comes back beside the profile for `profile check` to set aside, a message's blocks in
 // another order (two tool results of one turn landing as they finish) left out as the check's own reading; the
 // profile keeps the leaves the grammar owned throughout, which the check holds to it instead.
+
 import { createHash } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { mapcat } from "@thi.ng/transducers-async";
 import { Effect, identity, Result, Semaphore } from "effect";
 import {
   clamp,
@@ -31,11 +33,12 @@ import {
 } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
 import pMemoize from "p-memoize";
-import { authored, rootTrajectory } from "../../atif/document/model.ts";
+import { authored, rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
   type DroppedWrite,
   type Harness as Plugin,
+  reduceSession,
   type SlotProse,
   writeLessRefused,
 } from "../../harnesses/contract/harness/harness.ts";
@@ -306,11 +309,15 @@ export interface Measured {
   readonly varied: readonly string[];
 }
 
-/** A captured turn of the first run, labelled, with the wire leaves the second run showed vary. */
-interface PairedTurn {
+/** A captured turn with the capture it belongs to and the label its gaps carry. */
+interface LabelledTurn {
   readonly capture: ProbeCapture;
   readonly turn: CapturedTurn;
   readonly label: string;
+}
+
+/** A captured turn of the first run, labelled, with the wire leaves the second run showed vary. */
+interface PairedTurn extends LabelledTurn {
   readonly leaves: readonly VariedLeaf[];
 }
 
@@ -1245,35 +1252,56 @@ function unique<T extends UnverifiedGap>(gaps: readonly T[]): T[] {
   return uniqWith(gaps, isEqual);
 }
 
+// The session the turn derives from: reduced through the store's one drop, as the CLI's request is (codex drops
+// a stepless document's model name, the slot the build fills asking for it); as given where the store cannot
+// write the session at all (claude-code's walk takes no session without a step, and the probe's first turn starts
+// from one), the derive judging it by its own rules.
+async function reducedForDerive(
+  plugin: Plugin,
+  document: SessionDocument,
+  profile: Profile,
+  placement: Placement,
+): Promise<SessionDocument> {
+  const target = { home: placement.home, workspace: placement.workspace };
+  try {
+    return (await reduceSession(plugin, document, profile, target, true)).document;
+  } catch (error) {
+    if (error instanceof UnwritableDocumentError) return document;
+    throw error;
+  }
+}
+
 // One derived request per captured turn, against the capture, in the placement the turn ran in under the turn's
 // own tree (a copy as the turn began, the opening's for every turn of one process: a suite's model may edit a file
-// between turns, and a later resumed turn's live request read it), with the wire
-// leaves the two runs showed vary honored as the draft keeps them (the same patterns `request --check` reads), so
-// the writer's suite, which runs once, is judged by what the probe suites measured. A turn of a resumed run is
-// judged under the resumed history; a turn of the continuous run under the continuous one, the derive reading the
-// session before the turn as a hand would have written it (`authored`), since that process's own request is the
-// oracle of what one process sends. A throw from the derive is the plug-in refusing a turn its rules cannot
-// derive: this member's gap, as a writer's refusal is, not the build's failure; the values are held to the draft's
-// markers before the derive is asked, so a fill that fails keeps its own failure.
-function turnGaps(
+// between turns, and a later resumed turn's live request read it).
+//
+// The derive runs under the unstable leaves the draft keeps (the patterns `request --check` reads). A resumed turn
+// is judged under the resumed history, a continuous one under the session as a hand would have written it
+// (`authored`), each from the session as the store's drop leaves it (reducedForDerive).
+//
+// A throw from the reduce or the derive is this member's gap, never the build's failure; a fill that fails keeps
+// its own.
+async function turnGaps(
   input: BuildInput,
   draft: Profile,
   placement: Placement,
   turn: CapturedTurn,
   label: string,
   history: History,
-): OpenGap[] {
+): Promise<OpenGap[]> {
   if (!answered(turn)) return [];
   // The requested string, as `request` fills: the wire's model may be the harness's rewriting of it.
   const values = valuesOf(turn, label);
   const render = rendererOf(input.plugin);
   fillProfile(draft, values, render, rulesOf(input.plugin));
-  const document =
+  const before =
     history === "continuous"
       ? { ...turn.before, trajectory: authored(turn.before.trajectory) }
       : turn.before;
   let derived: Request;
+  let document: SessionDocument;
   try {
+    document = await reducedForDerive(input.plugin, before, draft, placement);
     derived = input.plugin.deriveRequest(
       document,
       draft,
@@ -1338,10 +1366,28 @@ function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   );
 }
 
-function probeGaps(input: BuildInput, draft: Profile, paired: readonly PairedTurn[]): OpenGap[] {
-  return paired.flatMap(({ capture, turn, label }) =>
-    turnGaps(input, draft, capture, turn, label, "resumed"),
+// The gaps of each labelled turn under `history`, in the turns' order (one derive at a time).
+function gapsOver(
+  input: BuildInput,
+  draft: Profile,
+  turns: readonly LabelledTurn[],
+  history: History,
+): Promise<OpenGap[]> {
+  return Array.fromAsync(
+    mapcat(
+      ({ capture, turn, label }) => turnGaps(input, draft, capture, turn, label, history),
+      turns,
+    ),
   );
+}
+
+// Every paired turn's gaps under the resumed history.
+function probeGaps(
+  input: BuildInput,
+  draft: Profile,
+  paired: readonly PairedTurn[],
+): Promise<OpenGap[]> {
+  return gapsOver(input, draft, paired, "resumed");
 }
 
 // Every turn of the continuous captures, judged under the continuous history, labelled by its suite and place.
@@ -1349,19 +1395,16 @@ function continuousGaps(
   input: BuildInput,
   draft: Profile,
   captures: readonly ProbeCapture[],
-): OpenGap[] {
-  return captures.flatMap((capture) =>
-    capture.turns.flatMap((turn, index) =>
-      turnGaps(
-        input,
-        draft,
-        capture,
-        turn,
-        `${capture.suite} user turn ${index + 1} as one process`,
-        "continuous",
-      ),
-    ),
+): Promise<OpenGap[]> {
+  const turns = captures.flatMap((capture) =>
+    capture.turns.map((turn, index) => ({
+      capture,
+      turn,
+      label: `${capture.suite} user turn ${index + 1} as one process`,
+    })),
   );
+
+  return gapsOver(input, draft, turns, "continuous");
 }
 
 function leafVariation(paired: readonly PairedTurn[]): UnstableRow[] {
@@ -1577,7 +1620,14 @@ async function memberGaps(
         : undefined;
     if (request !== undefined) requests.push(request);
     open.push(
-      ...turnGaps(input, withMembers(draft, requests), placement, captured, label, "resumed"),
+      ...(await turnGaps(
+        input,
+        withMembers(draft, requests),
+        placement,
+        captured,
+        label,
+        "resumed",
+      )),
     );
   }
 
@@ -1922,8 +1972,8 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
       // The slot rows cover the members' requests too, so a slot marked in one alone is reported and required alike.
       slots: slotRows(whole),
       open: unique([
-        ...probeGaps(input, complete, paired),
-        ...continuousGaps(input, complete, continuous),
+        ...(await probeGaps(input, complete, paired)),
+        ...(await continuousGaps(input, complete, continuous)),
         ...members.open,
       ]),
       unverified: unique([...known.unverified, ...undeclared]),
