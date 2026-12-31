@@ -116,10 +116,10 @@ function recordRefusal(
     return `the retained record is not the shape the reader wrote (${faultText(fault)})`;
   }
 
-  const prefix = fieldPath(...recordAt);
   for (const [path, why] of faults) {
-    if (strictlyUnder(fieldKeys(path), recordAt)) {
-      return `${RECORD_ENCODING} (${path.slice(prefix.length + 1)}: ${why})`;
+    const keys = fieldKeys(path);
+    if (strictlyUnder(keys, recordAt)) {
+      return `${RECORD_ENCODING} (${fieldPath(...keys.slice(recordAt.length))}: ${why})`;
     }
   }
 
