@@ -59,7 +59,7 @@ function subjects(): Pin[] {
   const named = PINS.filter((pin) => pin.plugin.name === SUBJECT);
   if (named.length === 0) {
     throw new Error(
-      `VERBATIM_E2E_HARNESS names ${SUBJECT}, which tests/e2e/gate/pins.json does not pin`,
+      `VERBATIM_E2E_HARNESS names ${SUBJECT}, which tests/e2e/release/pins.json does not pin`,
     );
   }
 

@@ -37,7 +37,7 @@ function rows({ up }: Depth): readonly PlantedRow[] {
     [`import type { Verdict } from "${up}e2e/helpers/report.ts";`, RESTRICTED],
     [`export { neutralRequest } from "${up}e2e/helpers/request.ts";`, RESTRICTED],
     [`export * from "${up}e2e/helpers/cross.ts";`, RESTRICTED],
-    [`import "${up}e2e/gate/pins.json" with { type: "json" };`, RESTRICTED],
+    [`import "${up}e2e/release/pins.json" with { type: "json" };`, RESTRICTED],
     [`const lazy = await import("${up}e2e/helpers/binary.ts");`, RESTRICTED],
     [`import { detoured } from "./${up}e2e/helpers/cross.ts";`, RESTRICTED],
     [`import { roundabout } from "./reach/../${up}e2e/helpers/request.ts";`, RESTRICTED],
@@ -62,7 +62,7 @@ function rows({ up }: Depth): readonly PlantedRow[] {
 // The tier's own files import their helpers freely: by a sibling path, and by one that spells the e2e segment
 // itself, which shows the exclusion apart from the pattern.
 const INSIDE: Readonly<Record<string, string>> = {
-  "tests/e2e/gate/reach.ts": [
+  "tests/e2e/release/reach.ts": [
     'import { resolveBinary } from "../helpers/binary.ts";',
     'import { openingSuite } from "../../e2e/helpers/cross.ts";',
     'import { pinsOf } from "../../helpers/repo/pins.ts";',

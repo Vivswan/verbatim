@@ -240,11 +240,11 @@ The body itself is spelled by OpenCode's own request compiler (`@opencode/ai` 2.
 
 GAPS.md records what the builds measured, and each harness's `open` list there holds what stayed open at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
 
-The `version` cell is the version the plug-in is verified at: the one its shapes were measured at, which the end-to-end tier runs (tests/e2e/gate/pins.json) and the CLI's refusals and notices name (`the verified version is <name>@<version>`), so a caller never reads GAPS.md for it; the nightly's bump moves it with the pin.
+The `version` cell is the version the plug-in is verified at: the one its shapes were measured at, which the end-to-end tier runs (tests/e2e/release/pins.json) and the CLI's refusals and notices name (`the verified version is <name>@<version>`), so a caller never reads GAPS.md for it; the nightly's bump moves it with the pin.
 
 The `request` cell above follows that measurement: the end-to-end tier builds each harness's profiles at its verified version, under the probe name and under each string its `models` cell lists, and fails when the cell says derived is served and any of them is not exact, or the reverse.
 
-The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/gate/pins.json): for each, the gate requires the derived request's query, headers, and body to equal the live request's on the probe suite, inside the fence, at the verified version.
+The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/release/pins.json): for each, the gate requires the derived request's query, headers, and body to equal the live request's on the probe suite, inside the fence, at the verified version.
 
 Any other string builds its own profile on first use where its version is installed (`prefetch --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
 

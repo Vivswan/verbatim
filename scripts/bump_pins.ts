@@ -26,7 +26,7 @@ const USAGE = "usage: bun run pins:bump <artifact directory> <repository root>";
 // The places under the root that name a harness's version, by their paths from it, which also pick the formatter's
 // rules for each; a plug-in's data file sits in its harness folder, its fixture profiles in its fixture folder, and
 // its gaps page where gapsPagePath puts it.
-const PINS_PATH = "tests/e2e/gate/pins.json";
+const PINS_PATH = "tests/e2e/release/pins.json";
 const README_PATH = "README.md";
 const HARNESSES_PATH = "src/harnesses";
 const VERIFIED_FILE = "verified-version.json";

@@ -31,7 +31,7 @@ setDefaultTimeout(CLI_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "bump_pins.ts");
-const PINS_PATH = "tests/e2e/gate/pins.json";
+const PINS_PATH = "tests/e2e/release/pins.json";
 const README_PATH = "README.md";
 // The plug-ins the cases pin or append, each laid into the scratch root with its data file and its section.
 const LAID = ["opencode", "example", "codex"].map(harnessNamed);

@@ -1,7 +1,7 @@
 // The writer's links for a parallel call's results are proven by a file the real binary wrote: the probe's two-call
 // turn run inside the fence, the session read with the plug-in's reader and written back with its writer, every
 // file of it byte for byte the harness's (GAPS store-fields). The binary is the pin's, resolved as the release tier
-// resolves it (tests/e2e/gate/harness.test.ts reads the same four variables: VERBATIM_E2E_HARNESS for the job's
+// resolves it (tests/e2e/release/harness.test.ts reads the same four variables: VERBATIM_E2E_HARNESS for the job's
 // subject, VERBATIM_E2E_BINARIES for the fetched binaries, VERBATIM_E2E_ISOLATE for the fence, CI for how a binary
 // the tier cannot have is judged).
 import { expect, test } from "bun:test";
@@ -26,7 +26,7 @@ import { pinsOf } from "../../../helpers/repo/pins.ts";
 import { disposition, resolveBinary, unfetchedTest } from "../../helpers/binary.ts";
 import { openingSuite } from "../../helpers/cross.ts";
 
-const PINS_FILE = resolve(import.meta.dir, "..", "..", "gate", "pins.json");
+const PINS_FILE = resolve(import.meta.dir, "..", "..", "release", "pins.json");
 const CI = process.env.CI === "true";
 const SUBJECT = process.env.VERBATIM_E2E_HARNESS;
 const ISOLATE = createCommand()

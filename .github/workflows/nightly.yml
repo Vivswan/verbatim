@@ -40,7 +40,7 @@ jobs:
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
-  # Every harness green at its newest release moves its pin in tests/e2e/gate/pins.json, and with it the version its
+  # Every harness green at its newest release moves its pin in tests/e2e/release/pins.json, and with it the version its
   # plug-in is verified at, its README.md version cell, its verified-version row in gaps/<name>.md, and its authored fixture
   # profiles (scripts/bump_pins.ts moves the five places together). One red
   # matrix member must not hold the green harnesses' pins where they are, so the job runs once the checks job has
@@ -93,7 +93,7 @@ jobs:
           body: |
             The nightly's end-to-end tier was green for each harness below at this version, so its five places move: ${{ steps.bump.outputs.moved }}.
 
-            - its pin in tests/e2e/gate/pins.json
+            - its pin in tests/e2e/release/pins.json
             - the version its plug-in is verified at (verified-version.json)
             - its README.md version cell
             - its verified-version row in `gaps/<name>.md`

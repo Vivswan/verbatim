@@ -73,7 +73,7 @@ const NAMES = [
   })).filter((entry) => STATIC_NAMES.every((known) => known.name !== entry.name)),
 ];
 const SHIPPED = HARNESSES.filter((harness) => harness !== example).map((harness) => harness.name);
-const PINS_FILE = "tests/e2e/gate/pins.json";
+const PINS_FILE = "tests/e2e/release/pins.json";
 const HOME_OWNED_KIND = "home-owned";
 // Where a wire leaf's path starts: the live request's own keys, which every declared path must open with.
 const WIRE_ROOTS: readonly (keyof LiveRequest)[] = ["body", "headers", "query"];

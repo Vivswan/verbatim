@@ -1,4 +1,4 @@
-// The end-to-end tier: each harness tests/e2e/gate/pins.json names, at the version it pins, against its real binary.
+// The end-to-end tier: each harness tests/e2e/release/pins.json names, at the version it pins, against its real binary.
 // Under the probe name, prefetch builds the profile inside a fence, and a second build must agree with it (`profile
 // check`); `to --drop-unsupported` then `from` round-trips each probe suite trajectory less the fields the store
 // named (the suite is one set for every harness, so a store meets fields it has no home for; suite-fields.test.ts
@@ -869,7 +869,7 @@ const RUNS =
     : SUBJECTS.filter((subject) => subject.plugin.name === SUBJECT);
 if (RUNS.length === 0) {
   throw new Error(
-    `VERBATIM_E2E_HARNESS names ${SUBJECT}, which tests/e2e/gate/pins.json does not pin`,
+    `VERBATIM_E2E_HARNESS names ${SUBJECT}, which tests/e2e/release/pins.json does not pin`,
   );
 }
 
