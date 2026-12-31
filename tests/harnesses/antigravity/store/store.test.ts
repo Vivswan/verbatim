@@ -13,6 +13,7 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
+import { verifiedAt } from "../../../../src/harnesses/contract/records.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { CONVERSATION, fixtureDb, withScratch } from "../harness/shared.ts";
 
@@ -62,7 +63,7 @@ test("a SQLite file with other tables refuses and names the version this plug-in
     alter(path, "CREATE TABLE notes (id integer primary key, body text)");
 
     expect(() => readConversation(path)).toThrow(
-      `the tables are not the ones agy ${STORE_VERSION} creates; this plug-in is verified at ${STORE_VERSION}`,
+      new RegExp(`the tables are not the ones .*; ${RegExp.escape(verifiedAt(STORE_VERSION))}$`),
     );
   });
 });
@@ -74,7 +75,7 @@ test("a payload the recovered proto cannot decode refuses naming the step and th
 
     expect(() => readConversation(path)).toThrow(
       new RegExp(
-        `step 0's payload cannot be read: .*; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+        `step 0's payload cannot be read: .*; ${RegExp.escape(verifiedAt(STORE_VERSION))}$`,
       ),
     );
   });
@@ -89,7 +90,7 @@ test("a step type number the proto has no name for refuses naming the step and t
 
     expect(() => readConversation(path)).toThrow(
       new RegExp(
-        `step 0's type and status cannot be read: .*9984.*; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+        `step 0's type and status cannot be read: .*9984.*; ${RegExp.escape(verifiedAt(STORE_VERSION))}$`,
       ),
     );
   });

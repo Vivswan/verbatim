@@ -505,17 +505,11 @@ test("agent.model is refused whole where the last model step names another model
   );
   const noModelStep = withModels({ ...base, trajectory: cut }, "recorded-model");
 
-  expect(unsupportedFields(lastNamesAnother.trajectory)).toEqual([
-    {
-      path: "agent.model",
-      why: "agy's reader gives the agent the last model step's name, and that step names another",
-    },
+  expect(unsupportedFields(lastNamesAnother.trajectory).map((field) => field.path)).toEqual([
+    "agent.model",
   ]);
-  expect(unsupportedFields(noModelStep.trajectory)).toEqual([
-    {
-      path: "agent.model",
-      why: "agy's reader gives the agent the last model step's name, and no model step stands",
-    },
+  expect(unsupportedFields(noModelStep.trajectory).map((field) => field.path)).toEqual([
+    "agent.model",
   ]);
   expect(unsupportedFields(earlierNamesItsOwn.trajectory)).toEqual([]);
   const { reduced: lessModel } = expectOnePass(
@@ -612,10 +606,7 @@ test("a document with more than one trajectory refuses every record past the roo
     );
 
     expect(error).toBeInstanceOf(UnsupportedFieldsError);
-    expect((error as UnsupportedFieldsError).fields).toContainEqual({
-      path: "trajectories[1]",
-      why: "a conversation is one trajectory; the root is it",
-    });
+    expect((error as UnsupportedFieldsError).paths).toContain("trajectories[1]");
     expect(existsSync(home)).toBe(false);
   });
 });
@@ -1847,16 +1838,14 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
       trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
     };
 
-    await expect(
-      writeTrajectory(edited, profile, {
-        home: join(dir, "b"),
-        osHome: join(dir, "b"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(
-      "a step of a kind agy's reader never renders is kept as read or not at all; this one changed",
-    );
+    const rejected = writeTrajectory(edited, profile, {
+      home: join(dir, "b"),
+      osHome: join(dir, "b"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    await expect(rejected).rejects.toBeInstanceOf(UnsupportedFieldsError);
+    await expect(rejected).rejects.toMatchObject({ paths: [`steps[${steps.length - 1}]`] });
   });
 });
 

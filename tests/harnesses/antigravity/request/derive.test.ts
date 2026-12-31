@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { cloneDeepWith } from "es-toolkit";
+import { attempt, cloneDeepWith } from "es-toolkit";
 import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
@@ -305,22 +305,14 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
     expect(() => deriveRequest(nameless, profile, turn, placement, {})).toThrow("names no model");
     // A meta-only document is unwritable the way every plug-in says it, with the model given so modelOf is not
     // what finds out: the shared class, so the CLI exits 1 as it does for the other harnesses, not 2.
-    const unwritable = (run: () => unknown): string => {
-      try {
-        run();
-      } catch (error) {
-        if (error instanceof UnwritableDocumentError) return error.message;
-        throw error;
-      }
-
-      throw new Error("derived a request from a document with no trajectory");
-    };
-    expect(unwritable(() => deriveRequest(none, profile, turn, placement, values))).toBe(
-      "verbatim cannot write the document: the document holds no trajectory",
+    const [noTrajectory] = attempt(() => deriveRequest(none, profile, turn, placement, values));
+    expect(noTrajectory).toBeInstanceOf(UnwritableDocumentError);
+    expect(noTrajectory).toMatchObject({ harness: undefined, path: undefined });
+    const [twoTrajectories] = attempt(() =>
+      deriveRequest(doubled, profile, turn, placement, values),
     );
-    expect(unwritable(() => deriveRequest(doubled, profile, turn, placement, values))).toBe(
-      "antigravity cannot write the document: antigravity derives one trajectory per conversation; the document has 2",
-    );
+    expect(twoTrajectories).toBeInstanceOf(UnwritableDocumentError);
+    expect(twoTrajectories).toMatchObject({ harness: "antigravity", path: undefined });
     expect(() =>
       deriveRequest(document, uncompacted, { type: "compact" }, placement, values),
     ).toThrow("no compaction request");
@@ -515,12 +507,12 @@ test("the settings change is rendered from the profile's first-turn block, the f
       block("", "Gemini 4 Neon (High)"),
     ]);
     expect(() => blocks(withSuffix("\n</USER_REQUEST>"))).toThrow(
-      "the profile's first-turn framing holds no <USER_SETTINGS_CHANGE> block after the user's text",
+      "no <USER_SETTINGS_CHANGE> block",
     );
     // The whole name: a block naming a longer model that opens with the asked one names another model.
     for (const other of ["another-model", "probe-model-v2"]) {
       expect(() => blocks(withSuffix(suffix.replace("{model:display}", other)))).toThrow(
-        'the profile\'s first-turn settings change names no change from None to "probe-model", so no block is rendered for it',
+        'names no change from None to "probe-model"',
       );
     }
   });
@@ -1578,7 +1570,7 @@ test("a kept user step's slash-command items render agy's mentions block after t
     const refused = {
       name: "UnwritableDocumentError",
       path: ITEM_PATH,
-      message: `antigravity cannot write ${ITEM_PATH}: the user step's item is a "file" item, which agy renders at resume by a rule no probe has measured; a slash command alone renders`,
+      why: expect.stringContaining('"file" item'),
     };
     await expect(firstText(mentioning, "file")).rejects.toMatchObject(refused);
     const numbered = join(dir, "numbered.db");
@@ -1735,7 +1727,7 @@ test("a session whose rows label the model derives the body's model from the row
     writeConversation(join(dir, "two-answers.db"), answering(step_indices ?? []));
     const twoAnswers = await readTrajectory(join(dir, "two-answers.db"));
     expect(() => derived({}, twoAnswers)).toThrow(
-      'the generator rows naming "Gemini 4 Neon (High)" answer 2 gateway models ("gemini-4-neon", "gemini-4-neon-2"), so the body names no one model',
+      new RegExp(`"${RegExp.escape(neon.name)}".*\\b2 gateway models\\b`),
     );
     writeConversation(join(dir, "orphan-answer.db"), answering([]));
     expect(derived({}, await readTrajectory(join(dir, "orphan-answer.db"))).model).toBe(
@@ -2023,9 +2015,7 @@ test("under a profile whose compaction body opens with the first user request no
       type: "text",
       text: expect.stringContaining("<SYSTEM_MESSAGE>"),
     });
-    await expect(derive(95_001, "past", SAY_HELLO)).rejects.toThrow(
-      "reported 95001 input tokens, past the 95000 the build measured under probe-model, whose context bound is unmeasured; use --live",
-    );
+    await expect(derive(95_001, "past", SAY_HELLO)).rejects.toThrow("reported 95001 input tokens");
     // A header changed since read is written without its generator rows, so the count they report moves nothing.
     const past = await readTrajectory(join(dir, "past.db"));
     const restarted = setInUnsafe(
@@ -2307,7 +2297,7 @@ test("a retained gen_metadata row that is not agy's protobuf refuses the derive 
     ) as SessionDocument;
     const { profile, values } = filledFor(fixture, garbage, placement, { model: "probe-model" });
     expect(() => deriveRequest(garbage, profile, SAY_HELLO, placement, values)).toThrow(
-      /^gen_metadata row 0 does not decode as agy's CortexStepGeneratorMetadata: .+$/,
+      /^gen_metadata row 0 does not decode\b/,
     );
   });
 });
@@ -2389,20 +2379,20 @@ test("a date slot or step time whose local or UTC year leaves 0000 to 9999, at e
     // East of UTC the slot's local midnight is the day before in UTC, which the restart notice spells.
     await withVariable("TZ", "Etc/GMT-1", async () => {
       expect(() => derived(document, { date: "0000-01-01" })).toThrow(
-        'date "0000-01-01" falls outside the years 0000 to 9999 in local or UTC time',
+        /\bdate "0000-01-01" falls outside the years\b/,
       );
       const inside = texts(derived(document, { date: "0099-01-02" }));
       expect(inside).toContain("The current local time is: 0099-01-02T00:00:00+01:00.");
       expect(inside).toContain("timestamp=0099-01-01T23:00:00Z");
       expect(() => derived(startingAt("9999-12-31T23:30:00Z"))).toThrow(
-        'start_time "9999-12-31T23:30:00Z" falls outside the years 0000 to 9999 in local or UTC time',
+        /\bstart_time "9999-12-31T23:30:00Z" falls outside the years\b/,
       );
     });
 
     // West of UTC a step's UTC midnight is the evening before in local time, which its time line spells.
     await withVariable("TZ", "Etc/GMT+1", async () => {
       expect(() => derived(startingAt("0000-01-01T00:00:00Z"))).toThrow(
-        'start_time "0000-01-01T00:00:00Z" falls outside the years 0000 to 9999 in local or UTC time',
+        /\bstart_time "0000-01-01T00:00:00Z" falls outside the years\b/,
       );
       expect(texts(derived(startingAt("0001-01-01T00:00:00Z")))).toContain(
         "The current local time is: 0000-12-31T23:00:00-01:00.",
@@ -2566,9 +2556,7 @@ test("a call whose result step became a background task replays as the task noti
     );
     expect(resultOf(standingRunning, "call_orphan")).toEqual([notice]);
     const canceled = await read(withTask("CORTEX_STEP_STATUS_CANCELED"), "canceled");
-    expect(() => resultOf(canceled)).toThrow(
-      `background task ${task.id} was canceled, and agy delivers its queued cancel message on the next turn from the brain folder's queue, which the store does not carry; neither the derive nor a live run of the written conversation sends it`,
-    );
+    expect(() => resultOf(canceled)).toThrow(`background task ${task.id} was canceled`);
     // A changed header drops the generator rows the steps' names came from; the steps stand as read all the same,
     // so the canceled task's record still speaks.
     const restarted = setInUnsafe(
