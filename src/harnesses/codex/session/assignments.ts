@@ -4,9 +4,10 @@
 // shifts; read again after each index that goes, since the part then joins another run, until they settle. The
 // holders' records as the rules read them live here too, since the plan dereferences them as the writer does.
 
+import { isEmptyObject, omit } from "es-toolkit";
 import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
-import { unrecorded } from "../../contract/walk.ts";
+import { type Unrecorded, unrecorded } from "../../contract/walk.ts";
 import type { BlockCandidate } from "../harness/blocks.ts";
 import type {
   ActionExtension,
@@ -42,16 +43,16 @@ export function keptItemsOf(step: Step): readonly KeptItem[] {
   return record === undefined || "compacted" in record ? [] : record.items;
 }
 
-/** A part's record less one key: the record without it, gone when the key was all of it. */
-export function withoutRecordKey<P extends ContentPart>(part: P, key: "injected" | "item"): P {
+/** A part's record less one key: the record without it, or the part unrecorded when the key was all of it. */
+export function withoutRecordKey<P extends ContentPart>(
+  part: P,
+  key: "injected" | "item",
+): P | Unrecorded<P> {
   const { [VERBATIM_EXTENSION_NAMESPACE]: own, ...others } = part.extensions ?? {};
-  const { [key]: _gone, ...record } = (own ?? {}) as PartExtension;
-  const kept =
-    Object.keys(record).length === 0
-      ? others
-      : { ...others, [VERBATIM_EXTENSION_NAMESPACE]: record };
+  const record = omit((own ?? {}) as PartExtension, [key]);
+  if (isEmptyObject(record)) return unrecorded(part);
 
-  return { ...part, extensions: Object.keys(kept).length === 0 ? undefined : kept } as P;
+  return { ...part, extensions: { ...others, [VERBATIM_EXTENSION_NAMESPACE]: record } } as P;
 }
 
 // The parts of a plan whose index is not the kept item the plan writes them into at the position it gives them.

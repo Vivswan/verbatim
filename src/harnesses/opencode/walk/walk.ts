@@ -49,7 +49,6 @@ import {
   refuseDocumentRecords,
   refuseEncoding,
   refuseField,
-  refuseKeys,
   refuseLeaves,
   type Skip,
   skipNamed,
@@ -312,8 +311,10 @@ function knownAttachment(out: Out, part: MediaPart, at: FieldKey[], blobs: Blobs
     return false;
   }
 
-  knownRecord(out, part, at, known(KNOWN.attachment));
-  refuseKeys(out, part.source, KNOWN.attachmentSource, [...at, "source"], NO_FIELD);
+  knownRecord(out, part, at, {
+    ...known(KNOWN.attachment),
+    nested: [{ key: "source", kept: KNOWN.attachmentSource }],
+  });
   if (size !== undefined && bytes.byteLength !== size) {
     refuseField(
       out,
@@ -342,8 +343,10 @@ function knownData(out: Out, part: ContentPart & { type: "data" }, at: FieldKey[
     return;
   }
 
-  knownRecord(out, part, at, known(KNOWN.data, RECORD_ONLY));
-  refuseKeys(out, data, REASONING_KEYS, [...at, "data"], NO_FIELD);
+  knownRecord(out, part, at, {
+    ...known(KNOWN.data, RECORD_ONLY),
+    nested: [{ key: "data", kept: REASONING_KEYS }],
+  });
   // The time as the schema has it, and no negative zero in it (the encoding check would name the leaf alone and
   // leave a time the schema refuses).
   if (data.time !== undefined && !(isReasoningTime(data.time) && noNegativeZero(data.time))) {

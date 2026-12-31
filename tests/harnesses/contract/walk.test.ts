@@ -1631,6 +1631,7 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
   expect(judgedRecord(beside, at, rule).holder).toEqual({
     extensions: { "com.example.one": { x: 1 } },
   });
+  expect(beside.extensions?.[VERBATIM_EXTENSION_NAMESPACE]).toEqual({ items: [] });
   const standing: Extensible = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [1] } } };
   expect(judgedRecord(standing, at, rule)).toEqual({
     kind: "standing",
@@ -1651,6 +1652,9 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
     holder: { extensions: undefined },
     fault: "no payload",
   });
+  // The strip on a holder with no map at all writes the key undefined too, the one shape every stripped holder has.
+  const bare: Extensible & { readonly kind: string } = { kind: "row" };
+  expect(unrecorded(bare)).toStrictEqual({ kind: "row", extensions: undefined });
 
   const out: UnsupportedField[] = [];
   heldRecord(out, alone, at, rule);
@@ -1670,22 +1674,6 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
       fault: () => "no item",
     }).holder,
   ).toEqual({ extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } });
-});
-
-test("unrecorded leaves a holder without its namespace payload: the other namespaces stay, the map goes when the payload was all of it, and the given holder is untouched", () => {
-  const beside: Extensible = {
-    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] }, "com.example.one": { x: 1 } },
-  };
-  expect(unrecorded(beside)).toEqual({ extensions: { "com.example.one": { x: 1 } } });
-  expect(beside.extensions?.[VERBATIM_EXTENSION_NAMESPACE]).toEqual({ items: [] });
-  const alone: Extensible = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] } } };
-  expect(unrecorded(alone)).toStrictEqual({ extensions: undefined });
-  const bare: Extensible & { readonly kind: string } = { kind: "row" };
-  expect(unrecorded(bare)).toStrictEqual({ kind: "row", extensions: undefined });
-  // The namespace rule's refused holder is unrecorded's.
-  const at: FieldKey[] = ["trajectories", 0, "steps", 2];
-  const judged = judgedRecord(beside, at, { at: "namespace", fault: () => "no item" });
-  expect(judged.kind === "refused" ? judged.holder : undefined).toEqual(unrecorded(beside));
 });
 
 test("knownRecord's nested keys are named under their object with the holder's words, after the holder's keys and before the namespaces, and a nested value that is no object names nothing", () => {
