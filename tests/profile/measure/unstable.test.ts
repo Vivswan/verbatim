@@ -229,28 +229,37 @@ test("a pair is trimmed to its differing characters, so an id whose first group 
   ]);
 });
 
-// A pattern taking a longer key by prefix (`tools` taking `tools2`) would class drift as the home's, and a
-// declaration outside the grammar would cover nothing in silence.
+// Each of these would class drift as the home's: a pattern taking a longer key by prefix (`tools` taking `tools2`);
+// a match over the printed path, where a literal key spelling a dot or an index (`tools.extra`, `tools[0]`) prints
+// like a nested one; a key named `*` read as the index wildcard, which only `[*]` is. A declaration outside the
+// grammar would cover nothing in silence.
 test.each([
-  ["tools", "tools", true],
-  ["tools", "tools[2].description", true],
-  ["tools", "tools2", false],
-  ["tools", "tool", false],
-  ["tools[*].name", "tools[12].name", true],
-  ["tools[*].name", "tools[12].description", false],
-  ["tools[0]", "tools[0].input_schema.properties", true],
-  ["tools[0]", "tools[10]", false],
-  ["metadata.user_id", "metadata.user_id", true],
-  ["metadata.user_id", "metadata.user_identity", false],
-  ["metadata.user_id", "metadata", false],
-  ["client_metadata.x-codex-turn-metadata", "client_metadata.x-codex-turn-metadata", true],
-  ["input[*].content[*].text", "input[3].content[0].text", true],
-])("the pattern %s covers %s: %p", (pattern, path, covered) => {
-  expect(leafCoverage([pattern])(path)).toBe(covered);
+  ["tools", ["tools"], true],
+  ["tools", ["tools", 2, "description"], true],
+  ["tools", ["tools2"], false],
+  ["tools", ["tool"], false],
+  ["tools", ["tools.extra"], false],
+  ["tools", ["tools[0]"], false],
+  ["tools", ["tools_extra"], false],
+  ["tools[*].name", ["tools", 12, "name"], true],
+  ["tools[*].name", ["tools", 12, "description"], false],
+  ["tools[*].name", ["tools", "12", "name"], false],
+  ["tools[0]", ["tools", 0, "input_schema", "properties"], true],
+  ["tools[0]", ["tools", 10], false],
+  ["properties.*", ["properties", "*"], true],
+  ["properties.*", ["properties", 0], false],
+  ["properties[*]", ["properties", "*"], false],
+  ["metadata.user_id", ["metadata", "user_id"], true],
+  ["metadata.user_id", ["metadata", "user_identity"], false],
+  ["metadata.user_id", ["metadata"], false],
+  ["client_metadata.x-codex-turn-metadata", ["client_metadata", "x-codex-turn-metadata"], true],
+  ["input[*].content[*].text", ["input", 3, "content", 0, "text"], true],
+] as const)("the pattern %s covers the keys %j: %p", (pattern, keys, covered) => {
+  expect(leafCoverage([pattern])(keys)).toBe(covered);
 });
 
 test("no pattern covers nothing, and a pattern outside the grammar is refused by name", () => {
-  expect(leafCoverage([])("tools")).toBe(false);
+  expect(leafCoverage([])(["tools"])).toBe(false);
   for (const bad of [
     "",
     "tools[",

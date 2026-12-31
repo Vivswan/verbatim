@@ -114,10 +114,10 @@ export interface VerifySteps {
   readonly check: CheckVerdict;
 }
 
-/** A declared class with its paths compiled: whether a printed wire path is at or under one of them. */
+/** A declared class with its paths compiled: whether a wire leaf's keys are at or under one of them. */
 interface CoveredClass {
   readonly kind: HomeOwnedKind;
-  covers(path: string): boolean;
+  covers(keys: readonly (string | number)[]): boolean;
 }
 
 /** A remainder split by the declaration: the home's own entries counted by class, in the declaration's order, and the drift left. */
@@ -299,7 +299,7 @@ function partitioned(entries: readonly DiffEntry[], classes: readonly CoveredCla
   const counts = new Map<HomeOwnedKind, number>(classes.map((owned) => [owned.kind, 0]));
   const drift: DiffEntry[] = [];
   for (const entry of entries) {
-    const owner = classes.find((owned) => owned.covers(entry.path));
+    const owner = classes.find((owned) => owned.covers(entry.keys));
     if (owner === undefined) {
       drift.push(entry);
       continue;
