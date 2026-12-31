@@ -40,6 +40,7 @@ function toolLine(tool: Tool): string {
   return row(tool.name, description.split("\n", 1)[0] ?? "");
 }
 
+// The CLI import rule (tests/lint/cli_imports.test.ts) excludes es-toolkit, so the sum is by hand, not sumBy.
 function blocks(parts: readonly TextPart[]): string {
   const chars = parts.reduce((sum, part) => sum + part.text.length, 0);
 

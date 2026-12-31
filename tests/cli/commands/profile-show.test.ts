@@ -66,6 +66,8 @@ test("every section carries its data: header, prompt with slots, the two leaf li
   expect(section("owned_leaves")).toBe(" (1)\n  body.metadata.user_id");
   expect(section("tools")).toMatch(/read_file\s+Read a file\./);
   expect(section("wrapping")).toContain('"Summarize the conversation so far."');
+  expect(section("wrapping")).toContain("\n  first_turn.blocks_before  1 block(s), 28 chars\n");
+  expect(section("wrapping")).toContain("\n  first_turn.blocks_after   0 block(s), 0 chars\n");
   expect(section("request")).toMatch(/turn\s+4 body keys, 2 headers, query beta=true/);
   expect(section("request")).toMatch(/compact\s+none/);
   expect(section("request")).toMatch(/members\.echo\s+4 body keys, 2 headers, query beta=true/);

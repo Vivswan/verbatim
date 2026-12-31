@@ -8,6 +8,7 @@
 // drift.
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { sumBy } from "es-toolkit";
 import { modelOf } from "../atif/document/model.ts";
 import {
   droppedBefore,
@@ -216,7 +217,7 @@ export function skippedVerdict<Step extends string>(
 
 /** The steps of a document across its trajectories. */
 export function stepCount(document: SessionDocument): number {
-  return document.trajectory.trajectories.reduce((sum, entry) => sum + entry.steps.length, 0);
+  return sumBy(document.trajectory.trajectories, (entry) => entry.steps.length);
 }
 
 /** Where a run's files go: its root, and, for a kept folder that refused, the lay row, the root then spelled as given. */
