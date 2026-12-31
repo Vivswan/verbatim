@@ -102,7 +102,7 @@ const KEPT: Mark = { fresh: false };
 interface Mark {
   readonly fresh: boolean;
   readonly sampledFrom?: Placed;
-  readonly rebuilt?: ReadonlyMap<string, JsonObject>;
+  readonly rebuilt?: ReadonlyMap<string, ResponseItemMetadata>;
 }
 
 /**
@@ -117,7 +117,7 @@ interface Placed {
   readonly fresh: boolean;
   readonly sampledFrom: Placed | undefined;
   /** A history rebuilt here: its kept metadata entries by the id of the item each described; none while it stands. */
-  readonly rebuilt: ReadonlyMap<string, JsonObject> | undefined;
+  readonly rebuilt: ReadonlyMap<string, ResponseItemMetadata> | undefined;
 }
 
 /** The settled metadata an entry retaining an item carries: the item's number, sampled point, and authorship. */
@@ -260,7 +260,7 @@ export function retainingIds(items: readonly unknown[]): (string | undefined)[] 
 }
 
 /** A kept compaction's history metadata entries by the id of the item each described, for a history rebuilt anew: an item still in the history keeps its entry's keys. */
-export function keptEntriesOf(payload: Compacted): ReadonlyMap<string, JsonObject> {
+export function keptEntriesOf(payload: Compacted): ReadonlyMap<string, ResponseItemMetadata> {
   const ids = retainingIds(payload.replacement_history);
   const entries = payload.replacement_history_metadata ?? [];
 
@@ -401,7 +401,9 @@ function settledEntry(
 function baseEntry(placed: Placed, old: JsonObject, id: string | undefined): JsonObject {
   if (placed.rebuilt === undefined) return old;
 
-  return (id === undefined ? undefined : placed.rebuilt.get(id)) ?? {};
+  const kept = id === undefined ? undefined : placed.rebuilt.get(id);
+
+  return kept === undefined ? {} : jsonOf(kept);
 }
 
 // One history metadata entry as written: its base under the settled keys; an entry that retains a line, or an

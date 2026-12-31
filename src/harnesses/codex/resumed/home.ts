@@ -254,3 +254,27 @@ export function refuseSelectedRoots(kept: ReturnType<typeof keptExtension>): voi
     `session_meta.selected_capability_roots names ${roots.length} root(s), which can change the selected-environment skills catalog Codex renders where the derivation renders the update; no fenced run measured one, so use --live`,
   );
 }
+
+/**
+ * Refuse a session_meta `source` that is a sub-agent or internal source, which Codex resumes as a non-root agent
+ * (`is_non_root_agent`).
+ *
+ * @param source - the `source` of the session_meta the writer lays (the kept rollout's, a fresh thread's the
+ * exemplar's), as the identity is read from it
+ * @throws {Error} naming the source and what the resumed request takes from it
+ */
+// Measured on 0.180.0 under unshare on a hand-authored rollout naming `{"subagent":"review"}`: Codex minted a fresh
+// session identity (a non-root source whose header names its own id as the session takes
+// `agent_control.control().identity()`, session/session.rs L1096-1110) into `client_metadata.session_id`, the turn
+// metadata, `prompt_cache_key` and the `session-id` header, added `x-openai-subagent` and `subagent_kind`
+// (responses_metadata.rs L583-613), and withheld the `goals` namespace (the goal extension hides its tools from a
+// review sub-agent, ext/goal/src/extension.rs L108-117); a spawned child under multi-agent v2 takes no direct input at all
+// (app-server/src/request_processors/thread_input.rs L12-21). None of it is modelled (GAPS `identity`).
+export function refuseNonRootSource(source: unknown): void {
+  if (!isJsonObject(source) || !("subagent" in source || "internal" in source)) return;
+
+  throw new Error(
+    `session_meta.source is ${JSON.stringify(source)}, which Codex resumes as a non-root agent: a fresh session identity, a sub-agent header and restricted tools, ` +
+      "or, under the multi-agent v2 runtime, no direct input at all for a spawned child; the derivation does not model it, so use --live",
+  );
+}

@@ -112,13 +112,16 @@ export interface HistoryPosition {
 export interface SessionMeta {
   readonly id: string;
   readonly session_id: string;
+  readonly forked_from_id?: string;
+  readonly forked_from_ordinal_exclusive?: number;
+  readonly parent_thread_id?: string;
   readonly timestamp: string;
   readonly cwd: string;
   readonly runtime_workspace_roots: readonly string[];
   readonly originator: string;
   readonly cli_version: string;
   readonly source: SessionSource;
-  readonly thread_source: string;
+  readonly thread_source?: string;
   readonly model_provider: string;
   readonly history_mode?: HistoryMode;
   readonly history_base?: HistoryPosition;
@@ -492,9 +495,10 @@ export const WEB_SEARCH_KEYS_BY_TYPE: Readonly<
  * The thread's bookkeeping on a response_item line: its place in the history, who authored it, and for an item
  * a person or the model wrote, the retained record it came from; a block the harness wrote has none.
  * `harness_authored_configuration` is set on an effort update Codex recorded itself
- * (`record_reasoning_effort_override`; `is_api_message` replays one with it alone), `tool_audio_budget_applied`
- * where Codex applied the tool audio budget to an output as it recorded it (`record_item_with_metadata` then
- * truncates it no further on replay).
+ * (`record_reasoning_effort_override`; `is_api_message` replays one with it alone); `fallback_token_limit_override`
+ * is the token budget an output was recorded under, which the replay cuts it to again
+ * (`history_truncation_token_limit` in history/src/lib.rs), unless `tool_audio_budget_applied` says the budget was
+ * applied with the audio still inline (`record_item_with_metadata` then truncates it no further).
  */
 export interface ResponseItemMetadata {
   readonly history_sequence?: number;
@@ -502,8 +506,12 @@ export interface ResponseItemMetadata {
   readonly client_authored?: boolean;
   readonly retained_source?: JsonObject;
   readonly user_input_order?: number;
-  readonly harness_authored_configuration?: boolean;
+  readonly realtime_session_end_input?: boolean;
+  readonly fallback_token_limit_override?: number;
   readonly tool_audio_budget_applied?: boolean;
+  readonly delivered_assistant_message?: string;
+  readonly harness_authored_configuration?: boolean;
+  readonly inherited_user_message?: boolean;
 }
 
 /** An event the harness showed its UI, kept in the rollout; `type` names the kind, the rest is the kind's own. */
@@ -542,7 +550,7 @@ export interface Compacted {
   readonly message: string;
   readonly replacement_history: readonly ResponseItem[];
   /** One metadata entry per replacement item, where the line has them (a Codex that wrote none has none). */
-  readonly replacement_history_metadata?: readonly JsonObject[];
+  readonly replacement_history_metadata?: readonly ResponseItemMetadata[];
   readonly compaction_response_id: string;
   readonly window_id: string;
   readonly previous_window_id: string;

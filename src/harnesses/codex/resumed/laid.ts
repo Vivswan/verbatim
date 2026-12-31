@@ -14,6 +14,7 @@ import {
   type CompactionExtension,
   PAGINATED,
   PASSTHROUGH_KEY,
+  type ResponseItemMetadata,
   type TrajectoryExtension,
 } from "../harness/records.ts";
 import { CONFIGURATION_UPDATE_TYPE, harnessAuthored } from "../request/wire.ts";
@@ -137,7 +138,7 @@ function replayedItems(
       parts: index === message ? blocks : [],
       baseFragment: isBaseFragmentItem(item),
     },
-    metadata: line?.metadata as JsonObject | undefined,
+    metadata: line?.metadata,
     passthrough: passthroughOf(item),
     sent: isSent(item, line?.metadata),
   }));
@@ -202,7 +203,7 @@ function historyOf(
 function historyMetadata(
   compaction: Step,
   history: ReplacementHistory,
-): (JsonObject | undefined)[] {
+): (ResponseItemMetadata | undefined)[] {
   const kept = extensionOf<CompactionExtension>(compaction)?.compacted?.payload;
   if (kept === undefined) return history.items.map(() => undefined);
   if (!history.rebuilt) {

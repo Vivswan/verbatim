@@ -97,9 +97,10 @@ export function isSpelled(value: unknown): boolean {
 
 /**
  * The hyphenated lower-case spelling of a UUID Codex's parser would take in any of its four forms, the one every
- * thread id is compared and written in; nothing for a text that is none.
+ * thread id is compared and written in; nothing for a value that is no such text.
  */
-export function uuidSpelled(value: string): string | undefined {
+export function uuidSpelled(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
   if (value.toLowerCase().startsWith(URN_PREFIX) && !value.startsWith(URN_PREFIX)) return undefined;
 
   try {

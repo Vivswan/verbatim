@@ -8,7 +8,6 @@ import { isUtf8 } from "node:buffer";
 import { existsSync, lstatSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { trimStart } from "es-toolkit";
-import { messageOf } from "../../../shared/error.ts";
 import {
   ancestorDirectories,
   directoryStandsAt,
@@ -21,6 +20,7 @@ import { isJsonObject } from "../../../shared/json.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
 import { fieldPath } from "../../contract/walk/paths.ts";
+import { strictText } from "./files.ts";
 import {
   CONFIG_FILE,
   type ConfiguredSettings,
@@ -382,31 +382,17 @@ interface LayerSource {
   readonly underFileIsAbsent: boolean;
 }
 
-// A layer's file as the loader reads it (`read_file_text`: the bytes as UTF-8): nothing where the file is absent
-// (the loader records an empty layer), a read under a file counting as absent for the main checkout's hooks file
-// alone; invalid bytes and any other failure to read it raised by the name the harness gives the file, as Codex
-// raises them before any turn, under a trusted and an untrusted layer alike.
+// A layer's file as the loader reads it (`read_file_text`: the bytes as UTF-8), through the strict reader: nothing
+// where the file is absent (the loader records an empty layer), a read under a file counting as absent for the
+// main checkout's hooks file alone.
 function layerText(source: LayerSource): string | undefined {
-  let bytes: Buffer;
-  try {
-    bytes = readFileSync(source.path);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (isMissing(error) || (source.underFileIsAbsent && code === NO_DIRECTORY_CODE))
-      return undefined;
-
-    throw new Error(
-      `${source.named} cannot be read (${code ?? messageOf(error)}), which stops Codex before any turn, so no request is sent`,
-      { cause: error },
-    );
-  }
-  if (!isUtf8(bytes)) {
-    throw new Error(
-      `${source.named} is not UTF-8, which stops Codex before any turn, so no request is sent`,
-    );
-  }
-
-  return bytes.toString("utf8");
+  return strictText(
+    source.path,
+    source.named,
+    (error) =>
+      isMissing(error) ||
+      (source.underFileIsAbsent && (error as NodeJS.ErrnoException).code === NO_DIRECTORY_CODE),
+  );
 }
 
 // A layer's file parsed as the loader parses it: a missing file an empty table, a file that is not TOML raised

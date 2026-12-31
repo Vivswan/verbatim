@@ -53,6 +53,7 @@ import {
   type Request,
   withOrigins,
 } from "../../../request/records.ts";
+import { wire } from "../../../request/util.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import { ExternalRunError, type SlotProse } from "../../contract/harness/harness.ts";
@@ -71,6 +72,7 @@ import {
   homeDifference,
   laidTable,
   refuseHomeDifference,
+  refuseNonRootSource,
   refuseRestoredTools,
   refuseSelectedRoots,
   restoredDynamicTools,
@@ -98,7 +100,14 @@ import {
 import { admitted } from "../session/write.ts";
 import { exemplarOf, ItemBuilder } from "../store/items.ts";
 import { type AdmittedTrajectory, planLines } from "../store/plan.ts";
-import { keptExtension, laterHeaderOrdinals, providerOf, threadIdOf } from "../store/util.ts";
+import {
+  keptExtension,
+  laterHeaderOrdinals,
+  providerOf,
+  threadIdOf,
+  trimWhiteSpace,
+  uuidSpelled,
+} from "../store/util.ts";
 import {
   AGENTS_FILES,
   AGENTS_SKILLS,
@@ -111,7 +120,7 @@ import {
   textParts,
   USER_SKILLS,
 } from "./customizations.ts";
-import { fileText } from "./files.ts";
+import { strictText } from "./files.ts";
 import {
   askedTurn,
   CONFIG_FILE,
@@ -204,8 +213,9 @@ const XML_PATH_TAGS = ["<cwd>", "<root>"] as const;
 const XML_FORM = "xml";
 
 // The client metadata minted for a turn, as `responses_metadata.rs` serializes it: the thread's and the turn's ids,
-// the window and the installation, the originator the thread resumes under, the turn metadata string and the
-// settled effort; and the head, where Codex repeats the thread's id and some metadata values as headers.
+// the window and the installation, the identity the thread resumes under (its originator, and its parent where it
+// has one), the turn metadata string and the settled effort; and the head, where Codex repeats the thread's id and
+// some metadata values as headers.
 export const INSTALLATION_FILE = "installation_id";
 
 /** The client metadata key whose string carries the turn's own ids, model, and start; the model slot's site inside it is declared by that key. */
@@ -259,7 +269,7 @@ const REASONING_EFFORT_KEY = "reasoning_effort";
 
 // The turn metadata payload's own fields, in the order Codex serializes them (`CodexTurnMetadataPayload`,
 // `responses_metadata.rs`); every other key is one of its `extra` map, sorted after them.
-const TURN_METADATA_FIELDS = new Set([
+const TURN_METADATA_FIELDS: readonly string[] = [
   "guardian_recorded_items",
   "installation_id",
   "session_id",
@@ -292,22 +302,29 @@ const TURN_METADATA_FIELDS = new Set([
   "history_ingest_requested",
   "analytics_enabled",
   "compaction",
-]);
+];
 
 const WINDOW_KEY = "x-codex-window-id";
 
 const INSTALLATION_KEY = "x-codex-installation-id";
 
+const PARENT_KEY = "x-codex-parent-thread-id";
+
 const THREAD_KEYS = ["thread_id", "session_id"];
 
 const TURN_KEYS = ["turn_id", "root_turn_id"];
 
-// The headers Codex names the thread in (measured on 0.179.0), and the three its client metadata also carries as
+// The headers Codex names the thread in (measured on 0.179.0), and the four its client metadata also carries as
 // headers, spelled as the body spells them (the originator through `add_originator_header`, which puts the thread's
-// over the process default's where they differ); the derive fills each where the probe's head carries it.
+// over the process default's where they differ; the installation id on a trusted destination alone, client.rs
+// `add_responses_installation_id`); the derive fills each where the probe's head carries it.
 const THREAD_HEADERS = ["session-id", "thread-id", "x-client-request-id"];
 
-const METADATA_HEADERS = [TURN_METADATA, WINDOW_KEY, ORIGINATOR_KEY];
+const METADATA_HEADERS = [TURN_METADATA, WINDOW_KEY, ORIGINATOR_KEY, INSTALLATION_KEY];
+
+// The header Codex adds for a thread's parent alone (`compatibility_headers`): it stands where the client metadata
+// carries the key, whatever the probe's head had.
+const CONDITIONAL_HEADERS = [PARENT_KEY];
 
 /** What Codex injects at a turn: the command sessions block, the developer sections, the AGENTS.md section's render, the environment block, the deferred namespaces block, and the tool catalog's updates. */
 interface Delta {
@@ -344,15 +361,32 @@ export interface TurnIds {
   readonly contextWindow: string;
 }
 
+/** The thread a resumed one was forked from (`forked_from_id`) and, where the header names it, the first ordinal the fork left out. */
+export interface Fork {
+  readonly id: string;
+  readonly ordinal: number | undefined;
+}
+
 /**
- * What the turn's metadata is minted from: its ids, the originator the thread resumes under (none where no record
- * names one, so the live value stands), the home whose installation id it carries, the model, whether the request
- * is a compaction (no execution metadata), the settled effort (none where the live one stands), and the home's
- * extra entries.
+ * The identity Codex restores a thread from its session_meta on resume: the originator it posts (none where no
+ * record names one, so the live value stands), its `thread_source`, its fork, and its parent; each none where the
+ * record names none. A sub-agent or internal `source` never reaches here (`refuseNonRootSource`).
+ */
+export interface ThreadIdentity {
+  readonly originator: string | undefined;
+  readonly threadSource: string | undefined;
+  readonly fork: Fork | undefined;
+  readonly parent: string | undefined;
+}
+
+/**
+ * What the turn's metadata is minted from: its ids, the identity the thread resumes under, the home whose
+ * installation id it carries, the model, whether the request is a compaction (no execution metadata), the settled
+ * effort (none where the live one stands), and the home's extra entries.
  */
 export interface TurnMetadata {
   readonly ids: TurnIds;
-  readonly originator: string | undefined;
+  readonly identity: ThreadIdentity;
   readonly home: string;
   readonly model: string;
   readonly compaction: boolean;
@@ -372,71 +406,110 @@ function replacing(
   );
 }
 
-// The turn metadata string with `key` set among its extras: Codex serializes the payload's own fields in their
-// order and its `extra` map after them in key order (`CodexTurnMetadataPayload` with a flattened BTreeMap,
-// `responses_metadata.rs`), so an inserted key lands in the sorted run, a replaced one keeps its place.
-function withExtra(object: JsonObject, key: string, value: JsonValue): JsonObject {
+// The turn metadata string with `key` set, inserted where the live string lacks it, or removed where the thread has
+// no value: Codex serializes the payload's own fields in their order and its `extra` map after them in key order
+// (`CodexTurnMetadataPayload` with a flattened BTreeMap, an absent option skipped), so an inserted key lands in its
+// run's order, a replaced one keeps its place.
+function withField(object: JsonObject, key: string, value: JsonValue | undefined): JsonObject {
+  if (value === undefined) return omit(object, [key]);
   if (Object.hasOwn(object, key)) return { ...object, [key]: value };
 
-  const [own, extras] = partition(Object.entries(object), ([name]) =>
-    TURN_METADATA_FIELDS.has(name),
+  const [own, extras] = partition([...Object.entries(object), [key, value] as const], ([name]) =>
+    TURN_METADATA_FIELDS.includes(name),
   );
 
-  return Object.fromEntries([...own, ...sortBy([...extras, [key, value]], [([name]) => name])]);
+  return Object.fromEntries([
+    ...sortBy(own, [([name]) => TURN_METADATA_FIELDS.indexOf(name)]),
+    ...sortBy(extras, [([name]) => name]),
+  ]);
+}
+
+// The session_meta the writer lays for the thread: the kept rollout's, a fresh thread's the exemplar's (write.ts,
+// `freshMeta`).
+function laidMeta(
+  kept: TrajectoryExtension | undefined,
+  profile: Profile,
+): Readonly<Record<string, unknown>> {
+  if (kept !== undefined) return { ...kept.rollout.meta.payload };
+
+  const exemplar = exemplarOf(profile, SESSION_META_EXEMPLAR).payload;
+
+  return isJsonObject(exemplar) ? exemplar : {};
 }
 
 /**
- * The originator Codex posts for the thread: the session_meta's where it names one, none otherwise.
+ * The identity Codex restores the thread from its session_meta on resume, each field as the record names it.
  *
  * @param kept - the rollout the document kept, whose session_meta the writer keeps; a fresh thread's is the
  * exemplar's, as the writer lays it
  */
-// Codex resumes a thread under the originator its session_meta names (`effective_originator` in
-// `thread_manager.rs`; `get_session_originator` reads an empty one as none), else the process default, which the
-// profile's live metadata carries (`codex exec` sets `codex_exec`, `exec/src/lib.rs`). The app-server's service
-// name map, which comes before the session_meta in the source, and the environment override, which comes after
-// it, are not modelled (GAPS `originator`). Measured: a rollout naming another originator, resumed under
-// `codex exec`, posted the rollout's.
-export function threadOriginator(
+// On resume Codex reads the thread's originator (`effective_originator` in `thread_manager.rs`;
+// `get_session_originator` reads an empty one as none, so the process default stands, which the profile's live
+// metadata carries), its `thread_source` (`effective_sources`, which `exec resume` leaves to the rollout), its
+// fork (`forked_from_id` in history/src/lib.rs; the ordinal is the header's own, session.rs L945-973) and its
+// parent (`get_resumed_parent_thread_id`). Not modelled: the app-server's service name map and the environment
+// override around the originator, and a fork header without the ordinal reading it from `history_base` (GAPS
+// `identity`).
+export function threadIdentity(
   kept: TrajectoryExtension | undefined,
   profile: Profile,
-): string | undefined {
-  const named = (originator: unknown): string | undefined =>
-    typeof originator === "string" && originator !== "" ? originator : undefined;
-  if (kept !== undefined) return named(kept.rollout.meta.payload.originator);
+): ThreadIdentity {
+  const meta = laidMeta(kept, profile);
+  const { originator, thread_source: threadSource, forked_from_ordinal_exclusive: ordinal } = meta;
+  // A thread id as `ThreadId` displays it: the hyphenated lower-case spelling of any form its parser takes.
+  const forkedFrom = uuidSpelled(meta.forked_from_id);
 
-  const exemplar = exemplarOf(profile, SESSION_META_EXEMPLAR).payload;
-
-  return named(isJsonObject(exemplar) ? exemplar[ORIGINATOR_KEY] : undefined);
+  return {
+    originator: typeof originator === "string" && originator !== "" ? originator : undefined,
+    threadSource: typeof threadSource === "string" ? threadSource : undefined,
+    fork:
+      forkedFrom === undefined
+        ? undefined
+        : { id: forkedFrom, ordinal: typeof ordinal === "number" ? ordinal : undefined },
+    parent: uuidSpelled(meta.parent_thread_id),
+  };
 }
 
-// The thread's own keys follow the thread, the window key the compactions so far, the installation key the id
-// Codex wrote into the home (a fresh one where it has not run yet), the originator the thread's (`threadOriginator`);
-// the turn's own ids are minted here as Codex mints them there, and the turn metadata string is the live one with
-// the same keys replaced. The home's
-// `responses_api_metadata` entries go among the extras first (`set_responses_api_metadata`), then an ordinary
-// turn's execution metadata over them (`ExecutionMetadata::apply_to` in `responses_metadata`, `session.rs`): the
-// model as run, and the effort in effect (the settled one, else the live one), or none, which removes the key; a
-// compaction's string takes no execution metadata (`compaction_responses_metadata_for_window`; measured: the
-// recorded compaction request's string ends at `analytics_enabled` and `compaction`, the user turn's at `model` and
-// `reasoning_effort`), so a configured `model` or `reasoning_effort` entry stands there as given.
+// The id Codex reads from the home's installation_id file (`resolve_installation_id`): the file read whole as UTF-8
+// before any parsing (a directory at the path, an unreadable file or bytes that are not UTF-8 stop Codex at
+// startup, so they refuse by name); the text trimmed as Rust trims it is a UUID in any spelling its parser takes,
+// posted canonical, and a missing, empty or malformed file gets a fresh v4 (Codex writes it into the file; the
+// derivation writes nothing).
+function installationId(home: string): string {
+  const text = strictText(join(home, INSTALLATION_FILE), "the home's installation_id");
+
+  return (text === undefined ? undefined : uuidSpelled(trimWhiteSpace(text))) ?? randomUUID();
+}
+
+/**
+ * The client metadata Codex posts for the turn: the live one with the thread's and the turn's ids, the window and
+ * the installation, the identity the thread resumes under, and the turn metadata string rewritten the same way.
+ */
 export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject {
-  const { originator, home, model, compaction, effort, extras } = turn;
+  const { identity, home, model, compaction, effort, extras } = turn;
   const { threadId, turnId, windows, contextWindow } = turn.ids;
-  const installation = fileText(join(home, INSTALLATION_FILE))?.trim() || randomUUID();
+  const installation = installationId(home);
   const window = `${threadId}:${windows}`;
+  // A parent-owned thread posts no fork (`responses_metadata_template`, turn_metadata.rs L533-538; the ordinal
+  // follows the fork, session.rs L857-859).
+  const fork = identity.parent === undefined ? identity.fork : undefined;
+  // The thread's own keys follow the thread, the window key the compactions so far, the installation key the id
+  // Codex wrote into the home, the originator the thread's where it names one; the parent's key stands only where
+  // the thread has one (`client_metadata`, responses_metadata.rs).
   const derived: Record<string, JsonValue | undefined> = {
     ...Object.fromEntries(THREAD_KEYS.map((key) => [key, threadId])),
     ...Object.fromEntries(TURN_KEYS.map((key) => [key, turnId])),
     [WINDOW_KEY]: window,
     [INSTALLATION_KEY]: installation,
-    [ORIGINATOR_KEY]: originator,
+    [ORIGINATOR_KEY]: identity.originator,
   };
-  const metadata = replacing(live, derived);
+  const metadata = wire({ ...replacing(live, derived), [PARENT_KEY]: identity.parent });
   const turnMetadata =
     typeof live[TURN_METADATA] === "string" ? parsedObject(live[TURN_METADATA]) : undefined;
   if (turnMetadata === undefined) return metadata;
 
+  // The turn's own ids are minted here as Codex mints them there, and the string is the live one with the same
+  // keys replaced and the identity fields set as the thread has them.
   const inner: Record<string, JsonValue> = {
     ...Object.fromEntries(THREAD_KEYS.map((key) => [key, threadId])),
     ...Object.fromEntries(TURN_KEYS.map((key) => [key, turnId])),
@@ -448,11 +521,21 @@ export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject
     sampling_request_id: randomUUID(),
     model,
   };
-  const configured = extras.reduce(
-    (object, [key, value]) => withExtra(object, key, value),
+  const identified: Record<string, JsonValue | undefined> = {
+    forked_from_thread_id: fork?.id,
+    forked_from_ordinal_exclusive: fork?.ordinal,
+    parent_thread_id: identity.parent,
+    thread_source: identity.threadSource,
+  };
+  // The home's `responses_api_metadata` entries go among the extras first (`set_responses_api_metadata`).
+  const configured = [...extras, ...Object.entries(identified)].reduce(
+    (object, [key, value]) => withField(object, key, value),
     turnMetadata,
   );
-  // The model is execution metadata too, so a compaction keeps a configured `model` entry as given.
+  // An ordinary turn's execution metadata goes over them (`ExecutionMetadata::apply_to`): the model as run and
+  // the effort in effect; a compaction's string takes none (`compaction_responses_metadata_for_window`; measured:
+  // the recorded compaction request's string ends at `analytics_enabled` and `compaction`, the user turn's at
+  // `model` and `reasoning_effort`), so a configured `model` or `reasoning_effort` entry stands there as given.
   const replaced = replacing(configured, compaction ? omit(inner, ["model"]) : inner);
   const written = compaction ? replaced : executed(replaced, turnMetadata, effort);
 
@@ -466,11 +549,12 @@ export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject
 // one.
 function executed(object: JsonObject, live: JsonObject, effort: string | undefined): JsonObject {
   const own = live[REASONING_EFFORT_KEY];
-  const effective = effort ?? (typeof own === "string" ? own : undefined);
 
-  return effective === undefined
-    ? omit(object, [REASONING_EFFORT_KEY])
-    : withExtra(object, REASONING_EFFORT_KEY, effective);
+  return withField(
+    object,
+    REASONING_EFFORT_KEY,
+    effort ?? (typeof own === "string" ? own : undefined),
+  );
 }
 
 // Codex projects its turn metadata twice (`responses_metadata.rs`): the body's `client_metadata` string carries
@@ -489,11 +573,10 @@ function projectTurnMetadata(header: string, body: JsonValue | undefined, derive
 
 // A header value as node:http validates one, which agrees byte for byte with `HeaderValue::from_str` of http 1.4.0
 // (the crate codex rust-v0.180.0 pins) over the Latin-1 rendering; the crate's master (`is_valid_ascii`) tightens
-// the grammar to ASCII, so a codex bump moves this rule. An originator that fails stays in the metadata while the
-// header keeps the process default, since `add_originator_header` rejects it (default_client.rs L127-141).
-function isHeaderValue(rendered: string): boolean {
+// the grammar to ASCII, so a codex bump moves this rule.
+function isHeaderValue(name: string, rendered: string): boolean {
   try {
-    validateHeaderValue(ORIGINATOR_KEY, rendered);
+    validateHeaderValue(name, rendered);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ERR_INVALID_CHAR") return false;
     throw error;
@@ -502,29 +585,34 @@ function isHeaderValue(rendered: string): boolean {
   return true;
 }
 
-// A header the client metadata also carries, as the recorder reads it: the originator where it is a header value
-// (else the probe's process default), less the outer spaces and tabs the field grammar leaves out, its UTF-8 bytes
-// read as Latin-1 the way node:http reads them; the metadata keeps the raw string.
+// A metadata value as the recorder reads the header Codex inserts from it (`HeaderValue::from_str`): less the
+// outer spaces and tabs the field grammar leaves out, its UTF-8 bytes read as Latin-1 the way node:http reads them;
+// none where it is no header value, which Codex inserts no header from (`insert_header`; `add_originator_header`,
+// default_client.rs L127-141). The metadata keeps the raw string.
+function headerValue(name: string, own: string): string | undefined {
+  const rendered = Buffer.from(trim(own, [" ", "\t"]), "utf8").toString("latin1");
+
+  return isHeaderValue(name, rendered) ? rendered : undefined;
+}
+
+// A header the client metadata also carries: the turn metadata as the header projects it, the originator where it
+// is a header value (else the probe's process default stands), any other as the metadata spells it.
 function metadataHeader(
   name: string,
   value: string,
   own: string,
   carried: JsonValue | undefined,
 ): string {
-  if (name === ORIGINATOR_KEY) {
-    const rendered = Buffer.from(trim(own, [" ", "\t"]), "utf8").toString("latin1");
+  if (name === TURN_METADATA) return projectTurnMetadata(value, carried, own);
+  if (name !== ORIGINATOR_KEY) return own;
 
-    return isHeaderValue(rendered) ? rendered : value;
-  }
-  if (name !== TURN_METADATA) return own;
-
-  return projectTurnMetadata(value, carried, own);
+  return headerValue(name, own) ?? value;
 }
 
 /**
- * The probe's head with the thread's id where Codex names the thread, and the client metadata's own values where a
- * header repeats one of its keys, the turn metadata's as the header projects it; a header the probe's head lacks
- * is never added.
+ * The probe's head with the thread's id where Codex names the thread, the client metadata's own values where a
+ * header repeats one of its keys (the turn metadata's as the header projects it), and the parent header where the
+ * metadata carries it; any other header the probe's head lacks is never added.
  */
 export function headOf(
   live: Head,
@@ -532,15 +620,29 @@ export function headOf(
   metadata: JsonValue | undefined,
   threadId: string,
 ): Head {
+  const own = (name: string): string | undefined => {
+    const value = isJsonObject(metadata) ? metadata[name] : undefined;
+
+    return typeof value === "string" ? value : undefined;
+  };
   const headers = mapValues(live.headers, (value, name) => {
     if (THREAD_HEADERS.includes(name)) return threadId;
-    const own = isJsonObject(metadata) ? metadata[name] : undefined;
-    if (!METADATA_HEADERS.includes(name) || typeof own !== "string") return value;
+    const spelled = own(name);
+    if (!METADATA_HEADERS.includes(name) || spelled === undefined) return value;
 
-    return metadataHeader(name, value, own, isJsonObject(carried) ? carried[name] : undefined);
+    return metadataHeader(name, value, spelled, isJsonObject(carried) ? carried[name] : undefined);
+  });
+  const conditional = CONDITIONAL_HEADERS.flatMap((name) => {
+    const spelled = own(name);
+    const rendered = spelled === undefined ? undefined : headerValue(name, spelled);
+
+    return rendered === undefined ? [] : [[name, rendered] as const];
   });
 
-  return { query: live.query, headers };
+  return {
+    query: live.query,
+    headers: { ...omit(headers, CONDITIONAL_HEADERS), ...Object.fromEntries(conditional) },
+  };
 }
 
 // The world the probe's first run recorded, as the profile keeps it: the state every block is compared against.
@@ -1099,6 +1201,7 @@ function refuseUnmeasuredResume(
     restoredDynamicTools(trajectory.steps, kept, profile, trajectory.trajectory_id),
   );
   refuseSelectedRoots(kept);
+  refuseNonRootSource(laidMeta(kept, profile).source);
   // The thread records a provider where the trajectory names one (the writer puts it in the header of the rollout
   // it produces) or where the kept rollout names one as Codex's startup backfill reads it (`providerOf`: the
   // header's, displaced by each decodable settings event's).
@@ -1306,7 +1409,7 @@ export function deriveRequest(
   ]);
   const body = requestBody(settled.wire, input, {
     ids: turnIds(threadId, minted, replay),
-    originator: threadOriginator(kept, filled),
+    identity: threadIdentity(kept, filled),
     home: placement.home,
     model,
     compaction: asked.type === "compact",

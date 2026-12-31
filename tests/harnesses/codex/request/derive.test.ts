@@ -7,10 +7,10 @@
 // moved placement or another day), or one injected where the world stands.
 
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { omit, pick } from "es-toolkit";
 import { v5, validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
@@ -3004,13 +3004,16 @@ test("client_metadata.originator and the originator header are the kept session_
   expect(await originatorOf(fresh(), laying(""))).toBe("example_process");
   // The header's grammar and the recorder's reading, each case the raw originator and the header it yields: an
   // invalid character keeps the probe's process default (`add_originator_header` rejects it, default_client.rs
-  // L127-141), a tab is admitted, DEL is not, the outer whitespace the parser strips comes off, and UTF-8 bytes
-  // read as Latin-1; the metadata keeps the raw string throughout.
+  // L127-141), a tab is admitted, DEL is not, the outer whitespace the parser strips comes off (a whitespace-only
+  // originator is non-empty to Codex and a header value to both parsers, so it posts and reads as the empty
+  // header), and UTF-8 bytes read as Latin-1; the metadata keeps the raw string throughout.
   for (const [raw, header] of [
     ["invalid\noriginator", "codex_exec"],
     ["tab\there", "tab\there"],
     ["del\u007fhere", "codex_exec"],
     ["example_app ", "example_app"],
+    [" \texample_app", "example_app"],
+    [" \t", ""],
     ["\u00e9lan", "\u00c3\u00a9lan"],
   ]) {
     const request = await requestFor(
@@ -3023,6 +3026,193 @@ test("client_metadata.originator and the originator header are the kept session_
     expect(metadataOf(request).originator).toBe(raw);
     expect(request.headers.originator).toBe(header);
   }
+});
+
+// Codex restores a thread's identity from its session_meta on resume and posts it in the body's client metadata,
+// the turn metadata string and the head alike (`effective_sources`, `forked_from_id` and
+// `get_resumed_parent_thread_id` on the resume path; `client_metadata`, `turn_metadata_payload` and
+// `compatibility_headers` in responses_metadata.rs), so the probe's own values never stand in for a thread that
+// names others; a parent-owned thread posts no fork (`responses_metadata_template`). Measured on 0.180.0 under
+// unshare: a rollout naming `example_feature` posted it, one naming a fork posted both fork fields, one naming a
+// parent posted the parent in the string, the metadata and the head and no fork.
+test("a resumed thread's thread_source, fork and parent follow its session_meta into the client metadata, the turn metadata string in Codex's field order, and the head", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const metaPath = [...keptRollout(document).path, "meta", "payload"];
+  const conditional = ["x-codex-parent-thread-id"];
+  const fields = [
+    "forked_from_thread_id",
+    "forked_from_ordinal_exclusive",
+    "parent_thread_id",
+    "thread_source",
+  ];
+  // A hand-written live string whose own thread_source stands in for a probe's, so the rollout's is told from it.
+  const live = {
+    thread_id: "",
+    turn_id: "",
+    root_turn_id: "",
+    thread_source: "user",
+    analytics_enabled: "false",
+    model: "{model}",
+  };
+  const identityOf = async (edits: Record<string, unknown>): Promise<unknown> => {
+    const edited = Object.entries(edits).reduce(
+      (held, [key, value]) =>
+        value === undefined
+          ? without(held, [...metaPath, key])
+          : planted(held, [...metaPath, key], value),
+      document,
+    );
+    const request = await requestFor(
+      edited,
+      metadata(live, live),
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    );
+    const body = metadataOf(request);
+    const payload = JSON.parse(String(body["x-codex-turn-metadata"])) as Record<string, unknown>;
+    // The head's projection carries the identity fields as the body's string does.
+    expect(JSON.parse(String(request.headers["x-codex-turn-metadata"]))).toEqual(payload);
+
+    return {
+      body: pick(body, conditional),
+      headers: pick(request.headers, conditional),
+      payload: pick(payload, fields),
+      keys: Object.keys(payload),
+    };
+  };
+  const fork = {
+    forked_from_id: "00000000-0000-4000-8000-0000000000F0",
+    forked_from_ordinal_exclusive: 7,
+  };
+  const parent = "00000000-0000-4000-8000-0000000000e0";
+
+  // The control: the fixture's own header, an exec thread of the user's.
+  expect(await identityOf({})).toEqual({
+    body: {},
+    headers: {},
+    payload: { thread_source: "user" },
+    keys: ["thread_id", "turn_id", "root_turn_id", "thread_source", "analytics_enabled", "model"],
+  });
+  expect(await identityOf({ thread_source: "example_feature" })).toMatchObject({
+    payload: { thread_source: "example_feature" },
+  });
+  expect(await identityOf({ thread_source: undefined })).toMatchObject({
+    payload: {},
+    keys: ["thread_id", "turn_id", "root_turn_id", "analytics_enabled", "model"],
+  });
+  // A fork's id is spelled as `ThreadId` displays it, and the pair lands in the payload's field order.
+  expect(await identityOf(fork)).toEqual({
+    body: {},
+    headers: {},
+    payload: {
+      forked_from_thread_id: "00000000-0000-4000-8000-0000000000f0",
+      forked_from_ordinal_exclusive: 7,
+      thread_source: "user",
+    },
+    keys: [
+      "thread_id",
+      "turn_id",
+      "forked_from_thread_id",
+      "forked_from_ordinal_exclusive",
+      "root_turn_id",
+      "thread_source",
+      "analytics_enabled",
+      "model",
+    ],
+  });
+  expect(await identityOf({ forked_from_id: fork.forked_from_id })).toMatchObject({
+    payload: {
+      forked_from_thread_id: "00000000-0000-4000-8000-0000000000f0",
+      thread_source: "user",
+    },
+  });
+  expect(await identityOf({ ...fork, parent_thread_id: parent })).toEqual({
+    body: { "x-codex-parent-thread-id": parent },
+    headers: { "x-codex-parent-thread-id": parent },
+    payload: { parent_thread_id: parent, thread_source: "user" },
+    keys: [
+      "thread_id",
+      "turn_id",
+      "parent_thread_id",
+      "root_turn_id",
+      "thread_source",
+      "analytics_enabled",
+      "model",
+    ],
+  });
+  // A custom source is a root agent's: nothing of the identity moves.
+  expect(await identityOf({ source: { custom: "example_host" } })).toMatchObject({
+    body: {},
+    headers: {},
+    payload: { thread_source: "user" },
+  });
+  // Measured on 0.180.0 under unshare: a rollout naming `{"subagent":"review"}` resumed under a fresh session
+  // identity (client_metadata.session_id, the turn metadata, prompt_cache_key and the session-id header), the
+  // `x-openai-subagent` header and `subagent_kind`, and without the `goals` namespace; the derivation models none
+  // of it (session.rs L1096-1110, responses_metadata.rs L583-613), so a non-root source refuses by name.
+  for (const source of [{ subagent: "review" }, { internal: "guardian" }]) {
+    await expect(identityOf({ source })).rejects.toThrow(
+      `session_meta.source is ${JSON.stringify(source)}, which Codex resumes as a non-root agent:`,
+    );
+  }
+});
+
+// Codex reads the home's installation_id as a UUID in any spelling its parser takes and posts the canonical one,
+// writing a fresh v4 over a malformed or empty file (`resolve_installation_id`,
+// runtime-agent-instance/src/installation_id.rs); the header carries the same id where the probe's head carried
+// one (`add_responses_installation_id`, a trusted destination). The file is read whole as UTF-8 before any
+// parsing, so a directory at the path or bytes that are not UTF-8 stop Codex at startup.
+test("the installation id is the home's file in canonical spelling, a fresh v4 over a malformed one, in the metadata, the turn metadata string and the header alike; a directory or non-UTF-8 bytes refuse", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const turn = PROFILE.request.turn;
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: { ...turn, headers: { ...turn.headers, "x-codex-installation-id": "" } },
+    },
+  };
+  const installationOf = (text: string): Promise<string> =>
+    withPlacement({ "home/installation_id": text }, async (laid) => {
+      const request = await requestFor(
+        document,
+        profile,
+        { type: "user", text: "x" },
+        laid,
+        RECORDED,
+      );
+      const body = metadataOf(request);
+      const spelled = String(body["x-codex-installation-id"]);
+
+      expect(JSON.parse(String(body["x-codex-turn-metadata"])).installation_id).toBe(spelled);
+      expect(request.headers["x-codex-installation-id"]).toBe(spelled);
+
+      return spelled;
+    });
+  const canonical = "0f2b1c4d-0000-4000-8000-0000000000ab";
+
+  expect(await installationOf(" 0F2B1C4D-0000-4000-8000-0000000000AB\n")).toBe(canonical);
+  expect(await installationOf("0F2B1C4D0000400080000000000000AB")).toBe(canonical);
+  for (const malformed of ["not-a-uuid", "0f2b1c4d-0000-4000-8000-0000000000a", ""]) {
+    const fresh = await installationOf(malformed);
+
+    expect(fresh).not.toBe(malformed);
+    expect(isUuid(fresh, 4)).toBe(true);
+  }
+  const refused = (lay: (home: string) => void): Promise<ReturnType<typeof deriveRequest>> =>
+    withPlacement({}, (laid) => {
+      lay(laid.home);
+
+      return requestFor(document, profile, { type: "user", text: "x" }, laid, RECORDED);
+    });
+
+  await expect(refused((home) => mkdirSync(join(home, "installation_id")))).rejects.toThrow(
+    "the home's installation_id cannot be read (EISDIR)",
+  );
+  await expect(
+    refused((home) => writeFileSync(join(home, "installation_id"), Buffer.from([0xff]))),
+  ).rejects.toThrow("is not UTF-8");
 });
 
 // Under the built-in provider Codex sends its internal request metadata whatever the base URL
@@ -3050,8 +3240,9 @@ test("a live sampling_request_id is minted anew as a v4 and the empty predecesso
     expect(isUuid(minted, 4)).toBe(true);
     expect(minted).toBe(minted.toLowerCase());
     expect(minted).not.toBe(liveId);
+    // The thread_source is the rollout's, never the probe's `cli`.
     expect(text.slice(text.indexOf('"sampling_request_id"'))).toBe(
-      `"sampling_request_id":"${minted}","predecessor_response_ids":[],"thread_source":"cli","analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}`,
+      `"sampling_request_id":"${minted}","predecessor_response_ids":[],"thread_source":"user","analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}`,
     );
     // Two derivations mint two ids.
     expect(
@@ -3062,7 +3253,7 @@ test("a live sampling_request_id is minted anew as a v4 and the empty predecesso
 
   expect(
     Object.keys(JSON.parse(await serialized(document, metadata(custom), PLACEMENT.home))),
-  ).toEqual(["root_turn_id", "analytics_enabled", "model"]);
+  ).toEqual(["root_turn_id", "thread_source", "analytics_enabled", "model"]);
 });
 
 // Codex projects the turn metadata twice (`responses_metadata.rs`): the body's client_metadata string carries the

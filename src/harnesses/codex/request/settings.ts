@@ -841,7 +841,8 @@ function decodedRecord(payload: JsonObject): SettingsRecord | undefined {
     return undefined;
 
   const thread = payload.thread_id;
-  if (thread !== undefined && thread !== null && threadOf(thread) === undefined) return undefined;
+  if (thread !== undefined && thread !== null && uuidSpelled(thread) === undefined)
+    return undefined;
 
   const effort = optionalString(settings, "reasoning_effort");
   const summary = optionalString(settings, "reasoning_summary");
@@ -850,11 +851,6 @@ function decodedRecord(payload: JsonObject): SettingsRecord | undefined {
   if (summary.value !== undefined && !SUMMARY_LEVELS.includes(summary.value)) return undefined;
 
   return { summary: summary.value, tier: tier.value };
-}
-
-// A thread id as Codex's parser reads it, in the one spelling ids are compared in; nothing for a text that is none.
-function threadOf(value: JsonValue): string | undefined {
-  return typeof value === "string" ? uuidSpelled(value) : undefined;
 }
 
 // The settings a `thread_settings_applied` line records where the reader decodes it and it is one of `owners`' (the
@@ -872,7 +868,7 @@ function ownedSettings(
   const record = decodedRecord(payload);
   if (record === undefined) return undefined;
 
-  const thread = payload.thread_id === undefined ? undefined : threadOf(payload.thread_id);
+  const thread = uuidSpelled(payload.thread_id);
   if (thread !== undefined) {
     if (owners.some((owner) => uuidSpelled(owner) === thread)) return record;
     crossed.foreign = true;

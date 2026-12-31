@@ -20,7 +20,11 @@ import {
   type JsonValue,
   parsedObject,
 } from "../../../shared/json.ts";
-import { PASSTHROUGH_KEY, type WorldStateLine } from "../harness/records.ts";
+import {
+  PASSTHROUGH_KEY,
+  type ResponseItemMetadata,
+  type WorldStateLine,
+} from "../harness/records.ts";
 import { type OriginatedItem, recordList, stringList } from "../request/wire.ts";
 import { isBaseFragmentItem, OUTPUT_KIND_BY_CALL } from "../store/items.ts";
 import {
@@ -165,7 +169,7 @@ const DELIVERY_INCOMPLETE = "codex:code-mode-delivery:v1:incomplete:";
  */
 export interface ReplayedItem {
   readonly item: OriginatedItem;
-  readonly metadata: JsonObject | undefined;
+  readonly metadata: ResponseItemMetadata | undefined;
   readonly passthrough: JsonObject | undefined;
   readonly sent: boolean;
 }
