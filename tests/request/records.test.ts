@@ -1,7 +1,7 @@
 // The origins a derive lays on a request after its dialect's round trip: a count or an index that disagrees with
 // the request is a derive's defect, and one that passed silently would name the wrong step in every --check and
 // --map that followed.
-import { expect, test } from "bun:test";
+import { expect, expectTypeOf, test } from "bun:test";
 import {
   type Origins,
   originsOf,
@@ -80,11 +80,7 @@ test.each([
   expect(() => withOrigins(BARE, origins)).toThrow(message);
 });
 
-// The control is the compiler's: a TextPart may carry an origin, which a result's nested part never does.
-test("a part that may carry an origin is no result part: the nested type refuses the assignment at compile time", () => {
-  const marked: TextPart = { type: "text", text: "Milk", origin: { from: "turn" } };
-  const nested = (part: ResultPart): ResultPart => part;
-
-  // @ts-expect-error a TextPart is not a ResultPart
-  nested(marked);
-});
+// The control is the compiler's: a TextPart may carry an origin, which a result's nested part never does. The
+// typecheck over tests/ is the test; the runner strips the types and could fail nothing here.
+const marked: TextPart = { type: "text", text: "Milk", origin: { from: "turn" } };
+expectTypeOf(marked).not.toExtend<ResultPart>();

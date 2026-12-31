@@ -2,14 +2,15 @@
 // passed, a harness that called the model a different number of times than scripted but passed, a step list out
 // of order accepted, a {workspace} placeholder handed to the harness unfilled, or a turn the harness answered with
 // no model call dying on the log it never wrote instead of coming back with none, would each make the profile a
-// record of the wrong run or no record at all.
-import { beforeAll, expect, test } from "bun:test";
+// record of the wrong run or no record at all. The step types it dispatches on are checked at compile time below.
+import { beforeAll, expect, expectTypeOf, test } from "bun:test";
 import { mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Types } from "effect";
 import type { Binary } from "../../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
-import type { ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
+import type { ProbeStep, ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
 import {
   keepEvidence,
   type ProbeCapture,
@@ -22,6 +23,17 @@ import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import type { PickedFence } from "../../../../src/sandbox/fence/select/records.ts";
 import type { Sandbox } from "../../../../src/sandbox/process/run.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
+
+// The runner dispatches on a step's `type` alone, and TypeScript lets two union members share a tag: a second
+// `compact` shape would narrow to a union of both, compile through an exhaustive switch, and run as the first with
+// no error anywhere. The source cannot say "one shape per tag", so the typecheck says it here: no tag names a
+// union of shapes, over a step union that has members at all (an empty union shares no tag either).
+type SharedTag = {
+  [T in ProbeStep["type"]]: Types.IsUnion<Extract<ProbeStep, { type: T }>> extends true ? T : never;
+}[ProbeStep["type"]];
+
+expectTypeOf<SharedTag>().toBeNever();
+expectTypeOf<ProbeStep>().not.toBeNever();
 
 const NOTES = { root: "workspace", path: "notes.txt", text: "Milk, eggs, bread.\n" } as const;
 // One scripted call as requests.jsonl keeps it, hand-written.
