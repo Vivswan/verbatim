@@ -60,8 +60,12 @@ interface Loaded {
   readonly ajv: Ajv2020;
 }
 
-// The schema a `key#/pointer` reference names: an object node, or a boolean schema.
-function nodeAt(documents: Documents, ref: string): JsonObject | boolean {
+/**
+ * The schema a `key#/pointer` reference names: an object node, or a boolean schema.
+ *
+ * @throws {Error} the key names no document, or the pointer no node in it
+ */
+export function nodeAt(documents: Documents, ref: string): JsonObject | boolean {
   const hash = ref.indexOf("#");
   const document = documents[ref.slice(0, hash)];
   const segments = pointer.parse(ref.slice(hash + 1));
