@@ -934,29 +934,42 @@ test("an unanswered call gets an aborted output of its kind after it, and an orp
   expect(paired[1]?.origin).toEqual(paired[0]?.origin);
 });
 
-// Measured on codex 0.180.0 under unshare, on a hand-authored rollout of ten outputs: as an item joins the history
-// on replay (`record_item_with_metadata` through `truncate_function_output_payload`), a tool output's list body
-// loses every empty `input_text` element at any place, a lone one leaving `[]`; a string body, a list whose line
-// carries `tool_audio_budget_applied` (history.rs L911-921), and a checkpoint's replacement history stand.
-test("a replayed tool output's list body loses its empty text elements at any place, a lone one leaving an empty list; a string body, a budgeted output and a checkpoint's replacement stand", () => {
-  const text = (value: string): JsonObject => ({ type: "input_text", text: value });
-  const call = (type: string, callId: string): ReplayItem => ({
+function text(value: string): JsonObject {
+  return { type: "input_text", text: value };
+}
+
+function call(type: string, callId: string): ReplayItem {
+  return {
     kind: "response_item",
     entry: replayed(
       type === "function_call"
         ? { type, call_id: callId, name: "exec_command", arguments: "{}" }
         : { type, call_id: callId, name: "exec", input: "x" },
     ),
-  });
-  const answer = (
-    type: string,
-    callId: string,
-    output: JsonObject[] | string,
-    metadata?: JsonObject,
-  ): ReplayItem => ({
-    kind: "response_item",
-    entry: replayed({ type, call_id: callId, output }, metadata),
-  });
+  };
+}
+
+function answer(
+  type: string,
+  callId: string,
+  output: JsonObject[] | string,
+  metadata?: JsonObject,
+): ReplayItem {
+  return { kind: "response_item", entry: replayed({ type, call_id: callId, output }, metadata) };
+}
+
+// The outputs of a replayed history's tool answers, in order.
+function outputs(history: readonly OriginatedItem[]): unknown[] {
+  return history.flatMap((entry) =>
+    typeof entry.item.call_id === "string" && "output" in entry.item ? [entry.item.output] : [],
+  );
+}
+
+// Measured on codex 0.180.0 under unshare, on a hand-authored rollout of ten outputs: as an item joins the history
+// on replay (`record_item_with_metadata` through `truncate_function_output_payload`), a tool output's list body
+// loses every empty `input_text` element at any place, a lone one leaving `[]`; a string body, a list whose line
+// carries `tool_audio_budget_applied` (history.rs L911-921), and a checkpoint's replacement history stand.
+test("a replayed tool output's list body loses its empty text elements at any place, a lone one leaving an empty list; a string body, a budgeted output and a checkpoint's replacement stand", () => {
   const pairs = [
     call("custom_tool_call", "c1"),
     answer("custom_tool_call_output", "c1", [text("a"), text(""), text("b")]),
@@ -977,10 +990,6 @@ test("a replayed tool output's list body loses its empty text elements at any pl
     call("function_call", "c8"),
     answer("function_call_output", "c8", [text("")], { tool_audio_budget_applied: true }),
   ];
-  const outputs = (history: readonly OriginatedItem[]): unknown[] =>
-    history.flatMap((entry) =>
-      typeof entry.item.call_id === "string" && "output" in entry.item ? [entry.item.output] : [],
-    );
 
   expect(outputs(reconstructRollout([user("u1"), ...pairs], false).history)).toEqual([
     [text("a"), text("b")],
@@ -999,4 +1008,39 @@ test("a replayed tool output's list body loses its empty text elements at any pl
         .history,
     ),
   ).toEqual([[text("a"), text(""), text("b")]]);
+});
+
+// A line's `fallback_token_limit_override` is the token budget the output was recorded under, which Codex reads as
+// `history_truncation_token_limit` (history/src/lib.rs L168-175) and cuts the output to again on replay
+// (history.rs L911-921, `TruncationPolicy::Tokens`): a list body charged text by text with the omission notice, a
+// string body cut around the removed-tokens notice; a line flagged `tool_audio_budget_applied` stands whatever its
+// budget, and a budget the output fits stands it whole less the empty elements.
+test("a replayed tool output is cut to the token budget its line persisted: a list body to the omission notice, a string body around the removed-tokens notice; a flagged line and a fitting budget stand", () => {
+  const pairs = [
+    call("function_call", "c1"),
+    answer("function_call_output", "c1", [text("a"), text("b")], {
+      fallback_token_limit_override: 1,
+    }),
+    call("custom_tool_call", "c2"),
+    answer("custom_tool_call_output", "c2", "abcdefghij", { fallback_token_limit_override: 1 }),
+    call("function_call", "c3"),
+    answer("function_call_output", "c3", [text("a"), text("b")], {
+      fallback_token_limit_override: 1,
+      tool_audio_budget_applied: true,
+    }),
+    call("function_call", "c4"),
+    answer("function_call_output", "c4", [text("a"), text(""), text("b")], {
+      fallback_token_limit_override: 5,
+    }),
+    call("custom_tool_call", "c5"),
+    answer("custom_tool_call_output", "c5", "abcd", { fallback_token_limit_override: 1 }),
+  ];
+
+  expect(outputs(reconstructRollout([user("u1"), ...pairs], false).history)).toEqual([
+    [text("a"), text("[omitted 1 text items ...]")],
+    "ab\u20262 tokens truncated\u2026ij",
+    [text("a"), text("b")],
+    [text("a"), text("b")],
+    "abcd",
+  ]);
 });

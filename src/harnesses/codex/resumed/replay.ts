@@ -22,11 +22,12 @@ import {
 } from "../../../shared/json.ts";
 import {
   PASSTHROUGH_KEY,
+  type PairKind,
   type ResponseItemMetadata,
   type WorldStateLine,
 } from "../harness/records.ts";
 import { type OriginatedItem, recordList, stringList } from "../request/wire.ts";
-import { isBaseFragmentItem, OUTPUT_KIND_BY_CALL } from "../store/items.ts";
+import { isBaseFragmentItem, OUTPUT_KIND_BY_CALL, type OutputOfCall } from "../store/items.ts";
 import {
   foldWorld,
   trimLeadingWhiteSpace,
@@ -34,6 +35,7 @@ import {
   trimWhiteSpace,
   uuidSpelled,
 } from "../store/util.ts";
+import { inputText, truncatedOutputItems, truncatedToTokens } from "./truncate.ts";
 
 // Codex's events on the wire (`EventMsg` in protocol/src/protocol.rs, `rename_all = "snake_case"`, the two turn
 // events renamed).
@@ -95,14 +97,14 @@ const REBUILT_DEVELOPER_MARKERS: readonly (readonly [string, string])[] = [
 // The call kinds the replay pairs (`call_key` and `output_key`, normalize.rs L29-57): the writer's one table
 // (OUTPUT_KIND_BY_CALL, read off ITEM_KINDS), a local shell call answered as a function call, a tool search as
 // its own kind.
-const PAIR_BY_CALL: Readonly<Record<string, Pair>> = OUTPUT_KIND_BY_CALL;
-const PAIR_BY_OUTPUT: ReadonlyMap<string, CallKind> = new Map(
+const PAIR_BY_CALL: Readonly<Record<string, OutputOfCall>> = OUTPUT_KIND_BY_CALL;
+const PAIR_BY_OUTPUT: ReadonlyMap<string, PairKind> = new Map(
   Object.values(PAIR_BY_CALL).map((entry) => [entry.kind, entry.pair]),
 );
 
 // The outputs `record_item_with_metadata` truncates (history.rs L911-921): a function call's and a custom tool
 // call's; a tool search's output is no payload.
-const TRUNCATED_PAIRS: ReadonlySet<CallKind> = new Set(["function", "custom"]);
+const TRUNCATED_PAIRS: ReadonlySet<PairKind> = new Set(["function", "custom"]);
 
 // `InterAgentCommunication` (protocol/src/protocol.rs L971-987) as serde reads it: `AgentPath`'s grammar
 // (protocol/src/agent_path.rs: `/morpheus`, or `/root` with segments of lower-case letters, digits and underscores,
@@ -259,15 +261,6 @@ interface Scanned {
   readonly worldReplay: ReplayItem[];
   window: ContextWindow | undefined;
   pendingRollbackTurns: number;
-}
-
-type CallKind = "function" | "custom" | "search";
-
-/** A call kind's pairing: the pair key it shares with its output, the output's item kind and its synthetic id's prefix. */
-interface Pair {
-  readonly pair: CallKind;
-  readonly kind: string;
-  readonly prefix: string;
 }
 
 /** The first element of an XML text as `HookPromptXml` binds it: its `hook_run_id` attribute and its own text. */
@@ -445,12 +438,6 @@ export function isRetainedDelivery(entry: ReplayedItem): boolean {
     typeof marker === "string" &&
     (marker === DELIVERY_COMPLETE || marker.startsWith(DELIVERY_INCOMPLETE))
   );
-}
-
-function inputText(part: JsonValue): string | undefined {
-  return isJsonObject(part) && part.type === "input_text" && typeof part.text === "string"
-    ? part.text
-    : undefined;
 }
 
 function contentOf(item: JsonObject): JsonValue[] {
@@ -934,7 +921,7 @@ export function dropLastUserTurns(history: readonly ReplayedItem[], turns: numbe
 }
 
 // `call_key` and `output_key` (normalize.rs L29-57): a call id scoped to its pair kind, by PAIR_BY_CALL.
-function callKey(item: JsonObject): `${CallKind}:${string}` | undefined {
+function callKey(item: JsonObject): `${PairKind}:${string}` | undefined {
   const pair = PAIR_BY_CALL[String(item.type)]?.pair;
 
   return pair === undefined || typeof item.call_id !== "string"
@@ -942,7 +929,7 @@ function callKey(item: JsonObject): `${CallKind}:${string}` | undefined {
     : `${pair}:${item.call_id}`;
 }
 
-function outputKey(item: JsonObject): `${CallKind}:${string}` | undefined {
+function outputKey(item: JsonObject): `${PairKind}:${string}` | undefined {
   const pair = PAIR_BY_OUTPUT.get(String(item.type));
 
   return pair === undefined || typeof item.call_id !== "string"
@@ -963,7 +950,7 @@ function syntheticOutputId(prefix: string, call: JsonObject): Record<string, str
 // The output `ensure_call_outputs_present` inserts after an unanswered call (normalize.rs L109-163), in the key
 // order `ResponseItem` serializes (protocol/src/models.rs): an aborted text for a function or custom call, a
 // completed client search of no tools for a tool search call.
-function abortedOutput(call: JsonObject, pair: Pair): JsonObject {
+function abortedOutput(call: JsonObject, pair: OutputOfCall): JsonObject {
   const head = {
     type: pair.kind,
     ...syntheticOutputId(pair.prefix, call),
@@ -1032,24 +1019,37 @@ function worldOf(replay: readonly ReplayItem[]): JsonObject | undefined {
   );
 }
 
-// `record_item_with_metadata` (history.rs) truncates a tool output as the item joins the history on replay
-// (`truncate_function_output_payload`, the output-truncation crate), unless the line's metadata says the audio
-// budget was applied already (`tool_audio_budget_applied`): a list body loses every empty `input_text` element,
-// whatever its place. The cut to the token limit is not modelled, and a checkpoint's replacement history is
-// installed whole (`replace_annotated`).
+// `record_item_with_metadata` (history.rs L911-921) truncates a tool output as the item joins the history on
+// replay (`truncate_function_output_payload`), unless the line's metadata says the audio budget was applied
+// already (`tool_audio_budget_applied`): under the budget the line persisted (`fallback_token_limit_override`,
+// read as `history_truncation_token_limit`) a string body is cut to it and a list body charged against it; under
+// the thread's own limit, which is not modelled, a list body loses its empty `input_text` elements alone, every
+// output the probe recorded being within it. A checkpoint's replacement history is installed whole
+// (`replace_annotated`).
 function recordedOutput(entry: ReplayedItem): ReplayedItem {
   const { item } = entry.item;
   const pair = PAIR_BY_OUTPUT.get(String(item.type));
   const budgeted = entry.metadata?.tool_audio_budget_applied === true;
-  if (budgeted || pair === undefined || !TRUNCATED_PAIRS.has(pair) || !Array.isArray(item.output)) {
-    return entry;
+  if (budgeted || pair === undefined || !TRUNCATED_PAIRS.has(pair)) return entry;
+
+  const limit = entry.metadata?.fallback_token_limit_override;
+  if (typeof item.output === "string") {
+    return limit === undefined
+      ? entry
+      : setIn(entry, ["item", "item", "output"], truncatedToTokens(item.output, limit));
   }
+  if (!Array.isArray(item.output)) return entry;
 
-  const output = item.output.filter((element) => inputText(element) !== "");
+  const stored = item.output;
+  const output =
+    limit === undefined
+      ? stored.filter((element) => inputText(element) !== "")
+      : truncatedOutputItems(stored, limit);
+  // A kept element is the stored object itself, so an output cut nowhere reads element for element.
+  const unchanged =
+    output.length === stored.length && output.every((element, index) => element === stored[index]);
 
-  return output.length === item.output.length
-    ? entry
-    : setIn(entry, ["item", "item", "output"], output);
+  return unchanged ? entry : setIn(entry, ["item", "item", "output"], output);
 }
 
 // L563-656: the checkpoint's replacement history, then the lines after it: an item joins, a compaction with a

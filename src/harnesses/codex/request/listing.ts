@@ -30,9 +30,12 @@ export interface ListedSkill {
   readonly absolute: string;
 }
 
+/** Codex's bytes a token (`APPROX_BYTES_PER_TOKEN`, `utils/string/src/truncate.rs`), the one conversion its estimates and budgets share (`approx_bytes_for_tokens`). */
+export const BYTES_PER_TOKEN = 4n;
+
 /** Codex's token estimate of a byte count (`approx_tokens_from_byte_count`, `utils/string/src/truncate.rs`): the bytes over four, rounded up. */
 export function approximateTokens(bytes: bigint): bigint {
-  return (bytes + 3n) / 4n;
+  return (bytes + BYTES_PER_TOKEN - 1n) / BYTES_PER_TOKEN;
 }
 
 /** The estimate of a text, its UTF-8 bytes counted (`approx_token_count`). */
