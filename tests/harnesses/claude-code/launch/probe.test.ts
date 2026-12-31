@@ -1,6 +1,7 @@
 // What the probe suites owe other parts: paths the runner can place, an Edit of a file read first as the harness's
-// tool requires, two members with different skills so the listing is seen computed, and the memory file where the
-// store's slug rule puts it. None of these is visible in the suite data alone.
+// read-before-edit check requires of its strictest models, two members with different skills so the listing is
+// seen computed, and the memory file where the store's slug rule puts it. None of these is visible in the suite
+// data alone.
 import { expect, test } from "bun:test";
 import { homeUnder } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { PROBE } from "../../../../src/harnesses/claude-code/launch/probe.ts";
@@ -39,7 +40,12 @@ function suite(name: string): { steps: readonly ProbeStep[]; calls: ModelStep["t
   return { steps: found.steps, calls: modelSteps(found.steps).flatMap((step) => step.tool_calls) };
 }
 
-// The Edit calls of `calls` whose file no earlier Read of the list named: the harness's Edit tool refuses those.
+// The Edit calls of `calls` whose file no earlier Read of the list named. The harness's read-before-edit check
+// refuses such an Edit under Claude Opus 4.6, Claude Haiku 4.5 and older models; a newer model may edit an unread
+// file when reading it needs no permission prompt and the Read tool is available, and a Bash view of the file
+// (cat, head, sed -n 'X,Yp', grep and the like, one file, no pipe or redirect, and it printed some of the file's
+// text) counts as the read (the tools reference, Edit). The suites run under whatever model the build names, so
+// each reads with the Read tool before it edits, and the check here looks for that Read alone.
 function unreadEdits(calls: readonly ToolCall[]): ToolCall[] {
   return calls.filter(
     (call, at) =>
@@ -53,7 +59,7 @@ function unreadEdits(calls: readonly ToolCall[]): ToolCall[] {
   );
 }
 
-test("every suite reads a file before it edits it, as the harness's Edit tool requires", () => {
+test("every suite reads a file with the Read tool before it edits it, so the harness's read-before-edit check passes under every model", () => {
   const edits = PROBE.flatMap((candidate) =>
     suite(candidate.name).calls.filter((call) => call.name === "Edit"),
   );
