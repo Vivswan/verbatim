@@ -10,7 +10,7 @@ import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import { versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { OPENCODE_VERSION } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { walk } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import {
   buildStore,
@@ -48,8 +48,8 @@ for (const { name, edit, says } of CASES) {
     try {
       const schema = fixture<SchemaFixture>("schema.json");
       buildStore(home, { ...schema, statements: schema.statements.map(edit) }, {});
-      expect(() => locate(home)).toThrow(says);
-      expect(() => locate(home)).toThrow(`this plug-in is verified at ${OPENCODE_VERSION}`);
+      expect(() => pick(home)).toThrow(says);
+      expect(() => pick(home)).toThrow(`this plug-in is verified at ${OPENCODE_VERSION}`);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -82,7 +82,7 @@ test("rows other versions wrote read, each trajectory carrying its row's, named 
 test("a home without a store refuses with the path it looked at", () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-schema-"));
   try {
-    expect(() => locate(home)).toThrow(`no OpenCode store at ${home}`);
+    expect(() => pick(home)).toThrow(`no OpenCode store at ${home}`);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

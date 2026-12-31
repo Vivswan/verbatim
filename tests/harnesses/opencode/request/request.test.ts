@@ -37,8 +37,6 @@ import {
   slotSite,
   unstableSpan,
 } from "../../../../src/harnesses/opencode/request/request.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { findSlots } from "../../../../src/profile/measure/slots.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
@@ -63,6 +61,7 @@ import {
   CHAT_PROFILE,
   PROFILE,
   RESPONSES_PROFILE,
+  readStore,
   SECOND_PIXEL,
   tableRows,
 } from "../harness/store.ts";
@@ -1749,7 +1748,7 @@ test("a response moved to another model leaves the record's variant behind, so i
       workspace: place.workspace,
       tree: place.workspace,
     });
-    const written = await read(locate(home, files.sessionId));
+    const written = await readStore(home, files.sessionId);
     const again = derive(written, { type: "user", text: "More." }, place, {
       model: "claude-opus-5",
     });

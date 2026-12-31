@@ -9,8 +9,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
 import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
@@ -20,6 +18,7 @@ import {
   fixture,
   PROFILE,
   type RowsFixture,
+  readStore,
   type SchemaFixture,
   tableRows,
 } from "../../../harnesses/opencode/harness/store.ts";
@@ -105,7 +104,7 @@ test.skipIf(installed() === undefined)(
         fixture<SchemaFixture>("schema.json"),
         fixture<RowsFixture>("session.json"),
       );
-      const document = await read(locate(source));
+      const document = await readStore(source);
       const [first] = document.trajectory.trajectories;
       if (first === undefined) throw new Error("the fixture has no trajectory");
 

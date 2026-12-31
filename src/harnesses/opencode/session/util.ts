@@ -1,6 +1,5 @@
-// What read, write, and locate share: a session location, the store opened on a copy of the database file and its
-// WAL sidecars, the schema check that refuses tables other than the verified ones by name, and the model a row's
-// JSON names.
+// What read, write, and locate share: the store opened on a copy of the database file and its WAL sidecars, the
+// schema check that refuses tables other than the verified ones by name, and the model a row's JSON names.
 
 import { copyFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -18,14 +17,6 @@ import {
   type Table,
 } from "../harness/records.ts";
 import { isMessageModel } from "../store/record-schema.ts";
-
-const LOCATION_SEPARATOR = "#";
-
-/** Where a session is: the database file and the session's id in it. */
-export interface SessionLocation {
-  readonly database: string;
-  readonly sessionId: string;
-}
 
 /** The model a row's JSON column names, as the record schema spells one; none for a null column or a value off that shape. */
 export function sessionModelOf(column: string | null): MessageModel | undefined {
@@ -50,27 +41,6 @@ function columnsOf(db: DatabaseSync, table: Table): string[] {
 /** The database file under a home. */
 export function databasePath(home: string): string {
   return join(home, ...DATA_DIR, DATABASE_FILE);
-}
-
-/** Print a location as one path string, `<database>#<session id>`. */
-export function printLocation(location: SessionLocation): string {
-  return `${location.database}${LOCATION_SEPARATOR}${location.sessionId}`;
-}
-
-/**
- * Split a location string back into its database and session id.
- *
- * @throws {Error} the string has no `#<session id>` suffix
- */
-export function parseLocation(path: string): SessionLocation {
-  const at = path.lastIndexOf(LOCATION_SEPARATOR);
-  if (at <= 0 || at === path.length - 1) {
-    throw new Error(
-      `malformed OpenCode session location ${JSON.stringify(path)}; expected <database>#<session id>`,
-    );
-  }
-
-  return { database: path.slice(0, at), sessionId: path.slice(at + 1) };
 }
 
 /**

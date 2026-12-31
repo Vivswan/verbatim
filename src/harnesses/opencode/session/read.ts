@@ -55,7 +55,7 @@ import {
   WITHIN_MODEL_SWITCH,
 } from "../harness/records.ts";
 import { inlineItemFault } from "../store/record-schema.ts";
-import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
+import { databasePath, openStoreCopy } from "./util.ts";
 
 // The rows of one open store, by the key each is looked up by; blobFile is the file the store keeps a blob's
 // bytes in, by the hex hash a media reference names.
@@ -551,26 +551,6 @@ function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
   } as const;
 
   return { trajectory, blobs: blobs as Blobs, writtenBy };
-}
-
-/**
- * Read one OpenCode session and every session under it into an ATIF document.
- *
- * @param path - the location `locate` printed: `<database>#<session id>`
- * @returns the root session as a trajectory, each subagent session as a sibling trajectory, and the attachments'
- *   bytes as blobs by digest
- * @throws {Error} the store is missing, its tables are not the verified ones, or it has no such session
- */
-export async function read(path: string): Promise<SessionDocument> {
-  const location = parseLocation(path);
-  using store = openStoreCopy(location.database);
-  const rows = reader(store.db, dirname(location.database));
-  const root = rows.session(location.sessionId);
-  if (root === undefined) {
-    throw new Error(`no session ${location.sessionId} in ${location.database}`);
-  }
-
-  return documentOf(rows, root);
 }
 
 /**

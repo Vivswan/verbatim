@@ -1,8 +1,8 @@
 // The store members the core calls by id alone: an id minted without the `ses_` prefix the harness demands, a read
 // that threw for a home with no store or a store without the session instead of saying none yet, a file list that
 // left a WAL sidecar behind, or a pick of a child session would each break the probe before its first turn. The
-// locate tests in read.test.ts cover the location string, and the registry test the lines every plug-in keeps (a
-// fresh id each mint, none yet in an empty home); here the by-id members' own grammar and a store without the session.
+// registry test holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home); here the
+// by-id members' own grammar, the pick of the only root, a store without the session, and the file list.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,16 +1,14 @@
-// Where a session is under a home: the one database file, and the session id in it, printed as one location
-// string the reader takes back apart. With an id the location is computed alone, whether or not the harness has
-// written the session yet; without one the store is searched for the home's only top-level session. The session a
-// home means when none is named, and the files that hold one, the database and whichever WAL sidecars are beside
-// it, are here too, and `lay`, the inverse: a database the harness wrote, put where locate finds it, its sidecars
-// and blobs with it.
+// Where a session is under a home: the one database file, and the session id in it. The session a home means when
+// none is named is its only top-level session; the files that hold one are the database and whichever WAL sidecars
+// are beside it; and `lay` is the inverse of a read: a database the harness wrote, put where the store is looked
+// for, its sidecars and blobs with it.
 
 import { cp } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { copySqlite, isDirectorySync, isPresent, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { BLOBS_DIR, type MessageModel } from "../harness/records.ts";
-import { databasePath, openStoreCopy, printLocation, sessionModelOf } from "./util.ts";
+import { databasePath, openStoreCopy, sessionModelOf } from "./util.ts";
 
 const SESSION_BY_ID = "SELECT model FROM session_v2 WHERE id = ?";
 // The newest assistant message's model, the harness's next candidate when the row names none (2.7.0 session/store.ts
@@ -65,23 +63,6 @@ function onlyRoot(database: string, db: DatabaseSync): string {
   }
 
   return only.id;
-}
-
-/**
- * The location of a session under a home.
- *
- * @param id - the session id; absent means the home's only top-level session
- * @returns `<database>#<session id>`
- * @throws {Error} no id was given and the store is missing, its tables not the verified ones, or holds no or several top-level
- *   sessions
- */
-export function locate(home: string, id?: string): string {
-  const database = databasePath(home);
-  if (id !== undefined) return printLocation({ database, sessionId: id });
-
-  using store = openStoreCopy(database);
-
-  return printLocation({ database, sessionId: onlyRoot(database, store.db) });
 }
 
 /**

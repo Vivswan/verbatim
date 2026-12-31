@@ -27,8 +27,6 @@ import {
 } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
@@ -51,6 +49,7 @@ import {
   messageRow,
   PROFILE,
   type RowsFixture,
+  readStore,
   type SchemaFixture,
   SECOND_PIXEL,
   stepWithId,
@@ -80,7 +79,7 @@ test(
         project: (rows.project ?? []).map((row) => ({ ...row, id: minted })),
         session_v2: (rows.session_v2 ?? []).map((row) => ({ ...row, project_id: minted })),
       });
-      const document = await read(locate(source));
+      const document = await readStore(source);
       const [project] = rows.project ?? [];
       if (project === undefined) throw new Error("the fixture has no project row");
 
@@ -196,7 +195,7 @@ test(
       ).rejects.toThrow(
         `${HARNESS_NAME} refuses trajectory_id: session ses_fresh00000000000000000000001 is already in`,
       );
-      const back = await read(locate(home, files.sessionId));
+      const back = await readStore(home, files.sessionId);
       expect(back.trajectory.trajectories).toHaveLength(1);
       expect(tableRows(files.paths[0] ?? "", "session_v2", "id")).toHaveLength(1);
     } finally {
@@ -477,7 +476,7 @@ test(
         return { ...row, data: { ...rest, cost: 0.25 } };
       });
       buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
-      const document = await read(locate(source));
+      const document = await readStore(source);
       const [entry] = document.trajectory.trajectories;
       if (entry === undefined) throw new Error("the fixture has no trajectory");
 
@@ -498,7 +497,7 @@ test(
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
-      const back = await read(locate(join(root, "less"), files.sessionId));
+      const back = await readStore(join(root, "less"), files.sessionId);
       expect(back.trajectory.trajectories[0]?.steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -523,7 +522,7 @@ test(
         return { ...row, data: { ...rest, cost: 0.25 } };
       });
       buildStore(join(root, "source"), fixture<SchemaFixture>("schema.json"), rows);
-      const document = await read(locate(join(root, "source")));
+      const document = await readStore(join(root, "source"));
       // An empty extensions map is refused by its path (the shared leaf check: no store carries one); dropped, the
       // cost-only usage writes back as read.
       const withExtensions = editStep(
@@ -546,7 +545,7 @@ test(
           tree: WORKSPACE,
         },
       );
-      const back = await read(locate(join(root, "ext"), files.sessionId));
+      const back = await readStore(join(root, "ext"), files.sessionId);
       expect(back.trajectory.trajectories[0]?.steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
 
       const withZero = editStep(document, stepWithId("msg_example0000000000000000a2"), (step) => ({
@@ -562,7 +561,7 @@ test(
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
-      const reduced = await read(locate(join(root, "less"), again.sessionId));
+      const reduced = await readStore(join(root, "less"), again.sessionId);
       expect(reduced.trajectory.trajectories[0]?.steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -584,7 +583,7 @@ test(
         fixture<SchemaFixture>("schema.json"),
         fixture<RowsFixture>("session.json"),
       );
-      const document = await read(locate(join(root, "source")));
+      const document = await readStore(join(root, "source"));
       const withRecord = (step: Step, patch: (record: JsonObject) => JsonObject): Step => {
         const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
         const record = (payload.record ?? {}) as JsonObject;
@@ -649,10 +648,10 @@ test(
       const rows = mediaRows((file) => ({ ...file, description: "a dot", mention: MENTION }));
       const home = join(root, "source");
       const database = buildStore(home, fixture<SchemaFixture>("schema.json"), rows);
-      await expect(read(locate(home))).rejects.toThrow(`media:${MEDIA_HASH}`);
+      await expect(readStore(home)).rejects.toThrow(`media:${MEDIA_HASH}`);
 
       withBlob(database);
-      const document = await read(locate(home));
+      const document = await readStore(home);
       const step = document.trajectory.trajectories[0]?.steps.find(stepWithId(U2));
       const image = step?.content?.[1];
       expect(image?.type === "image" ? image.source.digest : undefined).toBe(
@@ -690,7 +689,7 @@ test(
       });
       // The record kept the bytes' digest under `data`, as it does for inline bytes, so the written store reads
       // back as the document less the reference: nothing of the entry went beside the path named.
-      const back = await read(locate(join(root, "inline"), files.sessionId));
+      const back = await readStore(join(root, "inline"), files.sessionId);
       const recordOf = (made: SessionDocument): unknown =>
         verbatimExtension("step", made.trajectory.trajectories[0]?.steps.find(stepWithId(U2)) ?? {})
           ?.record.files;
@@ -727,7 +726,7 @@ test(
         fixture<SchemaFixture>("schema.json"),
         fixture<RowsFixture>("session.json"),
       );
-      const document = await read(locate(join(root, "source")));
+      const document = await readStore(join(root, "source"));
       const broken = editStep(document, stepWithId(U2), (step) => {
         const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
         const record = (payload.record ?? {}) as JsonObject;
@@ -809,7 +808,7 @@ test(
       });
     const home = join(root.path, "source");
     withBlob(buildStore(home, fixture<SchemaFixture>("schema.json"), twins("dot.png")));
-    const document = await read(locate(home));
+    const document = await readStore(home);
     const twinGone = editStep(document, stepWithId(U2), (step) => ({
       ...step,
       content: (step.content ?? []).slice(0, 2),
@@ -834,7 +833,7 @@ test(
 
     const nameless = join(root.path, "nameless");
     withBlob(buildStore(nameless, fixture<SchemaFixture>("schema.json"), twins(undefined)));
-    const unnamed = await read(locate(nameless));
+    const unnamed = await readStore(nameless);
     const misnamed = editStep(unnamed, stepWithId(U2), (step) => ({
       ...step,
       content: (step.content ?? []).map((part, index) =>
@@ -865,7 +864,7 @@ test(
     try {
       const home = join(root, "source");
       withBlob(buildStore(home, fixture<SchemaFixture>("schema.json"), mediaRows()));
-      const document = await read(locate(home));
+      const document = await readStore(home);
       const moved = editStep(document, stepWithId(U2), (step) => ({
         ...step,
         content: [...(step.content ?? [])].reverse(),
@@ -931,7 +930,7 @@ test.each([
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(join(root.path, "target")));
+    const back = await readStore(join(root.path, "target"));
     expect(written.paths.length).toBeGreaterThan(0);
     expect(back.trajectory.trajectories[0]?.steps[index]?.start_time).toBe(moved);
   },
@@ -964,7 +963,7 @@ test("a millisecond spelled with ten fraction digits writes the column its digit
     tree: WORKSPACE,
   });
   const row = tableRows(written.paths[0] ?? "", "session_message", "seq").find(messageRow(A1));
-  const back = await read(locate(home));
+  const back = await readStore(home);
   expect([row?.time_created, back.trajectory.trajectories[0]?.steps[index]?.start_time]).toEqual([
     Date.parse(start) + 1,
     `${whole}.001Z`,
@@ -1012,7 +1011,7 @@ test("a completed response whose only call is refused keeps its stop reason and 
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = hydrate((await read(locate(home))).trajectory).trajectories[0];
+    const back = hydrate((await readStore(home)).trajectory).trajectories[0];
 
     expect(back?.steps[last]?.stop_reason).toBe("completed");
     expect(back?.trajectory.status).toBe("completed");

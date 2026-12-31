@@ -21,8 +21,6 @@ import {
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UNSPELLED_ID, UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { recordFault } from "../../../../src/harnesses/opencode/store/record-schema.ts";
@@ -47,6 +45,7 @@ import {
   fixtureDocument,
   PROFILE,
   type RowsFixture,
+  readStore,
   type SchemaFixture,
   tableRows,
   withReasoningRow,
@@ -205,7 +204,7 @@ test("an inline item off the 2.7.0 part union takes the record whole, and the st
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(join(root, "reduced"), files.sessionId));
+    const back = await readStore(join(root, "reduced"), files.sessionId);
     const step = rootSteps(back)[at];
     expect(step?.source).toBe("agent");
     expect(step?.content).toBeUndefined();
@@ -234,7 +233,7 @@ test("an inline list the step's parts no longer answer to is not reused: the row
         (row) => row.message_id === A1,
       ),
     ).toBe(false);
-    const back = await read(locate(join(root, "emptied"), files.sessionId));
+    const back = await readStore(join(root, "emptied"), files.sessionId);
     const step = rootSteps(back).find(stepWithId(A1));
     expect(step?.content).toBeUndefined();
     expect(step?.actions).toBeUndefined();
@@ -242,7 +241,7 @@ test("an inline list the step's parts no longer answer to is not reused: the row
     // Parts read from the row's list, the text edited in the step and in its own record alike: the part reads
     // as its record, but the row's list still says the old text, so the parts take rows with the new one.
     buildStore(join(root, "source"), fixture<SchemaFixture>("schema.json"), inlineRows());
-    const document = await read(locate(join(root, "source")));
+    const document = await readStore(join(root, "source"));
     const edited = editStep(document, stepWithId(A1), (step) => ({
       ...step,
       content: (step.content ?? []).map((part) => {
@@ -277,7 +276,7 @@ test("an inline list the step's parts no longer answer to is not reused: the row
     expect(
       parts.map((row) => JSON.parse(String(row.data)).text ?? JSON.parse(String(row.data)).id),
     ).toEqual(["Reading it again.", READ_1]);
-    const reread = await read(locate(join(root, "edited"), written.sessionId));
+    const reread = await readStore(join(root, "edited"), written.sessionId);
     expect(rootSteps(reread).find(stepWithId(A1))?.content?.[0]).toMatchObject({
       type: "text",
       text: "Reading it again.",
@@ -303,7 +302,7 @@ test("a failed call's error keeps the status, response body, and retry delay the
       ...rows,
       session_part: parts,
     });
-    const document = await read(locate(join(root, "source")));
+    const document = await readStore(join(root, "source"));
     const failed = rootSteps(document)
       .flatMap((step) => step.actions ?? [])
       .find((action) => action.action_id === READ_2);
@@ -326,7 +325,7 @@ test("a failed call's error keeps the status, response body, and retry delay the
     }
     // The steps read back as they were (the project id is the harness's own digest, so the header's record is not
     // compared), the provider's keys under the failed call's record included.
-    const back = await read(locate(join(root, "target"), files.sessionId));
+    const back = await readStore(join(root, "target"), files.sessionId);
     expect(rootSteps(back)).toEqual(rootSteps(document));
   });
 });
@@ -367,7 +366,7 @@ test("a usage on a user row, or on a running compaction row, is off the reader's
 test("the reader's arguments and data payloads are its own copies: an edit in place leaves the record as read, and the writer renders the edited call", async () => {
   await inScratch("snapshots", async (root) => {
     buildStore(join(root, "source"), fixture<SchemaFixture>("schema.json"), withReasoningRow());
-    const document = await read(locate(join(root, "source")));
+    const document = await readStore(join(root, "source"));
     const call = rootSteps(document)
       .flatMap((step) => step.actions ?? [])
       .find((action) => action.action_id === READ_1);
@@ -648,7 +647,7 @@ test.each([
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
-      const back = await read(locate(root, files.sessionId));
+      const back = await readStore(root, files.sessionId);
       const step = rootSteps(back)[1];
       const holders = { step, call: step?.actions?.[0], part: step?.content?.[0] };
       const holder = holders[label];
@@ -810,7 +809,7 @@ test("a key inside the header's harness goes by its path, and a harness that is 
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(root, files.sessionId));
+    const back = await readStore(root, files.sessionId);
     const payload =
       back.trajectory.trajectories[0]?.trajectory.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
     expect(isJsonObject(payload) ? payload.harness : undefined).toEqual({
@@ -913,7 +912,7 @@ test.each([["bad"], [null]])(
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
-      const back = await read(locate(root, files.sessionId));
+      const back = await readStore(root, files.sessionId);
       const part = rootSteps(back)[at]?.content?.at(-1);
       expect(part).toMatchObject({
         type: "data",
@@ -996,7 +995,7 @@ test("a child trajectory whose id is not well formed goes whole with the session
       tree: WORKSPACE,
     });
     expect(files.sessionId).toBe(paired);
-    const back = await read(locate(scratch, files.sessionId));
+    const back = await readStore(scratch, files.sessionId);
     expect(back.trajectory.trajectories[0]?.trajectory_id).toBe(paired);
   });
 });
@@ -1012,7 +1011,7 @@ test("a failed compaction given an empty compaction stands, its trigger the stor
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(root, files.sessionId));
+    const back = await readStore(root, files.sessionId);
     expect(rootSteps(back)[4]?.compaction).toEqual({ trigger: "auto" });
   });
 });
@@ -1110,7 +1109,7 @@ async function mixedInline(
   extra: JsonObject = {},
 ): Promise<{ given: SessionDocument; at: number }> {
   buildStore(source, fixture<SchemaFixture>("schema.json"), inlineRows(extra));
-  const document = await read(locate(source));
+  const document = await readStore(source);
 
   return {
     given: editStep(document, stepWithId(A1), edit),
@@ -1145,7 +1144,7 @@ test.each([
         (row) => row.message_id === A1,
       );
       expect(rows.map((row) => row.type)).toEqual(["text", "tool"]);
-      const back = await read(locate(join(root, "target"), files.sessionId));
+      const back = await readStore(join(root, "target"), files.sessionId);
       const step = rootSteps(back)[at];
       expect(step?.content?.map((part) => part.type)).toEqual(["text", "action"]);
       const call = step?.actions?.[0];
@@ -1182,7 +1181,7 @@ test("an empty map inside a part record's native data is kept with the record an
       (candidate) => candidate.message_id === A1 && candidate.ordinal === 0,
     );
     expect(row).toEqual({ type: "text", text: "Reading it.", native: { extensions: {} } });
-    const back = await read(locate(root, files.sessionId));
+    const back = await readStore(root, files.sessionId);
     const part = rootSteps(back)[at]?.content?.[0];
     expect(verbatimExtension("part", part ?? {})?.record).toMatchObject({
       native: { extensions: {} },
@@ -1218,7 +1217,7 @@ test("an inline call's edited arguments take the parts to rows, the new input wr
     ).toMatchObject({
       input: { path: "edited.txt" },
     });
-    const back = await read(locate(join(root, "target"), files.sessionId));
+    const back = await readStore(join(root, "target"), files.sessionId);
     expect(rootSteps(back)[at]?.actions?.[0]?.arguments).toEqual({ path: "edited.txt" });
   });
 });
@@ -1251,7 +1250,7 @@ test("an unedited step mixing one row part with one inline part reads back lossl
         .filter((row) => row.message_id === A1)
         .map((row) => row.type),
     ).toEqual(["text", "tool"]);
-    const back = await read(locate(join(root, "target"), files.sessionId));
+    const back = await readStore(join(root, "target"), files.sessionId);
     const exposed = rootSteps(given)[at];
     const reread = rootSteps(back)[at];
     if (exposed === undefined || reread === undefined) throw new Error("the mixed step is gone");
@@ -1290,7 +1289,7 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(join(root, "text"), files.sessionId));
+    const back = await readStore(join(root, "text"), files.sessionId);
     expect(rootSteps(back)[text.at]?.content?.map((part) => part.type)).toEqual(["action"]);
     expect(rootSteps(back)[text.at]?.actions?.[0]?.output).toBeUndefined();
 
@@ -1323,7 +1322,7 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
         tree: WORKSPACE,
       },
     );
-    const reread = await read(locate(join(root, "call"), written.sessionId));
+    const reread = await readStore(join(root, "call"), written.sessionId);
     expect(rootSteps(reread)[call.at]?.content?.map((part) => part.type)).toEqual(["text"]);
     expect(rootSteps(reread)[call.at]?.actions).toBeUndefined();
 
@@ -1351,7 +1350,7 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const again = await read(locate(join(root, "data"), made.sessionId));
+    const again = await readStore(join(root, "data"), made.sessionId);
     expect(rootSteps(again)[data.at]?.content?.map((part) => part.type)).toEqual(["text"]);
   });
 });
@@ -1359,7 +1358,7 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
 test("an inline part's record is its own copy of the row's item, so an edit of one in place leaves the other as read", async () => {
   await inScratch("inline-copies", async (root) => {
     buildStore(join(root, "source"), fixture<SchemaFixture>("schema.json"), inlineRows());
-    const document = await read(locate(join(root, "source")));
+    const document = await readStore(join(root, "source"));
     const step = rootSteps(document).find(stepWithId(A1));
     const call = step?.actions?.find((action) => action.action_id === READ_1);
     const state = verbatimExtension("action", call ?? {})?.record.state;

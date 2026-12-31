@@ -25,8 +25,6 @@ import {
 } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { WITHIN_MODEL_SWITCH } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
@@ -46,6 +44,7 @@ import {
   messageRow,
   PROFILE,
   type RowsFixture,
+  readStore,
   rewritten,
   type SchemaFixture,
   SECOND_PIXEL,
@@ -74,7 +73,7 @@ test("an edited step wins over the identity record it still carries: its times, 
   const target = join(root, "target");
   try {
     buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const [root] = document.trajectory.trajectories;
     if (root === undefined) throw new Error("the fixture has no trajectory");
 
@@ -140,7 +139,7 @@ test("edited action times set the part row's times, the embedded ones included",
   const target = join(root, "target");
   try {
     buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const [first] = document.trajectory.trajectories;
     if (first === undefined) throw new Error("the fixture has no trajectory");
 
@@ -189,7 +188,7 @@ test("an edited call's input drops the record's metadata, and an unchanged call 
   const target = join(root, "target");
   try {
     buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const [entry] = document.trajectory.trajectories;
     if (entry === undefined) throw new Error("the fixture has no trajectory");
 
@@ -238,7 +237,7 @@ test("a call renamed to another tool drops the record's metadata, its state keys
   const target = join(root, "target");
   try {
     buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const [entry] = document.trajectory.trajectories;
     if (entry === undefined) throw new Error("the fixture has no trajectory");
 
@@ -376,7 +375,7 @@ test("a completed compaction edited into a failed one keeps the row's metadata a
         : row,
     );
     buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const [entry] = document.trajectory.trajectories;
     if (entry === undefined) throw new Error("the fixture has no trajectory");
 
@@ -466,7 +465,7 @@ test("a step moved to another model drops the record's variant, and one still on
   const target = join(root, "target");
   try {
     buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const [entry] = document.trajectory.trajectories;
     if (entry === undefined) throw new Error("the fixture has no trajectory");
 
@@ -941,7 +940,7 @@ test("a call with no start and no record is created with its part row, at the me
       fixture<SchemaFixture>("schema.json"),
       fixture<RowsFixture>("session.json"),
     );
-    const document = await read(locate(join(root, "source")));
+    const document = await readStore(join(root, "source"));
     const timeless = editStep(document, stepWithId(A1), (step) => ({
       ...step,
       actions: (step.actions ?? []).map((action) => {
@@ -1018,7 +1017,7 @@ test("a reasoning row's native replay data is refused beside an edited text, and
     const unchanged = await rewritten(seeded, join(root, "unchanged"));
     expectSameRows(unchanged.source, unchanged.target);
 
-    const document = await read(locate(join(root, "unchanged", "source")));
+    const document = await readStore(join(root, "unchanged", "source"));
     const edited = editStep(document, stepWithId(A1), (step) => ({
       ...step,
       content: (step.content ?? []).map((part) =>
@@ -1136,7 +1135,7 @@ test("an assistant row holding its content inline comes back as read, and takes 
       type: "text",
       text: "Reading it. (edited)",
     });
-    const back = await read(locate(join(root, "changed", "target")));
+    const back = await readStore(join(root, "changed", "target"));
     const step = back.trajectory.trajectories[0]?.steps.find(stepWithId(A1));
     expect(step?.content?.[0]).toMatchObject({ type: "text", text: "Reading it. (edited)" });
     expect(step?.actions?.map((action) => action.action_id)).toEqual(["call_read_1"]);
@@ -1156,7 +1155,7 @@ test("an assistant row holding its content inline comes back as read, and takes 
     expect((JSON.parse(String(call?.data)) as { time: { ran: number } }).time.ran).toBe(
       Date.parse(started),
     );
-    const timedBack = await read(locate(join(root, "timed", "target")));
+    const timedBack = await readStore(join(root, "timed", "target"));
     const timedStep = timedBack.trajectory.trajectories[0]?.steps.find(stepWithId(A1));
     expect(timedStep?.actions?.[0]?.start_time).toBe(started);
   } finally {
@@ -1262,7 +1261,7 @@ test("an attachment's record is matched by its bytes once its media reference is
     const rows = mediaRows((file) => ({ ...file, description: "a dot", mention: MENTION }));
     const home = join(root, "source");
     withBlob(buildStore(home, fixture<SchemaFixture>("schema.json"), rows));
-    const document = await read(locate(home));
+    const document = await readStore(home);
     const named = refusedPaths(await refusalOf(document, join(root, "refused")));
     const less = { ...document, trajectory: withoutFields(document.trajectory, named) };
     const other = new Uint8Array(Buffer.from(PIXEL, "base64"));
@@ -1316,7 +1315,7 @@ test("a model-switched row a moved resume stored reads back, rides on the step b
   const { source, target } = await rewritten(seeded, root.path);
   expectSameRows(source, target);
 
-  const document = await read(locate(join(root.path, "source")));
+  const document = await readStore(join(root.path, "source"));
   const steps = document.trajectory.trajectories[0]?.steps ?? [];
   const holds = (step: Step): boolean =>
     (
@@ -1351,7 +1350,7 @@ async function switchedDocument(
     ),
   };
   buildStore(home, fixture<SchemaFixture>("schema.json"), seeded);
-  const document = await read(locate(home));
+  const document = await readStore(home);
   const entry = document.trajectory.trajectories[0];
   const idleOf = (owner: unknown, key: string): JsonObject[] =>
     (getInUnsafe(owner, ["extensions", NS, "record", key]) as JsonObject[] | undefined) ?? [];

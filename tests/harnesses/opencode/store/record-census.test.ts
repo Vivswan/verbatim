@@ -26,8 +26,6 @@ import {
   trajectoryKeys,
 } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import {
@@ -46,6 +44,7 @@ import {
   fixtureDocument,
   PROFILE,
   type RowsFixture,
+  readStore,
   type SchemaFixture,
   switchedRow,
   U2,
@@ -206,7 +205,7 @@ async function stored(document: SessionDocument): Promise<SessionDocument> {
     tree: WORKSPACE,
   });
 
-  return await read(locate(scratch.path, files.sessionId));
+  return await readStore(scratch.path, files.sessionId);
 }
 
 type Row = Readonly<Record<string, unknown>>;
@@ -392,7 +391,7 @@ function coverageRows(): RowsFixture {
 async function coverageDocument(): Promise<SessionDocument> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-record-coverage-"));
   buildStore(scratch.path, fixture<SchemaFixture>("schema.json"), coverageRows());
-  const document = await read(locate(scratch.path));
+  const document = await readStore(scratch.path);
   const steps = document.trajectory.trajectories[0]?.steps ?? [];
   const failed = steps.findIndex((step) =>
     (step.actions ?? []).some((action) => action.action_id === "call_read_2"),

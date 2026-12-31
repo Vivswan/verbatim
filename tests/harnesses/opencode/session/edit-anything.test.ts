@@ -45,8 +45,6 @@ import {
   SESSION_TITLE,
   WIRES,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
@@ -55,7 +53,7 @@ import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import { derivedOf } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
-import { fixtureDocument, PROFILE } from "../harness/store.ts";
+import { fixtureDocument, PROFILE, readStore } from "../harness/store.ts";
 
 // Each case writes through the production writer, durable fsyncs included, so the file runs under the store cap.
 setDefaultTimeout(STORE_CAP);
@@ -1726,7 +1724,7 @@ async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
       tree: WORKSPACE,
     });
 
-    return await read(locate(home, files.sessionId));
+    return await readStore(home, files.sessionId);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

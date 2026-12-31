@@ -28,12 +28,10 @@ import {
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import {
   type ProjectRoots,
   projectIdOf,
 } from "../../../../src/harnesses/opencode/session/project.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -53,6 +51,7 @@ import {
   messageRow,
   PROFILE,
   type RowsFixture,
+  readStore,
   rewritten,
   type SchemaFixture,
   seedMessage,
@@ -85,7 +84,7 @@ test("to(from(s)) writes the fixture rows back byte for byte", async () => {
       fixture<SchemaFixture>("schema.json"),
       fixture<RowsFixture>("session.json"),
     );
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const files = await write(document, PROFILE, {
       home: target,
       osHome: target,
@@ -115,7 +114,7 @@ test("a destination holding the recorded project id under another worktree gets 
   const target = join(root, "target");
   try {
     buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const [project] = fixture<RowsFixture>("session.json").project ?? [];
     if (project === undefined) throw new Error("the fixture has no project row");
 
@@ -148,7 +147,7 @@ test("a document written to an ATIF file and parsed back, the derived fields the
   const home = join(scratch, "home");
   try {
     buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const stored = await read(locate(source));
+    const stored = await readStore(source);
     const [root, ...others] = stored.trajectory.trajectories;
     if (root === undefined) throw new Error("the fixture has no trajectory");
 
@@ -175,7 +174,7 @@ test("a document written to an ATIF file and parsed back, the derived fields the
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(home, files.sessionId));
+    const back = await readStore(home, files.sessionId);
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(document));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -191,7 +190,7 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(home, files.sessionId));
+    const back = await readStore(home, files.sessionId);
     const [session] = FRESH_TRAJECTORY.sessions;
     const [entry] = FRESH_TRAJECTORY.trajectories;
     if (session === undefined || entry === undefined)
@@ -274,7 +273,7 @@ test("a call no part names takes a part row after the content and reads back wit
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
-    const back = await read(locate(home.path, files.sessionId));
+    const back = await readStore(home.path, files.sessionId);
     const last = withoutNamespace(back.trajectory).trajectories[0]?.steps.at(-1);
     expect(last?.content).toEqual([text, marker("call_a"), marker("call_b")]);
     expect(last?.actions?.map((action) => action.action_id)).toEqual(["call_a", "call_b"]);
@@ -313,7 +312,7 @@ test("a failed call keeps the text it produced beside its error", async () => {
       content: [{ type: "text", text: "hi" }],
       error: { type: "tool.execution", message: "exit 1" },
     });
-    const back = await read(locate(home, files.sessionId));
+    const back = await readStore(home, files.sessionId);
     const action = back.trajectory.trajectories[0]?.steps[1]?.actions?.[0];
     expect(action?.output).toEqual([{ type: "text", text: "hi" }]);
     expect(action?.error).toEqual({ code: "tool.execution", message: "exit 1" });
@@ -369,7 +368,7 @@ test("a call with neither output nor error is refused with its marker, and one t
       input: { command: "printf hi" },
       metadata: {},
     });
-    const back = await read(locate(home, files.sessionId));
+    const back = await readStore(home, files.sessionId);
     const action = back.trajectory.trajectories[0]?.steps[1]?.actions?.[0];
     expect(action?.output).toBeUndefined();
     expect(action?.error).toBeUndefined();
@@ -421,7 +420,7 @@ test("a call read while its input streamed is written back streaming with that t
     );
     const data = JSON.parse(String(row?.data)) as { state: Record<string, unknown> };
     expect(data.state).toEqual({ status: "streaming", input: '{"comm' });
-    const back = await read(locate(home, files.sessionId));
+    const back = await readStore(home, files.sessionId);
     const action = back.trajectory.trajectories[0]?.steps[1]?.actions?.[0];
     expect(action?.arguments).toBeUndefined();
     expect(verbatimExtension("action", action ?? {})?.record).toMatchObject({
@@ -453,7 +452,7 @@ test("a row's usage comes back in the shape it had: none for none, a cost withou
       ...rows,
       session_message: messages,
     });
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
     expect(steps[1]?.metrics).toBeUndefined();
     expect(steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
@@ -497,7 +496,7 @@ test("a running compaction row is written back running without usage, its keys i
       ...rows,
       session_message: messages,
     });
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
     const compaction = steps.findIndex(
       (step) => verbatimExtension("step", step)?.record.status === "running",
@@ -602,7 +601,7 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
       },
     );
     const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
-    const document = await read(locate(source));
+    const document = await readStore(source);
     const files = await write(document, PROFILE, {
       home: target,
       osHome: target,
@@ -860,7 +859,7 @@ test("a session row's and its project row's null columns come back null, and a d
     fixture<SchemaFixture>("schema.json"),
     nulled,
   );
-  const document = await read(locate(join(root.path, "source")));
+  const document = await readStore(join(root.path, "source"));
   const written = await write(document, profile, {
     home: join(root.path, "target"),
     osHome: join(root.path, "target"),
@@ -941,7 +940,7 @@ test("a row whose usage reads as none comes back as read, and a step read from i
     );
     const { source, target } = await rewritten(rows, join(root, "unchanged"));
     expectSameRows(source, target);
-    const document = await read(locate(join(root, "unchanged", "source")));
+    const document = await readStore(join(root, "unchanged", "source"));
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
     expect([steps[1]?.metrics, steps[2]?.metrics]).toEqual([undefined, undefined]);
     const added: readonly [number, Record<string, number>][] = [
@@ -987,7 +986,7 @@ test("to(from(s)) of a row whose finish says stop beside its tool parts writes t
         : row,
     );
     const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
-    const document = await read(locate(source));
+    const document = await readStore(source);
     expect(document.trajectory.trajectories[0]?.steps[1]?.stop_reason).toBe("tools");
 
     const files = await write(document, PROFILE, {

@@ -16,8 +16,8 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
@@ -156,6 +156,19 @@ export function withReasoningRow(
   return { ...rows, session_part: [...(rows.session_part ?? []), REASONING_ROW] };
 }
 
+/**
+ * The document the store under `home` holds for `id`, the home's only top-level session when none is named.
+ *
+ * @throws {Error} the store is missing or not the verified shape, holds no or several top-level sessions when none
+ *   is named, or does not hold the named one
+ */
+export async function readStore(home: string, id = pick(home)): Promise<SessionDocument> {
+  const document = await readSession(home, id);
+  if (document === undefined) throw new Error(`no session ${id} under ${home}`);
+
+  return document;
+}
+
 /** The fixture store read through the plug-in: built under a scratch home that is removed before this returns. */
 export async function fixtureDocument(
   rows: RowsFixture = fixture<RowsFixture>("session.json"),
@@ -164,7 +177,7 @@ export async function fixtureDocument(
   try {
     buildStore(home, fixture<SchemaFixture>("schema.json"), rows);
 
-    return await read(locate(home));
+    return await readStore(home);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -212,7 +225,7 @@ export async function rewritten(
   edit: (document: SessionDocument) => SessionDocument = (document) => document,
 ): Promise<{ readonly source: string; readonly target: string }> {
   const source = buildStore(join(root, "source"), fixture<SchemaFixture>("schema.json"), rows);
-  const document = await read(locate(join(root, "source")));
+  const document = await readStore(join(root, "source"));
   const files = await write(edit(document), PROFILE, {
     home: join(root, "target"),
     osHome: join(root, "target"),

@@ -10,8 +10,6 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import { fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { partIdentityOf } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
@@ -28,7 +26,13 @@ import {
 } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { WORKSPACE } from "../harness/foreign.ts";
-import { fixture, fixtureDocument, PROFILE, type RowsFixture } from "../harness/store.ts";
+import {
+  fixture,
+  fixtureDocument,
+  PROFILE,
+  type RowsFixture,
+  readStore,
+} from "../harness/store.ts";
 
 // Every case builds a fixture database, and most round-trip a document through it, so the file runs under the store cap.
 setDefaultTimeout(STORE_CAP);
@@ -124,7 +128,7 @@ async function roundTrip(document: SessionDocument, profile = PROFILE): Promise<
     tree: WORKSPACE,
   });
 
-  return await read(locate(home.path, files.sessionId));
+  return await readStore(home.path, files.sessionId);
 }
 
 // The fixture rows with the child's response holding `items` inline and its part rows gone.

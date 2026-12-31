@@ -29,8 +29,6 @@ import {
   userBuilt,
 } from "../../../../src/harnesses/opencode/request/render.ts";
 import { deriveRequest } from "../../../../src/harnesses/opencode/request/request.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import {
@@ -52,6 +50,7 @@ import {
   PROFILE,
   RESPONSES_PROFILE,
   type RowsFixture,
+  readStore,
   type SchemaFixture,
   tableRows,
 } from "../harness/store.ts";
@@ -86,7 +85,7 @@ export async function scratch(): Promise<Scratch> {
     writeFileSync(join(workspace, ".opencode", "skill", "example-skill", "SKILL.md"), SKILL);
     const store = join(root.path, "store");
     buildStore(store, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await read(locate(store));
+    const document = await readStore(store);
 
     return { home, osHome, workspace, document, [Symbol.dispose]: dispose };
   } catch (error) {
@@ -410,7 +409,7 @@ async function oracleRows(
         },
       ];
     });
-    const back = await read(locate(home, files.sessionId));
+    const back = await readStore(home, files.sessionId);
 
     return { rows, back };
   } finally {

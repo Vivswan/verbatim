@@ -19,33 +19,34 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import { lay, locate, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read, readSession } from "../../../../src/harnesses/opencode/session/read.ts";
+import { lay, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { A1, buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
+import {
+  A1,
+  buildStore,
+  fixture,
+  type RowsFixture,
+  readStore,
+  type SchemaFixture,
+} from "../harness/store.ts";
 
-// Every test builds the fixture store and reads it, the first six through readFixture, so the file runs under the store cap.
+// Every test builds the fixture store and reads it, the first five through readFixture, so the file runs under the store cap.
 setDefaultTimeout(STORE_CAP);
 
 const ROOT = "ses_example000000000000000000root";
 const CHILD = "ses_example00000000000000000child";
 
-async function readFixture(): Promise<{
-  document: AtifTrajectory;
-  blobs: Blobs;
-  home: string;
-  location: string;
-}> {
+async function readFixture(): Promise<{ document: AtifTrajectory; blobs: Blobs; home: string }> {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-"));
   try {
     buildStore(home, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const location = locate(home);
-    const { trajectory, blobs } = await read(location);
+    const { trajectory, blobs } = await readStore(home);
 
-    return { document: trajectory, blobs, home, location };
+    return { document: trajectory, blobs, home };
   } catch (error) {
     rmSync(home, { recursive: true, force: true });
     throw error;
@@ -62,19 +63,6 @@ function steps(document: AtifTrajectory, id: string): readonly Step[] {
 
   return entry.steps;
 }
-
-test("locate names the only root session, places any id without opening the store, and read refuses an id the store lacks", async () => {
-  const { home, location } = await readFixture();
-  try {
-    expect(location.endsWith(`#${ROOT}`)).toBe(true);
-    expect(locate(home, CHILD).endsWith(`#${CHILD}`)).toBe(true);
-    const unwritten = join(home, "unwritten");
-    expect(locate(unwritten, CHILD)).toBe(locate(home, CHILD).replace(home, unwritten));
-    await expect(read(locate(home, "ses_nowhere"))).rejects.toThrow("no session ses_nowhere");
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
 
 test("the document validates and carries the root and the child as sibling trajectories", async () => {
   const { document, home } = await readFixture();
@@ -249,7 +237,7 @@ test("a message type this plug-in has no step for is refused by name", async () 
       ...rows,
       session_message: [...(rows.session_message ?? []), shell],
     });
-    await expect(read(locate(home))).rejects.toThrow(
+    await expect(readStore(home)).rejects.toThrow(
       'type "shell", which this plug-in has no step for',
     );
   } finally {
@@ -277,7 +265,7 @@ test("a call result item of a kind this plug-in has no part for is refused by na
         : row,
     );
     buildStore(home, fixture<SchemaFixture>("schema.json"), { ...rows, session_part: parts });
-    await expect(read(locate(home))).rejects.toThrow(
+    await expect(readStore(home)).rejects.toThrow(
       'call call_read_1 holds a result item of type "file", which this plug-in has no part for',
     );
   } finally {
@@ -315,7 +303,7 @@ test("an assistant row without usage reads back without metrics, one with a cost
       return row;
     });
     buildStore(home, fixture<SchemaFixture>("schema.json"), { ...rows, session_message: messages });
-    const { trajectory } = await read(locate(home));
+    const { trajectory } = await readStore(home);
     const first = steps(trajectory, ROOT)[1];
     expect(first?.metrics).toBeUndefined();
     expect(steps(trajectory, ROOT)[2]?.metrics).toEqual({ cost_usd: 0.25 });
@@ -345,7 +333,7 @@ test("a streaming call reads back without arguments, its input text and tool nam
       return { ...row, data: { ...data, state: { status: "streaming", input: '{"pa' } } };
     });
     buildStore(home, fixture<SchemaFixture>("schema.json"), { ...rows, session_part: parts });
-    const { trajectory } = await read(locate(home));
+    const { trajectory } = await readStore(home);
     const all = steps(trajectory, ROOT);
     const action = all[1]?.actions?.[0];
     expect(action?.action_id).toBe("call_read_1");
@@ -403,7 +391,7 @@ test("a user row without files reads as its text alone, and an attachment's desc
       session_message: messages,
       session_part: parts,
     });
-    const { trajectory } = await read(locate(home));
+    const { trajectory } = await readStore(home);
     const all = steps(trajectory, ROOT);
     expect(all[0]?.content).toEqual([{ type: "text", text: "Read notes.txt and fix the typo." }]);
     expect("files" in record(all[0] ?? {})).toBe(false);
@@ -478,7 +466,7 @@ test("inline message content reads as parts, an empty input as no arguments, no 
       session_message: messages,
       session_part: parts,
     });
-    const { trajectory } = await read(locate(home));
+    const { trajectory } = await readStore(home);
     const all = steps(trajectory, ROOT);
     const first = all[1];
     expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
@@ -558,7 +546,7 @@ test("an assistant row whose finish says stop beside its tool parts reads as too
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-stop-"));
   try {
     buildStore(home, fixture<SchemaFixture>("schema.json"), respelled);
-    const { trajectory } = await read(locate(home));
+    const { trajectory } = await readStore(home);
     const first = steps(trajectory, ROOT)[1];
 
     expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
