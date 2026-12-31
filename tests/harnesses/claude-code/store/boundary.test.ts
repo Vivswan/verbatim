@@ -148,9 +148,10 @@ test("a session written by another version reads, carries that version, is named
   });
 });
 
-// A session resumed by another binary holds rows of both: the trajectory carries its first row's version, and
-// the line names every other version the rows carry, so a later row's version is never silent.
-test("a session resumed by another version carries its first row's version and is named by the other", async () => {
+// A session resumed by another binary holds rows of both: the trajectory carries its first row's version, and the
+// notice names the other where it falls outside the plug-in's line, as 2.1.301 falls below the floor; a version
+// inside the line takes its own rule and needs no word.
+test("a session resumed by a version below the floor carries its first row's version and names the other", async () => {
   const resumed = row({
     uuid: "00000000-0000-4000-8000-000000000002",
     parentUuid: "00000000-0000-4000-8000-000000000001",

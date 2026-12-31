@@ -156,10 +156,11 @@ const BULLET_TOKEN = /\uE001B:[^\uE002]*\uE002/g;
 /** A code span as a bullet's text marks it, the span's text its one group; built from the mark, for every reader. */
 export const SPAN = new RegExp(`${SPAN_MARK}([^${SPAN_MARK}]*)${SPAN_MARK}`, "g");
 
-// The range a row may open with after its kind span, up to the colon that closes it: the word `since` or `until`
-// followed by a version-shaped token opens one; a row opening with the word before prose is one rule for every
-// version, and a row opening with a bare colon is a fault.
-const RANGE_CLAUSE = /^ (?<clause>(?:since|until) \d[^:]*):/;
+// The space after `since` or `until` is any here, none included, so a glued or double-spaced keyword reaches the
+// form check below and is refused there by name instead of reading as a row with neither bound.
+const RANGE_CLAUSE = /^ (?<clause>(?:since|until)\s*\d[^:]*):/;
+
+// A row opening with a bare colon, the page's fault.
 const BARE_COLON = /^ ?:/;
 
 // The clause's one grammar: `since <version>`, `until <version>`, or both in that order, one space between words.

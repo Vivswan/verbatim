@@ -142,6 +142,20 @@ test("a row opening `since <version> until <version>:` after its kind carries th
       'the `window` row\'s range "since 0.172.0until 0.176.0" is not `since <version>`, `until <version>`, or both in that order',
     ],
     ["- `window` until 0.176.0 since 0.172.0:", "the `window` row's range"],
+    // A keyword glued to its version, or set off by more than one space, read as a row with neither bound,
+    // silently unrestricted; it is the form's fault.
+    [
+      "- `window` since0.172.0: the legacy window",
+      'the `window` row\'s range "since0.172.0" is not `since <version>`, `until <version>`, or both in that order',
+    ],
+    [
+      "- `window` until0.176.0: the legacy window",
+      'the `window` row\'s range "until0.176.0" is not',
+    ],
+    [
+      "- `window` since  0.172.0: the legacy window",
+      'the `window` row\'s range "since  0.172.0" is not',
+    ],
     ["- `window` : the legacy window", "the `window` row opens with a bare colon"],
   ];
   for (const [row, message] of faults) {
