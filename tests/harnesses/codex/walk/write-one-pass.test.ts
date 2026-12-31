@@ -24,6 +24,11 @@ import type {
   CompactionExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
+import {
+  ITEM_INDEX,
+  ITEM_SHIFT,
+  UNEXPRESSED_ITEM,
+} from "../../../../src/harnesses/codex/session/assignments.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
@@ -2024,6 +2029,81 @@ test("a response whose answered custom call shifts on the second reading stands:
     ]);
     await runCase(join(home, "unanswered"), built(undefined), [at]);
   });
+});
+
+// The shifts' refusals come in the order the readings found them, which a later action can lead. Kept [reasoning,
+// call A, reasoning, call B], the reasoning part behind a fresh text, A naming item 1 and B item 3.
+//
+// The first reading finds no part for the second reasoning item: B shifts. The misplaced reasoning index goes, the
+// next reading finds none for the first item: A shifts, after B. Pinned here since differential.ts sorts paths.
+test("a call shifted on a later reading is refused after one shifted on an earlier reading, whatever their indices", async () => {
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
+  const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
+  const step = stepsOf(document)[response];
+  const record = extensionOf<StepExtension>(step as Step);
+  const [reasoning] = record?.items ?? [];
+  const [reasoningPart] = step?.content ?? [];
+  const [callA] = step?.actions ?? [];
+  if (
+    step === undefined ||
+    record === undefined ||
+    reasoning === undefined ||
+    reasoningPart === undefined ||
+    callA === undefined
+  )
+    throw new Error("no reasoning call");
+
+  const functionCall = (ordinal: number, timestamp: string, id: string, call_id: string) => ({
+    line: { timestamp, ordinal },
+    item: {
+      type: "function_call",
+      status: "completed",
+      id,
+      name: "example_tool",
+      arguments: '{"q":1}',
+      call_id,
+    },
+  });
+  const later = {
+    line: { timestamp: "2026-03-04T11:00:01.200Z", ordinal: 9 },
+    item: { ...reasoning.item, id: "rs_0002" },
+  };
+  const usage = { ...record.usage, line: { timestamp: "2026-03-04T11:00:01.400Z", ordinal: 11 } };
+  const bare = omit(callA, ["output", "end_time"]);
+  const call = (action_id: string, item: number): Action => ({
+    ...bare,
+    action_id,
+    name: "example_tool",
+    arguments: { q: 1 },
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item } },
+  });
+  const built = replacing(document, response, () => ({
+    ...step,
+    content: [{ type: "text", text: "Fresh." }, reasoningPart],
+    actions: [call("call_a", 1), call("call_b", 3)],
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        ...record,
+        usage,
+        items: [
+          reasoning,
+          functionCall(8, "2026-03-04T11:00:01.100Z", "fc_a", "call_a"),
+          later,
+          functionCall(10, "2026-03-04T11:00:01.300Z", "fc_b", "call_b"),
+        ],
+      } as unknown as JsonObject,
+    },
+  }));
+  const at = `steps[${response}]`;
+  expect(unsupportedFields(built.trajectory, built.blobs)).toEqual([
+    { path: `${at}.actions[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`, why: ITEM_SHIFT },
+    { path: `${at}.actions[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`, why: ITEM_SHIFT },
+    {
+      path: `${at}.content[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].item`,
+      why: ITEM_INDEX,
+    },
+    { path: `${at}.extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`, why: UNEXPRESSED_ITEM },
+  ]);
 });
 
 // A kept step a line before it reached is displaced: one whose kept item shares its ordinal with the kept step

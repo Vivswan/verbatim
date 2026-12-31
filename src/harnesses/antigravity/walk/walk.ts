@@ -42,7 +42,6 @@ import {
   pathUnder,
   rootIndex,
   trajectoryKeys,
-  withoutFields,
 } from "../../contract/paths.ts";
 import {
   allRefused,
@@ -65,6 +64,7 @@ import {
   skipNamed,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
+  withoutFolded,
 } from "../../contract/walk.ts";
 import { enumNameOf, stopReasonOf } from "../harness/end-state.ts";
 import {
@@ -1033,18 +1033,6 @@ function keptGeneric(step: Step, names: StepNames): StoredStep | undefined {
     : undefined;
 }
 
-// The document as the drop of `fields` leaves it, folded as refusalOf folds them before it drops: a container the
-// drops would empty goes whole, so a rule judging the steps left sees the very list the writer will.
-function droppedFrom(
-  document: AtifTrajectory,
-  fields: readonly UnsupportedField[],
-): AtifTrajectory {
-  return withoutFields(
-    document,
-    foldEmptied(document, fields).map((field) => field.path),
-  );
-}
-
 // What the writer keeps of the header's record, read off the header as the refusals so far leave it: the names
 // the rows gave at read judge every step's retention, and the tables are the written conversation's (none once the
 // header changed or its record went, so a kept step's name is stamped into its record).
@@ -1053,7 +1041,7 @@ function keptOf(
   root: TrajectoryWithSteps,
   out: readonly UnsupportedField[],
 ): KeptHeader {
-  const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
+  const left = withoutFolded(document, out).trajectories[rootIndex(document)]?.trajectory;
 
   return keptHeaderOf(left ?? root.trajectory);
 }
@@ -1064,7 +1052,7 @@ function agentModelLeft(
   document: AtifTrajectory,
   out: readonly UnsupportedField[],
 ): string | undefined {
-  return rootTrajectory(droppedFrom(document, out)).trajectory.agent.model?.name;
+  return rootTrajectory(withoutFolded(document, out)).trajectory.agent.model?.name;
 }
 
 // The root's steps as the drops `own` names leave them, each at its place on the document given: the fields named
@@ -1080,7 +1068,7 @@ function survivingSteps(
       fields.some((field) => field.path === fieldPath(...at, "steps", position)) ? [position] : [],
     ),
   );
-  const reduced = droppedFrom(document, own.flat());
+  const reduced = withoutFolded(document, own.flat());
   const steps = reduced.trajectories[rootIndex(document)]?.steps ?? [];
   const places = root.steps.flatMap((_step, position) => (whole.has(position) ? [] : [position]));
 
@@ -1253,7 +1241,7 @@ function agentModelRefusal(
   if (model === undefined) return;
   if (out.some((field) => pathUnder(path, field.path))) return;
 
-  const left = rootTrajectory(droppedFrom(document, out));
+  const left = rootTrajectory(withoutFolded(document, out));
   const back = agentModelOf(withAgentModel(left.steps, model, names))?.name;
   if (back === model) return;
 
@@ -1358,7 +1346,7 @@ function headerStart(out: Out, document: AtifTrajectory, header: Trajectory): vo
 // written back, so its first workspace entry is held to the first URI (the entry stays, filled on write). Changed,
 // the record renders anew, and one holding an emptied message is named.
 function headerRecordRefusals(out: Out, document: AtifTrajectory, at: readonly FieldKey[]): void {
-  const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
+  const left = withoutFolded(document, out).trajectories[rootIndex(document)]?.trajectory;
   const kept = left === undefined ? undefined : verbatimExtension("trajectory", left)?.record;
   if (left === undefined || kept === undefined) return;
 

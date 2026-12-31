@@ -10,9 +10,7 @@ import { type FieldKey, fieldKeys, fieldPath, pathUnder } from "../../contract/p
 import {
   knownRecord,
   refuseField,
-  refuseKeys,
   refuseNamespaceKeys,
-  refuseNamespaces,
   refuseWhole,
   type UnsupportedField,
 } from "../../contract/walk.ts";
@@ -70,12 +68,14 @@ function checkMedia(out: Out, part: MediaPart, at: readonly FieldKey[], blobs: B
     return false;
   }
 
-  refuseKeys(out, part, KEPT.media, at, NO_FIELD);
-  refuseKeys(out, part.source, KEPT.mediaSource, [...at, "source"], NO_FIELD);
+  knownRecord(out, part, at, {
+    kept: KEPT.media,
+    noField: NO_FIELD,
+    nested: [{ key: "source", kept: KEPT.mediaSource }],
+  });
   if (size_bytes !== undefined && size_bytes !== bytes.byteLength) {
     refuseField(out, [...at, "source", "size_bytes"], BLOB_SIZE);
   }
-  refuseNamespaces(out, part, at);
 
   return true;
 }
@@ -163,22 +163,22 @@ function checkPartKind(
       return false;
     }
 
-    refuseKeys(out, part, KEPT.reasoning, at, NO_FIELD);
-    refuseKeys(out, part.reasoning, KEPT.reasoningContent, [...at, "reasoning"], NO_FIELD);
-  } else if (part.type === "image" || part.type === "document") {
-    return checkMedia(out, part, at, walk.blobs);
-  } else if (part.type === "action") {
-    return checkMarker(out, part, actions, named, at);
-  } else if (part.type === "data") {
-    return checkData(out, part, at);
-  } else {
-    refuseField(out, at, `a ${part.type} part ${NO_BLOCK}`);
-    return false;
+    knownRecord(out, part, at, {
+      kept: KEPT.reasoning,
+      noField: NO_FIELD,
+      nested: [{ key: "reasoning", kept: KEPT.reasoningContent }],
+    });
+    return true;
   }
+  if (part.type === "image" || part.type === "document") {
+    return checkMedia(out, part, at, walk.blobs);
+  }
+  if (part.type === "action") return checkMarker(out, part, actions, named, at);
+  if (part.type === "data") return checkData(out, part, at);
 
-  refuseNamespaces(out, part, at);
+  refuseField(out, at, `a ${part.type} part ${NO_BLOCK}`);
 
-  return true;
+  return false;
 }
 
 // The keys of a part's retained payload the kind carries back (PART_PAYLOADS); the others go by their path.

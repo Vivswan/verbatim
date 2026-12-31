@@ -38,8 +38,10 @@ import {
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   UnsupportedFieldsError,
+  unrecorded,
   unspelledIds,
   withoutFolded,
+  withoutRecord,
 } from "../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { twoTrajectories } from "../../helpers/atif/lineage.ts";
@@ -1644,7 +1646,7 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
     at: "namespace",
     fault: (payload) => (payload === undefined ? "no payload" : undefined),
   };
-  expect(judgedRecord(ownUndefined, at, undefinedRule)).toEqual({
+  expect(judgedRecord(ownUndefined, at, undefinedRule)).toStrictEqual({
     kind: "refused",
     holder: { extensions: undefined },
     fault: "no payload",
@@ -1668,6 +1670,65 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
       fault: () => "no item",
     }).holder,
   ).toEqual({ extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } });
+});
+
+test("unrecorded leaves a holder without its namespace payload: the other namespaces stay, the map goes when the payload was all of it, and the given holder is untouched", () => {
+  const beside: Extensible = {
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] }, "com.example.one": { x: 1 } },
+  };
+  expect(unrecorded(beside)).toEqual({ extensions: { "com.example.one": { x: 1 } } });
+  expect(beside.extensions?.[VERBATIM_EXTENSION_NAMESPACE]).toEqual({ items: [] });
+  const alone: Extensible = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] } } };
+  expect(unrecorded(alone)).toStrictEqual({ extensions: undefined });
+  const bare: Extensible & { readonly kind: string } = { kind: "row" };
+  expect(unrecorded(bare)).toStrictEqual({ kind: "row", extensions: undefined });
+  // The namespace rule's refused holder is unrecorded's.
+  const at: FieldKey[] = ["trajectories", 0, "steps", 2];
+  const judged = judgedRecord(beside, at, { at: "namespace", fault: () => "no item" });
+  expect(judged.kind === "refused" ? judged.holder : undefined).toEqual(unrecorded(beside));
+});
+
+test("knownRecord's nested keys are named under their object with the holder's words, after the holder's keys and before the namespaces, and a nested value that is no object names nothing", () => {
+  const at: FieldKey[] = ["trajectories", 0, "steps", 0, "content", 1];
+  const part = {
+    type: "image",
+    source: { digest: "sha256:0", bytes: 1, extra: true },
+    stray: 1,
+    extensions: { "com.example.one": {} },
+  };
+  const out: UnsupportedField[] = [];
+  knownRecord(out, part, at, {
+    kept: ["type", "source", "extensions"],
+    noField: "no field",
+    nested: [
+      { key: "source", kept: ["digest"] },
+      { key: "type", kept: [] },
+    ],
+  });
+  expect(out).toEqual([
+    { path: fieldPath(...at, "stray"), why: "no field" },
+    { path: fieldPath(...at, "source", "bytes"), why: "no field" },
+    { path: fieldPath(...at, "source", "extra"), why: "no field" },
+    { path: fieldPath(...at, "extensions", "com.example.one"), why: OTHER_NAMESPACE },
+  ]);
+});
+
+test("withoutRecord refuses the payload whole at the holder's namespace, taking out what was named beneath it, and returns the holder unrecorded", () => {
+  const at: FieldKey[] = ["trajectories", 0, "steps", 3];
+  const step: Extensible & { readonly source: string } = {
+    source: "agent",
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] }, "com.example.one": { x: 1 } },
+  };
+  const out: UnsupportedField[] = [
+    { path: fieldPath(...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, "items"), why: "below" },
+    { path: fieldPath(...at, "source"), why: "beside" },
+  ];
+  const left = withoutRecord(out, step, at, "shifted");
+  expect(left).toEqual({ source: "agent", extensions: { "com.example.one": { x: 1 } } });
+  expect(out).toEqual([
+    { path: fieldPath(...at, "source"), why: "beside" },
+    { path: fieldPath(...at, "extensions", VERBATIM_EXTENSION_NAMESPACE), why: "shifted" },
+  ]);
 });
 
 test("a namespace rule carries no strip, and a refused holder promises its payload only under the record key rule with strip none", () => {

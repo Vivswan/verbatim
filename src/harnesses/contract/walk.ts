@@ -115,10 +115,10 @@ export const SESSION_DERIVED = sessionFieldsOf("file");
 /** The session record's fields a store carries only where its writer says so, refused by path otherwise. */
 export const SESSION_STORE_FIELDS = sessionFieldsOf("store");
 
-/** The key under verbatim's namespace the reader keeps its record at: every store's one place for it. */
+/** The key under verbatim's namespace a reader keeps its record at, where the record is not the whole payload (the record key rule). */
 const RECORD_KEY = "record";
 
-/** The keys from a holder to the record the reader kept on it: under verbatim's namespace, every store's one place for it. */
+/** The keys from a holder to the record kept at the record key under verbatim's namespace. */
 export const RECORD_KEYS: readonly FieldKey[] = [
   "extensions",
   VERBATIM_EXTENSION_NAMESPACE,
@@ -228,12 +228,28 @@ export type Mark =
       readonly words: MarkWords;
     };
 
-/** What a store's reader writes of a record it knows: the keys it carries (`kept`, the rest refused with `noField`), under verbatim's namespace the keys it wrote there (`namespace`), and the marks it writes with values of its own (`marks`). */
+/** How a store reads a record it knows whole: the keys its kind spells, the objects under them, verbatim's namespace as written, and the marks the reader stamps; every key past the rule is named with the rule's words. */
 export interface KnownRecordRule {
+  /** The holder's keys the kind spells; one past them is named with `noField`. */
   readonly kept: readonly string[];
+
+  /** The words for a key the kind does not spell, on the holder and under its nested objects. */
   readonly noField: string;
+
+  /** The holder's own objects the kind spells, each with its kept keys: a key past them is named under the object with `noField`, after the holder's keys and before the namespaces. */
+  readonly nested?: readonly NestedKeys[];
+
+  /** Verbatim's namespace as the reader writes it: the payload keys written, and the words for a key past them. */
   readonly namespace?: { readonly written: readonly string[]; readonly words: NamespaceWords };
+
+  /** The marks the reader stamps under verbatim's namespace, each checked after the namespace keys. */
   readonly marks?: readonly Mark[];
+}
+
+/** An object a holder carries under one of its keys, and the keys the kind spells on it. */
+export interface NestedKeys {
+  readonly key: string;
+  readonly kept: readonly string[];
 }
 
 /** How a store reads the record its reader kept at the `record` key under verbatim's namespace. */
@@ -259,16 +275,25 @@ export interface NamespaceRecordRule {
 /** How a store reads its retained record: at the record key, or as the namespace payload. */
 export type RetainedRule = RecordKeyRule | NamespaceRecordRule;
 
-/** A holder after its record was stripped: its own fields, the extensions map no longer promising the key or the payload. */
+/** A holder after its record key was stripped: its own fields, the extensions map no longer promising the key. */
 export type Stripped<Holder extends NamespaceOwner> = Omit<Holder, "extensions"> & NamespaceOwner;
 
-/** The holder a refused record leaves under the rule: as given under the record key rule with strip `none`, stripped under strip `key` and under the namespace rule. */
+/** A holder without its payload under verbatim's namespace: its own fields as they are, the extensions map without that key (a union member by member, the modifiers kept). */
+export type Unrecorded<Holder extends NamespaceOwner> = {
+  [Key in keyof Holder]: Key extends "extensions"
+    ? Omit<NonNullable<Holder[Key]>, typeof VERBATIM_EXTENSION_NAMESPACE> | undefined
+    : Holder[Key];
+};
+
+/** The holder a refused record leaves under the rule: as given under the record key rule with strip `none`, without the key under strip `key`, without the payload under the namespace rule. */
 export type Left<Holder extends NamespaceOwner, Rule extends RetainedRule> = Rule extends {
   readonly at: "record";
   readonly strip: "none";
 }
   ? Holder
-  : Stripped<Holder>;
+  : Rule extends { readonly at: "namespace" }
+    ? Unrecorded<Holder>
+    : Stripped<Holder>;
 
 /** A retained record judged: absent or standing with the record as read, the holder as given; or refused with why, the holder as the rule's strip leaves it (`Refused`). */
 export type JudgedRecord<Holder, Refused = Holder> =
@@ -481,9 +506,9 @@ export function checkHarnessMark(
 }
 
 /**
- * A record the store knows, its findings named in the one order every store's walk gives them: the keys past
- * `kept` by path, each foreign namespace, under verbatim's namespace the keys past the written ones, then each
- * mark in the rule's order. A site whose rules fall in another order, or with a rule between, keeps its own calls.
+ * A record the store knows whole, named where it strays from the rule: its keys past `kept` with `noField`, the
+ * keys past each nested object's own, the namespaces beside verbatim's, verbatim's keys past `written` with the
+ * rule's words, then each mark against what the reader stamps.
  */
 export function knownRecord(
   out: UnsupportedField[],
@@ -492,6 +517,10 @@ export function knownRecord(
   rule: KnownRecordRule,
 ): void {
   refuseKeys(out, value, rule.kept, at, rule.noField);
+  for (const { key, kept } of rule.nested ?? []) {
+    const nested: unknown = (value as Readonly<Record<string, unknown>>)[key];
+    if (isJsonObject(nested)) refuseKeys(out, nested, kept, [...at, key], rule.noField);
+  }
   refuseNamespaces(out, value, at);
   if (rule.namespace !== undefined) {
     refuseNamespaceKeys(out, value, at, rule.namespace.written, rule.namespace.words);
@@ -500,6 +529,17 @@ export function knownRecord(
     if (mark.kind === "harness") checkHarnessMark(out, value, at, mark.name, mark.words);
     else checkMark(out, value, at, mark.name, mark.value, mark.words);
   }
+}
+
+/**
+ * The holder without the payload under verbatim's namespace, and without the extensions map where the payload
+ * was all of it: what a store whose record is the whole payload reads once the record is refused. A copy; the
+ * other namespaces stay.
+ */
+export function unrecorded<Holder extends NamespaceOwner>(holder: Holder): Unrecorded<Holder> {
+  const rest = omit(holder.extensions ?? {}, [VERBATIM_EXTENSION_NAMESPACE]);
+
+  return { ...holder, extensions: isEmptyObject(rest) ? undefined : rest } as Unrecorded<Holder>;
 }
 
 /**
@@ -521,14 +561,7 @@ export function judgedRecord<Holder extends NamespaceOwner, Rule extends Retaine
     const fault = rule.fault(payload, at);
     if (fault === undefined) return { kind: "standing", holder: owner, record: payload };
 
-    // The payload goes, and the map with it where nothing else was there.
-    const rest = omit(extensions, [VERBATIM_EXTENSION_NAMESPACE]);
-    const holder = { ...owner, extensions: isEmptyObject(rest) ? undefined : rest } as Left<
-      Holder,
-      Rule
-    >;
-
-    return { kind: "refused", holder, fault };
+    return { kind: "refused", holder: unrecorded(owner) as Left<Holder, Rule>, fault };
   }
 
   const payload = extensions?.[VERBATIM_EXTENSION_NAMESPACE];
@@ -645,6 +678,21 @@ function derivedAlike(declared: unknown, derived: unknown): boolean {
 export function refuseWhole(out: UnsupportedField[], keys: readonly FieldKey[], why: string): void {
   remove(out, (field) => pathUnder(field.path, keys));
   refuseField(out, keys, why);
+}
+
+/**
+ * The record under verbatim's namespace refused whole at the holder with `why`, and the holder without it: what a
+ * store reads once a rule of its own, past the record's shape, turns the record away.
+ */
+export function withoutRecord<Holder extends NamespaceOwner>(
+  out: UnsupportedField[],
+  holder: Holder,
+  at: readonly FieldKey[],
+  why: string,
+): Unrecorded<Holder> {
+  refuseWhole(out, [...at, EXTENSIONS, VERBATIM_EXTENSION_NAMESPACE], why);
+
+  return unrecorded(holder);
 }
 
 // Name a field whole, by its grammar keys, and take out of `out` what the earlier rules named beneath it, so no

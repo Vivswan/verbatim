@@ -48,6 +48,7 @@ import {
   type UnsupportedField,
   unspelledIds,
   withoutFolded,
+  withoutRecord,
 } from "../../contract/walk.ts";
 import { type TurnEnd, turnEndOf } from "../harness/end-state.ts";
 import type {
@@ -57,7 +58,7 @@ import type {
   TrajectoryExtension,
 } from "../harness/records.ts";
 import { ENCODING, HARNESS_NAME, PAGINATED } from "../harness/records.ts";
-import { keptItemsOf, unrecorded, withoutRecordKey } from "../session/assignments.ts";
+import { keptItemsOf, withoutRecordKey } from "../session/assignments.ts";
 import { keptSummaryOf } from "../store/items.ts";
 import {
   type AdmittedStep,
@@ -926,8 +927,10 @@ function dropBareRecord(entry: StepWalk, stepAt: readonly FieldKey[]): boolean {
   );
   if (!bareBesideContent(entry.step, kept)) return false;
 
-  refuseWhole(entry.held, [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE], BARE_ITEM_PLACE);
-  entry.read = { ...entry.read, step: unrecorded(entry.step) };
+  entry.read = {
+    ...entry.read,
+    step: withoutRecord(entry.held, entry.step, stepAt, BARE_ITEM_PLACE),
+  };
   entry.step = entry.read.step;
   entry.rules = [];
   Object.assign(entry, checkStep(entry.rules, entry.read, stepAt));

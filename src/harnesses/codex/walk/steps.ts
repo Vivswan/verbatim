@@ -24,11 +24,12 @@ import {
   heldRecord,
   judgedRecord,
   knownRecord,
+  type NamespaceOwner,
   refuseField,
-  refuseKeys,
-  refuseNamespaces,
   refuseRetained,
   refuseWhole,
+  type Unrecorded,
+  withoutRecord,
 } from "../../contract/walk.ts";
 import { BASE_INSTRUCTIONS, blockEligible, blockKind } from "../harness/blocks.ts";
 import { spellingOf } from "../harness/end-state.ts";
@@ -43,12 +44,10 @@ import {
   type Assignments,
   assignmentsOf,
   blockCandidate,
-  type Holder,
   ITEM_INDEX,
   ITEM_SHIFT,
   keptItemsOf,
   UNEXPRESSED_ITEM,
-  unrecorded,
   withoutRecordKey,
 } from "../session/assignments.ts";
 import {
@@ -163,13 +162,13 @@ const NAMESPACE_RECORD = { at: "namespace" } as const;
 // A holder as the rules read it: itself while its record is one the reader wrote (the schema's shape, and the
 // fit `fits` names for the holder's place), else without the record, the fault noted against the copy and
 // refused where the holder is checked and stands (refuseStripped).
-function holdRecord<T extends Holder>(
+function holdRecord<T extends NamespaceOwner>(
   holder: T,
   at: readonly FieldKey[],
   kind: RecordKind,
   faults: Map<object, string>,
   fits: (record: unknown) => string | undefined = () => undefined,
-): T {
+): T | Unrecorded<T> {
   const judged = judgedRecord(holder, at, {
     ...NAMESPACE_RECORD,
     fault: (record) => {
@@ -182,7 +181,7 @@ function holdRecord<T extends Holder>(
 
   faults.set(judged.holder, judged.fault);
 
-  return judged.holder as T;
+  return judged.holder;
 }
 
 // Refuse the record a holder was stripped of, whole at the holder's namespace.
@@ -260,7 +259,7 @@ function heldStepRecord(out: Out, given: Step, at: readonly FieldKey[]): Step {
     },
   });
 
-  return judged.kind === "refused" ? (judged.holder as Step) : given;
+  return judged.kind === "refused" ? judged.holder : given;
 }
 
 // Whether a step's record keeps a line Codex could not have stamped (stampedByCodex): its compacted line, or its
@@ -397,9 +396,11 @@ function checkImage(
   }
 
   refuseStripped(out, part, read.faults, at);
-  refuseKeys(out, part, KEPT.image, at, NO_FIELD);
-  refuseKeys(out, part.source, KEPT.imageSource, [...at, "source"], NO_FIELD);
-  refuseNamespaces(out, part, at);
+  knownRecord(out, part, at, {
+    kept: KEPT.image,
+    noField: NO_FIELD,
+    nested: [{ key: "source", kept: KEPT.imageSource }],
+  });
   const source = [...at, "source"];
   if (carriage.by === "blob" && uri !== undefined) refuseField(out, [...source, "uri"], BLOB_IMAGE);
   const admitted: AdmittedImage = { ...part, type: "image", carriage };
@@ -437,9 +438,11 @@ function checkReasoning(
   }
 
   refuseStripped(out, part, read.faults, at);
-  refuseNamespaces(out, part, at);
-  refuseKeys(out, part, KEPT.reasoning, at, NO_FIELD);
-  refuseKeys(out, part.reasoning, KEPT.reasoningContent, [...at, "reasoning"], NO_FIELD);
+  knownRecord(out, part, at, {
+    kept: KEPT.reasoning,
+    noField: NO_FIELD,
+    nested: [{ key: "reasoning", kept: KEPT.reasoningContent }],
+  });
   if (summarized === false) refuseField(out, [...at, "reasoning", "summarized"], NOT_SUMMARIZED);
   if (!isSpelled(signature))
     refuseField(out, [...at, "reasoning", "signature"], `the signature ${UNSPELLED}`);
@@ -601,17 +604,14 @@ export function dropShiftedRecords(entry: StepWalk, stepAt: readonly FieldKey[])
     .find((own) => own.length > 0);
   if (shifted === undefined) return false;
 
-  const own = { shifted };
-  for (const j of own.shifted) {
-    refuseWhole(
-      entry.held,
-      [...stepAt, "actions", j, "extensions", VERBATIM_EXTENSION_NAMESPACE],
-      ITEM_SHIFT,
-    );
+  // The refusals come in the order the readings found the shifts, which a later action can lead.
+  const actions = [...(entry.step.actions ?? [])];
+  for (const j of shifted) {
+    const action = actions[j];
+    if (action !== undefined) {
+      actions[j] = withoutRecord(entry.held, action, [...stepAt, "actions", j], ITEM_SHIFT);
+    }
   }
-  const actions = (entry.step.actions ?? []).map((action, j) =>
-    own.shifted.includes(j) ? unrecorded(action) : action,
-  );
   entry.read = { ...entry.read, step: { ...entry.step, actions } };
   entry.step = entry.read.step;
   entry.rules = [];

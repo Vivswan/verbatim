@@ -6,6 +6,7 @@
 
 import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
+import { unrecorded } from "../../contract/walk.ts";
 import type { BlockCandidate } from "../harness/blocks.ts";
 import type {
   ActionExtension,
@@ -24,9 +25,6 @@ import {
 } from "../store/plan.ts";
 import { extensionOf } from "../store/util.ts";
 
-/** A holder of an extensions map, whose record under verbatim's namespace the rules read or strip. */
-export type Holder = { readonly extensions?: Record<string, unknown> };
-
 /** A content part as the plan reads it while a call rule is still open: its marker carries the step's own action, its image no bytes. */
 type JudgedPart = ItemPart<Action, MessagePart>;
 
@@ -36,15 +34,6 @@ export const ITEM_SHIFT =
   "the item index names a kept item after one no part names, which goes; the kept items are indexed by position, so the index would name another";
 export const UNEXPRESSED_ITEM =
   "a kept item no surviving part or call names; the writer writes no item for it";
-
-// A holder without its record, which is what the rules read once the record is refused whole.
-export function unrecorded<T extends Holder>(holder: T): T {
-  const { [VERBATIM_EXTENSION_NAMESPACE]: _gone, ...rest } = holder.extensions ?? {};
-
-  return Object.keys(rest).length === 0
-    ? ({ ...holder, extensions: undefined } as T)
-    : ({ ...holder, extensions: rest } as T);
-}
 
 /** The kept items of a step past heldStep, whose record is one the reader wrote or none: its record's items. */
 export function keptItemsOf(step: Step): readonly KeptItem[] {
