@@ -22,7 +22,10 @@ import commonDefs from "./common-defs.schema.json" with { type: "json" };
 
 // strictRequired is off as in the spec's own validator: its anyOf branches require properties they do not declare.
 const ajv = addFormats(new Ajv2020({ allErrors: true, strict: true, strictRequired: false }));
-const validateSchema = ajv.addSchema(commonDefs).addSchema(canonicalActions).compile(atifRecord);
+const validateSchema = ajv
+  .addSchema(commonDefs)
+  .addSchema(canonicalActions)
+  .compile<SchemaRecord>(atifRecord);
 // The three schema files as JSON objects: a JSON module's inferred type gives a mixed array's members `?: undefined`,
 // which JsonValue has no room for.
 const ATIF_RECORD = atifRecord as unknown as JsonObject;
@@ -85,6 +88,13 @@ interface Candidate {
 }
 
 type Check = (object: JsonObject, defs: ReadonlySet<string>) => void;
+
+/** A record as the schema admits it: an object whose `type` is one of the six kinds, a trajectory record naming its id. */
+type SchemaRecord = JsonObject &
+  (
+    | { readonly type: "trajectory"; readonly trajectory_id: string }
+    | { readonly type: "meta" | "event" | "session" | "step" | "extension" }
+  );
 
 function ruleFor(error: ErrorObject): RuleSlug {
   const path = error.instancePath;
@@ -459,8 +469,6 @@ export function validateRecord(record: unknown, line?: number): asserts record i
     throw new AtifError(ruleFor(error), describe(error), line);
   }
 
-  if (!isJsonObject(record)) return;
-
   if (record.type === "event") {
     throw new AtifError(
       "invalid-record-type",
@@ -469,10 +477,7 @@ export function validateRecord(record: unknown, line?: number): asserts record i
     );
   }
 
-  const ownId =
-    record.type === "trajectory" && typeof record.trajectory_id === "string"
-      ? record.trajectory_id
-      : undefined;
+  const ownId = record.type === "trajectory" ? record.trajectory_id : undefined;
   const check: Check = (object, defs) => {
     checkNamespaces(object, defs, line);
     checkTokenSums(object, line);
