@@ -155,6 +155,9 @@ export interface TurnContext {
   readonly summary: string;
   /** The compaction compatibility hash of the model the turn ran under (`comp_hash`), absent where its catalog entry names none. */
   readonly comp_hash?: string | null;
+
+  /** The collaboration mode the turn ran in, absent on the local CLI's own turns; a resume reads one as an active mode (`active_collaboration_mode`, step_settings.rs). */
+  readonly collaboration_mode?: JsonValue;
 }
 
 /** The key of the metadata Codex attaches to a message item it stored, describing the content as it was. */
@@ -626,6 +629,9 @@ export const COMMAND_SESSIONS_KIND = "command_sessions";
 
 /** The block an ordinary window announces another model with (`model.rs`, `ModelSwitchInstructions`), outside the injected kinds whose passthrough the built-in provider's profile measured. */
 export const MODEL_SWITCH_KIND = "model_switch";
+
+/** The block an incremental window moves its model or base instructions with (`model.rs`, `ModelInstructions`), outside those kinds the same way. */
+export const MODEL_INSTRUCTIONS_KIND = "model_instructions";
 
 /** A block the harness wrote into the conversation, named by the text it opens with; `tools` is the deferred namespaces block of the Responses Lite route. */
 export type InjectedKind =

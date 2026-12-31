@@ -1,7 +1,8 @@
-// The model switch at a resumed turn (resumed/switch.ts): the `<model_switch>` developer item an ordinary window
+// The model section at a resumed turn (resumed/switch.ts): the `<model_switch>` developer item an ordinary window
 // announces another model with, its place, the readings it is judged by (the replay's previous turn settings, the
-// kept header's provenance, a stored world's retained marker), and the refusals by name around it (a stored world
-// under a switch, a compaction Codex runs under the previous model, the built-in provider's passthrough).
+// kept header's provenance, a stored world's retained marker), the `<model_instructions>` item an incremental
+// window moves its model or base text with, and the refusals by name around them (a compaction Codex runs under
+// the previous model, the built-in provider's passthrough).
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
@@ -23,7 +24,10 @@ import {
   firstText,
   fresh,
   inputOf,
+  instructionsItemOf,
+  instructionsTextOf,
   keptRollout,
+  legacyOf,
   PLACEMENT,
   PROFILE_LITE,
   PROFILE_OPENAI,
@@ -113,6 +117,7 @@ function expectAnnounced(
   model: string,
   reference: ReturnType<typeof deriveRequest>,
   switchText: string,
+  kind = "model_switch",
 ): void {
   const items = switchShape(request);
   const at = items.findIndex(([, , text]) => text === switchText);
@@ -120,8 +125,13 @@ function expectAnnounced(
   expect(at).toBeGreaterThan(0);
   expect(items[at]).toEqual(["message", "developer", switchText]);
   expect(items[at - 1]?.[1]).toBe("assistant");
-  expect(request.messages?.[at]?.origin).toEqual({ from: "injected", kind: "model_switch" });
+  expect(request.messages?.[at]?.origin).toEqual({ from: "injected", kind });
   expect(items.toSpliced(at, 1)).toEqual(switchShape(reference));
+}
+
+/** Whether any text part of the request carries the incremental window's model item. */
+function movesInstructions(request: ReturnType<typeof deriveRequest>): boolean {
+  return instructionsItemOf(request) !== undefined;
 }
 
 // The merged first context: one developer item with the switch as its first text part and the blocks after it.
@@ -153,10 +163,12 @@ function withEvent(
 // blocks, an item of its own on a user turn behind a context reference, the head of the first developer item on a
 // plain window opened anew; the lite route follows its window (`current_window_uses_incremental_tools`), a legacy
 // one ordinary, one opened anew incremental, which reasserts its base item and announces nothing. Each measured
-// on 0.179.0 on a session the writer wrote. A stored world under a switch is refused by name.
+// on 0.179.0 on a session the writer wrote. A kept rollout's stored world announces the same way, every other
+// section diffing against its own snapshot (`render_history_diff`): measured on 0.180.0, `request --check` exact
+// on the text-turn rollout resumed under another model, its catalog hashes stripped (`model-catalog-change`).
 test(
   "over a thread the writer wrote naming another model the request carries the <model_switch> developer item after the history, the profile's text while the prefix keeps the header's; " +
-    "a plain window opened anew merges it, a lite one announces only while legacy; a stored world refuses by name",
+    "a plain window opened anew merges it, a lite one announces only while legacy; a kept rollout's stored world announces the same",
   async () => {
     const { document, unstored, unnamed, same, switchText } = await switchFixture();
     const slot = { ...RECORDED, model: "slot-model" };
@@ -217,17 +229,26 @@ test(
     );
     expect(openedLite.model).toBe("other-model");
     expect(announces(openedLite)).toBe(false);
-    // A stored world, naming the model or lacking the key, refuses by name; without a user step the kept full
-    // snapshot is the baseline and the retained turn context names the model, so the refusal still fires.
-    const refusal =
-      "the previous turn's settings name the model example-model and this turn slot-model";
+    // A stored world, naming the model or lacking the key, announces an item of its own like the written thread;
+    // without a user step the kept full snapshot is the baseline and the retained turn context names the model,
+    // so the announcement still stands.
     for (const kept of [document, unnamed]) {
-      await expect(switchDerive(kept, slot)).rejects.toThrow(refusal);
+      expectAnnounced(
+        await switchDerive(kept, slot),
+        "slot-model",
+        await switchDerive(kept, RECORDED),
+        switchText,
+      );
     }
     const snapshotOnly = withSteps(unnamed, (steps) =>
       steps.filter((step) => step.source !== "user"),
     );
-    await expect(switchDerive(snapshotOnly, slot)).rejects.toThrow(refusal);
+    expectAnnounced(
+      await switchDerive(snapshotOnly, slot),
+      "slot-model",
+      await switchDerive(snapshotOnly, RECORDED),
+      switchText,
+    );
   },
 );
 
@@ -479,53 +500,86 @@ test("the prefix carries a model-provenance header's text without the checklist-
 });
 
 // Before a turn Codex compacts under the previous model (`maybe_run_previous_model_inline_compact`, turn.rs) where
-// the previous settings name a compaction compatibility hash other than the asked model's, or on a compaction turn
-// under a switch (a smaller window owned by the previous model); neither request has a profile, so each is refused
-// by name under both announcement modes.
-test("a compaction turn under a switch refuses by name under the plain and the incremental mode alike, and so does a retained turn context whose compaction compatibility hash differs from the asked model's, whatever the count", async () => {
+// the previous settings name a compaction compatibility hash other than the asked model's, whatever the count, or
+// where the count is past the asked model's limit and the previous model's usable window is the larger, a window
+// Codex resolves from its catalog: each is a request of the previous model's profile, and the window a value no
+// profile at hand names, so each refuses by name (measured on 0.180.0: a gpt-5.5 thread resumed under gpt-6.3-astra,
+// and a gpt-6.2-sol thread at 300000 tokens resumed under gpt-6.3-astra, each sent the previous model's compaction;
+// a gpt-6.3-astra thread at 300000 tokens resumed under gpt-6.2-sol sent gpt-6.2-sol's own). At the limit exactly
+// the compaction fires (`token_limit_reached`, at or past) while the downshift reads not reached (past alone), so
+// the asked model's own compaction stands, announcing nothing.
+test("past the limit a compaction turn under a switch refuses by name, as does a moved compaction compatibility hash whatever the count; at the limit exactly the asked model's own compaction stands", async () => {
   const { unstored } = await switchFixture();
   const slot = { ...RECORDED, model: "slot-model" };
-  const reached = "and the context Codex counts has reached the limit";
+  const compact = { type: "compact" } as const;
+  const undecided =
+    "whether Codex compacts under example-model first is decided by its context window, which Codex resolves from its catalog and no profile at hand names, so use --live";
 
-  // The limit below the fixtures' counts, so the request compacts.
+  // The limit below the fixtures' counts (128 and 149), so the request compacts: the same model's own, the
+  // switch refused, on the plain and the lite route alike.
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 100\n" },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const same = await switchDerive(unstored, RECORDED, compact, PROFILE, placement);
+      expect(firstText(inputOf(same).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
+        true,
+      );
+      await expect(switchDerive(unstored, slot, compact, PROFILE, placement)).rejects.toThrow(
+        `the thread ran under the model example-model and this turn names slot-model, with the context Codex counts past the limit; ${undecided}`,
+      );
+      const liteUnstored = unstoredOf(await readFixtureDocument("lite.jsonl"));
+      expect(
+        announces(await switchDerive(liteUnstored, RECORDED, compact, PROFILE_LITE, placement)),
+      ).toBe(false);
+      await expect(
+        switchDerive(
+          liteUnstored,
+          { ...RECORDED, model: "other-model" },
+          compact,
+          PROFILE_LITE,
+          placement,
+        ),
+      ).rejects.toThrow(
+        "whether Codex compacts under example-lite-model first is decided by its context window",
+      );
+    },
+  );
+  // At the limit exactly: the fixture's 128 against a limit of 128.
   await withPlacement(
     { "home/config.toml": "model_auto_compact_token_limit = 128\n" },
     async (laid) => {
       const placement = { ...PLACEMENT, home: laid.home };
-      const compact = { type: "compact" } as const;
-      const compacting = await switchDerive(unstored, RECORDED, compact, PROFILE, placement);
-      expect(
-        firstText(inputOf(compacting).at(-1))?.startsWith("You are performing a CONTEXT"),
-      ).toBe(true);
-      await expect(switchDerive(unstored, slot, compact, PROFILE, placement)).rejects.toThrow(
-        reached,
+      const atLimit = await switchDerive(unstored, slot, compact, PROFILE, placement);
+      expect(atLimit.model).toBe("slot-model");
+      expect(announces(atLimit)).toBe(false);
+      expect(switchShape(atLimit)).toEqual(
+        switchShape(await switchDerive(unstored, RECORDED, compact, PROFILE, placement)),
       );
-      return readFixtureDocument("lite.jsonl").then(async (lite) => {
-        const liteUnstored = unstoredOf(lite);
-        expect(
-          announces(await switchDerive(liteUnstored, RECORDED, compact, PROFILE_LITE, placement)),
-        ).toBe(false);
-        await expect(
-          switchDerive(
-            liteUnstored,
-            { ...RECORDED, model: "other-model" },
-            compact,
-            PROFILE_LITE,
-            placement,
-          ),
-        ).rejects.toThrow(reached);
-      });
+      // Behind a compaction the writer lays, Codex loads the checkpoint and the lines after it alone under the
+      // fixture's paginated header (`loadedOnResume`): the kept event at the limit is out of its sight, no token
+      // info seeds, and the replacement history's estimate is short of the limit, so the ordinary turn goes out
+      // announcing the switch; under a legacy header every line loads and the asked model's own compaction stands.
+      const behind = withSteps(unstored, (steps) => [...steps, COMPACTION_STEP]);
+      const loaded = await switchDerive(behind, slot, USER_X, PROFILE, placement);
+      expect(loaded.model).toBe("slot-model");
+      expect(announces(loaded)).toBe(true);
+      const legacy = await switchDerive(legacyOf(behind), slot, USER_X, PROFILE, placement);
+      expect(announces(legacy)).toBe(false);
+      expect(firstText(inputOf(legacy).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
+        true,
+      );
     },
   );
-  // The hash: the kept turn context's against the profile's turn context exemplar's, both present and different;
-  // the same hash, or one side naming none, compacts nothing.
+  // The hash: the kept turn context's against the profile's turn context exemplar's, both present and different,
+  // under the same model too; the same hash, or one side naming none, compacts nothing.
   const { path, lines } = keptRollout(unstored);
   const contextAt = lines.findIndex((line) => line.type === "turn_context");
   const hashed = planted(unstored, [...path, "lines", contextAt, "payload", "comp_hash"], "2911");
   const hashedProfile = (hash: string) =>
     setInUnsafe(PROFILE, ["exemplars", "turn_context", "payload", "comp_hash"], hash) as Profile;
   await expect(switchDerive(hashed, RECORDED, USER_X, hashedProfile("3000"))).rejects.toThrow(
-    "compaction compatibility hash 2911 and the model example-model carries 3000",
+    "compaction compatibility hash 2911 and the model example-model carries 3000; Codex compacts under the previous model example-model before the turn, a request of the example-model profile, which this derive has no copy of, so use --live",
   );
   expect(announces(await switchDerive(hashed, RECORDED, USER_X, hashedProfile("2911")))).toBe(
     false,
@@ -551,26 +605,113 @@ test("under the built-in provider the switch item refuses by name while a kept c
   expect(announces(await switchDerive(compacted, RECORDED, USER_X, PROFILE_OPENAI))).toBe(false);
 });
 
-// The settings check runs before the mode decides: an incremental window whose stored pair matches the asked
-// model still refuses a stored world by name where the previous turn's settings (the turn contexts the writer
-// settles to the trajectory's model) name another.
-test("under an incremental window a stored world refuses by name where the previous turn's settings name another model, even with the stored pair matching the asked one", async () => {
+// An incremental window reads its stored pair alone (`for_incremental_tools` keeps no previous model, model.rs):
+// the previous turn's settings naming another model move nothing where the pair matches the asked one.
+test("under an incremental window the stored pair alone decides: the previous turn's settings naming another model move nothing where the pair matches the asked one", async () => {
   const lite = await readFixtureDocument("lite.jsonl");
   const asked = { ...RECORDED, model: "example-lite-model" };
-  await expect(switchDerive(lite, asked, USER_X, PROFILE_LITE)).resolves.toBeDefined();
-  await expect(
-    switchDerive(withModel(lite, "other-model"), asked, USER_X, PROFILE_LITE),
-  ).rejects.toThrow(
-    "the previous turn's settings name the model other-model and this turn example-lite-model; what Codex re-sends of a stored world under the switch is unmeasured",
+  expect(movesInstructions(await switchDerive(lite, asked, USER_X, PROFILE_LITE))).toBe(false);
+  const settled = await switchDerive(withModel(lite, "other-model"), asked, USER_X, PROFILE_LITE);
+  expect(movesInstructions(settled)).toBe(false);
+  expect(announces(settled)).toBe(false);
+});
+
+// The incremental window's `<model_instructions>` item (`render_diff` with a pair, model.rs; `model_instructions.rs`):
+// against the stored pair the name and the base text's hash each move on their own, against a plain stored string
+// the text moves with the name, and `[features] suppress_model_change_announcements` leaves the name line out.
+// Measured on 0.180.0 in the fence, `request --check` exact: the lite rollout resumed under gpt-6.3-astra (both
+// lines), and a lite rollout under gpt-6.3-astra whose stored hash moved (the replacement alone).
+test("an incremental window sends a <model_instructions> item: the name line on a name change, the replacement text on a hash change, both or neither; a plain stored string moves both; suppress drops the name line; no section refuses", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  const same = await switchDerive(lite, RECORDED, USER_X, PROFILE_LITE);
+  const other = { ...RECORDED, model: "other-lite-model" };
+  const liteBase = String(
+    getInUnsafe(PROFILE_LITE, ["request", "turn", "body", "input", 1, "content", 0, "text"]),
   );
+  const modelPath = [...worldStatePath(lite, true), "model"];
+  expect(movesInstructions(same)).toBe(false);
+
+  // The pair's hash is the live base text's, so another name moves the name line alone, an item of its own after
+  // the history; a moved hash the replacement alone; both both.
+  expectAnnounced(
+    await switchDerive(lite, other, USER_X, PROFILE_LITE),
+    "other-lite-model",
+    same,
+    instructionsTextOf("other-lite-model", undefined),
+    "model_instructions",
+  );
+  const rehashed = planted(
+    lite,
+    [...modelPath, "instructions"],
+    "0000000000000000000000000000000000000000",
+  );
+  expectAnnounced(
+    await switchDerive(rehashed, RECORDED, USER_X, PROFILE_LITE),
+    "example-lite-model",
+    same,
+    instructionsTextOf(undefined, liteBase),
+    "model_instructions",
+  );
+  expectAnnounced(
+    await switchDerive(rehashed, other, USER_X, PROFILE_LITE),
+    "other-lite-model",
+    same,
+    instructionsTextOf("other-lite-model", liteBase),
+    "model_instructions",
+  );
+  // A plain stored string, an ordinary window's snapshot met by an incremental one, moves the text with the name.
+  const plain = planted(lite, modelPath, "example-lite-model");
+  expect(movesInstructions(await switchDerive(plain, RECORDED, USER_X, PROFILE_LITE))).toBe(false);
+  expectAnnounced(
+    await switchDerive(plain, other, USER_X, PROFILE_LITE),
+    "other-lite-model",
+    same,
+    instructionsTextOf("other-lite-model", liteBase),
+    "model_instructions",
+  );
+  // The suppress switch leaves the name line out: nothing where the hash stands, the replacement alone where it
+  // moved; the reference is the same-model turn under the same home.
+  await withPlacement(
+    { "home/config.toml": "[features]\nsuppress_model_change_announcements = true\n" },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      expect(
+        movesInstructions(await switchDerive(lite, other, USER_X, PROFILE_LITE, placement)),
+      ).toBe(false);
+      expectAnnounced(
+        await switchDerive(rehashed, other, USER_X, PROFILE_LITE, placement),
+        "other-lite-model",
+        await switchDerive(lite, RECORDED, USER_X, PROFILE_LITE, placement),
+        instructionsTextOf(undefined, liteBase),
+        "model_instructions",
+      );
+    },
+  );
+  // An emptied base text under a moved hash sends the removal notice in place of a replacement.
+  const emptied = setInUnsafe(
+    PROFILE_LITE,
+    ["request", "turn", "body", "input", 1, "content", 0, "text"],
+    "",
+  ) as Profile;
+  expect(instructionsItemOf(await switchDerive(lite, RECORDED, USER_X, emptied))).toBe(
+    "<model_instructions>\nThe previous base instructions no longer apply. No replacement base instructions are active.\n</model_instructions>",
+  );
+  // No model section Codex can compare refuses by name (it reasserts the base in a prefix item, unmeasured),
+  // unless the text is empty, which it reasserts with nothing.
+  await expect(switchDerive(without(lite, modelPath), other, USER_X, PROFILE_LITE)).rejects.toThrow(
+    "the stored world keeps no model section Codex can compare",
+  );
+  expect(
+    instructionsItemOf(await switchDerive(without(lite, modelPath), other, USER_X, emptied)),
+  ).toBeUndefined();
 });
 
 // The model section reads an ordinary window's stored model only beside a retained `<model_switch>` developer
 // text in the surviving history (`render_history_diff`, world_state/mod.rs; `matches_retained_fragment`, model.rs);
-// without one the previous turn's settings stand. A stored world under a switch is refused by name on either
-// reading: the settings naming another model, or a retained marker making the stored model the announced one; a
-// marker that makes the stored model the asked one never lifts the settings' switch.
-test("a stored world refuses a switch by name on either reading: the previous turn's settings, or the stored model a retained switch text makes the announced one", async () => {
+// without one the previous turn's settings stand. The reading decides what is announced against: the stored string
+// a retained marker makes the previous model, so the asked model equal to it announces nothing while the settings'
+// own model, asked, does.
+test("a stored world announces against the previous turn's settings, or against the stored model a retained switch text makes the previous one", async () => {
   const document = await readFixtureDocument("legacy.jsonl");
   const { path, lines } = keptRollout(document);
   const snapshot = planted(
@@ -594,24 +735,29 @@ test("a stored world refuses a switch by name on either reading: the previous tu
   );
   const derive = (target: SessionDocument, model: string) =>
     requestFor(target, PROFILE, { type: "user", text: "x" }, PLACEMENT, { ...RECORDED, model });
-  const unmeasured = "what Codex re-sends of a stored world under the switch is unmeasured";
-  const bySettings = `the previous turn's settings name the model example-model and this turn next-model; ${unmeasured}`;
 
   // No retained marker: the settings alone decide; the snapshot's model moves nothing.
-  await expect(derive(snapshot, "example-model")).resolves.toBeDefined();
-  await expect(derive(snapshot, "next-model")).rejects.toThrow(bySettings);
+  expect(announces(await derive(snapshot, "example-model"))).toBe(false);
+  expect(announces(await derive(snapshot, "next-model"))).toBe(true);
 
-  // A retained marker makes the stored model the announced one: under it the asked model matches the snapshot
-  // while the settings still name another, and under the settings' model the snapshot names another; refused both ways.
+  // A retained marker makes the stored model the previous one: under it the asked model matching the snapshot
+  // announces nothing though the settings name another, and the settings' model, asked, announces.
   const switchText = "<model_switch>\nThe model is now next-model.\n</model_switch>";
   const retained = withSteps(snapshot, (steps) => [
     ...steps,
     { source: "system", content: [{ type: "text", text: switchText }] },
   ]);
-  await expect(derive(retained, "next-model")).rejects.toThrow(bySettings);
-  await expect(derive(retained, "example-model")).rejects.toThrow(
-    `the stored world's retained switch names the model next-model and this turn example-model; ${unmeasured}`,
-  );
+  expect(
+    inputOf(await derive(retained, "next-model"))
+      .flatMap(texts)
+      .filter((text) => text.includes("<model_switch>")),
+  ).toEqual([switchText]);
+  const announced = await derive(retained, "example-model");
+  expect(
+    inputOf(announced)
+      .flatMap(texts)
+      .filter((text) => text.includes("<model_switch>")),
+  ).toEqual([switchText, switchTextOf(firstText(inputOf(announced)[0]))]);
 
   // A developer output_text carrying the markers is no retained fragment (`render_history_diff` reads `InputText`
   // alone), so the previous turn's model stands as if no switch text were kept.
@@ -643,6 +789,13 @@ test("a stored world refuses a switch by name on either reading: the previous tu
       },
     ];
   });
-  await expect(derive(spoken, "example-model")).resolves.toBeDefined();
-  await expect(derive(spoken, "next-model")).rejects.toThrow(bySettings);
+  const switchTexts = async (model: string): Promise<string[]> =>
+    inputOf(await derive(spoken, model))
+      .flatMap(texts)
+      .filter((text) => text.includes("<model_switch>"));
+  expect(await switchTexts("example-model")).toEqual([switchText]);
+  expect(await switchTexts("next-model")).toEqual([
+    switchText,
+    switchTextOf(firstText(inputOf(await derive(spoken, "next-model"))[0])),
+  ]);
 });

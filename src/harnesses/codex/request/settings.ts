@@ -23,6 +23,7 @@ import {
 import type { PlannedLine } from "../store/plan.ts";
 import {
   extensionOf,
+  kindOf,
   lacksRequired,
   SETTINGS_REQUIRED,
   trimWhiteSpace,
@@ -48,20 +49,6 @@ const CONTEXT_WINDOW_KEY = "model_context_window";
 // `effective_context_window_percent`: 95 on every catalog entry and on the fallback model (`model_info.rs`).
 const USABLE_WINDOW_PERCENT = 95;
 
-// The item types Codex counts as the model's own (`is_model_generated_item`, `context_manager/history.rs`) beside
-// an assistant message; an output, a declaration, a configuration update or an agent message is the harness's.
-const MODEL_ITEM_TYPES: ReadonlySet<string> = new Set([
-  "reasoning",
-  "function_call",
-  "custom_tool_call",
-  "local_shell_call",
-  "web_search_call",
-  "tool_search_call",
-  "image_generation_call",
-  "compaction",
-  "context_compaction",
-]);
-
 // Codex's byte estimate of an image the model sees at any detail but `original` (`RESIZED_IMAGE_BYTES_ESTIMATE`).
 const RESIZED_IMAGE_BYTES = 7373n;
 
@@ -82,6 +69,16 @@ export interface ResumeState {
 
   /** The thread's last owned `thread_settings_applied` record among those the rollout reader decodes. */
   readonly record: SettingsRecord | undefined;
+
+  /** The collaboration selection of the last decoded record naming the thread's own id; an unattributed record counts for `record` alone. */
+  readonly selection: CollaborationSelection | undefined;
+}
+
+/** What Codex counts before the turn's input against the asked model (`get_total_token_usage`, `compactionLimits`): the context, the automatic limit, and the usable window. */
+export interface CountedContext {
+  readonly count: bigint;
+  readonly limit: bigint | undefined;
+  readonly window: bigint | undefined;
 }
 
 /**
@@ -101,8 +98,25 @@ export interface UnreportedItems {
  * the tier as spelled, each absent where the record sets none.
  */
 export interface SettingsRecord {
+  /** `reasoning_summary`, one of its four levels. */
   readonly summary: string | undefined;
+
+  /** `service_tier` as spelled. */
   readonly tier: string | undefined;
+
+  /** `personality`, one of Codex's three names, which a resume assigns over config.toml's (`thread_processor.rs`). */
+  readonly personality: string | undefined;
+}
+
+/** The collaboration mode a settings record selects (`collaboration_mode.mode`) and the developer instructions it saves with it, which a resume restores from the record naming the thread's own id (`resumed_thread_settings`). */
+export interface CollaborationSelection {
+  readonly mode: string | undefined;
+  readonly instructions: string | undefined;
+}
+
+/** A settings record as the reader decodes it, the selection beside the model settings. */
+interface DecodedRecord extends SettingsRecord {
+  readonly selection: CollaborationSelection | undefined;
 }
 
 /** A home's config.toml as read once per derivation: its path, its table where the file exists, and the placement it is read in. */
@@ -163,14 +177,12 @@ const PROJECT_DOC_BUDGET = 32_768;
 // keys that reach no request (UI, storage, auth, the sandbox the launcher's flags override) stay behind unlisted.
 const INERT_KEYS = [
   "include_apps_instructions",
-  "include_collaboration_mode_instructions",
   "tool_suggest",
   "code_mode",
   "goals",
   "marketplaces",
   "browser_use",
   "experimental_use_unified_exec_tool",
-  "personality",
   "daybreak",
   "model_post_turn_compact_threshold_percent",
   "tool_output_token_limit",
@@ -329,9 +341,19 @@ const DEVELOPER_INSTRUCTIONS_KEY = "developer_instructions";
 // Codex's default project root marker (`DEFAULT_PROJECT_ROOT_MARKERS`, `config/src/project_root_markers.rs`).
 const DEFAULT_ROOT_MARKERS = [".git"];
 
+// `personality`: friendly and pragmatic move nothing in the request (measured); none strips a section of the
+// instructions, which no fenced run measured (`refuseStrippedPersonality`).
+const PERSONALITY_KEY = "personality";
+const PERSONALITY = Schema.Literals(["none", "friendly", "pragmatic"]);
+const isPersonality = Schema.is(PERSONALITY);
+
 const ENVIRONMENT_KEY = "include_environment_context";
 
 const ENVIRONMENT_TIME_KEY = "include_environment_context_time";
+
+// The switch that adds the collaboration mode section to the world state (`session/world_state.rs`), on by default
+// (`config/mod.rs`); the derive renders none of its fragments and refuses what the section would re-emit.
+const COLLABORATION_KEY = "include_collaboration_mode_instructions";
 
 const COMPACT_PROMPT_KEY = "compact_prompt";
 
@@ -503,7 +525,7 @@ const KEY_SHAPES: Readonly<Record<string, Schema.ConstraintDecoder<unknown>>> = 
   daybreak: Schema.Boolean,
   project_doc_fallback_filenames: Schema.Array(Schema.String),
   project_root_markers: Schema.Array(Schema.String),
-  personality: Schema.Literals(["none", "friendly", "pragmatic"]),
+  personality: PERSONALITY,
   model_post_turn_compact_threshold_percent: Percent,
   tool_output_token_limit: Count,
   tools: Table({
@@ -626,6 +648,8 @@ export const FORWARDED_KEYS = [
   PROFILE_KEY,
   ENVIRONMENT_KEY,
   ENVIRONMENT_TIME_KEY,
+  COLLABORATION_KEY,
+  PERSONALITY_KEY,
   COMPACT_PROMPT_KEY,
   COMPACT_PROMPT_FILE_KEY,
   METADATA_KEY,
@@ -680,6 +704,9 @@ export interface FeatureSwitches {
 
   /** `incremental_exec_tools`: the granular exec mode, under which an incremental window compares the stored exec catalog and draws its updates; off, the exec member compares like any other. */
   readonly incrementalExecTools: boolean;
+
+  /** `suppress_model_change_announcements`: an incremental window's `<model_instructions>` item names no model where the name changed. */
+  readonly suppressModelChangeAnnouncements: boolean;
 }
 
 /** One switch's key in the table and its default (`features/src/lib.rs`). */
@@ -694,6 +721,10 @@ const SWITCH_KEYS: Readonly<Record<keyof FeatureSwitches, SwitchKey>> = {
   concurrentSummaries: { key: "concurrent_reasoning_summaries", defaultOn: true },
   tokenReplay: { key: "output_token_replay", defaultOn: false },
   incrementalExecTools: { key: "incremental_exec_tools", defaultOn: true },
+  suppressModelChangeAnnouncements: {
+    key: "suppress_model_change_announcements",
+    defaultOn: false,
+  },
 };
 
 // The switches measured to move nothing the derivation renders: `fast_mode` gates the `priority` tier alone,
@@ -751,6 +782,12 @@ export interface ConfiguredSettings {
 
   /** `include_environment_context_time`, on where absent: off, the date and timezone lines go, the date's giving way to `<current_date status="unavailable" />` where the stored snapshot had a date (measured on a moved cwd). */
   readonly environmentTime: boolean;
+
+  /** `include_collaboration_mode_instructions`: whether the collaboration mode section stands in the world state (on by default). */
+  readonly collaborationSection: boolean;
+
+  /** `personality` as written, absent where the key is; a resume assigns the thread's own record over it. */
+  readonly personality: string | undefined;
 
   /** `skills.include_instructions`, on where absent: off, a listing the model saw is followed by the hidden-listing notices alone (measured). */
   readonly skillsListing: boolean;
@@ -830,7 +867,7 @@ function optionalString(settings: JsonObject, key: string): { ok: boolean; value
 
 // The record a `thread_settings_applied` line carries where the rollout reader decodes the line; nothing for one it
 // skips, which leaves the record before it standing.
-function decodedRecord(payload: JsonObject): SettingsRecord | undefined {
+function decodedRecord(payload: JsonObject): DecodedRecord | undefined {
   const settings = payload.thread_settings;
   if (!isJsonObject(settings)) return undefined;
   if (lacksRequired(settings, RECORD_REQUIRED)) return undefined;
@@ -846,21 +883,63 @@ function decodedRecord(payload: JsonObject): SettingsRecord | undefined {
   const effort = optionalString(settings, "reasoning_effort");
   const summary = optionalString(settings, "reasoning_summary");
   const tier = optionalString(settings, TIER_KEY);
-  if (!effort.ok || effort.value === "" || !summary.ok || !tier.ok) return undefined;
+  const personality = optionalString(settings, PERSONALITY_KEY);
+  if (!effort.ok || effort.value === "" || !summary.ok || !tier.ok || !personality.ok) {
+    return undefined;
+  }
   if (summary.value !== undefined && !SUMMARY_LEVELS.includes(summary.value)) return undefined;
+  // `Option<Personality>`: a name outside the enum fails serde, and Codex skips the line.
+  if (personality.value !== undefined && !isPersonality(personality.value)) return undefined;
 
-  return { summary: summary.value, tier: tier.value };
+  return {
+    summary: summary.value,
+    tier: tier.value,
+    personality: personality.value,
+    selection: selectionOf(settings.collaboration_mode),
+  };
 }
 
-// The settings a `thread_settings_applied` line records where the reader decodes it and it is one of `owners`' (the
-// thread's id, and the id the kept rollout was recorded under, which the writer renames to the thread's:
-// `settleIdentity`), ids compared in their one spelling; an event naming another thread is noted, since one naming
-// no thread counts only before any such (`latest_persisted_model_settings`).
-function ownedSettings(
-  line: ContextLine,
-  owners: readonly string[],
-  crossed: { foreign: boolean },
-): SettingsRecord | undefined {
+// The selection a record's `collaboration_mode` object carries: its mode, and the developer instructions saved
+// in its settings where they are a non-empty text; none where the object is not one.
+function selectionOf(mode: JsonValue | undefined): CollaborationSelection | undefined {
+  if (!isJsonObject(mode)) return undefined;
+
+  const saved = isJsonObject(mode.settings) ? mode.settings.developer_instructions : undefined;
+
+  return {
+    mode: typeof mode.mode === "string" ? mode.mode : undefined,
+    instructions: typeof saved === "string" && saved !== "" ? saved : undefined,
+  };
+}
+
+/** A `thread_settings_applied` line as the resume reads it: the record Codex decodes, and whose it is. */
+interface SettingsLine {
+  readonly record: DecodedRecord;
+  /** The thread's own (its id, or the one the kept rollout was recorded under, which the writer renames to the thread's: `settleIdentity`), another thread's, or none named. */
+  readonly owner: "own" | "other" | "none";
+}
+
+/** The settings readings the resume's backward scan collects. */
+interface SettingsReadings {
+  record: SettingsRecord | undefined;
+  selection: CollaborationSelection | undefined;
+  /** Whether another thread's record was passed, after which one naming no thread counts for nothing. */
+  foreign: boolean;
+}
+
+// One settings line's part, newest first: `latest_persisted_model_settings` takes the newest own record, or one
+// naming no thread before any other thread's; `resumed_thread_settings` the newest own record alone.
+function noteSettings(settings: SettingsLine, readings: SettingsReadings): void {
+  if (settings.owner === "other") readings.foreign = true;
+  if (settings.owner === "own" || (settings.owner === "none" && !readings.foreign)) {
+    readings.record ??= settings.record;
+  }
+  if (settings.owner === "own") readings.selection ??= settings.record.selection;
+}
+
+// The settings event a context line is, decoded as the reader decodes it, with its owner, ids compared in their one
+// spelling; nothing for any other line, or for one Codex's deserialize fails, which its loaders skip whole.
+function settingsLineOf(line: ContextLine, owners: readonly string[]): SettingsLine | undefined {
   if (line.type !== "event_msg" || line.payload.type !== SETTINGS_EVENT) return undefined;
 
   const payload = line.payload as unknown as JsonObject;
@@ -868,22 +947,19 @@ function ownedSettings(
   if (record === undefined) return undefined;
 
   const thread = uuidSpelled(payload.thread_id);
-  if (thread !== undefined) {
-    if (owners.some((owner) => uuidSpelled(owner) === thread)) return record;
-    crossed.foreign = true;
+  if (thread === undefined) return { record, owner: "none" };
 
-    return undefined;
-  }
-
-  return crossed.foreign ? undefined : record;
+  return { record, owner: owners.some((owner) => uuidSpelled(owner) === thread) ? "own" : "other" };
 }
 
-// What Codex reads back from the rollout as written, in the writer's own line order (`planLines`): the count it
-// seeds its token info from (`last_token_info_from_rollout`: the last token_count event with info, a kept event at
-// its place, the event the writer adds after each fresh response's usage record carrying that response's usage under
-// the profile's exemplar info, a kept response's usage record counting for nothing of itself, zero where no event is
-// written) with the retained reasoning of the restored history added where that count does not hold it
-// (`get_total_token_usage`), and the thread's last owned settings record. Both are read backward through the same order, the newest first.
+// What Codex reads back from the lines it loads on resume (`loadedOnResume`), in the writer's own line order
+// (`planLines`): the count it seeds its token info from (`last_token_info_from_rollout`: the last token_count event
+// with info, a kept event at its place, the event the writer adds after each fresh response's usage record carrying
+// that response's usage under the profile's exemplar info, a kept response's usage record counting for nothing of
+// itself, zero where no event is loaded) with the retained reasoning of the restored history added where that count
+// does not hold it (`get_total_token_usage`); the model settings record (`latest_persisted_model_settings`: the
+// newest own record, or one naming no thread before any other thread's); and the collaboration selection
+// (`resumed_thread_settings`: the newest own record alone). All are read backward through the same order.
 export function resumeState(
   trajectory: TrajectoryWithSteps,
   lines: readonly PlannedLine[],
@@ -893,12 +969,12 @@ export function resumeState(
 ): ResumeState {
   const fresh = exemplarCount(profile);
   let counted: Counted | undefined;
-  let record: SettingsRecord | undefined;
-  const crossed = { foreign: false };
+  const readings: SettingsReadings = { record: undefined, selection: undefined, foreign: false };
   for (const planned of lines.toReversed()) {
     if (planned.kind === "context") {
       counted ??= eventOf(planned.line);
-      record ??= ownedSettings(planned.line, owners, crossed);
+      const settings = settingsLineOf(planned.line, owners);
+      if (settings !== undefined) noteSettings(settings, readings);
       continue;
     }
     if (planned.kind !== "usage" || counted !== undefined) continue;
@@ -920,14 +996,41 @@ export function resumeState(
     // A kept event's window is its own run's, a past override included; the current one is the catalog's, which
     // the exemplar names.
     catalogWindow: fresh?.window,
-    record,
+    record: readings.record,
+    selection: readings.selection,
   };
 }
 
+/**
+ * Refuses by name the personality that strips the Personality section from the instructions Codex renders and
+ * hashes (`strip_personality_section`, model_info.rs), which no fenced run measured: the thread's own record
+ * assigns its personality over config.toml's whatever the model override (`thread_processor.rs`), none included.
+ *
+ * @throws {Error} `none` in the last owned record, or in config.toml where no record stands
+ */
+export function refuseStrippedPersonality(
+  configured: ConfiguredSettings,
+  record: SettingsRecord | undefined,
+): void {
+  const effective = record === undefined ? configured.personality : record.personality;
+  if (effective !== "none") return;
+
+  const source =
+    record === undefined
+      ? configured.path
+      : "the thread's last settings record (thread_settings_applied)";
+  throw new Error(
+    `${source} sets ${PERSONALITY_KEY} = "none"; Codex strips the Personality section from the model's instructions before rendering and hashing them, which no fenced run measured, so use --live`,
+  );
+}
+
+// The items Codex counts as the model's own (`is_model_generated_item`, `context_manager/history.rs`): an
+// assistant message, and every kind ITEM_KINDS puts on the response side (a part, an action, a carried item); an
+// output, a declaration, a configuration update, an agent message, or a kind the table has no shape for is not.
 function isModelItem(item: JsonObject): boolean {
   if (item.type === "message") return item.role === "assistant";
 
-  return typeof item.type === "string" && MODEL_ITEM_TYPES.has(item.type);
+  return kindOf(item.type)?.side === "response";
 }
 
 function textBytes(value: JsonValue | undefined): bigint {
@@ -953,13 +1056,42 @@ function elementsBytes(parts: JsonValue | undefined, where: string): bigint {
   return parts.reduce((sum, part) => sum + elementBytes(part, where), 0n);
 }
 
-// An item's model-visible bytes (`estimate_response_item_model_visible_bytes`): a message's elements, a call's
-// name, namespace and arguments, an output's body with its call id, name and namespace, a declaration's JSON; a
-// configuration update, a compaction trigger or a kind Codex does not estimate counts nothing.
+// An agent message's parts (`estimate_response_item_model_visible_bytes`): a text's bytes, and an encrypted part's
+// estimate, nine sixteenths of its length rounded up (`estimate_encrypted_function_output_length`).
+function agentPartsBytes(parts: JsonValue | undefined): bigint {
+  if (!Array.isArray(parts)) return 0n;
+
+  return parts.reduce((sum, part) => {
+    if (!isJsonObject(part)) return sum;
+    if (part.type === "encrypted_content") {
+      return sum + (textBytes(part.encrypted_content) * 9n + 15n) / 16n;
+    }
+
+    return sum + textBytes(part.text);
+  }, 0n);
+}
+
+// The JSON bytes of a payload that is itself the model's arguments (`json_content_bytes`): the compact spelling,
+// the written session's, since the writer spells every number as JSON.stringify does and Codex counts the file it
+// reads. A rollout Codex wrote itself may spell a number otherwise (`1.0`; its parser keeps the digits as written),
+// a spelling the read does not keep, so the count is the written session's alone.
+function jsonBytes(value: JsonValue | undefined): bigint {
+  return BigInt(Buffer.byteLength(JSON.stringify(value ?? null), "utf8"));
+}
+
+// An item's model-visible bytes (`estimate_response_item_model_visible_bytes`): a message's elements, an agent
+// message's author, recipient and elements, a call's name, namespace and arguments, an output's body with its
+// call id, name and namespace, a declaration's or a tool search output's JSON; a configuration update, a
+// compaction trigger or a kind Codex does not estimate counts nothing. A model-generated kind (a tool search
+// call among them) sets the usage boundary and never falls after it.
 function itemBytes(item: JsonObject, where: string): bigint {
   switch (item.type) {
     case "message":
       return elementsBytes(item.content, where);
+    case "agent_message":
+      return textBytes(item.author) + textBytes(item.recipient) + agentPartsBytes(item.content);
+    case "tool_search_output":
+      return jsonBytes(item.tools);
     case "function_call":
     case "custom_tool_call":
       return (
@@ -977,7 +1109,7 @@ function itemBytes(item: JsonObject, where: string): bigint {
     case "custom_tool_call_output":
       return elementsBytes(item.output, where) + textBytes(item.call_id) + textBytes(item.name);
     case "additional_tools":
-      return BigInt(Buffer.byteLength(JSON.stringify(item.tools ?? null), "utf8"));
+      return jsonBytes(item.tools);
     default:
       return 0n;
   }
@@ -1125,15 +1257,15 @@ function integer(config: HomeConfig, key: string): bigint | undefined {
 // tenths of it being eighteen nineteenths of that (exact where the window is a multiple of 20, every entry's;
 // measured at 0.179.0 on gpt-6.3-astra: 244800 drew the compaction, 244799 the turn; at 0.180.0 the estimates
 // `askedTurn` adds move that boundary). A home with no config.toml ran under the launcher's alone, whose config
-// sets the limit the live run writes for it.
+// sets the limit the live run writes for it, the window staying the catalog's.
 function compactionLimits(
   configured: ConfiguredSettings,
   catalog: number | undefined,
 ): CompactionLimits {
-  if (!configured.present) return { limit: BigInt(AUTO_COMPACT_TOKEN_LIMIT), window: undefined };
+  const usable = catalog === undefined ? undefined : BigInt(catalog);
+  if (!configured.present) return { limit: BigInt(AUTO_COMPACT_TOKEN_LIMIT), window: usable };
 
   const { limit, window } = configured;
-  const usable = catalog === undefined ? undefined : BigInt(catalog);
   if (window !== undefined && usable !== undefined && window * 95n > usable * 100n) {
     throw new Error(
       `${configured.path} sets ${CONTEXT_WINDOW_KEY} to ${window}, past the model's catalog window; Codex caps it at the model's maximum, which no profile carries, so use --live`,
@@ -1166,6 +1298,17 @@ function checkScope(config: HomeConfig): void {
   );
 }
 
+/** The context Codex counts before the turn's input (`get_total_token_usage`: the seeded count with the unreported items' estimate) and the asked model's thresholds, what `askedTurn` and the previous-model compaction check (resumed/switch.ts) judge on. */
+export function countedContext(
+  resumed: ResumeState,
+  configured: ConfiguredSettings,
+  unreported: UnreportedItems,
+): CountedContext {
+  const { limit, window } = compactionLimits(configured, resumed.catalogWindow);
+
+  return { count: BigInt(resumed.count) + unreported.tokens, limit, window };
+}
+
 // The turn Codex runs for the one asked: a compaction once the context it counts, the unreported items' estimate
 // and the asked text's added (`pending_tokens` in `turn.rs`), reaches a threshold, whatever turn was asked
 // (`run_pre_sampling_compact`, `input_reaches_limit` and `token_limit_reached` of `context_window_token_status`
@@ -1176,11 +1319,11 @@ function checkScope(config: HomeConfig): void {
 // with the rest of config.toml before any turn was chosen (`configuredSettings`).
 export function askedTurn(
   turn: Turn,
-  resumed: ResumeState,
+  context: CountedContext,
   configured: ConfiguredSettings,
   unreported: UnreportedItems,
 ): Turn {
-  const { limit, window } = compactionLimits(configured, resumed.catalogWindow);
+  const { limit, window } = context;
   if (limit === undefined && window === undefined) {
     if (turn.type === "user") return turn;
 
@@ -1192,7 +1335,7 @@ export function askedTurn(
 
   const text = turn.type === "user" ? turn.text : COMPACTION_TURN_TEXT;
   const pending = unreported.countsPendingInput ? textTokens(text) : 0n;
-  const count = BigInt(resumed.count) + unreported.tokens + pending;
+  const count = context.count + pending;
   const due = (limit !== undefined && count >= limit) || (window !== undefined && count >= window);
   if (due) return { type: "compact" };
 
@@ -1737,6 +1880,9 @@ export function configuredSettings(config: HomeConfig): ConfiguredSettings {
     rootMarkers: Array.isArray(markers) ? (markers as string[]) : DEFAULT_ROOT_MARKERS,
     environment: configuredSwitch(decoded, ENVIRONMENT_KEY, true),
     environmentTime: configuredSwitch(decoded, ENVIRONMENT_TIME_KEY, true),
+    collaborationSection: configuredSwitch(decoded, COLLABORATION_KEY, true),
+    personality:
+      typeof decoded[PERSONALITY_KEY] === "string" ? decoded[PERSONALITY_KEY] : undefined,
     skillsListing: skills.listing,
     skillsBudget: skills.budget,
     compactPrompt: compactPromptOf(config, decoded),

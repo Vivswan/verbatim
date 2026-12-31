@@ -130,7 +130,7 @@ export function exitedNonZero(output: string): boolean {
 
 /** The rule ITEM_KINDS gives an item type, none for a type the plug-in has no shape for. */
 export function kindOf(type: unknown): ItemKindRule | undefined {
-  return typeof type === "string"
+  return typeof type === "string" && Object.hasOwn(ITEM_KINDS, type)
     ? (ITEM_KINDS as Readonly<Record<string, ItemKindRule>>)[type]
     : undefined;
 }
@@ -798,4 +798,23 @@ export function trimTrailingWhiteSpace(text: string): string {
 /** `text` without White_Space at either end, as `str::trim` leaves it. */
 export function trimWhiteSpace(text: string): string {
   return trimTrailingWhiteSpace(trimLeadingWhiteSpace(text));
+}
+
+/**
+ * The entries Codex loads on resume (`load_from_rollout_path`, thread-store model_context.rs): under a paginated
+ * header the newest checkpoint and every entry after it (`ModelContextScan`, rollout model_context.rs, which stops
+ * at a compaction carrying a replacement history and a window number, as every written one does), under a legacy
+ * header every entry; every entry where no checkpoint stands. The token count, the settings records, the turn
+ * contexts and the compaction snapshots a resume reads come from these alone.
+ */
+export function loadedOnResume<T>(
+  entries: readonly T[],
+  isCheckpoint: (entry: T) => boolean,
+  paginated: boolean,
+): readonly T[] {
+  if (!paginated) return entries;
+
+  const newest = entries.findLastIndex(isCheckpoint);
+
+  return newest < 0 ? entries : entries.slice(newest);
 }

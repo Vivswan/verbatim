@@ -13,6 +13,7 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { CODEX_VERSION } from "../../../../src/harnesses/codex/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
+import { unreportedItems } from "../../../../src/harnesses/codex/request/settings.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {
@@ -46,6 +47,7 @@ import {
   PROFILE_OPENAI,
   RECORDED,
   requestFor,
+  settingsEvent,
   texts,
   withPlacement,
   worldStatePath,
@@ -462,42 +464,6 @@ function settingsOf(request: ReturnType<typeof deriveRequest>): JsonObject {
   return pick(bodyOf(request), ["reasoning", "text", "service_tier", "stream_options", "include"]);
 }
 
-// The settings event as Codex writes it (`ThreadSettingsSnapshot`), hand-written whole; `owner` null writes no
-// thread_id. The two keys a resume restores, `reasoning_summary` and `service_tier`, are each absent unless given.
-function settingsEvent(
-  thread: string | null,
-  ordinal: number,
-  settings: JsonObject,
-): { type: string; payload: JsonObject; timestamp: string; ordinal: number } {
-  return {
-    timestamp: `2026-03-04T17:00:0${ordinal - 13}.000Z`,
-    ordinal,
-    type: "event_msg",
-    payload: {
-      type: "thread_settings_applied",
-      ...(thread === null ? {} : { thread_id: thread }),
-      thread_settings: {
-        model: "example-lite-model",
-        model_provider_id: "openai",
-        approval_policy: "never",
-        approvals_reviewer: "user",
-        permission_profile: { type: "disabled" },
-        cwd: "/home/example/project",
-        collaboration_mode: {
-          mode: "default",
-          settings: {
-            model: "example-lite-model",
-            reasoning_effort: null,
-            developer_instructions: null,
-          },
-        },
-        disabled_plugin_ids: [],
-        ...settings,
-      },
-    },
-  };
-}
-
 // Measured in the fence on 0.179.0 under gpt-6.3-astra and under the probe name: config.toml's key reaches the body
 // as Codex renders it (`build_reasoning`, `create_text_param_for_request`, `get_service_tier`), the launcher's own
 // provider carrying no `stream_options`. The synthetic fallback, which the live body shows by carrying no effort
@@ -652,6 +618,22 @@ test("the record settles the summary and the service tier over config.toml, neve
   expect(await derive(recorded({ service_tier: "fast" }))).toEqual(control);
   // The saved effort is not restored under a model override: the record's "high" settles nothing.
   expect(await derive(recorded({ reasoning_effort: "high" }))).toEqual(control);
+  // The saved personality is assigned over config.toml's whatever the override (`thread_processor.rs`), and
+  // "none" strips the Personality section from the instructions Codex renders and hashes (`model_info.rs`):
+  // refused by name; "friendly" moves nothing and, like a record naming no personality, lifts config.toml's
+  // "none"; a name outside the enum fails serde, so Codex skips that line and the record before it stands.
+  await expect(derive(recorded({ personality: "none" }))).rejects.toThrow(
+    'the thread\'s last settings record (thread_settings_applied) sets personality = "none"; Codex strips the Personality section',
+  );
+  expect(await derive(recorded({ personality: "friendly" }))).toEqual(control);
+  await withPlacement({ "home/config.toml": 'personality = "none"\n' }, async (laid) => {
+    await expect(derive(document, laid.home)).rejects.toThrow('sets personality = "none"');
+    expect(await derive(recorded({ personality: "friendly" }), laid.home)).toEqual(control);
+    expect(await derive(recorded({}), laid.home)).toEqual(control);
+  });
+  expect(await derive(recorded({ personality: "bogus", reasoning_summary: "detailed" }))).toEqual(
+    control,
+  );
   expect(
     await derive(
       recorded({ reasoning_summary: "detailed" }, "00000000-0000-4000-8000-0000000000ee"),
@@ -959,6 +941,10 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     [
       'personality = "invalid"\n',
       'sets personality to "invalid"; Codex\'s loader reads "none" | "friendly" | "pragmatic" there',
+    ],
+    [
+      'personality = "none"\n',
+      'sets personality = "none"; Codex strips the Personality section from the model\'s instructions before rendering and hashing them, which no fenced run measured, so use --live',
     ],
     [
       "[goals]\nmax_goal_token_budget = 0\n",
@@ -2289,4 +2275,19 @@ test("a trusted linked worktree's hooks.json is the main checkout's, the worktre
       key: "hooks.UserPromptSubmit",
     });
   });
+});
+
+// A tool search output past the usage boundary counts its tools' compact JSON (`json_content_bytes`, history.rs);
+// the tool search call before it is model-generated and sets the boundary (ITEM_KINDS through kindOf), so only
+// the output counts.
+test("a trailing tool search output counts its tools' compact JSON bytes over four", () => {
+  const history = (tools: JsonObject[]): JsonObject[] => [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "Find a tool." }] },
+    { type: "tool_search_call", call_id: "c1", execution: "server", arguments: { query: "f" } },
+    { type: "tool_search_output", call_id: "c1", status: "completed", execution: "server", tools },
+  ];
+  const integral = [{ type: "function", name: "f", parameters: { type: "object", minimum: 1 } }];
+  const bytes = Buffer.byteLength(JSON.stringify(integral), "utf8");
+
+  expect(unreportedItems(history(integral)).tokens).toBe(BigInt(Math.ceil(bytes / 4)));
 });

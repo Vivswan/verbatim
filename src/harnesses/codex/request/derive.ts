@@ -26,7 +26,7 @@
 // of each block), and the turn's reasoning effort closes the input as a `configuration_update` item for a model
 // that takes effort updates, the stored ones sent at their places; the launcher's own provider sends none of it.
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { validateHeaderValue } from "node:http";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -67,6 +67,7 @@ import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import {
   type BaseInstructionsProvenance,
   type ContextLine,
+  type TrajectoryExtension,
   writtenProvider,
 } from "../harness/records.ts";
 import { launchedProvider } from "../launch/launch.ts";
@@ -77,6 +78,7 @@ import {
   namespacesListing,
   stringMap,
 } from "../resumed/catalog.ts";
+import { refuseCollaborationSection } from "../resumed/collaboration.ts";
 import {
   homeDifference,
   laidTable,
@@ -86,9 +88,13 @@ import {
   refuseSelectedRoots,
   restoredDynamicTools,
 } from "../resumed/home.ts";
-import { type Laid, replayOf } from "../resumed/laid.ts";
+import { exemplarCompHash, type Laid, laidPaginated, replayOf } from "../resumed/laid.ts";
 import type { Reconstruction } from "../resumed/replay.ts";
-import { switchedBlock, withoutUpdatePlanInstructions } from "../resumed/switch.ts";
+import {
+  refusePreviousModelCompaction,
+  switchedBlock,
+  withoutUpdatePlanInstructions,
+} from "../resumed/switch.ts";
 import {
   type Block,
   type ContextUpdate,
@@ -104,10 +110,11 @@ import {
 } from "../resumed/updates.ts";
 import { admitted, laidHeaders } from "../session/write.ts";
 import { exemplarPayload, ItemBuilder } from "../store/items.ts";
-import { type AdmittedTrajectory, planLines } from "../store/plan.ts";
+import { type AdmittedTrajectory, type Plan, type PlannedLine, planLines } from "../store/plan.ts";
 import {
   keptExtension,
   laterHeaderOrdinals,
+  loadedOnResume,
   providerOf,
   threadIdOf,
   trimWhiteSpace,
@@ -130,12 +137,16 @@ import {
   askedTurn,
   CONFIG_FILE,
   type ConfiguredSettings,
+  type CountedContext,
   catalogWindow,
   configuredHomePaths,
   configuredSettings,
+  countedContext,
   type HomeConfig,
   homeConfig,
   projectTrust,
+  type ResumeState,
+  refuseStrippedPersonality,
   resumeState,
   type SettingsRecord,
   type SettledRequest,
@@ -164,12 +175,6 @@ import {
   type WireShape,
   wireShape,
 } from "./wire.ts";
-
-// How Codex hashes a world-state fragment (`WorldStateHash::from_fragment` in `context/world_state/mod.rs`): a
-// salt, then the role and the text, each as its byte count and its bytes, a CRLF folded to LF first.
-const FRAGMENT_SALT = "codex-world-state-fragment-v1\0";
-
-const FRAGMENT_ROLE = "developer";
 
 // The OID namespace under which Codex derives the ids of the items it rebuilds on every request (`thread-context-ids`).
 const NAMESPACE_OID = "6ba7b812-9dad-11d1-80b4-00c04fd430c8";
@@ -655,13 +660,11 @@ function toolsDelta(stored: JsonObject | undefined, profiles: FilledProfile): Bl
   return text === undefined ? undefined : { kind: "tools", text };
 }
 
-/** The turn the blocks are compared for: the lite route's incremental window or not, what the file holds behind the turn, the model asked for, the live body's opening, and the text an incremental window hashes. */
+/** The turn the blocks are compared for: the lite route's incremental window or not, what the file holds behind the turn, and the live body's opening. */
 interface ComparedTurn {
   readonly carried: boolean;
   readonly behind: Pick<Reconstruction, "reference" | "world">;
-  readonly model: string;
   readonly opening: Opening;
-  readonly incremental: string;
 }
 
 /** The document the blocks are derived from, with the profile and the placement they are rendered under, the home's config.toml as read, and the history as sent. */
@@ -699,7 +702,6 @@ function checkedDelta(
     return { ...deltaBlocks(stored, from), ...uncompared };
   }
 
-  checkStoredBase(stored, turn.model, turn.incremental);
   const world = profileWorld(from.profiles.filled);
   const catalog = catalogUpdates(
     turn.opening.declaration,
@@ -1000,18 +1002,6 @@ function prefixItems(
   ];
 }
 
-function fragmentHash(text: string): string {
-  const hash = createHash("sha1").update(FRAGMENT_SALT);
-  for (const component of [FRAGMENT_ROLE, text.replaceAll("\r\n", "\n")]) {
-    const bytes = Buffer.from(component, "utf8");
-    const count = Buffer.alloc(8);
-    count.writeBigUInt64BE(BigInt(bytes.length));
-    hash.update(count).update(bytes);
-  }
-
-  return hash.digest("hex");
-}
-
 // Whether Codex reads the thread's base instructions as the model's own (`base_instructions_provenance`,
 // `session.rs` L920-939): the laid header's provenance says (the kept header's own, or the exemplar's shape the
 // writer takes around a text the kept header lacks); a header without one is the model's where its text equals
@@ -1059,21 +1049,6 @@ function instructionsOf(
     prompt: model ? withoutUpdatePlanInstructions(inherited) : inherited,
     incremental: model ? rendered : inherited,
   };
-}
-
-// An incremental window compares its stored model and base hash (`model`) with the current ones (`model.rs`), and
-// sends replacement instructions the derivation has no copy of where they moved, so a stored world that disagrees
-// with this turn's is refused by name.
-function checkStoredBase(
-  stored: JsonObject | undefined,
-  model: string,
-  instructions: string,
-): void {
-  if (!isDeepStrictEqual(stored?.model, { model, instructions: fragmentHash(instructions) })) {
-    throw new Error(
-      "the stored world's model and base instructions hash differ from this turn's; Codex re-sends its instructions in an item the derivation has no copy of, so use --live",
-    );
-  }
 }
 
 // The live request of the turn's kind, head and body. Under the built-in provider the compaction goes through the
@@ -1199,33 +1174,114 @@ function refuseUnmeasuredResume(
   );
 }
 
-/** What the switch is judged against at a turn: the laid header's base-instructions provenance, the replay, the window's kind, the live body's opening, the history as sent, and the prompt copy of the thread's instructions. */
+// The ids a settings record may name for this thread: the thread's, and the id the kept rollout was recorded under,
+// which the writer renames to the thread's (`settleIdentity`).
+function ownersOf(threadId: string, kept: TrajectoryExtension | undefined): string[] {
+  const recorded = kept?.rollout.meta.payload.id;
+
+  return typeof recorded === "string" ? [threadId, recorded] : [threadId];
+}
+
+/** What the resume is read from: the trajectory, the lines Codex loads on resume, the owners whose settings records count, and the filled profile. */
+interface ResumeInputs {
+  readonly trajectory: TrajectoryWithSteps;
+  readonly lines: readonly PlannedLine[];
+  readonly owners: readonly string[];
+  readonly profile: Profile;
+}
+
+/** The turn Codex runs for the one asked, with what it judged on: the resume's count and record, and the counted context. */
+interface JudgedTurn {
+  readonly resumed: ResumeState;
+  readonly counted: CountedContext;
+  readonly asked: Turn;
+}
+
+// The replay of the laid file, and the lines Codex loads on resume, which its token count, settings records and
+// turn-context readings come from (store/util.ts `loadedOnResume`): under a paginated header the newest compaction
+// the writer lays and the lines after it, under a legacy header every line.
+function replayed(
+  plan: Plan,
+  trajectory: AdmittedTrajectory,
+  builder: ItemBuilder,
+  header: JsonObject,
+  profile: Profile,
+  model: string | undefined,
+): { replay: Reconstruction; loaded: readonly PlannedLine[] } {
+  const laid: Laid = { plan, trajectory, builder, header, profile, model };
+
+  return {
+    replay: replayOf(laid),
+    loaded: loadedOnResume(plan.lines, (line) => line.kind === "compacted", laidPaginated(laid)),
+  };
+}
+
+// The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
+// `last_token_info_from_rollout`, session/mod.rs L2043-2070), so a rolled-back turn's reasoning counts for nothing;
+// the count reads the history as restored, before the prompt pairs a call with its aborted output.
+function judgedTurn(
+  turn: Turn,
+  replay: Reconstruction,
+  configured: ConfiguredSettings,
+  inputs: ResumeInputs,
+): JudgedTurn {
+  const resumed = resumeState(
+    inputs.trajectory,
+    inputs.lines,
+    inputs.owners,
+    inputs.profile,
+    replay.retainedReasoning,
+  );
+  refuseStrippedPersonality(configured, resumed.record);
+  const unreported = unreportedItems(replay.restored.map((entry) => entry.item));
+  const counted = countedContext(resumed, configured, unreported);
+
+  return { resumed, counted, asked: askedTurn(turn, counted, configured, unreported) };
+}
+
+/**
+ * What the model section is judged against at a turn: the replay, the window's kind, the live body's opening, the
+ * history as sent, the thread's instructions (the prompt copy and the text an incremental window hashes), the
+ * home's settings (the suppress switch, the collaboration section's), and the laid header's base-instructions
+ * provenance.
+ */
 interface SwitchTurn {
   readonly provenance: BaseInstructionsProvenance | undefined;
   readonly replay: Reconstruction;
   readonly window: Window;
   readonly opening: Opening;
   readonly history: readonly OriginatedItem[];
-  readonly prompt: string;
+  readonly text: Instructions;
+  readonly configured: ConfiguredSettings;
 }
 
-// The switch block of the turn (switchedBlock) under the mode the model section renders in
+/** What the resume gave the turn: the lines Codex loads on resume (`loadedOnResume`) and the judged turn. */
+interface ResumedTurn {
+  readonly lines: readonly PlannedLine[];
+  readonly judged: JudgedTurn;
+}
+
+// The model section's block of the turn (switchedBlock) under the mode the section renders in
 // (`build_world_state_for_step`, `current_window_uses_incremental_tools`): a window opened anew or a stepless
 // thread takes the lite route's incremental tools, an existing one keeps them only while its history holds the
 // declaration (measured: a legacy window under the lite route announces, a window opened anew there reasserts its
 // base); the settings the replay restored are the thread's previous turn's.
-function switchFor(
-  profile: Profile,
-  turn: SwitchTurn,
-  model: string,
-  asked: Turn,
-): Block | undefined {
+function modelSectionFor(turn: SwitchTurn, resume: ResumedTurn, model: string): Block | undefined {
   const { replay, opening } = turn;
+  // The collaboration mode section renders beside the model's from the same restored thread; the derive holds
+  // none of its text, so its readings refuse by name first (resumed/collaboration.ts).
+  refuseCollaborationSection({
+    enabled: turn.configured.collaborationSection,
+    lines: resume.lines,
+    selection: resume.judged.resumed.selection,
+    stored: replay.world,
+    reference: replay.reference,
+    history: turn.history,
+  });
   const incremental =
     opening.declaration !== undefined && (turn.window !== "legacy" || !replay.reference);
 
   return switchedBlock(
-    profile,
     {
       provenance: turn.provenance,
       incremental,
@@ -1233,12 +1289,32 @@ function switchFor(
       reference: replay.reference,
       history: turn.history,
       settings: replay.previousTurnSettings,
-      prompt: turn.prompt,
+      prompt: turn.text.prompt,
       base: textParts(opening.base)[0] ?? "",
+      incrementalInstructions: turn.text.incremental,
+      suppress: turn.configured.features.suppressModelChangeAnnouncements,
     },
     model,
-    asked,
   );
+}
+
+// The model section's block of the turn, or none for a pre-turn compaction, which runs before the world state is
+// diffed (`run_pre_sampling_compact`, turn.rs); the compaction Codex runs under the previous model refuses first.
+function switchedFor(
+  turn: SwitchTurn,
+  resume: ResumedTurn,
+  profile: Profile,
+  model: string,
+): Block | undefined {
+  const { counted, asked } = resume.judged;
+  const settings = turn.replay.previousTurnSettings;
+  // Codex compares the two hashes only where both stand (turn.rs L1772-1799), so the asked model's, which the
+  // turn context exemplar alone carries, is read only where the restored previous settings carry one; a profile
+  // without that exemplar's payload then serves a thread whose settings name no hash.
+  const compHash = settings?.compHash === undefined ? undefined : exemplarCompHash(profile);
+  refusePreviousModelCompaction(settings, model, compHash, counted);
+
+  return asked.type === "compact" ? undefined : modelSectionFor(turn, resume, model);
 }
 
 // The ids the turn's metadata carries: the thread's, the turn's minted here, and the replay's window count and
@@ -1335,21 +1411,15 @@ export function deriveRequest(
   const threadId = threadIdOf(trajectory.trajectory_id);
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
   const builder = new ItemBuilder(filled, { id: threadId, steps: trajectory.steps, context });
-  // The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
-  // `last_token_info_from_rollout`, session/mod.rs L2043-2070), so a rolled-back turn's reasoning counts for nothing.
   const { payload: header, baseInstructions } = laidHeaders(kept, filled, baseText).leaf.laid;
-  const laid: Laid = { plan, trajectory, builder, header, profile: filled, model: named };
-  const replay = replayOf(laid);
-  const recordedUnder = kept?.rollout.meta.payload.id;
-  const resumed = resumeState(
+  const { replay, loaded } = replayed(plan, trajectory, builder, header, filled, named);
+  const owners = ownersOf(threadId, kept);
+  const { resumed, counted, asked } = judgedTurn(turn, replay, configured, {
     trajectory,
-    plan.lines,
-    typeof recordedUnder === "string" ? [threadId, recordedUnder] : [threadId],
-    filled,
-    replay.retainedReasoning,
-  );
-  const unreported = unreportedItems(replay.history.map((entry) => entry.item));
-  const asked = askedTurn(turn, resumed, configured, unreported);
+    lines: loaded,
+    owners,
+    profile: filled,
+  });
   const { live, liveInput, settled } = settledLive(filled, asked, configured, resumed.record);
   // The model the request asks for: the caller's, the named one, else the chosen live body's as sent.
   const model = slots.model ?? named ?? String(settled.wire.model ?? "");
@@ -1364,24 +1434,25 @@ export function deriveRequest(
   const text = instructionsOf(baseInstructions?.provenance, opening, baseText);
   const stored = replay.world;
   refuseUnmeasuredResume(trajectory, kept, header, filled, config, model);
-  const switched = switchFor(
-    filled,
+  const switched = switchedFor(
     {
       provenance: baseInstructions?.provenance,
       replay,
       window,
       opening,
       history,
-      prompt: text.prompt,
+      text,
+      configured,
     },
+    { lines: loaded, judged: { resumed, counted, asked } },
+    filled,
     model,
-    asked,
   );
   const injected = turnInjected(asked, filled, minted, switched, !replay.reference, () =>
     checkedDelta(
       stored,
       { document, trajectory, history, profiles, slots, placement, configured, trust },
-      { carried, behind: replay, model, opening, incremental: text.incremental },
+      { carried, behind: replay, opening },
     ),
   );
   const prefix = windowPrefix(

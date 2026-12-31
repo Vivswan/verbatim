@@ -21,9 +21,10 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
-import type {
-  InjectedKind,
-  StepExtension,
+import {
+  COMPACTION_TURN_TEXT,
+  type InjectedKind,
+  type StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import {
   deriveRequest,
@@ -83,6 +84,8 @@ import {
   firstText,
   fresh,
   inputOf,
+  instructionsItemOf,
+  instructionsTextOf,
   isUuid,
   keptRollout,
   metadataOf,
@@ -1636,23 +1639,15 @@ test("under a lite profile a base step the trajectory carries gives the legacy p
   expect(isUuid(input[1]?.id, 5, "msg_")).toBe(true);
 });
 
-// The world state a lite rollout keeps names the base text's hash beside the model (`model.instructions`) and the
-// deferred namespaces (`tools`); Codex re-sends its instructions where the hash moved, which the derivation has no
-// copy of, so that state is refused by name; a stored world naming no deferred namespaces draws the `<tools>`
-// block as the first turn did, and one naming an empty set lists the profile's as added (the declared tools'
-// catalog is catalog.test.ts's).
-test("under a lite profile a stored base hash that differs from this turn's is refused by name, a stored world naming no deferred namespaces draws the tools block alone, and an empty stored set lists the profile's namespaces as added", async () => {
+// The world state a lite rollout keeps names the deferred namespaces (`tools`) beside the model pair (the pair is
+// resumed/switch.test.ts's): a stored world naming no deferred namespaces draws the `<tools>` block as the first
+// turn did, and one naming an empty set lists the profile's as added (the declared tools' catalog is
+// catalog.test.ts's).
+test("under a lite profile a stored world naming no deferred namespaces draws the tools block alone, and an empty stored set lists the profile's namespaces as added", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const derive = (edited: SessionDocument) =>
     requestFor(edited, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
-
-  await expect(
-    derive(planted(document, [...state, "model", "instructions"], "f".repeat(40))),
-  ).rejects.toThrow("base instructions");
-  await expect(
-    derive(planted(document, [...state, "model", "model"], "another-model")),
-  ).rejects.toThrow("the stored world's model and base instructions hash differ from this turn's");
 
   const unlisted = await derive(without(document, [...state, "tools"]));
   const input = inputOf(unlisted);
@@ -1750,7 +1745,8 @@ test("under a lite profile the stored world folds its partial lines as merge pat
 
 // The hash beside the stored model is of the instructions Codex renders for the turn (`world_state.rs`): the
 // current model's own under the model provenance, the thread's text under a custom one; a profile whose live base
-// moved on therefore refuses a model-provenance thread, while a custom thread follows its own text.
+// moved on therefore has a model-provenance thread send the replacement, while a custom thread follows its own
+// text (the item itself is resumed/switch.test.ts's).
 test("under a lite profile the stored base hash is judged against the current model's instructions for a model provenance and against the thread's text for a custom one", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const provenance = [
@@ -1768,21 +1764,27 @@ test("under a lite profile the stored base hash is judged against the current mo
   const derive = (turned: SessionDocument, profile: Profile) =>
     requestFor(turned, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
 
-  await expect(derive(document, moved)).rejects.toThrow("base instructions hash");
-  expect(inputOf(await derive(document, PROFILE_LITE))).toHaveLength(7);
+  expect(instructionsItemOf(await derive(document, moved))).toBe(
+    instructionsTextOf(undefined, "Updated base."),
+  );
+  const same = await derive(document, PROFILE_LITE);
+  expect(inputOf(same)).toHaveLength(7);
+  expect(instructionsItemOf(same)).toBeUndefined();
   const custom = planted(document, provenance, { type: "custom" });
-  expect(inputOf(await derive(custom, moved))).toHaveLength(7);
+  expect(instructionsItemOf(await derive(custom, moved))).toBeUndefined();
   // A header without a provenance: Codex infers the model's only when the text equals the rendered
-  // instructions, else the thread's text stands (`session.rs`), so a moved profile refuses nothing while an
+  // instructions, else the thread's text stands (`session.rs`), so a moved profile moves nothing while an
   // edited thread text no longer matches the stored hash.
   const unmarked = without(document, provenance);
-  expect(inputOf(await derive(unmarked, moved))).toHaveLength(7);
+  expect(instructionsItemOf(await derive(unmarked, moved))).toBeUndefined();
   const edited = planted(
     planted(unmarked, ["trajectories", 0, "steps", 1, "content", 0, "text"], "Edited."),
     ["trajectories", 0, "trajectory", "agent", "system_instructions"],
     "Edited.",
   );
-  await expect(derive(edited, PROFILE_LITE)).rejects.toThrow("base instructions hash");
+  expect(instructionsItemOf(await derive(edited, PROFILE_LITE))).toBe(
+    instructionsTextOf(undefined, "Edited."),
+  );
 });
 
 // Codex merges adjacent world-state fragments of one role into one item (`merge_world_state_updates`), so the
@@ -1945,13 +1947,17 @@ test("under a lite profile a seeded thread is judged against agent.system_instru
   const derive = (turned: SessionDocument, profile = PROFILE_LITE) =>
     requestFor(turned, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
 
-  await expect(derive(planted(unmarked, mirror, LITE_BASE_TEXT))).resolves.toBeDefined();
-  await expect(derive(planted(unmarked, mirror, "New thread instructions."))).rejects.toThrow(
-    "base instructions hash",
-  );
+  expect(
+    instructionsItemOf(await derive(planted(unmarked, mirror, LITE_BASE_TEXT))),
+  ).toBeUndefined();
+  expect(
+    instructionsItemOf(await derive(planted(unmarked, mirror, "New thread instructions."))),
+  ).toBe(instructionsTextOf(undefined, "New thread instructions."));
   const unmirrored = without(unmarked, mirror);
-  await expect(derive(unmirrored)).resolves.toBeDefined();
-  await expect(derive(unmirrored, moved)).rejects.toThrow("base instructions hash");
+  expect(instructionsItemOf(await derive(unmirrored))).toBeUndefined();
+  expect(instructionsItemOf(await derive(unmirrored, moved))).toBe(
+    instructionsTextOf(undefined, "Updated base."),
+  );
 });
 
 // A turn after the written compaction restores the turn reference while the baseline stays missing: Codex then
@@ -2055,8 +2061,11 @@ test("under a lite profile a surviving snapshot with no turn context behind it s
 
 // A compaction request right behind a written compaction keeps the window's own prefix: Codex compacts before it
 // publishes the fresh context (`compact.rs`), and a history holding no base fragment and no declaration takes the
-// base item at the front (`client.rs`).
-test("under a lite profile a compaction request right behind a written compaction on a legacy history carries the base item first, the history, and the prompt", async () => {
+// base item at the front (`client.rs`). The response's usage before the compaction is out of a paginated resume's
+// sight (`loadedOnResume`: Codex loads the checkpoint and the lines after it, and no event after it seeds its
+// token info), so the count is the replacement history's estimate: a configured limit makes the compaction due,
+// and without one the compact turn goes as the plain turn of its text.
+test("under a lite profile a compaction request right behind a written compaction on a legacy history carries the base item first, the history, and the prompt; the usage before the compaction makes nothing due", async () => {
   const document = withSteps(fresh(), () => [
     { source: "user", content: [{ type: "text", text: "Hi." }] },
     {
@@ -2066,17 +2075,25 @@ test("under a lite profile a compaction request right behind a written compactio
     },
     { source: "system", compaction: { summary: "Greeted." } },
   ]);
-  const input = inputOf(
-    await requestFor(document, PROFILE_LITE, { type: "compact" }, PLACEMENT, RECORDED),
-  );
+  const compact = { type: "compact" } as const;
+  const plain = await requestFor(document, PROFILE_LITE, compact, PLACEMENT, RECORDED);
+  expect(firstText(inputOf(plain).at(-1))).toBe(COMPACTION_TURN_TEXT);
 
-  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 12) ?? ""])).toEqual([
-    ["message", "You are an e"],
-    ["message", "Hi."],
-    ["message", "Greeted."],
-    ["message", "You are perf"],
-  ]);
-  expect(isUuid(input[0]?.id, 5, "msg_")).toBe(true);
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 1\n" },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const input = inputOf(await requestFor(document, PROFILE_LITE, compact, placement, RECORDED));
+
+      expect(input.map((item) => [item.type, firstText(item)?.slice(0, 12) ?? ""])).toEqual([
+        ["message", "You are an e"],
+        ["message", "Hi."],
+        ["message", "Greeted."],
+        ["message", "You are perf"],
+      ]);
+      expect(isUuid(input[0]?.id, 5, "msg_")).toBe(true);
+    },
+  );
 });
 
 // A user message with no part at all is a turn boundary to Codex (`is_user_turn_boundary`), and one carrying an
@@ -2445,6 +2462,31 @@ test("a call with no recorded output is answered by an aborted output of its kin
     call_id: String(callItem.call_id),
     output: "aborted",
   });
+  // Codex counts the restored history before the prompt pairs the call with that output (`get_total_token_usage`
+  // runs before `normalize_history`), so the output's four tokens never reach the compaction threshold: with the
+  // dangling call last and no usage event, the count is the asked text's one token, so a limit of two leaves the
+  // turn where a limit of one compacts.
+  const last = withSteps(dangling, (all) => all.slice(0, called + 1));
+  for (const [limit, compacts] of [
+    [1, true],
+    [2, false],
+  ] as const) {
+    await withPlacement(
+      { "home/config.toml": `model_auto_compact_token_limit = ${limit}\n` },
+      async (laid) => {
+        const request = await requestFor(
+          last,
+          PROFILE,
+          { type: "user", text: "x" },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
+        );
+        expect(firstText(inputOf(request).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
+          compacts,
+        );
+      },
+    );
+  }
   // Codex pairs a call with an output of its own kind (`call_key`, `output_key`), so a function call answered only
   // by a custom tool call output is as unanswered as one with no output at all, and the orphan output goes
   // (`remove_orphan_outputs`).
@@ -3204,7 +3246,7 @@ test("a resumed thread's thread_source, fork and parent follow its session_meta 
 // context from the turn_context exemplar; each refuses an exemplar without a payload object (exemplarPayload). The
 // derivation reads the same headers, so it refuses the same way instead of deriving a request for a session the
 // writer cannot produce, and no earlier: a stepless thread lays no turn context, so neither side reads that exemplar.
-test("a fresh thread, or a kept header without base instructions under a base text, refuses as the writer does under a profile whose session_meta or turn_context exemplar has no payload object; a stepless thread reads no turn context exemplar", async () => {
+test("a fresh thread, or a kept header without base instructions under a base text, refuses as the writer does under a profile whose session_meta or turn_context exemplar has no payload; a stepless thread reads no turn context exemplar", async () => {
   const withoutPayload = (profile: Profile, key: string): Profile =>
     setInUnsafe(profile, ["exemplars", key], {});
   const stepped = withSteps(fresh(), () => [

@@ -15,7 +15,7 @@ import { isJsonObject, type JsonObject, type JsonValue, ownValue } from "../../.
 import { type CompactionExtension, PAGINATED } from "../harness/records.ts";
 import { laidConfig } from "../launch/launch.ts";
 import { FORWARDED_KEYS, type homeConfig, parsedConfig } from "../request/settings.ts";
-import { extensionOf, threadIdOf, uuidSpelled } from "../store/util.ts";
+import { extensionOf, loadedOnResume, threadIdOf, uuidSpelled } from "../store/util.ts";
 import { exemplarResume } from "./laid.ts";
 
 // The recorder's endpoint the launcher mints per run (`laidConfig`): `base_url` in the provider block, or
@@ -247,12 +247,15 @@ export function restoredDynamicTools(
       return spelled === undefined ? [] : [spelled];
     }),
   );
-  const compactions = steps.filter((step) => step.compaction !== undefined);
   // Under a paginated history Codex reads the newest checkpoint alone (rollout model_context.rs L39-56) and
   // prepends the header to the lines after it (thread-store model_context.rs L76-89, delegating at L190-197;
   // thread_processor.rs L5341-5395), so an earlier compaction's snapshot is out of its sight; a legacy history
   // replays every line (history/src/lib.rs L905-927). A kept or fresh snapshot Codex rejects refuses where it is read.
-  const visible = header.history_mode === PAGINATED ? compactions.slice(-1) : compactions;
+  const visible = loadedOnResume(
+    steps,
+    (step) => step.compaction !== undefined,
+    header.history_mode === PAGINATED,
+  ).filter((step) => step.compaction !== undefined);
   const owned = visible
     .map((step) => ({
       fresh: extensionOf<CompactionExtension>(step)?.compacted === undefined,

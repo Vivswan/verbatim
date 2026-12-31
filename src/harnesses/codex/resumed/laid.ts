@@ -481,7 +481,12 @@ function replayItemsOf(laid: Laid): ReplayItem[] {
   return laid.plan.lines.map((line, index) => replayLine(line, index, laying));
 }
 
-/** Codex's reading of the file the write lays, under the mode its header names: a kept header's own, legacy where it names none (`ThreadHistoryMode`'s default), the exemplar's for a fresh header. */
+/** Whether the file the write lays is paginated, under the mode its header names: a kept header's own, legacy where it names none (`ThreadHistoryMode`'s default), the exemplar's for a fresh header (write.ts laidHeader). */
+export function laidPaginated(laid: Laid): boolean {
+  return laid.header.history_mode === PAGINATED;
+}
+
+/** Codex's reading of the file the write lays, under its header's mode. */
 export function replayOf(laid: Laid): Reconstruction {
-  return reconstructRollout(replayItemsOf(laid), laid.header.history_mode === PAGINATED);
+  return reconstructRollout(replayItemsOf(laid), laidPaginated(laid));
 }

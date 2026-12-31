@@ -40,7 +40,7 @@ import { expectedUnsupported } from "./expected.ts";
 // The refusals the derivation documents (derive.ts) that any edit may meet; any other error is a defect and
 // propagates, unless the case states the refusal its document draws.
 const KNOWN_REFUSALS = [
-  /; what Codex re-sends of a stored world under the switch is unmeasured, so use --live$/,
+  /; the listing Codex then sends, closing on the line that none remain, is unmeasured, so use --live$/,
 ];
 // The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
 // string, and the installation id of a home Codex has not written one into (the fixture placement has none).

@@ -1,27 +1,36 @@
-// The model switch Codex announces on a thread resumed under another model than its turns ran under: the
-// developer block of `model.rs`'s ModelSwitchInstructions, the asked model's base instructions under a fixed
-// preamble, measured on 0.179.0 on sessions the writer wrote, under both routes. request/derive.ts places it
-// after the tool catalog's updates and before the blocks, an item of its own behind a context reference and the
-// head of the first context's developer item otherwise; a pre-turn compaction carries none, the turn after it
-// announces. The settings the thread ran under come from the replay (replay.ts, `previous_turn_settings`).
+// The model section of a resumed turn, and the compaction Codex runs under the previous model before some
+// switches. An ordinary window announces another model than its turns ran under in a `<model_switch>` developer
+// item (`model.rs`, ModelSwitchInstructions): the asked model's base instructions under a fixed preamble. An
+// incremental window sends a `<model_instructions>` item (ModelInstructions) where its stored pair moved: the asked
+// model's name where the name changed, the replacement text where the instructions' hash did. request/derive.ts
+// places either after the tool catalog's updates and before the blocks, an item of its own behind a context
+// reference and the head of the first context's developer item otherwise; a pre-turn compaction carries none, the
+// turn after it announces. The settings the thread ran under come from the replay (replay.ts,
+// `previous_turn_settings`).
 
-import type { Profile } from "../../../profile/store/records.ts";
+import { Schema } from "effect";
 import type { JsonObject } from "../../../shared/json.ts";
-import type { Turn } from "../../contract/records/records.ts";
-import { type BaseInstructionsProvenance, MODEL_SWITCH_KIND } from "../harness/records.ts";
+import {
+  type BaseInstructionsProvenance,
+  MODEL_INSTRUCTIONS_KIND,
+  MODEL_SWITCH_KIND,
+} from "../harness/records.ts";
+import type { CountedContext } from "../request/settings.ts";
 import type { OriginatedItem } from "../request/wire.ts";
 import { trimTrailingWhiteSpace, trimWhiteSpace } from "../store/util.ts";
-import { exemplarCompHash } from "./laid.ts";
 import { isModelSwitchText, MODEL_SWITCH_MARKERS, type PreviousTurnSettings } from "./replay.ts";
-import { type Block, retainsFragment } from "./updates.ts";
+import { type Block, fragmentHash, retainsFragment } from "./updates.ts";
 
 // The preamble Codex puts before the asked model's instructions (`model_switch_instructions.rs`).
 const MODEL_SWITCH_PREAMBLE =
   "The user was previously using a different model. Please continue the conversation according to the following instructions:";
 
-// What a stored world's refusal names as the reading that switched.
-const SETTINGS_READING = "the previous turn's settings name";
-const RETAINED_READING = "the stored world's retained switch names";
+// The incremental window's item (`model_instructions.rs`): its markers, and the notice before a replacement text
+// or in place of an emptied one.
+const MODEL_INSTRUCTIONS_MARKERS = ["<model_instructions>", "</model_instructions>"] as const;
+const REPLACEMENT_NOTICE = "The following instructions replace the previous base instructions:";
+const REMOVAL_NOTICE =
+  "The previous base instructions no longer apply. No replacement base instructions are active.";
 
 // The headings of the checklist-tool sections Codex's own prompts carry (`without_update_plan_instructions`,
 // prompts/src/update_plan_instructions.rs), each omitted up to the next `#` or `##` heading; `## Planning` only
@@ -41,42 +50,30 @@ const PROGRESS_VISIBILITY = "Progress visibility:";
 const PROGRESS_VISIBILITY_TOOL = "If update_plan is available";
 const CHECKLIST_ITEMS = ["- Use the plan tool ", "- If you create a checklist or task list,"];
 
-/** What the announcement is judged on: the model the section announces against, whether a stored world stands behind the turn, and the asked model's base instructions. */
-interface Resumed {
-  readonly announced: string | undefined;
-  readonly stored: boolean;
-  readonly instructions: string;
-}
-
-// A stored world under a switch, by the reading that saw it: what Codex re-sends of its other sections is
-// unmeasured.
-function storedWorldRefusal(reading: string, previous: string, model: string): Error {
-  return new Error(
-    `${reading} the model ${previous} and this turn ${model}; what Codex re-sends of a stored world under the switch is unmeasured, so use --live`,
-  );
-}
+/** The stored model section as a window wrote it (`ModelInstructionsSnapshot`): the plain string of an ordinary window, or the pair of an incremental one. */
+const StoredModel = Schema.Union([
+  Schema.String,
+  Schema.Struct({ model: Schema.String, instructions: Schema.String }),
+]);
+const isStoredModel = Schema.is(StoredModel);
+type StoredModel = typeof StoredModel.Type;
 
 /**
- * The switch block for `model`, or none where the thread ran under it, names no model, or Codex announces nothing.
- * Measured on 0.179.0 on sessions the writer wrote:
- *   a user turn behind a context reference    -> an item of its own after the catalog's updates
- *   the first context, plain route, user turn -> the text heads the first developer item
- *   the first context, lite route             -> the base item reasserted, no announcement
- *   a pre-turn compaction                     -> none; the turn after it, a first context, announces
- *
- * @throws {Error} a stored world where the announced model is another than the asked one (storedWorldRefusal)
+ * What the model section is judged on: the laid header's provenance, the mode (incremental or ordinary), the stored
+ * world and whether a context reference stands, the surviving history, the replay's settings, the thread's prompt
+ * copy, the asked base text, the text an incremental window hashes, and the suppress switch.
  */
-function modelSwitchBlock(resumed: Resumed, model: string): Block | undefined {
-  const { announced } = resumed;
-  if (announced === undefined || announced === model) return undefined;
-  if (resumed.stored) throw storedWorldRefusal(RETAINED_READING, announced, model);
-  if (resumed.instructions === "") return undefined;
-  const [open, close] = MODEL_SWITCH_MARKERS;
-
-  return {
-    kind: MODEL_SWITCH_KIND,
-    text: `${open}\n${MODEL_SWITCH_PREAMBLE}\n\n${resumed.instructions}\n${close}`,
-  };
+interface SwitchSources {
+  readonly provenance: BaseInstructionsProvenance | undefined;
+  readonly incremental: boolean;
+  readonly stored: JsonObject | undefined;
+  readonly reference: boolean;
+  readonly history: readonly OriginatedItem[];
+  readonly settings: PreviousTurnSettings | undefined;
+  readonly prompt: string;
+  readonly base: string;
+  readonly incrementalInstructions: string;
+  readonly suppress: boolean;
 }
 
 // Where a checklist-tool section opened at `index` ends (the next `#` or `##` heading, else the text's end), or
@@ -170,80 +167,154 @@ function announcedAgainst(
     : fallback;
 }
 
-// Before a turn Codex compacts under the previous model where the previous turn's settings name a compaction
-// compatibility hash other than the asked model's, whatever the count, or where they name another model and the
-// count has reached the limit, the switch going to a smaller window (`maybe_run_previous_model_inline_compact`,
-// turn.rs; which window held the count no profile tells). Either runs under both announcement modes and is
-// refused by name, no profile carrying the previous model's request.
-function refuseCompactionUnderPrevious(
-  settings: PreviousTurnSettings,
+/**
+ * The ordinary window's block for `model`, or none where the thread ran under it, names no model, or the asked
+ * base text is empty (`model.rs`). Measured on 0.179.0 on sessions the writer wrote:
+ *   a user turn behind a context reference    -> an item of its own after the catalog's updates
+ *   the first context, plain route, user turn -> the text heads the first developer item
+ *   the first context, lite route             -> the base item reasserted, no announcement
+ *   a pre-turn compaction                     -> none; the turn after it, a first context, announces
+ */
+function modelSwitchBlock(
+  announced: string | undefined,
   model: string,
-  compHash: string | undefined,
-  turn: Turn,
-): void {
-  if (settings.compHash !== undefined && compHash !== undefined && settings.compHash !== compHash) {
-    throw new Error(
-      `the thread's last turn ran under the compaction compatibility hash ${settings.compHash} and the model ${model} carries ${compHash}; ` +
-        `Codex compacts under the previous model ${settings.model} before the turn, a request no profile carries, so use --live`,
-    );
-  }
-  if (turn.type === "compact" && settings.model !== model) {
-    throw new Error(
-      `the thread ran under the model ${settings.model} and this turn names ${model}, and the context Codex counts has reached the limit; ` +
-        "whether the previous model's window held it decides which compaction Codex runs, and no profile carries that window, so use --live",
-    );
-  }
+  instructions: string,
+): Block | undefined {
+  if (announced === undefined || announced === model || instructions === "") return undefined;
+  const [open, close] = MODEL_SWITCH_MARKERS;
+
+  return {
+    kind: MODEL_SWITCH_KIND,
+    text: `${open}\n${MODEL_SWITCH_PREAMBLE}\n\n${instructions}\n${close}`,
+  };
 }
 
-/** What the switch is judged on: the laid header's provenance, the model section's mode, the stored world and whether a context reference stands, the surviving history, the replay's settings, the prompt copy, and the asked base text. */
-interface SwitchSources {
-  readonly provenance: BaseInstructionsProvenance | undefined;
-  readonly incremental: boolean;
-  readonly stored: JsonObject | undefined;
-  readonly reference: boolean;
-  readonly history: readonly OriginatedItem[];
-  readonly settings: PreviousTurnSettings | undefined;
-  readonly prompt: string;
-  readonly base: string;
+// The model section as a stored world keeps it: a string, a pair, or neither (no section, or another shape).
+function storedModelOf(stored: JsonObject): StoredModel | undefined {
+  const section = stored.model;
+
+  return isStoredModel(section) ? section : undefined;
 }
 
 /**
- * The switch block of the turn, or none (modelSwitchBlock). The settings the thread ran under are judged on every
- * turn, under either mode, since Codex restores the persisted ones and a `--model` naming another announces the
- * switch, or refuses where the announcement is unmeasured; an incremental window keeps its own base and announces
- * none of its own.
+ * The incremental window's item for `model` behind a context reference (`render_diff`, model.rs): against the
+ * stored pair the name and the hash each move on their own, against a plain stored string the text moves with the
+ * name; none where neither moved. Measured on 0.180.0 on a kept lite rollout resumed under another model, and
+ * under its own with the stored hash moved.
+ *   the name moved             -> "The current model is <model>." (left out under the suppress switch)
+ *   the hash moved, text kept  -> the replacement notice, then the text
+ *   the hash moved, text empty -> the removal notice
  *
- * @throws {Error} a compaction Codex runs under the previous model (refuseCompactionUnderPrevious), or a stored
- *   world under a switch, by the settings' reading or the announced one (storedWorldRefusal), each by name
+ * @throws {Error} a stored world keeping no model section Codex can compare while the text is not empty, so it
+ *   reasserts the base instructions in a prefix item, unmeasured
  */
-export function switchedBlock(
-  profile: Profile,
-  sources: SwitchSources,
+function modelInstructionsBlock(
+  stored: JsonObject,
   model: string,
-  turn: Turn,
+  instructions: string,
+  suppress: boolean,
 ): Block | undefined {
-  const { settings, base } = sources;
-  // Codex compares the two hashes only where both stand (turn.rs L1772-1799), so the asked model's, which the
-  // turn context exemplar alone carries, is read only where the restored previous settings carry one (a kept
-  // turn context's, a fresh one's from the exemplar, a compaction's); an exemplar without a payload then refuses
-  // here even where the write copies a kept context, since the derive has no other source for it.
-  if (settings !== undefined) {
-    const compHash = settings.compHash === undefined ? undefined : exemplarCompHash(profile);
-    refuseCompactionUnderPrevious(settings, model, compHash, turn);
+  const previous = storedModelOf(stored);
+  if (previous === undefined) {
+    // No section Codex can compare: it reasserts a non-empty text in a prefix item, nothing for an empty one.
+    if (instructions === "") return undefined;
+
+    throw new Error(
+      "the stored world keeps no model section Codex can compare, so it reasserts the base instructions in a prefix item of the incremental window, which no fenced run measured; use --live",
+    );
   }
-  if (sources.stored !== undefined && settings !== undefined && settings.model !== model) {
-    throw storedWorldRefusal(SETTINGS_READING, settings.model, model);
+
+  const modelChanged = (typeof previous === "string" ? previous : previous.model) !== model;
+  const instructionsChanged =
+    typeof previous === "string"
+      ? modelChanged
+      : previous.instructions !== fragmentHash(instructions);
+  const announced = modelChanged && !suppress;
+  if (!announced && !instructionsChanged) return undefined;
+
+  const [open, close] = MODEL_INSTRUCTIONS_MARKERS;
+  let body = "\n";
+  if (announced) body += `The current model is ${model}.\n`;
+  if (instructionsChanged) {
+    body +=
+      instructions === "" ? `${REMOVAL_NOTICE}\n` : `${REPLACEMENT_NOTICE}\n\n${instructions}\n`;
   }
-  if (sources.incremental) return undefined;
+
+  return { kind: MODEL_INSTRUCTIONS_KIND, text: `${open}${body}${close}` };
+}
+
+/**
+ * The model section's block of the turn, or none: an ordinary window's switch announcement (modelSwitchBlock), an
+ * incremental window's instructions update behind a context reference (modelInstructionsBlock); a window opened
+ * anew reasserts its base item instead (request/derive.ts, the prefix) and sends nothing of this kind. A kept
+ * rollout's stored world announces as a written session does: every other section diffs against its own snapshot
+ * (`render_history_diff`, world_state/mod.rs), measured on 0.180.0 on a kept plain rollout resumed under another
+ * model.
+ *
+ * @throws {Error} an incremental window whose stored world keeps no model section while the text is not empty
+ *   (modelInstructionsBlock)
+ */
+export function switchedBlock(sources: SwitchSources, model: string): Block | undefined {
+  const { settings, base, stored } = sources;
+  if (sources.incremental) {
+    // No stored world behind the reference is refused where the blocks are compared (request/derive.ts).
+    return sources.reference && stored !== undefined
+      ? modelInstructionsBlock(stored, model, sources.incrementalInstructions, sources.suppress)
+      : undefined;
+  }
+
   const announced = announcedAgainst(
-    sources.stored,
+    stored,
     sources.reference,
     sources.history,
     settings?.model ?? provenanceModel(sources.provenance, sources.prompt, base),
   );
 
-  return modelSwitchBlock(
-    { announced, stored: sources.stored !== undefined, instructions: base },
-    model,
+  return modelSwitchBlock(announced, model, base);
+}
+
+/**
+ * Refuses by name the turn Codex compacts under the previous model before it runs
+ * (`maybe_run_previous_model_inline_compact`, turn.rs), a request of that model's profile, which this derive has
+ * no copy of. Measured on 0.180.0 in the fence: a gpt-5.5 thread resumed under gpt-6.3-astra and a gpt-6.2-sol
+ * thread past the limit resumed under gpt-6.3-astra each sent the previous model's compaction.
+ *   no settings restored                                      -> nothing before the turn
+ *   both compaction compatibility hashes known and different  -> compacts under the previous model, whatever the count
+ *   the same model                                            -> nothing
+ *   the count past the asked model's limit or usable window   -> compacts under the previous model where its usable
+ *                                                                window is the larger, which Codex resolves from its
+ *                                                                catalog (turn_context.rs), a value no profile at hand
+ *                                                                names, so refused either way
+ *   else                                                      -> nothing; a compaction due is the asked model's own
+ *
+ * @throws {Error} each compaction under the previous model, by its reading, and the count past the limit under a
+ *   switch, whose decision the previous model's window holds
+ */
+export function refusePreviousModelCompaction(
+  settings: PreviousTurnSettings | undefined,
+  model: string,
+  compHash: string | undefined,
+  context: CountedContext,
+): void {
+  if (settings === undefined) return;
+
+  const previous = settings.model;
+  const lacking = `a request of the ${previous} profile, which this derive has no copy of, so use --live`;
+  if (settings.compHash !== undefined && compHash !== undefined && settings.compHash !== compHash) {
+    throw new Error(
+      `the thread's last turn ran under the compaction compatibility hash ${settings.compHash} and the model ${model} carries ${compHash}; ` +
+        `Codex compacts under the previous model ${previous} before the turn, ${lacking}`,
+    );
+  }
+  if (previous === model) return;
+
+  const { count, limit, window } = context;
+  const reached =
+    (limit !== undefined && count > limit) || (window !== undefined && count >= window);
+  if (!reached) return;
+
+  throw new Error(
+    `the thread ran under the model ${previous} and this turn names ${model}, with the context Codex counts past the limit; ` +
+      `whether Codex compacts under ${previous} first is decided by its context window, which Codex resolves from its catalog and no profile at hand names, so use --live`,
   );
 }

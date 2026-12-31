@@ -5,6 +5,7 @@
 import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import { validate, version } from "uuid";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
@@ -63,6 +64,17 @@ export function keptRollout(document: SessionDocument): {
   return { path: ["extensions", index, "extension", "data", "rollout"], lines: rollout.lines };
 }
 
+/** The document with its kept rollout under a legacy header: the reader's places stay on the lines (it gives a legacy line the place after the one before it), which the writer numbers under a paginated header alone. */
+export function legacyOf(document: SessionDocument): SessionDocument {
+  const { path } = keptRollout(document);
+
+  return setInUnsafe(
+    document,
+    ["trajectory", ...path, "meta", "payload", "history_mode"],
+    "legacy",
+  ) as SessionDocument;
+}
+
 /** The path to the state of the document's first full world_state line, or of its first partial one. */
 export function worldStatePath(document: SessionDocument, full: boolean): (string | number)[] {
   const { path, lines } = keptRollout(document);
@@ -104,6 +116,24 @@ export function texts(item: JsonObject | undefined): string[] {
 
 export function firstText(item: JsonObject | undefined): string | undefined {
   return texts(item)[0];
+}
+
+/** The `<model_instructions>` text a request carries (resumed/switch.ts), or none. */
+export function instructionsItemOf(request: Request): string | undefined {
+  return inputOf(request)
+    .flatMap(texts)
+    .find((text) => text.startsWith("<model_instructions>"));
+}
+
+/** The incremental window's item for a moved name, a moved text, or both (`model_instructions.rs`). */
+export function instructionsTextOf(model: string | undefined, text: string | undefined): string {
+  const named = model === undefined ? "" : `The current model is ${model}.\n`;
+  const replaced =
+    text === undefined
+      ? ""
+      : `The following instructions replace the previous base instructions:\n\n${text}\n`;
+
+  return `<model_instructions>\n${named}${replaced}</model_instructions>`;
 }
 
 export function metadataOf(request: ReturnType<typeof deriveRequest>): JsonObject {
@@ -196,4 +226,39 @@ export function layRepositories(root: string, worktree: string): string {
   writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir}\n`);
 
   return main;
+}
+
+/** The settings event as Codex writes it (`ThreadSettingsSnapshot`), hand-written whole under the lite fixture's names; `thread` null writes no thread_id; `settings` overrides any key. */
+export function settingsEvent(
+  thread: string | null,
+  ordinal: number,
+  settings: JsonObject,
+): { type: string; payload: JsonObject; timestamp: string; ordinal: number } {
+  return {
+    timestamp: `2026-03-04T17:00:0${ordinal - 13}.000Z`,
+    ordinal,
+    type: "event_msg",
+    payload: {
+      type: "thread_settings_applied",
+      ...(thread === null ? {} : { thread_id: thread }),
+      thread_settings: {
+        model: "example-lite-model",
+        model_provider_id: "openai",
+        approval_policy: "never",
+        approvals_reviewer: "user",
+        permission_profile: { type: "disabled" },
+        cwd: "/home/example/project",
+        collaboration_mode: {
+          mode: "default",
+          settings: {
+            model: "example-lite-model",
+            reasoning_effort: null,
+            developer_instructions: null,
+          },
+        },
+        disabled_plugin_ids: [],
+        ...settings,
+      },
+    },
+  };
 }

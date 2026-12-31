@@ -1,6 +1,7 @@
 // The updates a turn's context is made of and how they become items: a port of `merge_world_state_updates`
 // (`context_manager/updates.rs` at rust-v0.180.0), each placement Codex gives an update (`Placement` in
 // `context/world_state/mod.rs`) and the tool catalog's updates under theirs.
+import { createHash } from "node:crypto";
 import { partitionBy } from "@thi.ng/transducers";
 import { XMLParser } from "fast-xml-parser";
 import { v7 } from "uuid";
@@ -10,6 +11,7 @@ import { SKILLS_INSTRUCTIONS_CLOSE, SKILLS_INSTRUCTIONS_OPEN } from "../harness/
 import {
   COMMAND_SESSIONS_KIND,
   type InjectedKind,
+  type MODEL_INSTRUCTIONS_KIND,
   type MODEL_SWITCH_KIND,
 } from "../harness/records.ts";
 import type { ConfiguredSettings } from "../request/settings.ts";
@@ -17,6 +19,11 @@ import type { Minted, OriginatedItem } from "../request/wire.ts";
 import { trimWhiteSpace } from "../store/util.ts";
 import { type CatalogBlockKind, type CatalogUpdate, exposesTool } from "./catalog.ts";
 import { matchesMarked } from "./replay.ts";
+
+// The world-state hash of a developer fragment (`WorldStateHash::from_fragment`): sha1 over the salt, then each
+// component's byte count and bytes, the role before the rendered text with its CRLF line ends folded.
+const FRAGMENT_SALT = "codex-world-state-fragment-v1\0";
+const FRAGMENT_ROLE = "developer";
 
 /** The tools declaration item of the Responses Lite route, and the prefix of its id. */
 export const DECLARATION_TYPE = "additional_tools";
@@ -65,13 +72,27 @@ const CATALOG_PLACEMENTS = {
   exec_removed: "standalone",
 } as const;
 
-/** One block Codex injects at a turn: its text and its kind, a harness block's, the tool catalog's, the command sessions', or the model switch's. */
+/** The world-state hash of a developer fragment's rendered text (`WorldStateHash::from_fragment`), as a stored snapshot keeps it. */
+export function fragmentHash(text: string): string {
+  const hash = createHash("sha1").update(FRAGMENT_SALT);
+  for (const component of [FRAGMENT_ROLE, text.replaceAll("\r\n", "\n")]) {
+    const bytes = Buffer.from(component, "utf8");
+    const count = Buffer.alloc(8);
+    count.writeBigUInt64BE(BigInt(bytes.length));
+    hash.update(count).update(bytes);
+  }
+
+  return hash.digest("hex");
+}
+
+/** One block Codex injects at a turn: its text and its kind, a harness block's, the tool catalog's, the command sessions', or the model section's two. */
 export interface Block {
   readonly kind:
     | InjectedKind
     | CatalogBlockKind
     | typeof COMMAND_SESSIONS_KIND
-    | typeof MODEL_SWITCH_KIND;
+    | typeof MODEL_SWITCH_KIND
+    | typeof MODEL_INSTRUCTIONS_KIND;
   readonly text: string;
 }
 

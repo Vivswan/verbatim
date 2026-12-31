@@ -220,9 +220,15 @@ export type ReplayItem =
 
 type CompactedItem = Extract<ReplayItem, { kind: "compacted" }>;
 
-/** What the replay leaves for the request: the model-visible history, whether a turn reference stands, the previous turn's settings, the world the blocks are compared against, and the context window. */
+/**
+ * What the replay leaves for the request: the model-visible history as the prompt normalizes it and as restored
+ * before that (what Codex counts), whether a turn reference stands, the previous turn's settings, the world the
+ * blocks are compared against, and the context window.
+ */
 export interface Reconstruction {
   readonly history: OriginatedItem[];
+  /** The restored history before the prompt's normalization pairs calls with outputs and drops orphans (`normalize_history` runs at `for_prompt_annotated`, after the pre-sampling count reads `items_since_last_usage`). */
+  readonly restored: readonly OriginatedItem[];
   /** The encrypted contents of the reasoning items before the history's last instruction boundary (`get_non_last_reasoning_items_tokens`, history.rs L1358-1382), which Codex's count adds where its last usage did not hold them. */
   readonly retainedReasoning: readonly string[];
   readonly reference: boolean;
@@ -1134,6 +1140,7 @@ export function reconstructRollout(
 
   return {
     history: withoutOrphanOutputs(withCallOutputs(history)),
+    restored: history,
     retainedReasoning: retainedReasoningOf(replayed),
     // L658-668: a legacy compaction without a replacement history would clear it; none is written.
     reference: scanned.reference === "latest",
