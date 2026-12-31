@@ -58,10 +58,7 @@
       "includes": [
         "src/harnesses/**",
         "!src/harnesses/*/harness/lines.ts",
-        "!src/harnesses/claude-code/launch/suite.ts",
-        "!src/harnesses/opencode/harness/records.ts",
-        "!src/harnesses/opencode/session/read.ts",
-        "!src/harnesses/opencode/walk/walk.ts"
+        "!src/harnesses/claude-code/launch/suite.ts"
       ],
       "resolutionKind": "config"
     }

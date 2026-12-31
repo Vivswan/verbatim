@@ -305,7 +305,7 @@ function stepError(error: JsonObject): { code?: string; message: string } {
 function inlineItems(row: MessageRow, content: unknown, rows: number): readonly JsonObject[] {
   if (!Array.isArray(content)) {
     throw new Error(
-      `message ${row.id} holds no list of inline items under content (2.7.0 writes one, empty where the parts are rows)`,
+      `message ${row.id} holds no list of inline items under content (${OPENCODE_VERSION} writes one, empty where the parts are rows)`,
     );
   }
   if (rows > 0 && content.length > 0) {
@@ -317,7 +317,7 @@ function inlineItems(row: MessageRow, content: unknown, rows: number): readonly 
     const fault = inlineItemFault(item);
     if (fault !== undefined) {
       throw new Error(
-        `message ${row.id} holds an inline item at content[${index}] that is no 2.7.0 part (${fault}); this plug-in reads a text, a reasoning, or a tool with its state and time`,
+        `message ${row.id} holds an inline item at content[${index}] that is no ${OPENCODE_VERSION} part (${fault}); this plug-in reads a text, a reasoning, or a tool with its state and time`,
       );
     }
   }

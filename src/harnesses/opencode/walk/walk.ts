@@ -79,6 +79,7 @@ import {
   METRIC_COLUMNS,
   metricsAsRecorded,
   modelSpelling,
+  OPENCODE_VERSION,
   partIdentityOf,
   partPlacements,
   ROOT_WITH_PARENT,
@@ -160,7 +161,7 @@ const UNREACHABLE =
   "an OpenCode session is the root trajectory and the sessions under it; this one hangs on nothing the reader walks";
 const DUPLICATE_ID =
   "the store keys a session by its id, and a record the reader walks already carries this one";
-const MESSAGE_ID_FORM = `the store brands a message id with ${MESSAGE_ID_PREFIX} (2.7.0); this one opens otherwise`;
+const MESSAGE_ID_FORM = `the store brands a message id with ${MESSAGE_ID_PREFIX} (${OPENCODE_VERSION}); this one opens otherwise`;
 const DUPLICATE_MESSAGE_ID =
   "the store keys a message row by its id, and a row written before this one already carries it; without it the writer mints one";
 const REPEATED_PART_PLACE =
@@ -196,7 +197,7 @@ const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASO
 const NO_RESULT_LEFT =
   "the store holds a completed call's result as one or more texts, and this call's result holds none; the call goes with its marker";
 const UNANSWERED =
-  `the store holds a call as ${UNFINISHED_STATES.join(", ")}, completed, or error (2.7.0); ` +
+  `the store holds a call as ${UNFINISHED_STATES.join(", ")}, completed, or error (${OPENCODE_VERSION}); ` +
   "a call with neither a result nor an error, and no record of an unfinished state (streaming with its input text, or running), is none of these, so it goes with its marker";
 const FAILED_EMPTY_RESULT =
   "a failed call's result is its texts or none; a list with no text in it would read back as none";
@@ -211,7 +212,7 @@ const NO_ERROR_LEFT =
   "a failed compaction's row holds its error, and this step's error has no row, so the step has none";
 const STREAMING_INPUT =
   "the store read this call while its input still streamed and holds that text under the record; a streaming state takes no object, and the call has no result to complete it with";
-const RUNNING_USAGE = "a running compaction row holds the summary so far and no usage (2.7.0)";
+const RUNNING_USAGE = `a running compaction row holds the summary so far and no usage (${OPENCODE_VERSION})`;
 const EMPTY_ACTIONS =
   "an empty list of calls has no row of its own; the reader gives a message with no tool parts no list at all";
 const ALL_CALLS_GO =
@@ -220,10 +221,8 @@ const EMPTY_CONTENT =
   "an empty content has no row of its own; the reader gives a message with no parts no content at all";
 const EMPTY_ARGUMENTS =
   "the store writes a call with no arguments as an empty input, and the reader gives none back for one; name none";
-const DATA_UNION =
-  "the store's parts are text, reasoning (with a text), and tool (2.7.0); a data part is the reader's word for a reasoning row, and this payload is no such row";
-const REASONING_TIME =
-  "a reasoning row's time holds a created instant in milliseconds and an optional completed one (2.7.0)";
+const DATA_UNION = `the store's parts are text, reasoning (with a text), and tool (${OPENCODE_VERSION}); a data part is the reader's word for a reasoning row, and this payload is no such row`;
+const REASONING_TIME = `a reasoning row's time holds a created instant in milliseconds and an optional completed one (${OPENCODE_VERSION})`;
 const CALL_ORDER =
   "the store places calls in their markers' order, a call no part names after the content, which the reader gives back; this call stands elsewhere in the list, so it goes with its marker";
 const UNCARRIED_COUNT = "a count the columns would give back changed goes with its record";
@@ -231,7 +230,7 @@ const NO_COMPACTION_LEFT =
   "every key of the compaction goes, and a system step without a compaction has no row";
 const NON_RECORD_PAYLOAD =
   "verbatim's namespace here holds the record the reader wrote, and this value is no record";
-const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.7.0)";
+const NATIVE_OBJECT = `a reasoning row's native replay data is an object (${OPENCODE_VERSION})`;
 // The keys the reader writes under verbatim's namespace: a record on a step, an agent step's text or data part,
 // and a call; the harness beside the record on a trajectory header; nothing anywhere else.
 const RECORD_ONLY = ["record"] as const;
