@@ -8,13 +8,13 @@
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { projectPathToHash } from "cc-session-io";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import {
   type Block,
   STORE_VERSION,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
-import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -200,7 +200,7 @@ export function summaryRow(uuid: string, time: string, text: string): StoreRow {
 
 // The transcript a hand-built session is written to under `home`.
 export function sessionPath(home: string): string {
-  return join(home, "projects", projectSlug(WORKSPACE), `${SHARED_ROW_ID}.jsonl`);
+  return join(home, "projects", projectPathToHash(WORKSPACE), `${SHARED_ROW_ID}.jsonl`);
 }
 
 // A hand-built session of one response holding one call per row, the measured form, answered by the result rows

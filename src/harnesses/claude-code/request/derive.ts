@@ -30,6 +30,7 @@
 // context while that review is on, which the derive cannot reproduce.
 
 import { resolve } from "node:path";
+import { projectPathToHash } from "cc-session-io";
 import { difference, partition, union, uniqBy } from "es-toolkit";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -64,7 +65,7 @@ import {
   type StoreRow,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
-import { projectSlug, sessionIdOf } from "../session/locate.ts";
+import { sessionIdOf } from "../session/locate.ts";
 import { type FileRows, mainFileRows } from "../session/write.ts";
 import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
 import { lastRowEffort } from "../store/rows.ts";
@@ -87,7 +88,7 @@ import {
   instructionsText,
   type LaunchEnvironment,
   launchedRows,
-  memoryPath,
+  memoryPathAt,
   memoryText,
   type ResumedInstructions,
   reminderOpening,
@@ -502,6 +503,9 @@ interface TurnPieces {
   /** The placement's worktree and the launch's additional working directories, which the environment piece carries wherever it goes out. */
   readonly launch: LaunchEnvironment;
 
+  /** The project root the memory file is keyed by: the `project` slot's value. */
+  readonly project: string;
+
   /** The opening's user-side reminders as the settings leave them: the attribution reminder with the file's strings, or without it where both are empty. */
   readonly reminders: readonly Block[];
 
@@ -757,6 +761,13 @@ function announces(announced: Announced, kind: PieceKind): boolean {
   }
 }
 
+// The project root the memory file is keyed by: the `project` slot's value, which every request resolves
+// (src/profile/measure/slots.ts); a caller handing none keys it by the workspace, the rule's own answer under no
+// repository.
+function projectRootOf(slots: SlotValues, placement: Placement): string {
+  return slots.project ?? placement.workspace;
+}
+
 // What the harness announces on a later turn of what changed since the session's rows were written, against the
 // latest environment, date, and instructions rows, and nothing where the rows and the placement agree, as the
 // build's resume turns show (fenced resumes at 2.1.353 under fable, sonnet-5-5, and sonnet-4-5, the cwd moved by
@@ -804,7 +815,14 @@ function resumedOf(inputs: TurnInputs): Resumed {
   const instructions: Resent<ResumedInstructions> =
     compacted && attachmentsOf(since, INSTRUCTIONS_ROW_KIND).length === 0
       ? AFRESH
-      : { kind: "changed", changed: resumedInstructions(latestInstructions(since), placement) };
+      : {
+          kind: "changed",
+          changed: resumedInstructions(
+            latestInstructions(since),
+            placement,
+            projectRootOf(slots, placement),
+          ),
+        };
 
   return { environment, date, instructions, agents };
 }
@@ -1140,10 +1158,10 @@ function userRowOf(texts: readonly (readonly [string | undefined, string])[]): T
 
 // The instruction and memory reminders regenerated from the placement as one user-side row: the instructions row
 // renders the memory reminder as its second fragment, so no newline parts the two.
-function fileReminders(placement: Placement): TurnAttachment[] {
+function fileReminders(placement: Placement, project: string): TurnAttachment[] {
   return userRowOf([
     [instructionsText(placement), INSTRUCTIONS_KIND],
-    [memoryText(placement), MEMORY_KIND],
+    [memoryText(placement, project), MEMORY_KIND],
   ]);
 }
 
@@ -1352,7 +1370,7 @@ function openingAttachments(
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
-  const { task, added, announced, resumed, launch, reminders, gitStatus } = turnPieces;
+  const { task, added, announced, resumed, launch, reminders, gitStatus, project } = turnPieces;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
@@ -1393,7 +1411,8 @@ function openingAttachments(
     };
     // After a boundary the file reminders and the date go out whole where no row of theirs stands since it, the
     // git status with them, as the opening lays them.
-    const files = resumed.instructions.kind === "afresh" ? fileReminders(placement) : changed.files;
+    const files =
+      resumed.instructions.kind === "afresh" ? fileReminders(placement, project) : changed.files;
     const date =
       resumed.date.kind === "afresh"
         ? rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND)
@@ -1404,7 +1423,7 @@ function openingAttachments(
 
   return [
     ...lead,
-    ...fileReminders(placement),
+    ...fileReminders(placement, project),
     ...gitStatus,
     ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
     ...rowsOn("prompt", reminders, REMINDER_KIND),
@@ -1597,7 +1616,10 @@ function compactionAttachments(inputs: TurnInputs): TurnAttachment[] {
   const files =
     attachmentsOf(since, INSTRUCTIONS_ROW_KIND).length > 0
       ? []
-      : [...fileReminders(placement), ...gitStatusRows(placement, slots, moment, "prompt")];
+      : [
+          ...fileReminders(placement, projectRootOf(slots, placement)),
+          ...gitStatusRows(placement, slots, moment, "prompt"),
+        ];
   const dates = pieces.filter((piece) => piece.kind === "date");
   const date =
     attachmentsOf(since, DATE_ROW_KIND).length > 0
@@ -1675,6 +1697,7 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
       added: inputs.added,
       announced,
       resumed,
+      project: projectRootOf(inputs.slots, placement),
       launch,
       reminders,
       hiddenSkills: hiddenSkillsOf(settings),
@@ -1752,6 +1775,7 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     agents,
     announced,
     resumed: NOTHING_RESUMED,
+    project: projectRootOf(inputs.slots, placement),
     launch,
     reminders,
     hiddenSkills: settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL],
@@ -1997,15 +2021,15 @@ function headOf(live: LiveRequest, sessionId: string, toolSearch: boolean): Head
 }
 
 /**
- * Where the harness prints a slot: a path as it is wherever it refers to it, the workspace besides as its projects/
- * folder slug, which the memory directory the system prompt names carries; the model in the body's `model` and in
- * the model piece, by name and id or as the one sentence of an unnamed model; every other slot after its label in
- * the environment, date, or budget piece.
+ * Where the harness prints a slot: a path as it is wherever it refers to it; the project root as its projects/
+ * folder slug alone, which the memory directory the system prompt names carries; the model in the body's `model`
+ * and in the model piece, by name and id or as the one sentence of an unnamed model; every other slot after its
+ * label in the environment, date, or budget piece.
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
   const own = { before: "", text: value };
-  if (name === "cwd") {
-    return [own, { before: `${PROJECTS_DIR}/`, text: projectSlug(resolve(value)), form: "slug" }];
+  if (name === "project") {
+    return [{ before: `${PROJECTS_DIR}/`, text: projectPathToHash(resolve(value)), form: "slug" }];
   }
   if (name === "model") {
     return [
@@ -2023,19 +2047,16 @@ export function slotSite(name: SlotName, value: string): SlotSites {
 
 /**
  * What the harness reads under the homes for a request: the config directory's skills, agents, rules, memory file
- * for the workspace (laid under the slug of the workspace it is laid for), user-level CLAUDE.md, and user settings
- * file, and the config file where the layout keeps it.
+ * for the project root (laid under the slug of the project root of the placement it is laid for, the `project`
+ * slot's rule over that placement's tree), user-level CLAUDE.md, and user settings file, and the config file where
+ * the layout keeps it.
  */
 export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
     { root: "home", path: CONFIG_SKILLS_DIR },
     { root: "home", path: CONFIG_AGENTS_DIR },
     { root: "home", path: USER_RULES_DIR },
-    {
-      root: "home",
-      path: memoryPath(placement.workspace),
-      at: (other) => memoryPath(other.workspace),
-    },
+    { root: "home", path: memoryPathAt(placement), at: memoryPathAt },
     { root: "home", path: USER_FILE },
     { root: "home", path: SETTINGS_FILE },
     configFileOf(placement),

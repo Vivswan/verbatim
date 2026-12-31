@@ -29,6 +29,7 @@
         "ajv": "8.21.0",
         "ajv-formats": "3.0.1",
         "ascii-json": "0.2.0",
+        "cc-session-io": "0.4.2",
         "commander": "15.1.0",
         "csv-stringify": "6.9.0",
         "date-fns": "4.4.0",
@@ -1377,6 +1378,7 @@
 
     "cacache/glob/path-scurry": ["path-scurry@2.0.2", "", { "dependencies": { "lru-cache": "^11.0.0", "minipass": "^7.1.2" } }, "sha512-3O/iVVsJAPsOnpwWIeD+d6z/7PmqApyQePUtCndjatj/9I5LylHvt5qluFaBT3I5h3r1ejfR056c+FCv+NnNXg=="],
 
+    "cc-session-io": ["cc-session-io@0.4.2", "", { "bin": { "cc-session": "dist/cli.js" } }, "sha512-rTCNdwM765BJqrcxq0SmI1Qxj6cN5b0RzNMwqPhk9MqKiz4sH9t/SbGhUBzNP0zxHTft3uIVrP0VRgLQppsgXw=="],
     "cross-spawn/which/isexe": ["isexe@2.0.0", "", {}, "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw=="],
 
     "minipass-flush/minipass/yallist": ["yallist@4.0.0", "", {}, "sha512-3wdGidZyq5PB084XLES5TpOSRA3wjXAlIWMhum2kRcv/41Sn2emQ0dycQW4uZXLejwKvg6EsvbdlVL+FYEct7A=="],

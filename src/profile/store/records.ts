@@ -61,6 +61,7 @@ export type SlotName =
   | "shell"
   | "git"
   | "worktree"
+  | "project"
   | "token-budget"
   | "timezone"
   | "temp";

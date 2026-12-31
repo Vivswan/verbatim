@@ -2,7 +2,8 @@
 // the workspace path with every character outside [A-Za-z0-9] turned into a dash, and one .jsonl file per session,
 // named by its UUID: a .jsonl under a project folder with another name is no session.
 // A name over 200 characters is cut there and given a dash and a hash of the whole path, as the probe showed: the
-// Java-style 32-bit string hash of the path, its absolute value in base 36. The store's identity is here too: the
+// Java-style 32-bit string hash of the path, its absolute value in base 36 (GAPS project-slug); cc-session-io's
+// projectPathToHash is that rule, so the folder name is its. The store's identity is here too: the
 // id it mints, the session a home means with none named, and the files that hold one, the session file, the
 // subagent files under the folder of its name, and its task store under tasks/. `lay` is locate's inverse: a
 // session file the harness wrote, put where locate finds it, with that folder.
@@ -11,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { constants, readdirSync } from "node:fs";
 import { copyFile, cp, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { projectPathToHash } from "cc-session-io";
 import { Schema } from "effect";
 import { v5 } from "uuid";
 import { isDirectorySync, isPresent } from "../../../shared/fs.ts";
@@ -19,36 +21,15 @@ import { fileLines } from "../../../shared/lines.ts";
 import { isChainKind, PROJECTS_DIR, SESSION_SUFFIX } from "../harness/records.ts";
 import { taskDirectory } from "../store/tasks.ts";
 
-const NOT_ALPHANUMERIC = /[^A-Za-z0-9]/g;
 // A session id is a UUID's shape (hex in either case, any version), the one name the harness gives a session
 // file, so an id names a file and nothing beyond it.
 const isSessionId = Schema.is(Schema.String.check(Schema.isGUID()));
-const SLUG_LIMIT = 200;
-const HASH_RADIX = 36;
-const HASH_MULTIPLIER = 31;
 // The namespace a trajectory id that is no UUID becomes a session id under, so the writer and the derive agree.
 const SESSION_NAMESPACE = "6ba7b812-9dad-11d1-80b4-00c04fd430c8";
 
-function pathHash(path: string): string {
-  let hash = 0;
-  for (let index = 0; index < path.length; index += 1) {
-    hash = (Math.imul(HASH_MULTIPLIER, hash) + path.charCodeAt(index)) | 0;
-  }
-
-  return Math.abs(hash).toString(HASH_RADIX);
-}
-
-/** The projects/ folder name the harness gives a workspace path. */
-export function projectSlug(workspace: string): string {
-  const slug = workspace.replace(NOT_ALPHANUMERIC, "-");
-  if (slug.length <= SLUG_LIMIT) return slug;
-
-  return `${slug.slice(0, SLUG_LIMIT)}-${pathHash(workspace)}`;
-}
-
 /** The session file the harness writes for `sessionId` in `workspace`, under `home`. */
 export function sessionPath(home: string, workspace: string, sessionId: string): string {
-  return join(home, PROJECTS_DIR, projectSlug(workspace), `${sessionId}${SESSION_SUFFIX}`);
+  return join(home, PROJECTS_DIR, projectPathToHash(workspace), `${sessionId}${SESSION_SUFFIX}`);
 }
 
 function sessionFiles(home: string): string[] {

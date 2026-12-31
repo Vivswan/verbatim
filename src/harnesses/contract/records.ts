@@ -133,7 +133,7 @@ export type HomeRoot = "home" | "userHome";
 /**
  * A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists.
  * `at` is where the entry sits under its root in another placement, for the one kind of entry that moves with the
- * placement (a memory file under the workspace's slug); absent, the same path in every placement.
+ * placement (a memory file under the slug of the placement's project root); absent, the same path in every placement.
  */
 export interface HomePath extends PlacementPath {
   readonly root: HomeRoot;

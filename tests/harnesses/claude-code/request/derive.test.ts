@@ -3,9 +3,10 @@
 // it. A drift in the rendered request here is exactly the diff `request --check` would print.
 
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { projectPathToHash } from "cc-session-io";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
@@ -18,11 +19,7 @@ import { harness } from "../../../../src/harnesses/claude-code/harness/harness.t
 import type { Row, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import {
-  projectSlug,
-  sessionIdOf,
-  sessionPath,
-} from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { sessionIdOf, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
@@ -36,7 +33,12 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
-import { localDate } from "../../../../src/profile/measure/slots.ts";
+import {
+  fillSlots,
+  findSlots,
+  localDate,
+  rendererOf,
+} from "../../../../src/profile/measure/slots.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
   type LiveRequest,
@@ -47,7 +49,8 @@ import {
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
-import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
+import { makeHome } from "../../../../src/sandbox/process/home.ts";
+import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { runCollectedSync } from "../../../../src/sandbox/process/util.ts";
 import {
   isJsonObject,
@@ -55,7 +58,9 @@ import {
   type JsonValue,
   mapStrings,
 } from "../../../../src/shared/json.ts";
+import { tempRoot } from "../../../../src/shared/temp.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
+import { scratchRepositories } from "../../../helpers/host/git.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
@@ -805,7 +810,7 @@ test("a real placement: the skills, the memory reminder, and the device id come 
   await withScratch((userHome) => {
     const home = join(userHome, "cfg");
     const workspace = join(userHome, "work");
-    const slug = projectSlug(workspace);
+    const slug = projectPathToHash(workspace);
     mkdirSync(workspace, { recursive: true });
     for (const [path, text] of [
       [join(home, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Mine\n---\n"],
@@ -850,44 +855,97 @@ test("a real placement: the skills, the memory reminder, and the device id come 
   });
 });
 
-// The binary reads the memory file under the slug of its own cwd (a plain directory here, no repository, whose
-// worktrees share one file), in the sandbox the claim or the sandbox tree, so the entry moves with the placement it
-// is laid for; laid under the caller's slug it would sit where the binary never looks. The other home paths are the
+// The binary reads the memory file under the slug of its cwd's project root (GAPS `project`: the repository's
+// main checkout, whose worktrees and subdirectories share one file; a plain directory is its own root), in the
+// sandbox the root of the sandbox tree, so the entry is read from the caller's root's slug and laid under the
+// sandbox's; laid under the caller's slug it would sit where the binary never looks. The other home paths are the
 // same names in both placements.
-test("the live layout lays the memory file under the slug of the sandbox's workspace and the other home paths at their own", async () => {
-  await withScratch(async (dir) => {
-    const source = {
-      home: join(dir, "cfg"),
-      userHome: join(dir, "os"),
-      workspace: join(dir, "work-a"),
-      tree: join(dir, "work-a"),
-    };
-    const sandbox = {
-      home: join(dir, "sandbox", "cfg"),
-      userHome: join(dir, "sandbox", "os"),
-      workspace: join(dir, "sandbox", "work-b"),
-      tree: join(dir, "sandbox", "work-b"),
-    };
-    mkdirSync(source.workspace, { recursive: true });
-    for (const [path, text] of [
-      [join(source.home, memoryPath(source.workspace)), "# Memory\n"],
-      [
-        join(source.home, "skills", "mine", "SKILL.md"),
-        "---\nname: mine\ndescription: Mine\n---\n",
-      ],
-    ] as const) {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
-    }
+test("the live layout lays the memory file from the slug of the caller's project root under the slug of the sandbox's, and the other home paths at their own", async () => {
+  using scratch = tempRoot("verbatim-derive-");
+  const dir = scratch.path;
+  const { repository } = scratchRepositories(dir);
+  const source = {
+    home: join(dir, "cfg"),
+    userHome: join(dir, "os"),
+    workspace: join(repository, "sub"),
+    tree: join(repository, "sub"),
+  };
+  const sandbox = {
+    home: join(dir, "sandbox", "cfg"),
+    userHome: join(dir, "sandbox", "os"),
+    workspace: join(dir, "sandbox", "work-b"),
+    tree: join(dir, "sandbox", "work-b"),
+  };
+  mkdirSync(sandbox.tree, { recursive: true });
+  for (const [path, text] of [
+    [join(source.home, memoryPath(repository)), "# Memory\n"],
+    [join(source.home, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Mine\n---\n"],
+  ] as const) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  }
 
-    const laid = (await placementLayout(harness, source))(sandbox);
+  const laid = (await placementLayout(harness, source))(sandbox);
 
-    expect(laid.map((entry) => `${entry.root}:${entry.path}`)).toEqual([
-      "home:skills/mine/SKILL.md",
-      `home:${memoryPath(sandbox.workspace)}`,
-    ]);
-    expect(memoryPath(sandbox.workspace)).not.toBe(memoryPath(source.workspace));
+  expect(laid.map((entry) => `${entry.root}:${entry.path}`)).toEqual([
+    "home:skills/mine/SKILL.md",
+    `home:${memoryPath(sandbox.workspace)}`,
+  ]);
+  expect(memoryPath(sandbox.workspace)).not.toBe(memoryPath(repository));
+  expect(memoryPath(repository)).not.toBe(memoryPath(source.workspace));
+});
+
+// A linked worktree's `.git` file points at the main checkout, and the laid copy keeps it, so the sandbox's project
+// root is the main checkout once the workspace stands and the memory file lands under its slug; read before the
+// copy, the empty tree would name the sandbox workspace, where the binary never looks.
+test("the live sandbox lays a linked worktree's memory file under the main checkout's slug, the destination read after the workspace is laid", async () => {
+  using scratch = tempRoot("verbatim-derive-");
+  const { repository, linked } = scratchRepositories(scratch.path);
+  const source = {
+    home: join(scratch.path, "cfg"),
+    userHome: join(scratch.path, "os"),
+    workspace: linked,
+    tree: linked,
+  };
+  mkdirSync(dirname(join(source.home, memoryPath(repository))), { recursive: true });
+  writeFileSync(join(source.home, memoryPath(repository)), "# Memory\n");
+  await using sandbox = await makeHome(
+    layoutOf(harness, source),
+    harness.launch.homeUnder,
+    await placementLayout(harness, source),
+  );
+
+  expect(existsSync(join(sandbox.paths.home, memoryPath(repository)))).toBe(true);
+  expect(existsSync(join(sandbox.paths.home, memoryPath(sandbox.paths.workspace)))).toBe(false);
+});
+
+// The system prompt names the memory directory by the project root's slug after `projects/` (measured: the root's
+// under a repository's subdirectory, the cwd's under none), so the build marks it as the project slot and a request
+// for another placement fills it from that slot, never from the cwd, which the prompt carries as the bare path.
+test("the memory directory in a prompt is marked as the project slot's slug and filled from another placement's project root; the cwd is the bare path", () => {
+  const render = rendererOf(harness);
+  const built = { cwd: "/probe/repo/sub", home: "/probe/home", project: "/probe/repo" };
+  const marked = findSlots(
+    "memory at `/probe/home/projects/-probe-repo/memory/`; cwd /probe/repo/sub",
+    built,
+    render,
+  );
+  const other = { cwd: "/work/tree/deep", home: "/cfg", project: "/work/tree" };
+
+  expect(marked).toEqual({
+    text: "memory at `{home}/projects/{project:slug}/memory/`; cwd {cwd}",
+    slots: ["cwd", "home", "project"],
   });
+  expect(fillSlots(marked, other, render)).toBe(
+    "memory at `/cfg/projects/-work-tree/memory/`; cwd /work/tree/deep",
+  );
+});
+
+// The binary names its root resolved, so a relative or slash-ended project root has the memory file of its resolved path.
+test("the memory file's path follows the resolved project root: a trailing slash or a relative spelling names the same file", () => {
+  expect(memoryPath("/tmp/example-work/")).toBe(memoryPath("/tmp/example-work"));
+  expect(memoryPath(".")).toBe(memoryPath(process.cwd()));
+  expect(memoryPath(".")).not.toContain("/-/");
 });
 
 // Measured on 2.1.353 in the default layout, the variable unset: the binary keeps `.claude.json` beside the config
@@ -925,7 +983,7 @@ test("a document from elsewhere opens on the new turn: the reminders regenerated
     const home = join(scratch, "home");
     mkdirSync(workspace, { recursive: true });
     writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
-    const memoryDir = join(home, "projects", projectSlug(workspace), "memory");
+    const memoryDir = join(home, "projects", projectPathToHash(workspace), "memory");
     mkdirSync(memoryDir, { recursive: true });
     writeFileSync(join(memoryDir, "MEMORY.md"), "# Memory\n\n- likes tests\n");
 
@@ -1480,7 +1538,7 @@ test("a session whose last request follows the opening attachments gets one syst
   const lines = readFileSync(FULL_SESSION, "utf8").split("\n");
   const firstResponse = lines.findIndex((line) => line.includes('"type":"assistant"'));
   await withScratch(async (home) => {
-    const dir = join(home, "projects", projectSlug(WORKSPACE));
+    const dir = join(home, "projects", projectPathToHash(WORKSPACE));
     mkdirSync(dir, { recursive: true });
     const path = join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
     writeFileSync(path, `${lines.slice(0, firstResponse + 2).join("\n")}\n`);
@@ -2581,7 +2639,7 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
   await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
     const turn = { type: "user", text: "Next." } as const;
-    const dir = join(scratch, "projects", projectSlug(WORKSPACE));
+    const dir = join(scratch, "projects", projectPathToHash(WORKSPACE));
     cpSync(dirname(FULL_SESSION), dir, { recursive: true });
     const path = join(dir, `${SESSION_ID}.jsonl`);
     const derived = async () => derive(await readSession(path), turn, fixturePlacement);

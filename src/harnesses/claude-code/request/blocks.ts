@@ -12,17 +12,18 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { projectPathToHash } from "cc-session-io";
 import { difference } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { visit } from "tree-visit";
+import { projectOf } from "../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../profile/store/records.ts";
 import { firstLine, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { claimedPath, type Placement } from "../../contract/records.ts";
 import { type Block, PROJECTS_DIR, type StoreRow } from "../harness/records.ts";
-import { projectSlug } from "../session/locate.ts";
 import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";
 import { FRONTMATTER } from "./frontmatter.ts";
 import { type AttributionStrings, type RequestSettings, refusedBy } from "./settings.ts";
@@ -684,14 +685,19 @@ export function instructionsText(placement: Placement): string | undefined {
   return reminder([INSTRUCTIONS_HEADER, ...files.map(contentsOf)].join("\n\n"));
 }
 
-/** The auto-memory file's path under the config directory for a workspace, by the store's slug rule over the resolved path, as the binary names its cwd. */
-export function memoryPath(workspace: string): string {
-  return join(PROJECTS_DIR, projectSlug(resolve(workspace)), MEMORY_FILE);
+/** The auto-memory file's path under the config directory for a project root (the `project` slot's value), by the store's slug rule over the resolved path, as the binary names it. */
+export function memoryPath(project: string): string {
+  return join(PROJECTS_DIR, projectPathToHash(resolve(project)), MEMORY_FILE);
 }
 
-// The memory file under the config directory for the workspace, frontmatter and block comments gone.
-function memoryFile(placement: Placement): QuotedFile {
-  const file = join(placement.home, memoryPath(placement.workspace));
+/** The auto-memory file's path for a placement's own project root, the `project` slot's rule over its tree: where a live run lays the file for the sandbox and the probe for its suite; the derive reads the slot's value through `memoryPath`. */
+export function memoryPathAt(placement: Placement): string {
+  return memoryPath(projectOf({ ...placement, env: process.env }));
+}
+
+// The memory file under the config directory for the project root, frontmatter and block comments gone.
+function memoryFile(placement: Placement, project: string): QuotedFile {
+  const file = join(placement.home, memoryPath(project));
 
   return {
     named: file,
@@ -883,9 +889,9 @@ export function gitStatusText(
   );
 }
 
-/** The memory reminder that follows the instructions, when the config directory holds a memory file for the workspace. */
-export function memoryText(placement: Placement): string | undefined {
-  const file = memoryFile(placement);
+/** The memory reminder that follows the instructions, when the config directory holds a memory file for the project root `project` (the `project` slot's value). */
+export function memoryText(placement: Placement, project: string): string | undefined {
+  const file = memoryFile(placement, project);
 
   return present(file) ? memoryReminder(file, [MEMORY_OPENING, ""]) : undefined;
 }
@@ -998,17 +1004,19 @@ export interface ResumedInstructions {
  * stands; any other read file is quoted in the harness's order (the config directory's CLAUDE.md, the workspace's
  * project files) after the notice's sentence; a stored path no read file has is named gone, in the row's order, a
  * project file at an ancestor's or a subdirectory's location among them. The memory reminder goes out again, marked
- * as replacing its earlier copy, where the row does not store it at its path.
+ * as replacing its earlier copy, where the row does not store it at its path, the path under the project root
+ * `project` (the `project` slot's value).
  *
  * @throws {Error} a User or AutoMem file gone or changed at its own path, or a workspace file no capture measured
  */
 export function resumedInstructions(
   stored: readonly StoredInstruction[],
   placement: Placement,
+  project: string,
 ): ResumedInstructions {
   const byPath = new Map(stored.map((file) => [file.path, file]));
   const read = instructionFiles(placement);
-  const memoryNow = memoryFile(placement);
+  const memoryNow = memoryFile(placement, project);
   checkOwnPath(USER_TYPE, byPath.get(read.user.named), read.user);
   checkOwnPath(MEMORY_TYPE, byPath.get(memoryNow.named), memoryNow);
 

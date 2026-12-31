@@ -5,7 +5,12 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { FSUtil } from "@opencode/util/fs-util";
-import { runCollectedSync } from "../../../sandbox/process/util.ts";
+import {
+  GIT_DIRECTORIES_ARGS,
+  type GitDirectories,
+  gitDirectoriesOf,
+  runCollectedSync,
+} from "../../../sandbox/process/util.ts";
 import { repositoryRoot } from "../../../shared/fs.ts";
 import type { HomePath, Placement } from "../../contract/records.ts";
 
@@ -16,8 +21,7 @@ const SPACE = 0x20;
 const DELETE = 0x7f;
 // An origin in scp form: an optional user, the host, a colon, the path (project.ts url).
 const SCP_FORM = /^([^@/:]+@)?([^/:]+):(.+)$/;
-// How `git rev-parse` separates its answers, and how `git worktree list --porcelain` opens a worktree's entry.
-const LINE = /\r?\n/;
+// How `git worktree list --porcelain` opens a worktree's entry.
 const WORKTREE_LINE = "worktree ";
 
 /** The files git reads its user-level configuration from under the user home, `.gitconfig` and `.config/git/config` (`GitEnv`); a live placement lays them, so the fenced harness's git reads what the derive's did. */
@@ -41,13 +45,6 @@ type GitEnv = {
   readonly HOME: string;
 };
 
-// A repository as `git rev-parse` describes it from the `.git` found up the tree (git.ts repo.discover).
-interface Repository {
-  readonly worktree: string;
-  readonly gitDirectory: string;
-  readonly commonDirectory: string;
-}
-
 interface GitResult {
   readonly code: number;
   readonly text: string;
@@ -68,17 +65,13 @@ function git(args: readonly string[], cwd: string, env: GitEnv): GitResult | und
   }
 }
 
-function discover(cwd: string, env: GitEnv): Repository | undefined {
-  const result = git(["rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel"], cwd, env);
+// The repository as `git rev-parse` describes it from the `.git` found up the tree (git.ts repo.discover), by the
+// one reading every git directories lookup shares; none where git fails or prints other than the three paths.
+function discover(cwd: string, env: GitEnv): GitDirectories | undefined {
+  const result = git(GIT_DIRECTORIES_ARGS, cwd, env);
   if (result === undefined || result.code !== 0) return undefined;
-  const [gitDir, commonDir, topLevel] = result.text.split(LINE);
-  if (!gitDir || !commonDir) return undefined;
 
-  return {
-    worktree: topLevel ? resolve(cwd, topLevel) : cwd,
-    gitDirectory: resolve(cwd, gitDir),
-    commonDirectory: resolve(cwd, commonDir),
-  };
+  return gitDirectoriesOf(result.text, cwd);
 }
 
 function parts(host: string, name: string): string | undefined {
@@ -104,8 +97,8 @@ function normalizedUrl(input: string): string | undefined {
 }
 
 // The origin's id; none where no remote is named, git fails, or the URL has no host (project.ts remote).
-function remoteId(repository: Repository, env: GitEnv): string | undefined {
-  const result = git(["remote", "get-url", "origin"], repository.worktree, env);
+function remoteId(repository: GitDirectories, env: GitEnv): string | undefined {
+  const result = git(["remote", "get-url", "origin"], repository.top, env);
   if (result === undefined || result.code !== 0) return undefined;
   const normalized = normalizedUrl(result.text.trim());
 
@@ -121,9 +114,9 @@ function hasControl(value: string): boolean {
   return false;
 }
 
-function cachedId(repository: Repository): string | undefined {
+function cachedId(repository: GitDirectories): string | undefined {
   try {
-    const value = readFileSync(join(repository.commonDirectory, ID_FILE), "utf8").trim();
+    const value = readFileSync(join(repository.common, ID_FILE), "utf8").trim();
 
     return value !== "" && !hasControl(value) ? value : undefined;
   } catch {
@@ -132,8 +125,8 @@ function cachedId(repository: Repository): string | undefined {
 }
 
 // The smallest root commit (git.ts history.rootCommits sorts them); none on an unborn HEAD or a failing git.
-function rootCommit(repository: Repository, env: GitEnv): string | undefined {
-  const result = git(["rev-list", "--max-parents=0", "HEAD"], repository.worktree, env);
+function rootCommit(repository: GitDirectories, env: GitEnv): string | undefined {
+  const result = git(["rev-list", "--max-parents=0", "HEAD"], repository.top, env);
   if (result === undefined || result.code !== 0) return undefined;
   const roots = result.text
     .split("\n")
@@ -147,10 +140,15 @@ function rootCommit(repository: Repository, env: GitEnv): string | undefined {
 // The directory whose digest names a repository with no other id: the repository's top level, placed under the
 // claimed workspace as it sits under the real tree, for a repository that is its own main worktree; else the main
 // worktree as git lists it (git.ts worktree.list: the first entry).
-function canonical(repository: Repository, tree: string, workspace: string, env: GitEnv): string {
-  const topLevel = resolve(workspace, relative(tree, repository.worktree));
-  if (repository.gitDirectory === repository.commonDirectory) return topLevel;
-  const result = git(["worktree", "list", "--porcelain"], repository.worktree, env);
+function canonical(
+  repository: GitDirectories,
+  tree: string,
+  workspace: string,
+  env: GitEnv,
+): string {
+  const topLevel = resolve(workspace, relative(tree, repository.top));
+  if (repository.own === repository.common) return topLevel;
+  const result = git(["worktree", "list", "--porcelain"], repository.top, env);
   const main =
     result?.code === 0
       ? result.text.split("\n").find((line) => line.startsWith(WORKTREE_LINE))
@@ -158,7 +156,7 @@ function canonical(repository: Repository, tree: string, workspace: string, env:
 
   return main === undefined
     ? topLevel
-    : resolve(repository.worktree, main.slice(WORKTREE_LINE.length).trim());
+    : resolve(repository.top, main.slice(WORKTREE_LINE.length).trim());
 }
 
 /**

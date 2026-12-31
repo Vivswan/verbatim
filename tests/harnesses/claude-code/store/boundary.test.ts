@@ -13,8 +13,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { projectPathToHash } from "cc-session-io";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
 import type { Action, ContentPart, Step } from "../../../../src/atif/document/records.ts";
@@ -33,7 +34,7 @@ import { composeMessages } from "../../../../src/harnesses/claude-code/request/w
 import {
   files,
   locate,
-  projectSlug,
+  sessionPath,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import {
@@ -115,7 +116,7 @@ async function withSession<T>(
   body: (path: string) => T | Promise<T>,
 ): Promise<T> {
   return await withScratch(async (home) => {
-    const dir = join(home, "projects", projectSlug("/home/example/project"));
+    const dir = join(home, "projects", projectPathToHash("/home/example/project"));
     mkdirSync(dir, { recursive: true });
     const path = join(dir, `${OTHER_ID}.jsonl`);
     writeFileSync(path, `${lines.join("\n")}\n`);
@@ -331,14 +332,19 @@ test("the one session in a home is located with or without its id; an id not wri
   });
 });
 
-test("two workspaces alike in their first 200 converted characters get the same cut and a suffix of their own", () => {
+test("two workspaces alike in their first 200 converted characters get session folders with the same cut and a suffix of their own", () => {
+  const home = "/home/example/.claude";
   const one = `/home/example/${"w".repeat(230)}`;
   const other = `/home/example/${"w".repeat(229)}x`;
-  const [first, second] = [projectSlug(one), projectSlug(other)];
+  const folder = (workspace: string): string =>
+    basename(dirname(sessionPath(home, workspace, SESSION_ID)));
+  const [first, second] = [folder(one), folder(other)];
   expect(first.slice(0, 201)).toBe(`${one.replace(/[^A-Za-z0-9]/g, "-").slice(0, 200)}-`);
   expect(second.slice(0, 201)).toBe(first.slice(0, 201));
   expect(second).not.toBe(first);
-  expect(projectSlug("/home/example/project")).toBe("-home-example-project");
+  expect(sessionPath(home, "/home/example/project", SESSION_ID)).toBe(
+    `${home}/projects/-home-example-project/${SESSION_ID}.jsonl`,
+  );
 });
 
 // The probe runner and `from` ask for a session by id before the harness has written it; a path that does not exist

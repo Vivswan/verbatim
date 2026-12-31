@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { projectPathToHash } from "cc-session-io";
 import { omit } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
@@ -18,7 +19,7 @@ import {
   withLaunchLines,
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import { projectSlug, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type {
@@ -870,6 +871,38 @@ test.each<{
   },
 );
 
+// Claude Code keys the memory file by the project root, not the cwd (GAPS `project`): a session opened in a
+// repository's subdirectory stores its AutoMem path under the root's slug, and the derive reads the file there,
+// so the row stands and the notice names the project file alone; keyed by the cwd, the stored file would read as
+// gone and the one at the root's slug would never be read.
+test("the memory file is keyed by the project slot's root: a stored AutoMem path under the root's slug stands on resume, and the opening quotes the file from there", async () => {
+  await withScratch(async (home) => {
+    const root = dirname(ELSEWHERE);
+    const memory = join(home, memoryPath(root));
+    layUnderHome(home, memoryPath(root), MEMORY_CONTENT);
+    const stored = { path: memory, type: "AutoMem", content: STORED_MEMORY.content };
+    const document = await written(home, withFiles([STORED_PROJECT, stored]));
+    const placement = placed(home, ELSEWHERE, PROJECT_FILE);
+
+    expect(tail(derivedAt(document, placement, { project: root }))).toEqual({
+      user: [
+        `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+        UNFINISHED,
+        "And now?",
+      ],
+      system: [`${UPDATE_HEADING}\n${CWD_LINE}`],
+    });
+    expect(tail(derivedAt(document, placement)).user[0]).toContain(
+      `Instructions no longer present: ${memory}`,
+    );
+
+    const opening = tail(derivedAt(foreignDocument(), placement, { project: root }));
+    expect(opening.user.find((text) => text.includes("Auto-memory"))).toContain(
+      `Contents of ${memory} (user's auto-memory, persists across conversations):`,
+    );
+  });
+});
+
 // A real session resumed in the fence drew the turn message as three text blocks where the derive sent one (field
 // pass 10): the notice, the memory reminder, and the text, a list on the wire with no cache mark, since the system
 // turn after it takes the mark; the control's turn, the last message here, is the fixture's notification and its text block under the mark
@@ -1264,13 +1297,6 @@ test("a compaction turn announces nothing: the request elsewhere on a later day 
   });
 });
 
-// The binary names its cwd resolved, so a relative or slash-ended workspace has the memory file of its resolved path.
-test("the memory file's path follows the resolved workspace: a trailing slash or a relative spelling names the same file", () => {
-  expect(memoryPath("/tmp/example-work/")).toBe(memoryPath("/tmp/example-work"));
-  expect(memoryPath(".")).toBe(memoryPath(process.cwd()));
-  expect(memoryPath(".")).not.toContain("/-/");
-});
-
 test("a reminder for a file the placement lacks is left out rather than quoted empty", async () => {
   const foreign = foreignDocument();
   await withScratch((scratch) => {
@@ -1289,7 +1315,7 @@ test("a reminder for a file the placement lacks is left out rather than quoted e
 
 test("the memory reminder quotes the first 200 lines of the memory file, frontmatter and block comments gone, and says what it cut", async () => {
   await withScratch((home) => {
-    const memoryDir = join(home, "projects", projectSlug(WORKSPACE), "memory");
+    const memoryDir = join(home, "projects", projectPathToHash(WORKSPACE), "memory");
     mkdirSync(memoryDir, { recursive: true });
     const lines = Array.from({ length: 250 }, (_line, index) => `- note ${index + 1}`);
     writeFileSync(
@@ -1391,7 +1417,7 @@ test("a code fence closes only on its own character, at least its length, with n
 
 test("the memory reminder stops at 25,000 characters before the 200th line, cut at a line end, and previews the first line it dropped", async () => {
   await withScratch((home) => {
-    const memoryDir = join(home, "projects", projectSlug(WORKSPACE), "memory");
+    const memoryDir = join(home, "projects", projectPathToHash(WORKSPACE), "memory");
     mkdirSync(memoryDir, { recursive: true });
     // 177-character lines (178 bytes: one two-byte letter), 141 of them under the cap with their newlines, as
     // the binary kept them; a byte count would have stopped at 140.

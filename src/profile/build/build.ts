@@ -135,12 +135,14 @@ import {
   type VariedText,
 } from "../store/records.ts";
 
-// The placement a suite's files are read at for the digest: any fixed one, so a changed file changes the digest.
+// The placement a suite's files are read at for the digest: any fixed one, so a changed file changes the digest,
+// with no tree on disk (the empty path exists nowhere), so a file whose path follows the tree's own repository
+// reads none and the digest is the definitions' alone on every host.
 const DIGEST_PLACEMENT: Placement = {
   home: "/home",
   userHome: "/user-home",
   workspace: "/workspace",
-  tree: "/workspace",
+  tree: "",
 };
 
 // The one key every image pull shares, whatever notice the caller gave.

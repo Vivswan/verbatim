@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
+import type { Placement } from "../../../src/harnesses/contract/records.ts";
 import type { ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../src/profile/probe/runner/run.ts";
 import { makeHome, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
@@ -79,6 +80,28 @@ test("placement files land under the root each names, the harness home under the
   expect(existsSync(join(home.paths.home, ".example"))).toBe(false);
 
   writeFileSync(join(home.paths.workspace, "written-by-the-run.txt"), "x");
+  await home[Symbol.asyncDispose]();
+
+  expect(tmp.leftovers()).toEqual([]);
+});
+
+// A linked worktree's memory file lands under its main checkout's slug only once the laid tree's own `.git` file
+// stands, so the homes' entries are read after the workspace; read before, the empty tree named the sandbox
+// workspace, where the harness never looks.
+test("the homes' entries are read once the workspace stands, so a home path that follows the laid tree lands where the tree says", async () => {
+  using tmp = tmpdirScope("verbatim-home-test-");
+  const files = (placement: Placement): Laid[] => [
+    laidText({ root: "workspace", path: "marker", text: "x\n" }),
+    laidText({
+      root: "home",
+      path: existsSync(join(placement.tree, "marker")) ? "after-the-tree" : "before-the-tree",
+      text: "memo\n",
+    }),
+  ];
+  const home = await makeHome("default", configDirUnder, files);
+
+  expect(existsSync(join(home.paths.home, "after-the-tree"))).toBe(true);
+  expect(existsSync(join(home.paths.home, "before-the-tree"))).toBe(false);
   await home[Symbol.asyncDispose]();
 
   expect(tmp.leftovers()).toEqual([]);
@@ -276,7 +299,8 @@ test("a claimed workspace: the plug-in is told the claim, the files land in the 
 
     expect(home.paths.workspace).toBe(claim);
     expect(home.paths.tree).toBe(join(home.paths.root, "workspace"));
-    expect(told).toEqual([claim, home.paths.tree]);
+    // Told twice: once for the workspace's entries, once for the homes' after the workspace stands.
+    expect(told).toEqual([claim, home.paths.tree, claim, home.paths.tree]);
     expect(readFileSync(join(home.paths.tree, "AGENTS.md"), "utf8")).toBe("Keep answers short.\n");
     expect(existsSync(claim)).toBe(false);
   }

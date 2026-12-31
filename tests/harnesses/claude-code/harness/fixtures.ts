@@ -16,6 +16,7 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
+import { projectPathToHash } from "cc-session-io";
 import { Array as Arr } from "effect";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
@@ -38,7 +39,7 @@ import {
   type UserRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import { projectSlug, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
@@ -483,11 +484,15 @@ export function profileWithControl(control: JsonObject): Profile {
  * Every slot value for a derive in `placement`, as the CLI hands them beside the profile; the caller's `fixed`
  * values win, and the shell defaults where the environment names none. The fixture's workspace, or a fictional one
  * with no files for git to see, is the full session's as its rows record it, so a resume there announces no change
- * (GAPS `resume-announcements`).
+ * (GAPS `resume-announcements`), and its project root is the workspace itself, since the fixture tree sits in this
+ * checkout's repository, whose root no test reads.
  */
 export function fixtureValues(placement: Placement, fixed: SlotValues = {}): SlotValues {
   const env = { ...process.env, SHELL: process.env.SHELL ?? "/bin/bash" };
-  const recorded = placement.tree === FULL_TREE || !existsSync(placement.tree) ? FULL_SLOTS : {};
+  const recorded: SlotValues =
+    placement.tree === FULL_TREE || !existsSync(placement.tree)
+      ? { ...FULL_SLOTS, project: placement.workspace }
+      : {};
 
   return {
     ...slotValues({
@@ -1372,7 +1377,7 @@ export async function settingsLab(scratch: string): Promise<SettingsLab> {
     },
   };
   const turn = { type: "user", text: "Next." } as const;
-  const dir = join(scratch, "projects", projectSlug(WORKSPACE));
+  const dir = join(scratch, "projects", projectPathToHash(WORKSPACE));
   cpSync(dirname(FULL_SESSION), dir, { recursive: true });
   const path = join(dir, `${SESSION_ID}.jsonl`);
   await writeRows(

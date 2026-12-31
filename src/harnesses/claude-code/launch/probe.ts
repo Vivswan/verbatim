@@ -9,8 +9,7 @@ import type {
   ToolCall,
 } from "../../../profile/probe/runner/records.ts";
 import type { Placement } from "../../contract/records.ts";
-import { PROJECTS_DIR } from "../harness/records.ts";
-import { projectSlug } from "../session/locate.ts";
+import { memoryPathAt } from "../request/blocks.ts";
 
 const NOTES = "{workspace}/notes.txt";
 const SCRIPT = "{workspace}/hello.sh";
@@ -88,15 +87,13 @@ function placementFiles(_placement: Placement): readonly ProbeFile[] {
   return PLACEMENT_FILES;
 }
 
-// The auto-memory file lives under the home in a folder named for the workspace, by the store's own slug rule; this
-// member carries the other skill.
+// The auto-memory file lives under the home where the request layout lays it, by the project root of the tree the
+// harness runs in (a plain workspace is its own); this member carries the other skill.
 function filesWithMemory(placement: Placement): readonly ProbeFile[] {
-  const slug = projectSlug(placement.workspace);
-
   return [
     ...WORKSPACE_FILES,
     TALLY_SKILL,
-    { root: "home", path: `${PROJECTS_DIR}/${slug}/memory/MEMORY.md`, text: MEMORY_TEXT },
+    { root: "home", path: memoryPathAt(placement), text: MEMORY_TEXT },
   ];
 }
 

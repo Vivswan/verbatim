@@ -44,6 +44,7 @@ import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store
 import { memberNameOf } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
+import { scratchRepositories } from "../../helpers/host/git.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 /** A live request of `body` under no query and `headers`, none by default. */
@@ -72,6 +73,7 @@ const VALUES: SlotValues = {
   shell: "zsh",
   git: "false",
   worktree: "false",
+  project: "/tmp/probe/work",
   "token-budget": "190000",
   timezone: "Europe/Paris",
   temp: "/tmp/probe/temp",
@@ -200,6 +202,7 @@ test("the rules name the values from the inputs, and a slot with no value is abs
     "os-version": `${type()} ${release()}`,
     git: "false",
     worktree: "false",
+    project: scratch.path,
     timezone: expect.any(String),
     temp: "/tmp/probe/temp",
   });
@@ -207,43 +210,17 @@ test("the rules name the values from the inputs, and a slot with no value is abs
 
 // Claude Code's own reading (GAPS claude-code `resume-announcements`): a linked worktree's subdirectory stored the
 // flag, its main checkout and no repository did not; git's answer is the rule's, so no git, no repository, and an
-// empty .git read as none, and a git that prints other than the two paths refuses by name rather than reading one.
+// empty .git read as none, and a git that prints other than the three paths refuses by name rather than reading one.
 // A tree spelled through a link reads by its target: git prints the physical git directory beside a relative
 // common one, which a link's spelling would resolve apart.
-test("the worktree slot is true under a linked worktree, its subdirectory included, and false under the main checkout, through a link to it, no repository, an empty .git, and no git on PATH; a git printing other than two paths refuses", () => {
+test("the worktree slot is true under a linked worktree, its subdirectory included, and false under the main checkout, through a link to it, no repository, an empty .git, and no git on PATH; a git printing other than three paths refuses", () => {
   using scratch = tempRoot("verbatim-slots-");
-  const repository = join(scratch.path, "repository");
-  const linked = join(scratch.path, "linked");
+  const { repository, linked, plain, withoutGit, env } = scratchRepositories(scratch.path);
   const viaLink = join(scratch.path, "via-link");
   const emptyGit = join(scratch.path, "empty-git");
-  const plain = join(scratch.path, "plain");
-  const withoutGit = join(scratch.path, "without-git");
   const oneLineGit = join(scratch.path, "one-line-git");
-  const env = { PATH: process.env.PATH };
-  const git = (...args: string[]): void => {
-    execFileSync("git", args, { env, stdio: "ignore" });
-  };
-  git("init", "-q", repository);
-  git(
-    "-C",
-    repository,
-    "-c",
-    "user.name=example",
-    "-c",
-    "user.email=example-user@example.com",
-    "commit",
-    "-q",
-    "--allow-empty",
-    "-m",
-    "scratch",
-  );
-  git("-C", repository, "worktree", "add", "-q", linked);
-  mkdirSync(join(repository, "sub"));
-  mkdirSync(join(linked, "sub"));
   symlinkSync(repository, viaLink);
   mkdirSync(join(emptyGit, ".git"), { recursive: true });
-  mkdirSync(plain);
-  mkdirSync(withoutGit);
   mkdirSync(oneLineGit);
   writeFileSync(join(oneLineGit, "git"), "#!/bin/sh\necho .git\n", { mode: 0o755 });
   const worktree = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
@@ -260,8 +237,59 @@ test("the worktree slot is true under a linked worktree, its subdirectory includ
   expect(worktree(join(scratch.path, "missing"))).toBe("false");
   expect(worktree(linked, { PATH: withoutGit })).toBe("false");
   expect(() => worktree(repository, { PATH: oneLineGit })).toThrow(
-    /printed "\.git\\n", not the two paths the worktree slot reads/,
+    /printed "\.git\\n", not the three paths the worktree and project slots read/,
   );
+});
+
+// Claude Code keys its auto-memory directory by this slot (GAPS claude-code `project`): measured two and three levels
+// under a main checkout, two under a linked worktree, under a bare repository's worktree, and under a submodule, the
+// slug was the main checkout's, the bare repository's, and the submodule's top level; a plain directory gave the
+// cwd's. A root is named as every path is (claimedPath): the tree's own as the claim, one outside the tree as it is.
+// A root ending in a space keeps it, since git prints the path as it is and only the line's terminator goes.
+test("the project slot is the main checkout under its subdirectories and linked worktrees, the bare repository under its worktree, the submodule under one, and the workspace under none or no git; the claim names a top level that is the tree", () => {
+  using scratch = tempRoot("verbatim-slots-");
+  const { repository, linked, plain, withoutGit, env, git } = scratchRepositories(scratch.path);
+  const bare = join(scratch.path, "bare.git");
+  const ofBare = join(scratch.path, "of-bare");
+  const module = join(repository, "module");
+  const spaced = join(scratch.path, "spaced ");
+  const viaLink = join(scratch.path, "via-link");
+  symlinkSync(repository, viaLink);
+  git("clone", "-q", "--bare", repository, bare);
+  git("-C", bare, "worktree", "add", "-q", ofBare);
+  // A submodule's shape without git-submodule's shell script: a `.git` file whose git directory, under the
+  // superproject's `.git/modules`, is its own common directory.
+  mkdirSync(join(repository, ".git", "modules"));
+  git("init", "-q", "--separate-git-dir", join(repository, ".git", "modules", "module"), module);
+  mkdirSync(join(repository, "sub", "two"));
+  mkdirSync(join(module, "sub"));
+  git("init", "-q", spaced);
+  mkdirSync(join(spaced, "one"));
+  const project = (
+    tree: string,
+    workspace = tree,
+    environment: SlotInputs["env"] = env,
+  ): string | undefined => slotValues({ ...INPUTS, tree, workspace, env: environment }).project;
+
+  expect(project(repository)).toBe(repository);
+  expect(project(join(repository, "sub"))).toBe(repository);
+  expect(project(join(repository, "sub", "two"))).toBe(repository);
+  expect(project(linked)).toBe(repository);
+  expect(project(join(linked, "sub"))).toBe(repository);
+  expect(project(ofBare)).toBe(bare);
+  expect(project(join(module, "sub"))).toBe(module);
+  expect(project(join(spaced, "one"))).toBe(spaced);
+  expect(project(plain)).toBe(plain);
+  expect(project(join(scratch.path, "missing"))).toBe(join(scratch.path, "missing"));
+  expect(project(join(repository, "sub"), join(repository, "sub"), { PATH: withoutGit })).toBe(
+    join(repository, "sub"),
+  );
+  expect(project(repository, "/claimed/work")).toBe("/claimed/work");
+  expect(project(join(repository, "sub"), "/claimed/work")).toBe(repository);
+  expect(project(plain, "/claimed/work")).toBe("/claimed/work");
+  // A tree spelled through a link is its own top level all the same, so the claim names it.
+  expect(project(viaLink)).toBe(viaLink);
+  expect(project(viaLink, "/claimed/work")).toBe("/claimed/work");
 });
 
 test("the git slot answers as the harness's git does: true in a repository, with a ~ in its config, and in a subdirectory; false for an empty .git, no .git, and a caller's GIT_DIR; no value without git on PATH, which a fill refuses", () => {

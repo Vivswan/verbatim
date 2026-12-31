@@ -290,6 +290,7 @@
         "os",
         "os-version",
         "home",
+        "project",
         "shell",
         "git",
         "token-budget",

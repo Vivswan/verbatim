@@ -5,7 +5,7 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { devNull } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa, execaSync, type Result, type SyncResult } from "execa";
 import { packageDirectorySync } from "package-directory";
@@ -15,6 +15,15 @@ import { rootWriter, stopGroup } from "../../shared/temp.ts";
 // Where this module runs: src/sandbox/process/ on a checkout, or the directory of the dist/ bundle it was inlined into.
 const HERE = realpathSync(dirname(fileURLToPath(import.meta.url)));
 
+// How git separates the paths it prints, one per line.
+const LINE_END = /\r?\n/;
+/** The arguments of the one git reading of a tree's directories: git's own directory, the repository's common one, and the work tree's top level. */
+export const GIT_DIRECTORIES_ARGS = [
+  "rev-parse",
+  "--git-dir",
+  "--git-common-dir",
+  "--show-toplevel",
+] as const;
 // An exit code or a signal is an outcome, never a throw, and the caller's env is the whole environment.
 const COLLECT_OPTIONS = {
   extendEnv: false,
@@ -51,6 +60,13 @@ export interface CollectOptions {
 
   /** Whether the command leads a process group of its own, so a stop or the timeout ends what it spawned too. */
   readonly ownGroup?: boolean;
+}
+
+/** Git's own directory for a tree, the repository's common one, and the work tree's top level, as absolute paths. */
+export interface GitDirectories {
+  readonly own: string;
+  readonly common: string;
+  readonly top: string;
 }
 
 /** A spawn's result as either entry point hands it over, the streams as text under the collector's options. */
@@ -131,6 +147,23 @@ export function shippedScript(name: string): string {
   if (!existsSync(path)) throw new Error(`no shipped copy of ${name} at ${path}`);
 
   return path;
+}
+
+/**
+ * The three paths `GIT_DIRECTORIES_ARGS` printed to `stdout` at `cwd`, each resolved against it: git 2.13 and later
+ * prints a path relative to the cwd where it can (`.git` at the main checkout's top, the common directory below
+ * it) and the physical path otherwise. Only each line's terminator goes, so a trailing space in a path stays the
+ * path's own. Nothing where the output is not three paths, which the caller refuses or reads as no repository by
+ * its own policy.
+ */
+export function gitDirectoriesOf(stdout: string, cwd: string): GitDirectories | undefined {
+  const lines = stdout.split(LINE_END);
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length !== 3 || lines.some((line) => line === "")) return undefined;
+
+  const [own, common, top] = lines as [string, string, string];
+
+  return { own: resolve(cwd, own), common: resolve(cwd, common), top: resolve(cwd, top) };
 }
 
 /**

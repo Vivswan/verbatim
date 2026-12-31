@@ -139,7 +139,9 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
  *
  * @param layout - whether the harness home is the plug-in's default under the user home or a directory apart
  * @param homeUnder - the plug-in's rule for the harness home under an user home
- * @param files - the entries to lay, given the placement as the run has it
+ * @param files - the entries to lay, given the placement as the run has it; read twice, the workspace's entries laid
+ *   first and the homes' read again once the workspace stands, since a home path may follow what the laid tree says
+ *   (a memory file under the tree's own project root)
  * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
  * @throws {Error} a default harness home is not under the user home, a placement file's path escapes its root, a
  *   copy's source is gone since the walk listed it, or the tree or the runtime directory could not be made; nothing
@@ -160,7 +162,13 @@ export async function makeHome(
   await mkdir(paths.home, { recursive: true });
   await mkdir(paths.tree, { recursive: true });
   await mkdir(paths.tempDir);
-  await lay(paths, files(sandboxPlacement(paths)));
+  const placement = sandboxPlacement(paths);
+  const underWorkspace = (entry: Laid): boolean => entry.root === "workspace";
+  await lay(paths, files(placement).filter(underWorkspace));
+  await lay(
+    paths,
+    files(placement).filter((entry) => !underWorkspace(entry)),
+  );
 
   const kept = stack.move();
 
