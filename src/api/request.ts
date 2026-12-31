@@ -356,8 +356,7 @@ async function settingsOf(
 ): Promise<Settings> {
   const day = date ?? calendarDay(localDate());
   const session = await sessionOf(options.atif);
-  // The root is asked for before the model, which a given `model` would pass over; an empty name is none.
-  rootTrajectory(session.trajectory);
+  // An empty model name is none.
   const model = (options.model || undefined) ?? modelOf(session.trajectory);
   if (model === undefined) throw new MissingModelError();
   // The roots the caller named are settled after the document and before the profile, and held as the kernel
