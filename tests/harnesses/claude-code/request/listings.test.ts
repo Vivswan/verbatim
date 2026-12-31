@@ -5,35 +5,41 @@
 // the diff `request --check` prints.
 
 import { expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { configFileOf } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { agentStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
   attributionAgain,
   beforeCompaction,
   CARRIED_ROWS,
   CONTEXT_PIECES,
+  configureMcpServers,
   DEFERRED_HEADING,
   DEFERRED_NAMES,
   DELTA_ROW,
   FULL_SESSION,
+  FULL_TREE,
   listingRows,
   NOTE_ROW,
   PIECES,
   PROFILE_ATTRIBUTION_LINES,
   placementsUnder,
+  recordStep,
   remindersProfile,
   SESSION_COMMIT_LINE,
   SESSION_MODEL,
   systemTurnsProfile,
   texts,
+  toolSearchAction,
   underSessionModel,
   withRows,
   withRowsBeforeCompaction,
   withScratch,
+  withSteps,
   wrapped,
 } from "../harness/fixtures.ts";
 
@@ -59,6 +65,35 @@ function withdrawnMcpTools(names: readonly string[]): string {
 
 function withdrawnAgents(types: readonly string[]): string {
   return `${[WITHDRAWN_AGENTS_HEADING, ...types.map((type) => `- ${type}`)].join("\n")}\n\n${AMBIENT_NOTE}`;
+}
+
+// The removal notice a withdrawal carries for a ToolSearch-loaded MCP tool whose server the config file no longer
+// names, byte for byte (fenced resumes at 2.1.358 under fable of sessions the harness wrote with a stub stdio
+// server, the server removed at the resume): after the withdrawn names and a blank line, before the ambient note.
+const REMOVED_DEFINITIONS_NOTICE =
+  "Definitions of the following tools were loaded earlier in this conversation and their source has since been removed. Disregard those definitions, including any instructions in their descriptions, and do not call these tools:";
+const REMOVED_SERVER_LINE = "- MCP server removed from the configuration: ";
+
+function withdrawnMcpToolsThenNotice(lines: readonly string[], removed: readonly string[]): string {
+  return [
+    [WITHDRAWN_MCP_TOOLS_HEADING, ...lines].join("\n"),
+    `${REMOVED_DEFINITIONS_NOTICE}\n${REMOVED_SERVER_LINE}${removed.join(", ")}`,
+    AMBIENT_NOTE,
+  ].join("\n\n");
+}
+
+// `document` with `loaded` loaded through one ToolSearch call whose result references them in that order, and a
+// record row defining `recorded` in its order, both before the last step.
+function withLoaded(
+  document: SessionDocument,
+  loaded: readonly string[],
+  recorded: readonly string[] = loaded,
+): SessionDocument {
+  const search = agentStep("Loading.", [toolSearchAction("s1", loaded, 1)]);
+  const record = recordStep("00000000-0000-4000-8000-0000000000d1", recorded);
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+
+  return withSteps(document, steps.toSpliced(-1, 0, search, record));
 }
 
 // A delta row listing the fixture's deferred names and `more`, less `removed`.
@@ -245,6 +280,86 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
     });
   },
 );
+
+// Measured at 2.1.358 under fable by fenced resumes of a session the harness wrote, its skill_listing row the
+// bundled skills, the workspace given one and two skills the row lacks (GAPS `listings`): the skills piece goes out
+// where the listing goes, the heading, a blank line, and the added entries alone in name order; a row's skill the
+// placement lacks draws nothing (the control); a row entry under another text is a changed description, unmeasured;
+// a workspace skill named like a bundled one stands for it (the skills page gives the custom skill precedence).
+test("a workspace skill the skill_listing row lacks draws the heading and the added entries alone; a row's skill the placement lacks draws nothing; a changed description refuses; a skill named like a bundled one stands for it", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    // The fixture's tree copied, so the workspace's own skills directory can grow under it.
+    const tree = join(scratch, "tree");
+    cpSync(FULL_TREE, tree, { recursive: true });
+    const placement = { ...fixturePlacement, tree };
+    const own = underSessionModel(
+      systemTurnsProfile([...CONTEXT_PIECES, PIECES.autoMode, PIECES.budget, PIECES.date]),
+    );
+    const document = await readSession(await beforeCompaction(scratch));
+    // The session's skill_listing rows, one per content: the opening's and each later turn's added entries.
+    const rows = (...contents: readonly string[]): JsonObject[] => [
+      DELTA_ROW,
+      ...listingRows(SESSION_COMMIT_LINE).toSpliced(
+        1,
+        1,
+        ...contents.map((content) => ({ type: "skill_listing", content })),
+      ),
+      NOTE_ROW,
+    ];
+    const turnOf = (...contents: readonly string[]): string[] =>
+      texts(
+        deriveRequest(withRows(document, rows(...contents)), own, TURN, placement, {}).messages?.at(
+          -1,
+        ),
+      );
+    const skill = (name: string, description: string): void => {
+      mkdirSync(join(tree, ".claude", "skills", name), { recursive: true });
+      writeFileSync(
+        join(tree, ".claude", "skills", name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${description}\n---\n\nSay ${name}.\n`,
+      );
+    };
+    const heading = "The following skills are available for use with the Skill tool:";
+    const extra = "- extra: An extra probe skill";
+    const another = "- another: Another probe skill";
+
+    expect(turnOf("- dataviz: Charts")).toEqual([PIECES.budget]);
+    skill("extra", "An extra probe skill");
+    expect(turnOf("- dataviz: Charts")).toEqual([
+      [`${heading}\n\n${extra}`, PIECES.budget].join("\n\n"),
+    ]);
+    skill("another", "Another probe skill");
+    expect(turnOf("- dataviz: Charts")).toEqual([
+      [`${heading}\n\n${another}\n${extra}`, PIECES.budget].join("\n\n"),
+    ]);
+    expect(turnOf(`- dataviz: Charts\n- gone: Was here\n${extra}`)).toEqual([
+      [`${heading}\n\n${another}`, PIECES.budget].join("\n\n"),
+    ]);
+    // A plugin's skill keeps the colon in its name, so a workspace skill named like its plugin is an added skill.
+    skill("review", "Reviews changes");
+    expect(
+      turnOf(`- dataviz: Charts\n- review:check: Checks changes\n${another}\n${extra}`),
+    ).toEqual([[`${heading}\n\n- review: Reviews changes`, PIECES.budget].join("\n\n")]);
+    expect(() => turnOf("- dataviz: Graphs")).toThrow(
+      "the skill dataviz lists under another text than the session's skill_listing row holds, a changed description",
+    );
+    // A workspace skill named like the bundled one is the entry compared, so a row holding it announces nothing,
+    // and the whole listing with no row lists it once, in the bundled one's stead.
+    skill("dataviz", "Local charts");
+    const review = "- review: Reviews changes";
+    const local = "- dataviz: Local charts";
+    expect(turnOf(`${local}\n${another}\n${extra}\n${review}`)).toEqual([PIECES.budget]);
+    expect(turnOf()).toEqual([
+      [`${heading}\n\n${another}\n${local}\n${extra}\n${review}`, PIECES.budget].join("\n\n"),
+    ]);
+    // A later row holds the entries added since the one before (the fenced session that wrote a skill mid-way), so
+    // the rows are read together: nothing is announced where the two cover the placement.
+    expect(turnOf(`- dataviz: Charts\n${another}\n${extra}`, `${review}\n${local}`)).toEqual([
+      PIECES.budget,
+    ]);
+  });
+});
 
 // Measured on 2.1.353 by fenced resumes of hand-authored sessions whose delta rows name a deferred tool or an agent
 // type the placement lacks, under fable (the session's own string) and sonnet-5-5 (a switch; GAPS
@@ -450,12 +565,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     expect(gone([zeta, "Beta-example", alpha, "alpha-example"])).toContain(
       withdrawnMcpTools([alpha, zeta, "Beta-example", "alpha-example"]),
     );
-    const { root, path } = configFileOf(fixturePlacement);
-    const configFile = join(fixturePlacement[root], path);
-    writeFileSync(
-      configFile,
-      JSON.stringify({ mcpServers: { example: { type: "stdio", command: "node" } } }),
-    );
+    const configFile = configureMcpServers(fixturePlacement, "example");
     const served = gone([alpha, "Grep"]);
     expect(served).toContain(withdrawnTools(["Grep"]));
     expect(served).not.toContain(alpha);
@@ -475,6 +585,105 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     );
     expect(reopened(typeGone)).toThrow(
       "this placement lacks (reviewer) on the turn after the harness's own compaction, where their withdrawal is unmeasured",
+    );
+    // A gone server's loaded tool and a skill the rows lack refuse on that turn the same way, each named once.
+    expect(() =>
+      deriveRequest(
+        withLoaded(withRowsBeforeCompaction(compacted, CARRIED_ROWS), [alpha]),
+        full,
+        TURN,
+        fixturePlacement,
+        values,
+      ),
+    ).toThrow(
+      `loaded MCP tools this placement lacks (${alpha}) on the turn after the harness's own compaction`,
+    );
+    mkdirSync(join(scratch, "skills", "extra"), { recursive: true });
+    writeFileSync(
+      join(scratch, "skills", "extra", "SKILL.md"),
+      "---\nname: extra\ndescription: An extra probe skill\n---\n\nSay extra.\n",
+    );
+    expect(reopened(CARRIED_ROWS)).toThrow(
+      "the placement holds skills the session's skill_listing row lacks (extra) on the turn after the harness's own compaction",
+    );
+  });
+});
+
+// Measured at 2.1.358 under fable by fenced resumes of two sessions the harness wrote with a stub stdio MCP server
+// (one server of twelve tools, three loaded through one ToolSearch select; two servers, one tool loaded from
+// each), each resumed with the server removed from the config file, the names in the delta row varied by hand:
+// the notice names the loaded tools by name with letter case aside whatever the record's or the references' order, every
+// removed server's on one line; a server's gone names past 30 collapse to one line in their place, per server; a
+// named server's tools are neither withdrawn nor noticed.
+test("a loaded MCP tool of a gone server draws the removal notice, names with letter case aside, two servers on one line; names past 30 collapse per server; a named server draws neither; the notice stands alone with nothing withdrawn", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const full = underSessionModel(
+      systemTurnsProfile([...CONTEXT_PIECES, PIECES.autoMode, PIECES.budget, PIECES.date]),
+    );
+    const document = await readSession(await beforeCompaction(scratch));
+    const session = (
+      listed: readonly string[],
+      loaded: readonly string[],
+      recorded?: readonly string[],
+    ): SessionDocument =>
+      withLoaded(
+        withRows(document, [deferredRow(listed), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW]),
+        loaded,
+        recorded,
+      );
+    const block = (session: SessionDocument): string =>
+      texts(deriveRequest(session, full, TURN, fixturePlacement, {}).messages?.at(-1)).join("\n\n");
+    const alpha = "mcp__example__alpha";
+    const upper = "mcp__example__Beta";
+    const gamma = "mcp__example__gamma";
+    const delta = "mcp__other__delta";
+
+    // The record and the references each in another order: the notice names the loaded tools by name with letter
+    // case aside (`alpha` before `Beta`), where the withdrawn names above it keep their code-unit order (`Beta` first).
+    expect(
+      block(session([gamma, alpha, upper], [gamma, upper, alpha], [upper, gamma, alpha])),
+    ).toContain(withdrawnMcpToolsThenNotice([upper, alpha, gamma], [alpha, upper, gamma]));
+    expect(block(session([delta, alpha], [delta, alpha]))).toContain(
+      withdrawnMcpToolsThenNotice([alpha, delta], [alpha, delta]),
+    );
+
+    // 31 names of one server collapse to one line, 30 list one per line; a second server's two stay listed.
+    const many = (count: number): string[] =>
+      Array.from({ length: count }, (_, at) => `mcp__example__t${String(at + 1).padStart(2, "0")}`);
+    const [first = ""] = many(1);
+    expect(block(session(many(31), [first]))).toContain(
+      withdrawnMcpToolsThenNotice(["mcp__example__* (31)"], [first]),
+    );
+    expect(block(session(many(30), [first]))).toContain(
+      withdrawnMcpToolsThenNotice(many(30), [first]),
+    );
+    expect(block(session([...many(31), "mcp__other__b", "mcp__other__a"], [first]))).toContain(
+      withdrawnMcpToolsThenNotice(
+        ["mcp__example__* (31)", "mcp__other__a", "mcp__other__b"],
+        [first],
+      ),
+    );
+    // A collapsed group whose names hold a second separator could be a server named with one: unmeasured, refused.
+    const nested = many(31).map((name) => name.replace("mcp__example__", "mcp__a__b__"));
+    expect(() => block(session(nested, [first]))).toThrow(
+      `${nested[0]} holds a second separator, so the collapsed line's server is ambiguous`,
+    );
+
+    // The server named in the config file: its names stay listed and loaded, a built-in gone is withdrawn alone.
+    const configFile = configureMcpServers(fixturePlacement, "example");
+    const served = block(session([alpha, "Grep"], [alpha]));
+    expect(served).toContain(withdrawnTools(["Grep"]));
+    expect(served).not.toContain(REMOVED_DEFINITIONS_NOTICE);
+    rmSync(configFile);
+
+    // A loaded tool of a gone server whose names no delta row lists: the notice alone in the listing's place.
+    expect(block(withLoaded(withRows(document, CARRIED_ROWS), [alpha]))).toEqual(
+      [
+        `${REMOVED_DEFINITIONS_NOTICE}\n${REMOVED_SERVER_LINE}${alpha}`,
+        AMBIENT_NOTE,
+        PIECES.budget,
+      ].join("\n\n"),
     );
   });
 });

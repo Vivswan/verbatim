@@ -51,6 +51,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/j
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import {
   type Block,
+  compareListedNames,
   configFileOf,
   PROJECTS_DIR,
   SETTINGS_FILE,
@@ -95,17 +96,28 @@ import {
 } from "./blocks.ts";
 import {
   isMcpName,
+  MCP_PREFIX,
+  MCP_SEPARATOR,
   type McpServers,
+  mcpServerSegmentOf,
   type RequestSettings,
   refusedBy,
   requestSettings,
 } from "./settings.ts";
-import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
+import {
+  CONFIG_SKILLS_DIR,
+  entriesOf,
+  listingEntries,
+  nameOfEntry,
+  withSkillListing,
+} from "./skills.ts";
 import {
   type DeferredListing,
   type InlineResume,
   inlineResumeOf,
+  type LoadedTools,
   loadedToolsOf,
+  loadedToolsUnder,
   mcpRuleRefusal,
   type ResumeTools,
   refuseAdditionUnmeasured,
@@ -278,6 +290,19 @@ const WITHDRAWN_AGENTS_HEADING = "The following agent types are no longer availa
 
 const WITHDRAWN_AGENT_PREFIX = "- ";
 
+// A gone server's withdrawn names past this count collapse to one line in their place (fenced resumes at 2.1.358
+// under fable: 30 listed one per line, 31 collapsed, a second server's three listed beside 91 collapsed).
+const LISTED_SERVER_NAMES_CAP = 30;
+
+// The notice for a ToolSearch-loaded MCP tool whose server the config file no longer names: after the withdrawn
+// names, before the ambient note, the loaded names on one line whatever their servers, by name with letter case
+// aside (fenced resumes at 2.1.358 under fable: one server's three tools, two servers' one each, `alpha` before
+// `Beta` and `Gamma`; GAPS `mcp-row-tool`).
+const REMOVED_DEFINITIONS_NOTICE =
+  "Definitions of the following tools were loaded earlier in this conversation and their source has since been removed. Disregard those definitions, including any instructions in their descriptions, and do not call these tools:";
+
+const REMOVED_SERVER_LINE = "- MCP server removed from the configuration: ";
+
 const AMBIENT_NOTE =
   "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.";
 
@@ -337,21 +362,37 @@ interface TurnInputs {
   /** The opening's pieces that body carries under its layout, and the deferred listing the settings leave. */
   readonly pieces: readonly SystemPiece[];
   readonly deferred: DeferredListing;
+
+  /** The tools the session loaded through ToolSearch, the MCP ones parted by the config file. */
+  readonly loaded: LoadedTools;
 }
+
+/** The listed deferred tools the placement lacks, as the harness withdraws them: the MCP names, which lead the block, and the built-in names, each group in code-unit order. */
+interface WithdrawnTools {
+  readonly mcp: readonly string[];
+  readonly builtIn: readonly string[];
+}
+
+/** What the skills piece says on a continuing turn: the whole listing where no `skill_listing` row stands, else the placement's entries no row holds, in the listing's order. */
+type SkillsAnnouncement =
+  { readonly kind: "whole" } | { readonly kind: "added"; readonly entries: readonly string[] };
 
 /**
  * What a continuing turn announces of the context its rows have not (GAPS `model-switch`, `listings`), a piece per
  * row: the model piece under another string, the deferred names no delta row listed, the agents and skills listings
  * and the auto-mode note where no row of theirs stands, and the attribution where no row holds the string's lines;
- * and the listed deferred tools and agent types the placement lacks, which it withdraws (GAPS `listing-withdrawal`).
+ * the listed deferred tools and agent types the placement lacks, which it withdraws (GAPS `listing-withdrawal`); and
+ * the ToolSearch-loaded MCP tools whose server the config file no longer names, by name with letter case aside,
+ * which the withdrawal's notice names (GAPS `mcp-row-tool`).
  */
 interface Announced {
   readonly model: boolean;
   readonly deferred: readonly string[];
-  readonly withdrawnTools: readonly string[];
+  readonly withdrawnTools: WithdrawnTools;
   readonly withdrawnAgents: readonly string[];
+  readonly removedServerTools: readonly string[];
   readonly agents: boolean;
-  readonly skills: boolean;
+  readonly skills: SkillsAnnouncement | undefined;
   readonly autoMode: boolean;
   readonly attribution: AttributionAnnouncement;
 }
@@ -469,7 +510,7 @@ function refuseUnseenServers(
 // The listed deferred tools the placement lacks, as the harness withdraws them (GAPS `listing-withdrawal`,
 // `mcp-row-tool`): a name whose MCP server the config file names stays, the server taken to offer it; the MCP
 // names lead, each group in code-unit order (fenced captures under fable with one, two and four names).
-function withdrawnToolsOf(gone: readonly string[], servers: McpServers): string[] {
+function withdrawnToolsOf(gone: readonly string[], servers: McpServers): WithdrawnTools {
   const withdrawn = gone.filter(
     (name) =>
       !isMcpName(name) ||
@@ -477,7 +518,54 @@ function withdrawnToolsOf(gone: readonly string[], servers: McpServers): string[
   );
   const [mcp, builtIn] = partition(withdrawn, isMcpName);
 
-  return [...mcp.sort(), ...builtIn.sort()];
+  return { mcp: mcp.sort(), builtIn: builtIn.sort() };
+}
+
+// The bundled skills a settings file hides from every listing sent (GAPS `settings-files`).
+function hiddenSkillsOf(settings: RequestSettings): string[] {
+  return settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL];
+}
+
+// What the skills piece says on a continuing turn (GAPS `listings`): the whole listing where no skill_listing row
+// stands; where rows stand, the placement's entries whose names none of them holds, alone under the heading in the
+// listing's order (fenced resumes at 2.1.358 under fable: one and two workspace skills added), nothing where none.
+// A later row holds the entries added since the row before it, so the rows are read together, the latest entry per
+// name (a skill written mid-session: the next turn's row named it alone, and the turn after, its roster unchanged,
+// wrote none); a row's skill the placement lacks draws nothing (the control). An entry a row holds under another
+// text is a changed description, which no capture measured, so it refuses by name.
+function skillsAnnouncementOf(
+  rows: readonly JsonObject[],
+  { pieces, placement, settings }: TurnInputs,
+): SkillsAnnouncement | undefined {
+  if (rows.length === 0) return { kind: "whole" };
+
+  const piece = pieces.find((candidate) => candidate.kind === "skills");
+  if (piece === undefined) return undefined;
+
+  const stored = new Map<string, string>();
+  for (const row of rows) {
+    if (typeof row.content !== "string") {
+      throw new Error(
+        "the session's skill_listing row stores no content string, which the derive reads the listed skills from",
+      );
+    }
+    for (const entry of entriesOf(row.content.split("\n"))) stored.set(nameOfEntry(entry), entry);
+  }
+  const current = listingEntries(piece.text, placement, hiddenSkillsOf(settings));
+  const changed = current.filter((entry) => {
+    const was = stored.get(nameOfEntry(entry));
+
+    return was !== undefined && was !== entry;
+  });
+  if (changed.length > 0) {
+    throw new Error(
+      `the skill ${changed.map(nameOfEntry).join(", ")} lists under another text than the session's skill_listing row holds, a changed description, which no capture measured (GAPS listings); run with --live`,
+    );
+  }
+
+  const added = current.filter((entry) => !stored.has(nameOfEntry(entry)));
+
+  return added.length === 0 ? undefined : { kind: "added", entries: added };
 }
 
 // What a continuing turn announces of the context its rows have not, a piece per row (a fenced resume of a session
@@ -490,13 +578,13 @@ function withdrawnToolsOf(gone: readonly string[], servers: McpServers): string[
 // agent type the placement lacks is withdrawn, the names in code-unit order whatever the rows' (two planted in
 // reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`). The rows are read once, by kind.
 function announcedOf(
-  trajectory: TrajectoryWithSteps,
-  model: string,
-  listing: readonly string[],
+  inputs: TurnInputs,
   agentTypes: readonly string[],
   attribution: AttributionState,
-  servers: McpServers,
 ): Announced {
+  const { trajectory, model, deferred, settings, loaded } = inputs;
+  const { listing } = deferred;
+  const servers = settings.mcpServers;
   const rows = trajectory.steps.flatMap((step) => {
     const attachment = attachmentOf(step);
 
@@ -517,8 +605,9 @@ function announcedOf(
     deferred: difference(listing, [...listedTools]),
     withdrawnTools,
     withdrawnAgents: difference([...listedTypes], agentTypes).sort(),
+    removedServerTools: loaded.stale.map((tool) => tool.name).sort(compareListedNames),
     agents: agentDeltas.length === 0,
-    skills: ofKind(SKILL_LISTING_KIND).length === 0,
+    skills: skillsAnnouncementOf(ofKind(SKILL_LISTING_KIND), inputs),
     autoMode: ofKind(AUTO_MODE_KIND).length === 0,
     attribution: attributionAnnouncement(attribution, attributionRow),
   };
@@ -534,7 +623,7 @@ function announces(announced: Announced, kind: PieceKind): boolean {
     case "agents":
       return announced.agents;
     case "skills":
-      return announced.skills;
+      return announced.skills !== undefined;
     default:
       return false;
   }
@@ -911,20 +1000,70 @@ function withdrawalText(heading: string, lines: readonly string[]): string {
   return `${[heading, ...lines].join("\n")}\n\n${AMBIENT_NOTE}`;
 }
 
+// The withdrawn names as the block lists them: the MCP names grouped by server in their code-unit order, a server's
+// past the cap as one collapsed line in their place, `mcp__<server>__* (<count>)`, the built-in names after. A gone
+// server's form is read as the segment before the first separator; a name holding another separator past it could
+// be a server's named with one (`a__b`), whose collapsed line no capture measured, so such a group refuses.
+function withdrawnLines({ mcp, builtIn }: WithdrawnTools): string[] {
+  const groups = Map.groupBy(mcp, mcpServerSegmentOf);
+  const lines = [...groups].flatMap(([server, group]) => {
+    if (group.length <= LISTED_SERVER_NAMES_CAP) return group;
+
+    const head = `${MCP_PREFIX}${server}${MCP_SEPARATOR}`;
+    const nested = group.find((name) => name.slice(head.length).includes(MCP_SEPARATOR));
+    if (nested !== undefined) {
+      throw new Error(
+        `the session's deferred-tool rows list ${group.length} names of a gone MCP server, past the ${LISTED_SERVER_NAMES_CAP} the harness collapses, ` +
+          `and ${nested} holds a second separator, so the collapsed line's server is ambiguous; ` +
+          "what the harness sends then is unmeasured (GAPS listing-withdrawal); run with --live",
+      );
+    }
+
+    return [`${head}* (${group.length})`];
+  });
+
+  return [...lines, ...builtIn];
+}
+
+// The deferred tools' withdrawal text: the heading and the lines where a listed name is gone, the removal notice
+// for the loaded tools of a gone server where any (alone in the block with no name gone, one capture), each after
+// a blank line, the ambient note last.
+function deferredWithdrawalText(
+  withdrawnTools: WithdrawnTools,
+  removedServerTools: readonly string[],
+): string {
+  const heading =
+    withdrawnTools.mcp.length > 0 ? WITHDRAWN_MCP_TOOLS_HEADING : WITHDRAWN_TOOLS_HEADING;
+  const lines = withdrawnLines(withdrawnTools);
+  const listed = lines.length === 0 ? [] : [[heading, ...lines].join("\n")];
+  const notice =
+    removedServerTools.length === 0
+      ? []
+      : [`${REMOVED_DEFINITIONS_NOTICE}\n${REMOVED_SERVER_LINE}${removedServerTools.join(", ")}`];
+
+  return [...listed, ...notice, AMBIENT_NOTE].join("\n\n");
+}
+
 // What a continuing turn withdraws of the listed names the placement lacks (GAPS `listing-withdrawal`), by the
 // listing whose place each takes: the deferred tools' text joins the cut listing's block (one wrapped block under
-// the reminders layout, sonnet-4-5); the agent types' stands in the agents listing's place, where no listing goes
-// out beside it, since a listed type means its row stands.
-function withdrawalsOf({ withdrawnTools, withdrawnAgents }: Announced): Withdrawals {
+// the reminders layout, sonnet-4-5), the removal notice for the loaded tools of a gone server in it (GAPS
+// `mcp-row-tool`); the agent types' stands in the agents listing's place, where no listing goes out beside it,
+// since a listed type means its row stands.
+function withdrawalsOf({
+  withdrawnTools,
+  withdrawnAgents,
+  removedServerTools,
+}: Announced): Withdrawals {
   const withdrawals: Partial<Record<PieceKind, Withdrawal>> = {};
-  if (withdrawnTools.length > 0) {
-    const heading = withdrawnTools.some(isMcpName)
-      ? WITHDRAWN_MCP_TOOLS_HEADING
-      : WITHDRAWN_TOOLS_HEADING;
+  const gone = [...withdrawnTools.mcp, ...withdrawnTools.builtIn];
+  if (gone.length > 0 || removedServerTools.length > 0) {
     withdrawals.deferred = {
-      what: "deferred tools",
-      names: withdrawnTools,
-      text: withdrawalText(heading, withdrawnTools),
+      what:
+        gone.length === 0
+          ? "loaded tools of an MCP server the config file does not name"
+          : "deferred tools",
+      names: gone.length === 0 ? removedServerTools : gone,
+      text: deferredWithdrawalText(withdrawnTools, removedServerTools),
     };
   }
   if (withdrawnAgents.length > 0) {
@@ -942,9 +1081,10 @@ function withdrawalsOf({ withdrawnTools, withdrawnAgents }: Announced): Withdraw
 // The context pieces a turn sends, in the profile's order: at an opening every one, with the whole deferred
 // listing; on a later turn those the rows have not announced, with the deferred names the rows lack, and the
 // withdrawals, each in its listing's place, after the listing where that goes out too (GAPS `listings`,
-// `listing-withdrawal`). The deferred and skills listings are recomputed for the pieces a turn sends alone, so no
-// placement skills directory is read for one that sends no listing (the agents listing came with the pieces, the
-// withdrawal needing its types); a listing left empty (every bundled skill a probe's, none in the placement) drops
+// `listing-withdrawal`). The deferred listing is recomputed for the pieces a turn sends alone; the skills listing
+// comes recomputed with the announcement, which read the placement's skills once against the session's row (the
+// agents listing came with the pieces, the withdrawal needing its types); a listing left empty (every bundled skill
+// a probe's, none in the placement) drops
 // its piece, as the harness sends none; a withdrawal whose listing the profile's opening lacks has no measured
 // place and refuses. The environment piece carries the placement's worktree lines and the launch's additional
 // working directories (GAPS `resume-announcements`, `settings-files`).
@@ -956,7 +1096,9 @@ function contextPieces(
   const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
     if (piece.kind === "deferred") return withListedTools(piece, names);
     if (piece.kind === "skills") {
-      return { ...piece, text: withSkillListing(piece.text, placement, hiddenSkills) };
+      const added = announced?.skills?.kind === "added" ? announced.skills.entries : undefined;
+
+      return { ...piece, text: withSkillListing(piece.text, placement, hiddenSkills, added) };
     }
     if (piece.kind === "agents") return { ...piece, text: agents.text };
     if (piece.kind === "environment") {
@@ -1174,33 +1316,41 @@ function refuseUnmeasured(
 }
 
 // A withdrawal on the turn after the harness's own compaction is unmeasured (the captures of that turn all had the
-// placement moved, a shape the derive refuses), so a listed name the placement lacks refuses there by name.
-function refuseReopeningWithdrawal({ withdrawnTools, withdrawnAgents }: Announced): void {
-  const gone = [...withdrawnTools, ...withdrawnAgents];
-  if (gone.length === 0) return;
-
-  throw new Error(
-    `the session's rows list deferred tools or agent types this placement lacks (${gone.join(", ")}) on the turn after the harness's own compaction, where their withdrawal is unmeasured (GAPS listing-withdrawal); run with --live`,
+// placement moved, a shape the derive refuses), so a listed name the placement lacks, or a loaded tool of a gone
+// MCP server, refuses there by name.
+function refuseReopeningWithdrawal({
+  withdrawnTools,
+  withdrawnAgents,
+  removedServerTools,
+  skills,
+}: Announced): void {
+  const gone = union(
+    [...withdrawnTools.mcp, ...withdrawnTools.builtIn, ...withdrawnAgents],
+    removedServerTools,
   );
+  if (gone.length > 0) {
+    throw new Error(
+      `the session's rows list deferred tools, agent types, or loaded MCP tools this placement lacks (${gone.join(", ")}) on the turn after the harness's own compaction, where their withdrawal is unmeasured (GAPS listing-withdrawal); run with --live`,
+    );
+  }
+  if (skills?.kind === "added") {
+    throw new Error(
+      `the placement holds skills the session's skill_listing row lacks (${skills.entries.map(nameOfEntry).join(", ")}) on the turn after the harness's own compaction, where their listing is unmeasured (GAPS listings); run with --live`,
+    );
+  }
 }
 
 // What a later turn announces (`announcedOf`), the attribution resolved once from the settings and the profile; a
 // reopening's withdrawal refuses, unmeasured.
 function turnAnnouncement(
-  { situation, trajectory, model, deferred, settings }: TurnInputs,
+  inputs: TurnInputs,
   reminders: readonly Block[],
   agentTypes: readonly string[],
 ): Announced | undefined {
+  const { situation, settings } = inputs;
   if (situation === "opening") return undefined;
 
-  const announced = announcedOf(
-    trajectory,
-    model,
-    deferred.listing,
-    agentTypes,
-    attributionStateUnder(settings, reminders),
-    settings.mcpServers,
-  );
+  const announced = announcedOf(inputs, agentTypes, attributionStateUnder(settings, reminders));
   if (situation === "reopening") refuseReopeningWithdrawal(announced);
 
   return announced;
@@ -1284,7 +1434,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
       resumed: resumedOf(trajectory, situation, placement, inputs.slots, settings.directories),
       launch,
       reminders,
-      hiddenSkills: settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL],
+      hiddenSkills: hiddenSkillsOf(settings),
       // The row is read only where the turn sends one, so no git runs for a continuing turn.
       gitStatus:
         situation === "continuing"
@@ -1556,6 +1706,7 @@ function refuseDeltasUnderInline(trajectory: TrajectoryWithSteps): void {
 interface ResumeInputs {
   readonly inline: InlineResume | undefined;
   readonly resume: ResumeTools;
+  readonly loaded: LoadedTools;
 }
 
 // The tools the resume sends under the row, the tools the session loaded through ToolSearch, the listing, and
@@ -1567,12 +1718,13 @@ function resumeOf(
   members: LiveRequests["members"],
   snapshot: Snapshot | undefined,
   deferred: DeferredListing,
+  servers: McpServers,
 ): ResumeInputs {
-  const loaded = loadedToolsOf(main);
-  refuseDroppedLoaded(snapshot, loaded);
+  const loaded = loadedToolsUnder(loadedToolsOf(main), servers);
+  refuseDroppedLoaded(snapshot, loaded.all);
   const inline = inlineResumeOf(tools, snapshot);
 
-  return { inline, resume: toolListOf(tools, snapshot, inline, loaded, deferred, members) };
+  return { inline, loaded, resume: toolListOf(tools, snapshot, inline, loaded, deferred, members) };
 }
 
 /** The body under the turn's effort, and the per-turn control the composer replays where the body carries one. */
@@ -1648,7 +1800,14 @@ export function deriveRequest(
   // deferred listing as the settings leave it.
   const pieces = openingPieces(turnMessages, layout);
   const deferred = deferredListingOf(pieces, settings);
-  const { inline, resume } = resumeOf(main, body.tools, exemplars.members, snapshot, deferred);
+  const { inline, resume, loaded } = resumeOf(
+    main,
+    body.tools,
+    exemplars.members,
+    snapshot,
+    deferred,
+    settings.mcpServers,
+  );
   refuseAdditionUnmeasured(resume.added, turn, layout);
   if (inline !== undefined) refuseDeltasUnderInline(main);
   const inputs: TurnInputs = {
@@ -1666,6 +1825,7 @@ export function deriveRequest(
     slots,
     added: resume.added,
     settings,
+    loaded,
   };
   const { shaped, controls } = withOwnControl(body, written, settings);
   const tools = toolsOf(resume.tools, inputs);

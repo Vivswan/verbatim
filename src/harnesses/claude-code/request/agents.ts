@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 import { differenceBy, uniqBy } from "es-toolkit";
 import { isDirectorySync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
+import { compareListedNames } from "../harness/records.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 
 /** The personal agents directory under the config directory. */
@@ -140,7 +141,7 @@ export function agentListingOf(text: string, placement: Placement): AgentListing
 
   const own = placementAgents(placement);
   const bundled = differenceBy(listing.entries, own, (agent) => agent.name);
-  const entries = [...own, ...bundled].sort((a, b) => a.name.localeCompare(b.name));
+  const entries = [...own, ...bundled].sort((a, b) => compareListedNames(a.name, b.name));
   const lines = [...entries.map((agent) => agent.line), ...listing.rest];
 
   return {

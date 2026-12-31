@@ -13,6 +13,10 @@ export const HARNESS_NAME = "claude-code";
 
 /** The version these shapes were measured at, from verified-version.json, which the nightly's bump moves with the pin; a row of another version is held to them, and a refusal names both. */
 export const STORE_VERSION = verified.version;
+
+/** The locale the harness collates listed names under: English, which Node resolves the fence's C.UTF-8 to; the caller's own locale would reorder them (Turkish puts `Issue` before `init`), so every listing sorts with it. */
+export const LISTING_LOCALE = "en";
+
 /** The mark the reader gives a text the harness wrote in the user's voice: a compaction's summary, or any other. */
 export const COMPACT_SUMMARY_KIND = "compact_summary";
 export const META_KIND = "meta";
@@ -448,6 +452,11 @@ export interface TrajectoryRecord {
   readonly file: string;
   readonly after: readonly StoreRow[];
   readonly meta?: SubagentMeta;
+}
+
+/** The order the harness lists names in: English collation, the letters compared before their case, so `alpha` precedes `Beta` and `init` precedes `Issue` (fenced at 2.1.358: `alpha`, `Beta`, `Gamma`). */
+export function compareListedNames(a: string, b: string): number {
+  return a.localeCompare(b, LISTING_LOCALE);
 }
 
 /** The config directory the binary uses under a user home when nothing names one. */

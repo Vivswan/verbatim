@@ -30,6 +30,7 @@ import { harness } from "../../../../src/harnesses/claude-code/harness/harness.t
 import {
   type Block,
   COMPACT_BOUNDARY,
+  configFileOf,
   isChainKind,
   type Row,
   SESSION_FILE_SUFFIX,
@@ -1112,6 +1113,45 @@ export function reference(name: string): OutputContentPart {
 /** A ToolSearch call `id` whose result parts are `output`. */
 export function search(id: string, output: readonly OutputContentPart[]): Action {
   return toolAction(id, "ToolSearch", { query: "select:WebFetch" }, output);
+}
+
+/** A ToolSearch call of one response as the reader keeps it: its result references `names` in that order, its row stored at `line`, so two calls of one response can stand in the file the other way round from their call order. */
+export function toolSearchAction(id: string, names: readonly string[], line: number): Action {
+  return {
+    ...search(id, names.map(reference)),
+    extensions: kept({ type: "user", uuid: id } as unknown as StoreRow, [], line),
+  };
+}
+
+/** The entry a `deferred_tools_record` row defines `name` by: the description `<name>, as the record says.`, an empty object schema, `defer_loading`. */
+export function recordEntry(name: string): JsonObject {
+  return {
+    name,
+    description: `${name}, as the record says.`,
+    input_schema: { type: "object", properties: {} },
+    defer_loading: true,
+  };
+}
+
+/** A `deferred_tools_record` step defining `names` in that order, each by `recordEntry`. */
+export function recordStep(uuid: string, names: readonly string[]): Step {
+  return attachmentStep(uuid, { type: "deferred_tools_record", entries: names.map(recordEntry) });
+}
+
+/** The config file under `placement` written to name each of `servers` as a stdio MCP server; the path, for a test that removes it again. */
+export function configureMcpServers(placement: Placement, ...servers: readonly string[]): string {
+  const { root, path } = configFileOf(placement);
+  const file = join(placement[root], path);
+  writeFileSync(
+    file,
+    JSON.stringify({
+      mcpServers: Object.fromEntries(
+        servers.map((name) => [name, { type: "stdio", command: "node" }]),
+      ),
+    }),
+  );
+
+  return file;
 }
 
 /** The block form of a tool reference to `name`, as the harness sends it. */

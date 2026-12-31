@@ -61,12 +61,11 @@ const GLOB = "*";
 const GLOB_NAME = /^[A-Za-z0-9_-]*[*?[\]][A-Za-z0-9_*?[\]-]*$/;
 const RENDERED_TOOLS = ["Agent", "Skill", "Read", "ToolSearch"];
 
-// The prefix of an MCP tool's name, `mcp__<server>__<tool>` (the MCP page), the server's name in the form `MCP_NAME_FORM` leaves it.
-const MCP_PREFIX = "mcp__";
+/** The prefix of an MCP tool's name, `mcp__<server>__<tool>` (the MCP page), the server's name in the form `MCP_NAME_FORM` leaves it. */
+export const MCP_PREFIX = "mcp__";
 
-// The separator between the server and the tool; a server's name may hold one itself (`a__b` beside `a`, the
-// changelog), so a tool's server is the one configured name that prefixes the rest, never the first separator.
-const MCP_SEPARATOR = "__";
+/** The separator between the server and the tool; a server's name may hold one itself (`a__b` beside `a`, the changelog), so a configured tool's server is the one configured name that prefixes the rest, never the first separator. */
+export const MCP_SEPARATOR = "__";
 
 // A character of a server's name outside this set appears as `_` in its tools' names (the permissions and plugin
 // sections of the MCP page), so a configured name is matched in that form and reported as the file spells it.
@@ -523,6 +522,13 @@ export function isMcpName(name: string): name is McpName {
   return name.startsWith(MCP_PREFIX);
 }
 
+/** The server segment of an MCP name no configured server prefixes: the rest before its first separator, which decides a plugin's server and groups a gone server's withdrawn names. */
+export function mcpServerSegmentOf(name: string): string {
+  const [segment = ""] = name.slice(MCP_PREFIX.length).split(MCP_SEPARATOR);
+
+  return segment;
+}
+
 /**
  * The configured server an MCP tool's name belongs to (`mcp__<server>__<tool>`): the one configured name, in the
  * form its tools carry, that prefixes the rest with a tool part after it; a name two prefix is ambiguous. A name
@@ -542,9 +548,10 @@ export function mcpToolServerOf(name: McpName, servers: McpServers): McpToolServ
   if (first !== undefined) return { kind: "ambiguous", keys: matches.map(([, key]) => key) };
 
   if (!MCP_NAME_PARTS.test(rest)) return { kind: "malformed" };
-  const [segment = ""] = rest.split(MCP_SEPARATOR);
 
-  return segment.startsWith(MCP_PLUGIN_SERVER_PREFIX) ? { kind: "plugin" } : { kind: "unserved" };
+  return mcpServerSegmentOf(name).startsWith(MCP_PLUGIN_SERVER_PREFIX)
+    ? { kind: "plugin" }
+    : { kind: "unserved" };
 }
 
 /** The start of a refusal that names the file and the key or variable behind `setting`. */

@@ -11,6 +11,7 @@ import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
 import { isDirectorySync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
+import { compareListedNames } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 import { isSetWord } from "./settings.ts";
@@ -22,6 +23,7 @@ const WORKSPACE_SKILLS_DIR = join(".claude", "skills");
 const SKILL_FILE = "SKILL.md";
 const HEADER = "The following skills are available for use with the Skill tool:";
 const ENTRY_PREFIX = "- ";
+const ENTRY_SEPARATOR = ": ";
 const SECTION_GAP = "\n\n";
 const DISABLE_MODEL_INVOCATION = "disable-model-invocation";
 const WHEN_TO_USE = "when_to_use";
@@ -148,7 +150,7 @@ function skillsIn(root: string): Skill[] {
     if (skill.listed) skills.push(skill);
   }
 
-  return skills.sort((a, b) => a.name.localeCompare(b.name));
+  return skills.sort((a, b) => compareListedNames(a.name, b.name));
 }
 
 /** The skills the placement holds as the harness lists them: the config directory's, then the workspace's, each root by name with letter case aside, a name listed once under its first root. */
@@ -170,13 +172,14 @@ function entryOf(skill: Skill): string {
       ? `${escaped.slice(0, DESCRIPTION_CAP - LISTING_TAIL.length)}${LISTING_TAIL}`
       : escaped;
 
-  return `${ENTRY_PREFIX}${skill.name}: ${shown}`;
+  return `${ENTRY_PREFIX}${skill.name}${ENTRY_SEPARATOR}${shown}`;
 }
 
-function nameOfEntry(line: string): string {
-  const colon = line.indexOf(":");
+/** The skill an entry of the listing names: the text between its dash and the colon-space before its description, so a plugin's `plugin:skill` keeps its colon. */
+export function nameOfEntry(line: string): string {
+  const separator = line.indexOf(ENTRY_SEPARATOR);
 
-  return line.slice(ENTRY_PREFIX.length, colon === -1 ? undefined : colon);
+  return line.slice(ENTRY_PREFIX.length, separator === -1 ? undefined : separator);
 }
 
 function probeSkillNames(): Set<string> {
@@ -194,39 +197,75 @@ function probeSkillNames(): Set<string> {
   return names;
 }
 
-// An entry runs from its dash to the next dash: a description over several lines stays with its skill.
-function entriesOf(lines: readonly string[]): string[] {
+/** The entries of a listing's lines, a `skill_listing` row's content among them: each runs from its dash to the next dash, so a description over several lines stays with its skill. */
+export function entriesOf(lines: readonly string[]): string[] {
   return [...partitionWhen((line: string) => line.startsWith(ENTRY_PREFIX), lines)].map((entry) =>
     entry.join("\n"),
   );
 }
 
+/** Where a system turn's text holds its skill listing: the offset of the header, the listing's lines, and the text after the listing's section. */
+interface ListingSection {
+  readonly start: number;
+  readonly lines: readonly string[];
+  readonly after: string;
+}
+
+function listingSectionOf(text: string): ListingSection | undefined {
+  const start = text.indexOf(HEADER);
+  if (start === -1) return undefined;
+
+  const body = start + HEADER.length + SECTION_GAP.length;
+  const lines = text.slice(body).split("\n");
+  const count = lines.indexOf("");
+
+  return {
+    start,
+    lines: count === -1 ? lines : lines.slice(0, count),
+    after: count === -1 ? "" : lines.slice(count + 1).join("\n"),
+  };
+}
+
 /**
- * `text`, a system turn cloned from the profile, with its skill listing recomputed for `placement`, the bundled
- * entries named in `hidden` left out (the harness hides a bundled skill with the feature it documents); text without
- * a listing is returned as it is.
+ * The entries the skill listing holds for `placement`: the placement's skills as the harness lists them, then the
+ * bundled entries the profile's `text` lists, the probe's own and those named in `hidden` left out (the harness
+ * hides a bundled skill with the feature it documents), a bundled one under a placement skill's name too (the skills
+ * page gives the custom skill precedence); none where `text` carries no listing.
+ */
+export function listingEntries(
+  text: string,
+  placement: Placement,
+  hidden: readonly string[] = [],
+): string[] {
+  const section = listingSectionOf(text);
+  if (section === undefined) return [];
+
+  const bundled = entriesOf(section.lines).filter((entry) => {
+    const name = nameOfEntry(entry);
+
+    return !PROBE_SKILL_NAMES.has(name) && !hidden.includes(name);
+  });
+
+  return uniqBy([...placementSkills(placement).map(entryOf), ...bundled], nameOfEntry);
+}
+
+/**
+ * `text`, a system turn cloned from the profile, with its skill listing recomputed for `placement`
+ * (`listingEntries`), or holding `entries` where given (a continuing turn's added skills, computed once by the
+ * caller); text without a listing is returned as it is.
  */
 export function withSkillListing(
   text: string,
   placement: Placement,
   hidden: readonly string[] = [],
+  entries?: readonly string[],
 ): string {
-  const start = text.indexOf(HEADER);
-  if (start === -1) return text;
+  const section = listingSectionOf(text);
+  if (section === undefined) return text;
 
-  const body = start + HEADER.length + SECTION_GAP.length;
-  const lines = text.slice(body).split("\n");
-  const count = lines.indexOf("");
-  const section = count === -1 ? lines : lines.slice(0, count);
-  const after = count === -1 ? "" : lines.slice(count + 1).join("\n");
-  const bundled = entriesOf(section).filter((entry) => {
-    const name = nameOfEntry(entry);
+  const listed = entries ?? listingEntries(text, placement, hidden);
+  const before = text.slice(0, section.start).replace(/\n\n$/, "");
+  const listing = listed.length === 0 ? "" : `${HEADER}${SECTION_GAP}${listed.join("\n")}`;
 
-    return !PROBE_SKILL_NAMES.has(name) && !hidden.includes(name);
-  });
-  const entries = [...placementSkills(placement).map(entryOf), ...bundled];
-  const before = text.slice(0, start).replace(/\n\n$/, "");
-  const listing = entries.length === 0 ? "" : `${HEADER}${SECTION_GAP}${entries.join("\n")}`;
-
-  return [before, listing, after].filter((part) => part !== "").join(SECTION_GAP);
+  return [before, listing, section.after].filter((part) => part !== "").join(SECTION_GAP);
 }

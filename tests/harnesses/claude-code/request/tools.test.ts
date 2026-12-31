@@ -4,7 +4,7 @@
 // diff `request --check` would print.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
@@ -23,7 +23,7 @@ import type {
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
-import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
+import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Part, Request } from "../../../../src/request/records.ts";
@@ -35,6 +35,7 @@ import {
   COMPACT_CONTROL,
   CONTEXT_PIECES,
   CONTROL,
+  configureMcpServers,
   conversation,
   DEFERRED_HEADING,
   DEFERRED_NAMES,
@@ -43,9 +44,9 @@ import {
   FULL_TREE,
   filledProfile,
   foreignDocument,
-  kept,
   PIECES,
   placementsUnder,
+  recordStep,
   reference,
   referenceBlock,
   remindersProfile,
@@ -56,6 +57,7 @@ import {
   systemTurnsProfile,
   TOOL_LOADED,
   texts,
+  toolSearchAction,
   WORKSPACE,
   withScratch,
   withSteps,
@@ -742,14 +744,13 @@ test("a bare deny rule drops a stored reference to its tool, inline or deferred,
 // A snapshot row's MCP tools follow the config file (fenced resumes of a planted row under fable and sonnet-5-5
 // with a stdio server named in the user-home's config file, and without one, GAPS mcp-row-tool), which nothing but
 // this test holds the derive to: one whose server the file names rides after the own tools with the row's
-// definition, the kept ones in code-unit name order whatever the row's (the server offered zeta before alpha), the
-// placeholder before the last, on a user turn and a compaction alike; one whose server the file does not name drops;
+// definition, the kept ones by name with letter case aside whatever the row's (the server offered zeta before alpha),
+// the placeholder before the last, on a user turn and a compaction alike; one whose server the file does not name drops;
 // the messages stand as the control's either way, as the fence drew no announcement for a kept or a dropped tool.
-// A server is matched
-// in the form its tools' names carry (`my.server` as `my_server`, the permissions page), the one configured name
-// prefixing the tool's rest (`a__b` beside `a`, the changelog's names). A server the file names with none of its
-// tools in the row or the deferred listing refuses by file, as its tools reach the request through a handshake the
-// derive does not perform; a row's tool a `deferred_tools_delta` row lists counts as listed.
+// A server is matched in the form its tools' names carry (`my.server` as `my_server`, the permissions page), the one
+// configured name prefixing the tool's rest (`a__b` beside `a`, the changelog's names). A server the file names with
+// none of its tools in the row or the deferred listing refuses by file, as its tools reach the request through a
+// handshake the derive does not perform; a row's tool a `deferred_tools_delta` row lists counts as listed.
 test(
   "a snapshot row's MCP tools ride after the own tools in name order with the row's definitions where the config file names their server in its tool-name form, the placeholder before the last, on a compaction too, and drop where it " +
     "does not, the messages the control's either way; a server with no tool in the rows, a dropped tool ToolSearch loaded, two servers prefixing one name, a plugin's server, and a bare MCP name refuse",
@@ -784,12 +785,6 @@ test(
       const rowLine = (name: string): string => `${name}: ${name}, as the row says.`;
       const { root, path } = configFileOf(placement);
       const configFile = join(placement[root], path);
-      const server = { type: "stdio", command: "node", args: ["server.mjs"] };
-      const configure = (...servers: readonly string[]): void =>
-        writeFileSync(
-          configFile,
-          JSON.stringify({ mcpServers: Object.fromEntries(servers.map((name) => [name, server])) }),
-        );
       const alpha = "mcp__example__alpha";
       const zeta = "mcp__example__zeta";
       const delta = "mcp__other__delta";
@@ -808,7 +803,7 @@ test(
       // The file names `example`: alpha and zeta ride after the own tools in name order, the placeholder before the
       // last, `other`'s tool drops, the messages still the control's; the compaction request carries the same list;
       // one kept tool stands last alone.
-      configure("example");
+      configureMcpServers(placement, "example");
       const keptLines = [
         rowLine("Agent"),
         rowLine("Bash"),
@@ -854,7 +849,7 @@ test(
       // configured name prefixing the rest decides the server, `a__b`'s `lookup` or `a`'s `b__lookup`, and both
       // configured refuse as ambiguous.
       const dotted = "mcp__my_server__list";
-      configure("my.server");
+      configureMcpServers(placement, "my.server");
       expect(sent([...controlRow, dotted])).toEqual([
         ...control.slice(0, 2),
         rowLine("Write"),
@@ -863,7 +858,7 @@ test(
       ]);
       const nested = "mcp__a__b__lookup";
       for (const name of ["a__b", "a"]) {
-        configure(name);
+        configureMcpServers(placement, name);
         expect(sent([...controlRow, nested]), name).toEqual([
           ...control.slice(0, 2),
           rowLine("Write"),
@@ -871,7 +866,7 @@ test(
           rowLine(nested),
         ]);
       }
-      configure("a", "a__b");
+      configureMcpServers(placement, "a", "a__b");
       expect(() => sent([...controlRow, nested])).toThrow(
         `names ${nested}, an MCP name the configured servers a and a__b both prefix, ambiguous`,
       );
@@ -879,37 +874,29 @@ test(
       // A row's tool the session also loaded through ToolSearch (a result referencing it, a record defining it) goes
       // as the row has it where its server is named; where it is not, the row drops it and the record's standing
       // is unmeasured, so the request refuses by name.
-      const loaded = withStepBeforeLast(
-        withStepBeforeLast(read, {
-          ...agentStep("Loading.", [
-            {
-              ...toolAction("s1", "ToolSearch", { query: `select:${alpha}` }, [
-                { type: "data", data: { type: "tool_reference", tool_name: alpha } },
-              ]),
-              extensions: kept({ type: "user", uuid: "s1" } as unknown as StoreRow, [], 1),
-            },
-          ]),
-        }),
-        attachmentStep("00000000-0000-4000-8000-0000000000c2", {
-          type: "deferred_tools_record",
-          entries: [
-            {
-              name: alpha,
-              description: `${alpha}, as the record says.`,
-              input_schema: { type: "object", properties: {} },
-              defer_loading: true,
-            },
-          ],
-        }),
-      );
-      configure("example");
+      const loadedThrough = (names: readonly string[]): SessionDocument =>
+        withStepBeforeLast(
+          withStepBeforeLast(read, agentStep("Loading.", [toolSearchAction("s1", names, 1)])),
+          recordStep("00000000-0000-4000-8000-0000000000c2", names),
+        );
+      const loaded = loadedThrough([alpha]);
+      configureMcpServers(placement, "example");
+      // The row's served tool counts as a loaded tool of a named server, so a gone server's loaded tool joins
+      // it among the MCP tools instead of standing before the placeholder.
+      expect(sent([...controlRow, alpha], own, turn, loadedThrough([alpha, delta]))).toEqual([
+        ...control.slice(0, 2),
+        rowLine("Write"),
+        rowLine(alpha),
+        "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+        `${delta}: ${delta}, as the record says. (deferred)`,
+      ]);
       expect(sent([...controlRow, alpha], own, turn, loaded)).toEqual([
         ...control.slice(0, 2),
         rowLine("Write"),
         "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
         rowLine(alpha),
       ]);
-      configure("docs");
+      configureMcpServers(placement, "docs");
       const overlap = `names ${alpha} of an MCP server the config file does not name, which the session also loaded through ToolSearch`;
       expect(() => sent([...controlRow, alpha, "mcp__docs__lookup"], own, turn, loaded)).toThrow(
         overlap,
@@ -917,37 +904,15 @@ test(
 
       // A kept MCP tool beside a tool ToolSearch loaded outside the string's deferred listing (Grep, the listing being
       // WebFetch alone) has no measured order between the two, so the request refuses by name.
-      const loadedGrep = withStepBeforeLast(
-        withStepBeforeLast(read, {
-          ...agentStep("Loading.", [
-            {
-              ...toolAction("s2", "ToolSearch", { query: "select:Grep" }, [
-                { type: "data", data: { type: "tool_reference", tool_name: "Grep" } },
-              ]),
-              extensions: kept({ type: "user", uuid: "s2" } as unknown as StoreRow, [], 1),
-            },
-          ]),
-        }),
-        attachmentStep("00000000-0000-4000-8000-0000000000c3", {
-          type: "deferred_tools_record",
-          entries: [
-            {
-              name: "Grep",
-              description: "Grep, as the record says.",
-              input_schema: { type: "object", properties: {} },
-              defer_loading: true,
-            },
-          ],
-        }),
-      );
-      configure("example");
+      const loadedGrep = loadedThrough(["Grep"]);
+      configureMcpServers(placement, "example");
       expect(() => sent([...controlRow, alpha], own, turn, loadedGrep)).toThrow(
-        `names MCP tools of a named server (${alpha}) and the session loaded Grep through ToolSearch outside the string's listing`,
+        `the session's MCP tools (${alpha}) ride after the own tools, and Grep, loaded through ToolSearch outside the string's listing, has no measured place beside them`,
       );
 
       // The control row under the file: no tool of the server is in the row or the deferred listing, so the request
       // refuses by file; a delta row listing one of its tools as deferred counts, and the control's list stands.
-      configure("example");
+      configureMcpServers(placement, "example");
       expect(() => sent(controlRow)).toThrow(
         `${configFile} names the MCP server example, none of whose tools the latest prompt_snapshot row carries or the deferred listing lists`,
       );
@@ -960,13 +925,13 @@ test(
         }),
       );
       expect(sent(controlRow, own, turn, listed)).toEqual(control);
-      configure("example", "docs");
+      configureMcpServers(placement, "example", "docs");
       expect(() => sent(row)).toThrow("names the MCP server docs, none of whose tools");
 
       // Unmeasured and refused: a plugin's server, read on the segment before the first separator of a name no
       // configured server prefixes (a configured server named `plugin` keeps its tool), and an MCP name with no
       // server and tool parts (a trailing separator among them).
-      configure("plugin");
+      configureMcpServers(placement, "plugin");
       expect(sent([...controlRow, "mcp__plugin__lookup"])).toEqual([
         ...control.slice(0, 2),
         rowLine("Write"),
@@ -1113,28 +1078,12 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
         },
       },
     };
-    const entry = (name: string): JsonObject => ({
-      name,
-      description: `${name}, as the record says.`,
-      input_schema: { type: "object", properties: {} },
-      defer_loading: true,
-    });
-    const reference = (name: string) =>
-      ({ type: "data", data: { type: "tool_reference", tool_name: name } }) as const;
-    // One ToolSearch call per list of references, its result row stored at `line`, so two calls of one response
-    // can stand in the file the other way round from their call order.
-    const search = (id: string, references: readonly string[], line: number): Action => ({
-      ...toolAction(id, "ToolSearch", { query: "select:tools" }, references.map(reference)),
-      extensions: kept({ type: "user", uuid: id } as unknown as StoreRow, [], line),
-    });
+    const search = toolSearchAction;
     const loaded = (searches: readonly Action[], recorded: readonly string[]): SessionDocument =>
       suiteDocument("loaded-doc", [
         userStep("Load them."),
         agentStep("Loading.", searches),
-        attachmentStep("00000000-0000-4000-8000-0000000000a1", {
-          type: "deferred_tools_record",
-          entries: recorded.map(entry),
-        }),
+        recordStep("00000000-0000-4000-8000-0000000000a1", recorded),
         agentStep("Loaded."),
       ]);
     const sent = (document: SessionDocument, where = placement, profile = own): string[] =>
@@ -1224,6 +1173,44 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     mkdirSync(heading);
     const there = { home: scratch, userHome: scratch, workspace: heading, tree: heading };
     expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]), there)).toEqual(cronPlaced);
+
+    // A loaded MCP tool's place follows the config file (fenced resumes at 2.1.358 under fable, GAPS
+    // mcp-row-tool): with a loaded tool of a named server present, every loaded MCP tool follows the own tools by
+    // name with letter case aside (`alpha` before `Beta`, where code-unit order and the references put `Beta`
+    // first), a gone server's included, the placeholder before the last; with none served, a gone server's loaded
+    // tools stay before the placeholder in reference order, a named server standing by or not.
+    const upper = "mcp__example__Beta";
+    const delta = "mcp__other__delta";
+    const listed = (searches: readonly Action[], recorded: readonly string[]): SessionDocument =>
+      suiteDocument("listed-doc", [
+        userStep("Load them."),
+        attachmentStep("00000000-0000-4000-8000-0000000000a2", {
+          type: "deferred_tools_delta",
+          addedNames: [alpha, upper, delta],
+          removedNames: [],
+        }),
+        agentStep("Loading.", searches),
+        recordStep("00000000-0000-4000-8000-0000000000a3", recorded),
+        agentStep("Loaded."),
+      ]);
+    configureMcpServers(placement, "example");
+    const served = lines([
+      "Agent",
+      "Bash",
+      "Read",
+      "Write",
+      alpha,
+      "DeferredToolPlaceholder",
+      upper,
+    ]);
+    expect(sent(listed([search("s1", [upper, alpha], 1)], [upper, alpha]))).toEqual(served);
+    expect(sent(listed([search("s1", [delta, alpha], 1)], [alpha, delta]))).toEqual(
+      lines(["Agent", "Bash", "Read", "Write", alpha, "DeferredToolPlaceholder", delta]),
+    );
+    configureMcpServers(placement, "other");
+    expect(sent(listed([search("s1", [upper, alpha], 1)], [alpha, upper]))).toEqual(
+      lines(["Agent", "Bash", "Read", upper, alpha, "DeferredToolPlaceholder", "Write"]),
+    );
   });
 });
 
