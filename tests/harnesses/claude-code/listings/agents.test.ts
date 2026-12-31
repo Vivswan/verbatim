@@ -9,7 +9,7 @@ import {
   agentListingOf,
   agentOfText,
   placementAgents,
-} from "../../../../src/harnesses/claude-code/request/agents.ts";
+} from "../../../../src/harnesses/claude-code/listings/agents.ts";
 import { withScratch } from "../harness/fixtures.ts";
 
 const CLONED = [

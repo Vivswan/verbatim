@@ -13,8 +13,8 @@ import { isDirectorySync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
+import { isSetWord } from "../request/settings.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
-import { isSetWord } from "./settings.ts";
 
 /** The personal skills directory under the config directory. */
 export const CONFIG_SKILLS_DIR = "skills";

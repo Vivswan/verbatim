@@ -23,8 +23,8 @@ import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { claimedPath, type Placement } from "../../contract/records.ts";
 import { type Block, PROJECTS_DIR, type StoreRow } from "../harness/records.ts";
+import { FRONTMATTER } from "../listings/frontmatter.ts";
 import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";
-import { FRONTMATTER } from "./frontmatter.ts";
 import { type AttributionStrings, type RequestSettings, refusedBy } from "./settings.ts";
 
 const REMINDER_OPEN = "<system-reminder>\n";

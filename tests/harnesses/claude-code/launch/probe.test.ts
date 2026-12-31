@@ -4,11 +4,11 @@
 import { expect, test } from "bun:test";
 import { homeUnder } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { PROBE } from "../../../../src/harnesses/claude-code/launch/probe.ts";
+import { skillOfText } from "../../../../src/harnesses/claude-code/listings/skills.ts";
 import {
   CONTEXT_OPENING,
   gitStatusText,
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
-import { skillOfText } from "../../../../src/harnesses/claude-code/request/skills.ts";
 import { slotValues } from "../../../../src/profile/measure/slots.ts";
 import type {
   ModelStep,

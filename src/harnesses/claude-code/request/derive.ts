@@ -66,12 +66,19 @@ import {
   type StoreRow,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
+import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "../listings/agents.ts";
+import {
+  CONFIG_SKILLS_DIR,
+  entriesOf,
+  listingEntries,
+  nameOfEntry,
+  withSkillListing,
+} from "../listings/skills.ts";
 import { sessionIdOf } from "../session/locate.ts";
 import { type FileRows, mainFileRows } from "../session/write.ts";
 import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
 import { firstChainRow, lastRowEffort } from "../store/rows.ts";
 import { strings } from "../store/tasks.ts";
-import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
 import {
   AGENT_TOOL,
   ATTRIBUTION_WITHDRAWN,
@@ -127,13 +134,6 @@ import {
   refusedBy,
   requestSettings,
 } from "./settings.ts";
-import {
-  CONFIG_SKILLS_DIR,
-  entriesOf,
-  listingEntries,
-  nameOfEntry,
-  withSkillListing,
-} from "./skills.ts";
 import {
   type DeferredListing,
   type InlineResume,
