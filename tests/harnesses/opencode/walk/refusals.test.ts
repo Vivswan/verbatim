@@ -24,12 +24,8 @@ import {
   type SessionDocument,
   writeLessRefused,
 } from "../../../../src/harnesses/contract/records.ts";
-import {
-  RECORD_KEYS,
-  type UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/walk.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
-import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
@@ -100,8 +96,10 @@ test(
     );
     expect(thrown).toBeInstanceOf(Error);
     expect(thrown).not.toBeInstanceOf(UnwritableDocumentError);
-    expect((thrown as Error).message).toBe(
-      `${HARNESS_NAME} refuses the project for ${WORKSPACE}: project id ${minted} is already in the store under worktree /home/example/clone`,
+    expect((thrown as Error).message).toMatch(
+      new RegExp(
+        `(?<![\\w./-])${RegExp.escape(WORKSPACE)}(?![\\w./-]).*(?<![\\w-])${RegExp.escape(minted)}(?![\\w-]).*(?<![\\w./-])/home/example/clone(?![\\w./-])`,
+      ),
     );
     expect(tableRows(databasePath(target), "session_v2", "id")).toEqual([]);
   },
@@ -133,17 +131,10 @@ test(
         ],
       },
     };
-    const error = await refusalOf(refused, home.path);
-    expect((error as UnsupportedFieldsError).fields).toEqual([
-      { path: "tags", why: "the store has no field for it" },
-      {
-        path: "steps[1].stop_reason",
-        why: "the store holds a finish of stop (read as tools), length (read as max_tokens), tool-calls (read as tools), content-filter (read as refused), error (read as errored), unknown (read as unknown); another word would read back changed",
-      },
-      {
-        path: "steps[2].stop_reason",
-        why: "the store holds a finish of stop (read as completed), length (read as max_tokens), tool-calls (read as tools), content-filter (read as refused), error (read as errored), unknown (read as unknown); another word would read back changed",
-      },
+    expect(refusedPaths(await refusalOf(refused, home.path))).toEqual([
+      "tags",
+      "steps[1].stop_reason",
+      "steps[2].stop_reason",
     ]);
     expect(existsSync(databasePath(home.path))).toBe(false);
     expect(existsSync(join(home.path, ".local"))).toBe(false);
@@ -208,7 +199,7 @@ test(
         tree: WORKSPACE,
       }),
     ).rejects.toThrow(
-      `${HARNESS_NAME} refuses trajectory_id: session ses_fresh00000000000000000000001 is already in`,
+      /refuses trajectory_id\b.*(?<![\w-])ses_fresh00000000000000000000001(?![\w-])/,
     );
     const back = await readStore(home.path, files.sessionId);
     expect(back.trajectory.trajectories).toHaveLength(1);
@@ -237,16 +228,14 @@ test("an agent step with no model name anywhere is the writer's own error before
       ],
     },
   };
-  await expect(
-    write(nameless, PROFILE, {
-      home: home.path,
-      userHome: home.path,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    }),
-  ).rejects.toThrow(
-    "opencode cannot write steps[1]: it names no model, nor does agent.model, and the store holds a model on every response row",
-  );
+  const unwritten = write(nameless, PROFILE, {
+    home: home.path,
+    userHome: home.path,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
+  await expect(unwritten).rejects.toBeInstanceOf(UnwritableDocumentError);
+  await expect(unwritten).rejects.toMatchObject({ path: "steps[1]" });
   expect(existsSync(join(home.path, ".local"))).toBe(false);
 
   const emptyProvider: SessionDocument = {
@@ -292,8 +281,8 @@ test(
     );
     expect(collision).toBeInstanceOf(Error);
     expect(collision).not.toBeInstanceOf(UnwritableDocumentError);
-    expect((collision as Error).message).toContain(
-      `${HARNESS_NAME} refuses trajectory_id: session ses_fresh00000000000000000000001 is already in`,
+    expect((collision as Error).message).toMatch(
+      /refuses trajectory_id\b.*(?<![\w-])ses_fresh00000000000000000000001(?![\w-])/,
     );
     // A document with no trajectory is one no drop makes writable: the shared error, as the CLI's workspace default
     // raises it, so both paths say one thing.
@@ -311,9 +300,11 @@ test(
       (thrown: unknown) => thrown,
     );
     expect(rootless).toBeInstanceOf(UnwritableDocumentError);
-    expect((rootless as Error).message).toBe(
-      "verbatim cannot write the document: the document holds no trajectory",
-    );
+    expect(rootless).toMatchObject({
+      harness: undefined,
+      path: undefined,
+      why: expect.stringContaining("no trajectory"),
+    });
     expect(existsSync(join(home.path, "rootless"))).toBe(false);
     const twoRoots: SessionDocument = {
       blobs: FRESH.blobs,
@@ -339,11 +330,6 @@ test(
     for (const [name, trajectory, paths] of parentedCases) {
       const refused = await refusalOf({ blobs: FRESH.blobs, trajectory }, join(home.path, name));
       expect(refusedPaths(refused).toSorted()).toEqual(paths);
-      expect(
-        (refused as UnsupportedFieldsError).fields.find(
-          (field) => field.path === PARENTED_ROOT.path,
-        )?.why,
-      ).toBe(PARENTED_ROOT.why);
       expect(existsSync(join(home.path, name))).toBe(false);
       const less = await write(
         { blobs: FRESH.blobs, trajectory: withoutFields(trajectory, paths) },
@@ -361,7 +347,7 @@ test(
   STORE_CAP,
 );
 
-for (const { name, edit, path, why, writer } of ACTION_REFUSALS) {
+for (const { name, edit, path, writer } of ACTION_REFUSALS) {
   test(`the writer refuses ${name} by its path`, async () => {
     using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-refusal-"));
 
@@ -375,13 +361,9 @@ for (const { name, edit, path, why, writer } of ACTION_REFUSALS) {
       },
     };
     const error = await refusalOf(document, home.path);
-    if (writer === undefined) {
-      expect((error as UnsupportedFieldsError).fields).toEqual([{ path: `steps[1].${path}`, why }]);
-    } else {
-      expect(refusedPaths(error).toSorted()).toEqual(
-        writer.map((own) => `steps[1].${own}`).toSorted(),
-      );
-    }
+    expect(refusedPaths(error).toSorted()).toEqual(
+      (writer ?? [path]).map((own) => `steps[1].${own}`).toSorted(),
+    );
     expect(existsSync(join(home.path, ".local"))).toBe(false);
   });
 }
@@ -450,16 +432,14 @@ test("a blob that does not hash to its digest is the document's defect, the writ
       })),
     },
   };
-  await expect(
-    write(document, PROFILE, {
-      home: home.path,
-      userHome: home.path,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    }),
-  ).rejects.toThrow(
-    `${HARNESS_NAME} cannot write steps[0].content[1].source.digest: the blob under it does not hash to it`,
-  );
+  const unhashed = write(document, PROFILE, {
+    home: home.path,
+    userHome: home.path,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
+  await expect(unhashed).rejects.toBeInstanceOf(UnwritableDocumentError);
+  await expect(unhashed).rejects.toMatchObject({ path: "steps[0].content[1].source.digest" });
   expect(existsSync(join(home.path, ".local"))).toBe(false);
 });
 

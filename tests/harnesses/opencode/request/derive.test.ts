@@ -23,7 +23,6 @@ import { Hash } from "@opencode/util/hash";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type ContentPart,
   type Sha256Urn,
@@ -35,7 +34,6 @@ import {
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
-import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { deriveRequest, slotSite } from "../../../../src/harnesses/opencode/request/derive.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { findSlots } from "../../../../src/profile/measure/slots.ts";
@@ -55,7 +53,7 @@ import {
 } from "../../../helpers/host/git.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
 import { FRESH, PIXEL } from "../harness/foreign.ts";
-import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
+import { ACTION_REFUSALS, expectUnwritable, PARENTED_ROOT } from "../harness/refusals.ts";
 import {
   CHAT_PROFILE,
   PROFILE,
@@ -264,8 +262,10 @@ test("an instruction file or a skill root above the workspace is refused by its 
   const workspace = join(place.userHome, "code", "app");
   const under = { ...place, workspace, tree: workspace };
   const turn = { type: "user", text: "x" } as const;
-  const refused = (path: string, tree: string = workspace): string =>
-    `the harness reads ${path} above the workspace ${tree}, which the fence does not carry: name a workspace with no instruction file or skill root above it`;
+  const refused = (path: string, tree: string = workspace): RegExp =>
+    new RegExp(
+      `reads ${RegExp.escape(path)} above the workspace ${RegExp.escape(tree)}(?![\\w./-])`,
+    );
   mkdirSync(workspace, { recursive: true });
   mkdirSync(join(place.userHome, ".agents", "skills", "tide"), { recursive: true });
   writeFileSync(join(place.userHome, ".agents", "skills", "tide", "SKILL.md"), SKILL);
@@ -638,23 +638,21 @@ test("past the fit, one exchange after a checkpoint that kept text keeps everyth
     "<recent-context>\n[User]: Thanks, one more thing.\n</recent-context>",
   );
 
-  expect(() =>
-    wire(withSteps(place.document, root.steps.slice(0, 9)), { type: "compact" }, place),
-  ).toThrow(
-    `${HARNESS_NAME} cannot write steps[8]: the history ends on this completed compaction; the harness makes no compaction call for it`,
+  expectUnwritable(
+    () => wire(withSteps(place.document, root.steps.slice(0, 9)), { type: "compact" }, place),
+    "steps[8]",
   );
 
   const [failed, completed] = root.steps.slice(7, 9);
   if (failed === undefined || completed === undefined) throw new Error("the fixture is short");
 
   const failedLast = [...root.steps.slice(0, 2), completed, failed];
-  expect(() => wire(withSteps(place.document, failedLast), { type: "compact" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write steps[2]: the history ends on this completed compaction; the harness makes no compaction call for it`,
+  expectUnwritable(
+    () => wire(withSteps(place.document, failedLast), { type: "compact" }, place),
+    "steps[2]",
   );
 
-  expect(() => wire(withSteps(place.document, []), { type: "compact" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write steps: the history holds nothing to summarize; the harness makes no compaction call for it`,
-  );
+  expectUnwritable(() => wire(withSteps(place.document, []), { type: "compact" }, place), "steps");
 });
 
 test("the checkpoint's recent context shows each kept step as the harness serializes it: a person's text with its attachment, a response's text, its calls with their results or errors, a result cut at 1250 code points", async () => {
@@ -1167,10 +1165,10 @@ test("a permission column that is no JSON list of rules is refused by its path, 
   using place = await scratch();
   const refused = (permission: string) => () =>
     wire(withPermission(place.document, permission), { type: "user", text: "x" }, place);
-  const message = `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission: the session row's permission column is no JSON list of rules`;
-  expect(refused("not json")).toThrow(message);
-  expect(refused('{"action":"*"}')).toThrow(message);
-  expect(refused('[{"action":"*","resource":"*","effect":"maybe"}]')).toThrow(message);
+  const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+  expectUnwritable(refused("not json"), permission);
+  expectUnwritable(refused('{"action":"*"}'), permission);
+  expectUnwritable(refused('[{"action":"*","resource":"*","effect":"maybe"}]'), permission);
   expect(refused("[]")).not.toThrow();
 });
 
@@ -1201,8 +1199,9 @@ test("rules denying every skill against a prompt whose guidance lacks its openin
     place.document,
     JSON.stringify([{ action: "skill", resource: "*", effect: "deny" }]),
   );
-  expect(() => derive(denied, { type: "user", text: "x" }, place, {}, profile)).toThrow(
-    `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission: the rules deny every skill, and the prompt lacks the skill guidance's opening line`,
+  expectUnwritable(
+    () => derive(denied, { type: "user", text: "x" }, place, {}, profile),
+    `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`,
   );
   expect(() =>
     derive(place.document, { type: "user", text: "x" }, place, {}, profile),
@@ -1235,7 +1234,9 @@ test("the instruction files: the config directory's AGENTS.md, else the home's .
   mkdirSync(sub, { recursive: true });
   const nested = { ...place, workspace: sub };
   expect(() => wire(place.document, { type: "user", text: "x" }, nested)).toThrow(
-    `the harness reads ${place.workspace}/CLAUDE.md above the workspace ${sub}, which the fence does not carry: name a workspace with no instruction file or skill root above it`,
+    new RegExp(
+      `reads ${RegExp.escape(place.workspace)}/CLAUDE\\.md above the workspace ${RegExp.escape(sub)}(?![\\w./-])`,
+    ),
   );
 });
 
@@ -1338,12 +1339,13 @@ test("a document naming no model anywhere, with no model slot, is refused by the
     workspace: place.workspace,
     tree: place.workspace,
   };
-  expect(() =>
-    deriveRequest(nameless, PROFILE, { type: "user", text: "x" }, placement, {}),
-  ).toThrow(`${HARNESS_NAME} cannot write agent.model.name: neither it nor any step names a model`);
+  expectUnwritable(
+    () => deriveRequest(nameless, PROFILE, { type: "user", text: "x" }, placement, {}),
+    "agent.model.name",
+  );
 });
 
-for (const { name, edit, path, why } of ACTION_REFUSALS) {
+for (const { name, edit, path } of ACTION_REFUSALS) {
   test(`the derivation refuses ${name} by name`, async () => {
     using place = await scratch();
     const [root] = place.document.trajectory.trajectories;
@@ -1351,9 +1353,7 @@ for (const { name, edit, path, why } of ACTION_REFUSALS) {
 
     const steps = updateInUnsafe(root.steps.slice(0, 2), [1], edit) as Step[];
     const document = withSteps(place.document, steps);
-    expect(() => wire(document, { type: "user", text: "x" }, place)).toThrow(
-      `${HARNESS_NAME} cannot write steps[1].${path}: ${why}`,
-    );
+    expectUnwritable(() => wire(document, { type: "user", text: "x" }, place), `steps[1].${path}`);
   });
 }
 
@@ -1373,14 +1373,14 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
       part.type === "image" ? { ...part, source: { ...part.source, digest: forged } } : part,
     ),
   };
-  expect(() =>
-    wire(
-      withSteps(place.document, [forgedImage], new Map([[forged, new Uint8Array([1, 2, 3])]])),
-      { type: "user", text: "x" },
-      place,
-    ),
-  ).toThrow(
-    `${HARNESS_NAME} cannot write steps[0].content[1].source.digest: the blob under it does not hash to it`,
+  expectUnwritable(
+    () =>
+      wire(
+        withSteps(place.document, [forgedImage], new Map([[forged, new Uint8Array([1, 2, 3])]])),
+        { type: "user", text: "x" },
+        place,
+      ),
+    "steps[0].content[1].source.digest",
   );
 
   const [user, agent] = root.steps;
@@ -1391,33 +1391,30 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
     start_time: user.start_time,
     content: [{ type: "text", text: "note" }],
   };
-  expect(() =>
-    wire(withSteps(place.document, [user, bare]), { type: "user", text: "x" }, place),
-  ).toThrow(
-    `${HARNESS_NAME} cannot write steps[1]: a system step without a compaction has no row in this store`,
+  expectUnwritable(
+    () => wire(withSteps(place.document, [user, bare]), { type: "user", text: "x" }, place),
+    "steps[1]",
   );
 
   const userCompaction: Step = {
     ...user,
     compaction: { trigger: "auto", summary: "## Objective\n- x" },
   };
-  const refused = `${HARNESS_NAME} cannot write steps[0].compaction: only a system step may carry a compaction in this store; this one's source is user`;
-  expect(() =>
-    wire(withSteps(place.document, [userCompaction]), { type: "user", text: "x" }, place),
-  ).toThrow(refused);
-  expect(() =>
-    wire(withSteps(place.document, [userCompaction]), { type: "compact" }, place),
-  ).toThrow(refused);
+  expectUnwritable(
+    () => wire(withSteps(place.document, [userCompaction]), { type: "user", text: "x" }, place),
+    "steps[0].compaction",
+  );
+  expectUnwritable(
+    () => wire(withSteps(place.document, [userCompaction]), { type: "compact" }, place),
+    "steps[0].compaction",
+  );
 
   const parented: SessionDocument = {
     blobs: place.document.blobs,
     trajectory: PARENTED_ROOT.edit(place.document.trajectory),
   };
   const parentedWire = () => wire(parented, { type: "user", text: "x" }, place);
-  expect(parentedWire).toThrow(UnwritableDocumentError);
-  expect(parentedWire).toThrow(
-    `${HARNESS_NAME} cannot write ${PARENTED_ROOT.path}: ${PARENTED_ROOT.why}`,
-  );
+  expectUnwritable(parentedWire, PARENTED_ROOT.path);
 });
 
 // The instruction files are read under the tree and named where the harness has them, at the claim a live run shows

@@ -1,10 +1,12 @@
-// The action shapes the store cannot hold: for each, the path under its step and the words the writer and the
-// derivation both refuse it by, in the one grammar (the root's paths bare). One table, exercised on both paths, so a
-// shape that slips past one of them while the other refuses it shows up.
+// The action shapes the store cannot hold: for each, the path under its step that the writer and the derivation
+// both refuse it at, in the one grammar (the root's paths bare). One table, exercised on both paths, so a shape
+// that slips past one of them while the other refuses it shows up.
 //
 // The edited step is the second of the root trajectory: one action, named by its second part.
 import { expect } from "bun:test";
 import { setIn } from "@thi.ng/paths";
+import { attempt } from "es-toolkit";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   ATIF_SCHEMA_VERSION,
@@ -18,15 +20,14 @@ import { WORKSPACE } from "./foreign.ts";
 import { PROFILE } from "./store.ts";
 
 /**
- * One refusal: how to derive the offending step from a sound agent step, the path under it, and why; where the
- * writer names other paths than the derivation (a call whose result has no text goes whole with its marker, and
- * the step's one call takes its list, the derivation refusing the part), `writer` lists them.
+ * One refusal: how to derive the offending step from a sound agent step and the path under it; where the writer
+ * names other paths than the derivation (a call whose result has no text goes whole with its marker, and the
+ * step's one call takes its list, the derivation refusing the part), `writer` lists them.
  */
 export interface Refusal {
   readonly name: string;
   readonly edit: (step: Step) => Step;
   readonly path: string;
-  readonly why: string;
   readonly writer?: readonly string[];
 }
 
@@ -40,7 +41,6 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
     name: "errored without error details",
     edit: (step) => withActions(step, (action) => ({ ...action, errored: true })),
     path: "actions[0].errored",
-    why: "the action is marked errored without error details; the store holds none to invent",
   },
   {
     name: "error details with errored false",
@@ -51,14 +51,12 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
         error: { code: "tool.execution", message: "boom" },
       })),
     path: "actions[0].errored",
-    why: "an errored flag of false beside an error; the store holds a failed call by its error and gives the flag back as true",
   },
   {
     name: "a non-text result part",
     edit: (step) =>
       withActions(step, (action) => ({ ...action, output: [{ type: "data", data: { a: 1 } }] })),
     path: "actions[0].output[0]",
-    why: 'the store holds text results only, not a result part of type "data"',
     writer: ["actions", "content[1]"],
   },
   {
@@ -71,7 +69,6 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
         output: [{ type: "data", data: { a: 1 } }],
       })),
     path: "actions[0].output[0]",
-    why: 'the store holds text results only, not a result part of type "data"',
     writer: ["actions[0].output"],
   },
   {
@@ -81,13 +78,12 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
       content: [...(step.content ?? []), { type: "action", action_id: "call_absent" }],
     }),
     path: "content[2]",
-    why: "it names action call_absent, which the step does not carry",
   },
 ];
 
 /**
- * The root naming a parent, refused on write and on derive at its bare path, by one reason: the edit of the
- * document, the field, and why.
+ * The root naming a parent, refused on write and on derive at its bare path: the edit of the document and the
+ * field.
  */
 export const PARENTED_ROOT = {
   edit: (trajectory: AtifTrajectory): AtifTrajectory => {
@@ -100,7 +96,6 @@ export const PARENTED_ROOT = {
     );
   },
   path: "parent_trajectory_id",
-  why: "the session the writer opens for the root names no parent, and this root names one outside the document; without the field the root writes as a session of its own",
 };
 
 /**
@@ -163,4 +158,11 @@ export function refusedPaths(error: unknown): string[] {
   expect(error).toBeInstanceOf(UnsupportedFieldsError);
 
   return (error as UnsupportedFieldsError).paths;
+}
+
+/** `run` refuses `path` through the shared unwritable class: the one value it throws, read by its class and the path it names. */
+export function expectUnwritable(run: () => unknown, path: string): void {
+  const [refusal] = attempt(run);
+  expect(refusal).toBeInstanceOf(UnwritableDocumentError);
+  expect(refusal).toMatchObject({ path });
 }

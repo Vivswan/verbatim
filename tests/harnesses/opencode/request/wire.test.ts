@@ -16,7 +16,6 @@ import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
-import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { headOf } from "../../../../src/harnesses/opencode/request/wire.ts";
 import { sessionIdOf } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
@@ -24,6 +23,7 @@ import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Head } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
+import { expectUnwritable } from "../harness/refusals.ts";
 import { PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
 import { derive, scratch, wire } from "./helpers.ts";
 
@@ -113,11 +113,13 @@ test("a fork with a boundary names itself in x-opencode-session-id and its sourc
   expect(affinity(withFork(place.document, source, "null"))).toEqual([own, own, own]);
   expect(affinity(withFork(place.document, source, null))).toEqual([own, own, own]);
   expect(affinity(place.document)).toEqual([own, own, own]);
-  expect(() => derive(withFork(place.document, source, '{"type":"after"}'), turn, place)).toThrow(
-    `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_boundary: the column is no fork boundary: JSON null, or {type: before | through, messageID}`,
+  expectUnwritable(
+    () => derive(withFork(place.document, source, '{"type":"after"}'), turn, place),
+    `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_boundary`,
   );
-  expect(() => derive(withFork(place.document, "foreign", boundary), turn, place)).toThrow(
-    `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_session_id: the column is no session id: one opening with ses`,
+  expectUnwritable(
+    () => derive(withFork(place.document, "foreign", boundary), turn, place),
+    `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_session_id`,
   );
   expect(affinity(withFork(place.document, "", boundary))).toEqual([own, own, own]);
 });

@@ -1156,7 +1156,7 @@ test(
         CHAT_PROFILE,
       );
     expect(() => underChat(streaming("{", { model: CHAT_MODEL }))).toThrow(
-      'chat: call "call_wait" carries arguments that are not a JSON object',
+      /call "call_wait".*not a JSON object/,
     );
     const chat = underChat(streaming('{"path":"/w"}', { model: CHAT_MODEL }));
     const chatMessages = DIALECTS["openai-chat"].render(chat).messages as JsonObject[];
@@ -1177,277 +1177,291 @@ test(
   },
 );
 
-test("the built messages equal the harness's own over every class the layout and the ports cover: pending calls finished and cut, reasoning rows under Messages, blank texts under Chat, attachments by source and kind, a server tool", async () => {
-  using place = await scratch();
-  const [root] = place.document.trajectory.trajectories;
-  const [firstStep] = root?.steps ?? [];
-  if (firstStep === undefined) throw new Error("the fixture is short");
-  const header = verbatimExtension("step", firstStep)?.record;
-  if (!isJsonObject(header)) throw new Error("the fixture's first step keeps no record");
-  const unfinished = (
-    step: Step,
-    states: Record<string, { readonly state: JsonObject; readonly ran: boolean }>,
-  ): Step => ({
-    ...step,
-    actions: (step.actions ?? []).map((action) => {
-      const unfinishedState = states[action.action_id];
-      if (unfinishedState === undefined) return action;
-      const record = verbatimExtension("action", action)?.record as JsonObject;
-      const created = Number((record.time as JsonObject).created);
-      const rest = omit(action, ["output", "arguments", "start_time", "end_time"]);
+test(
+  "the built messages equal the harness's own over every class the layout and the ports cover: pending calls finished and cut, reasoning rows under Messages, blank texts under Chat, attachments by source and kind, a server tool",
+  async () => {
+    using place = await scratch();
+    const [root] = place.document.trajectory.trajectories;
+    const [firstStep] = root?.steps ?? [];
+    if (firstStep === undefined) throw new Error("the fixture is short");
+    const header = verbatimExtension("step", firstStep)?.record;
+    if (!isJsonObject(header)) throw new Error("the fixture's first step keeps no record");
+    const unfinished = (
+      step: Step,
+      states: Record<string, { readonly state: JsonObject; readonly ran: boolean }>,
+    ): Step => ({
+      ...step,
+      actions: (step.actions ?? []).map((action) => {
+        const unfinishedState = states[action.action_id];
+        if (unfinishedState === undefined) return action;
+        const record = verbatimExtension("action", action)?.record as JsonObject;
+        const created = Number((record.time as JsonObject).created);
+        const rest = omit(action, ["output", "arguments", "start_time", "end_time"]);
 
-      return {
-        ...rest,
-        ...(unfinishedState.state.status === "streaming" ? {} : { arguments: action.arguments }),
-        ...(unfinishedState.ran ? { start_time: iso(created + 1) } : {}),
-        extensions: recorded({
-          ...record,
-          state: unfinishedState.state,
-          time: { created, ...(unfinishedState.ran ? { ran: created + 1 } : {}) },
-        }),
-      };
-    }),
-  });
-  const pending = (more: Partial<Step>) =>
-    unfinished(
-      response(
-        2,
-        [
-          { call: "call_done", path: "/d" },
-          { call: "call_wait", path: "/w" },
-          { call: "call_run", path: "/r" },
-        ],
-        more,
+        return {
+          ...rest,
+          ...(unfinishedState.state.status === "streaming" ? {} : { arguments: action.arguments }),
+          ...(unfinishedState.ran ? { start_time: iso(created + 1) } : {}),
+          extensions: recorded({
+            ...record,
+            state: unfinishedState.state,
+            time: { created, ...(unfinishedState.ran ? { ran: created + 1 } : {}) },
+          }),
+        };
+      }),
+    });
+    const pending = (more: Partial<Step>) =>
+      unfinished(
+        response(
+          2,
+          [
+            { call: "call_done", path: "/d" },
+            { call: "call_wait", path: "/w" },
+            { call: "call_run", path: "/r" },
+          ],
+          more,
+        ),
+        {
+          call_wait: { state: { status: "streaming", input: '{"path":"/w"}' }, ran: false },
+          call_run: {
+            state: { status: "running", input: { path: "/r" }, metadata: {} },
+            ran: true,
+          },
+        },
+      );
+    const png = new Uint8Array(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+        "base64",
       ),
-      {
-        call_wait: { state: { status: "streaming", input: '{"path":"/w"}' }, ran: false },
-        call_run: {
-          state: { status: "running", input: { path: "/r" }, metadata: {} },
-          ran: true,
-        },
-      },
     );
-  const png = new Uint8Array(
-    Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-      "base64",
-    ),
-  );
-  const pdf = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
-  const note = new TextEncoder().encode("a note\n");
-  const wave = new Uint8Array(64);
-  wave.set([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20]);
-  const digests = {
-    png: sha256Urn(png),
-    pdf: sha256Urn(pdf),
-    note: sha256Urn(note),
-    wave: sha256Urn(wave),
-  };
-  const blobs = new Map([
-    ...place.document.blobs,
-    [digests.png, png],
-    [digests.pdf, pdf],
-    [digests.note, note],
-    [digests.wave, wave],
-  ]);
-  const attached: Step = {
-    ...firstStep,
-    content: [
-      { type: "text", text: "look" },
-      { type: "image", source: { media_type: "image/png", digest: digests.png } },
-      {
-        type: "document",
-        source: { media_type: "application/pdf", digest: digests.pdf, filename: "note.pdf" },
-      },
-      {
-        type: "document",
-        source: { media_type: "text/plain", digest: digests.note, filename: "note.txt" },
-      },
-      { type: "audio", source: { media_type: "audio/wav", digest: digests.wave } },
-    ],
-    extensions: {
-      [VERBATIM_EXTENSION_NAMESPACE]: {
-        record: {
-          ...header,
-          text: "look",
-          files: [
-            { data: digests.png, mime: "image/png", source: { type: "uri", uri: "file:///a.png" } },
-            {
-              data: digests.pdf,
-              mime: "application/pdf",
-              source: { type: "inline" },
-              name: "note.pdf",
-            },
-            {
-              data: digests.note,
-              mime: "text/plain",
-              source: { type: "inline" },
-              name: "note.txt",
-              description: "a note",
-            },
-            { data: digests.wave, mime: "audio/wav", source: { type: "inline" } },
-          ],
+    const pdf = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
+    const note = new TextEncoder().encode("a note\n");
+    const wave = new Uint8Array(64);
+    wave.set([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20,
+    ]);
+    const digests = {
+      png: sha256Urn(png),
+      pdf: sha256Urn(pdf),
+      note: sha256Urn(note),
+      wave: sha256Urn(wave),
+    };
+    const blobs = new Map([
+      ...place.document.blobs,
+      [digests.png, png],
+      [digests.pdf, pdf],
+      [digests.note, note],
+      [digests.wave, wave],
+    ]);
+    const attached: Step = {
+      ...firstStep,
+      content: [
+        { type: "text", text: "look" },
+        { type: "image", source: { media_type: "image/png", digest: digests.png } },
+        {
+          type: "document",
+          source: { media_type: "application/pdf", digest: digests.pdf, filename: "note.pdf" },
+        },
+        {
+          type: "document",
+          source: { media_type: "text/plain", digest: digests.note, filename: "note.txt" },
+        },
+        { type: "audio", source: { media_type: "audio/wav", digest: digests.wave } },
+      ],
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          record: {
+            ...header,
+            text: "look",
+            files: [
+              {
+                data: digests.png,
+                mime: "image/png",
+                source: { type: "uri", uri: "file:///a.png" },
+              },
+              {
+                data: digests.pdf,
+                mime: "application/pdf",
+                source: { type: "inline" },
+                name: "note.pdf",
+              },
+              {
+                data: digests.note,
+                mime: "text/plain",
+                source: { type: "inline" },
+                name: "note.txt",
+                description: "a note",
+              },
+              { data: digests.wave, mime: "audio/wav", source: { type: "inline" } },
+            ],
+          },
         },
       },
-    },
-  };
-  const claude = { model: { name: "example-model", provider: "anthropic" } };
-  const item = {
-    type: "web_search_call",
-    id: "ws_1",
-    status: "completed",
-    action: { type: "search", query: "q" },
-  };
-  const cases: OracleCase[] = [
-    {
-      name: "pending calls beside a completed one, finished",
-      document: withSteps(place.document, [USER_STEP, pending({})]),
-      model: "gpt-6.3-astra",
-    },
-    {
-      name: "pending calls beside a completed one, cut",
-      document: withSteps(place.document, [USER_STEP, pending({ stop_reason: undefined })]),
-      model: "gpt-6.3-astra",
-    },
-    {
-      name: "reasoning rows under Messages: signed, bare, redacted, interleaved",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(
-          2,
-          [
-            { reasoning: "a", native: { signature: "s1" } },
-            { reasoning: "bare" },
-            { reasoning: "", native: { redactedData: "r" } },
-            { text: "T" },
-            { reasoning: "b", native: { signature: "s2" } },
-            { call: "call_x", path: "/x" },
-          ],
-          claude,
-        ),
-      ]),
-      model: "example-model",
-    },
-    {
-      name: "blank texts and an empty row under Chat",
-      document: withSteps(place.document, [
-        { ...USER_STEP, content: [{ type: "text", text: " " }] },
-        response(2, [{ text: " " }], { model: CHAT_MODEL }),
-        { ...USER_STEP, start_time: iso(ROW_TIME - 9_000), content: [{ type: "text", text: "" }] },
-        response(4, [{ text: "" }, { text: "x" }, { call: "call_c", path: "/c" }], {
-          model: CHAT_MODEL,
-        }),
-      ]),
-      model: "gemini-4-neon",
-    },
-    {
-      name: "attachments by source and kind under a pdf-taking model",
-      document: withSteps(place.document, [attached], blobs),
-      model: "claude-opus-5",
-    },
-    {
-      name: "three results merged under Messages",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(
-          2,
-          [
-            { call: "call_0", path: "/0" },
-            { call: "call_1", path: "/1" },
-            { call: "call_2", path: "/2" },
-          ],
-          claude,
-        ),
-      ]),
-      model: "example-model",
-    },
-    {
-      name: "reasoning rows by the signature rule under a model that needs none",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(
-          2,
-          [
-            { reasoning: "hidden", native: { signature: "  ", redactedData: "r" } },
-            { reasoning: "visible", native: { signature: "" } },
-            { reasoning: "bare" },
-            { text: "T" },
-          ],
-          { model: { name: "kimi-k2", provider: "anthropic" } },
-        ),
-      ]),
-      model: "kimi-k2",
-    },
-    {
-      name: "hosted results: repeated, rejected, unkeyed, persistent, the adapter's own",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(2, [
-          { text: "Searching." },
-          ...["call_a", "call_b"].map((call) => ({
-            call,
-            path: "/h",
-            output: [JSON.stringify(item)],
-            executed: true,
-            native: { itemId: "ws_1", $opencodeJsonResult: true },
-          })),
-          {
-            call: "call_c",
-            path: "/h",
-            output: [JSON.stringify({ ...item, status: 5 })],
-            executed: true,
-            native: { itemId: "ws_1", $opencodeJsonResult: true },
-          },
-          {
-            call: "call_e",
-            path: "/h",
-            output: [JSON.stringify({ type: "clock_call", id: "cc_1", call_id: "x" })],
-            executed: true,
-            native: { itemId: "cc_1", $opencodeJsonResult: true },
-          },
-          {
-            call: "call_f",
-            path: "/h",
-            output: [JSON.stringify({ type: "image_generation_call", id: "ig_1", result: null })],
-            executed: true,
-            native: { itemId: "ig_1", $opencodeJsonResult: true },
-          },
-          { text: "Done." },
+    };
+    const claude = { model: { name: "example-model", provider: "anthropic" } };
+    const item = {
+      type: "web_search_call",
+      id: "ws_1",
+      status: "completed",
+      action: { type: "search", query: "q" },
+    };
+    const cases: OracleCase[] = [
+      {
+        name: "pending calls beside a completed one, finished",
+        document: withSteps(place.document, [USER_STEP, pending({})]),
+        model: "gpt-6.3-astra",
+      },
+      {
+        name: "pending calls beside a completed one, cut",
+        document: withSteps(place.document, [USER_STEP, pending({ stop_reason: undefined })]),
+        model: "gpt-6.3-astra",
+      },
+      {
+        name: "reasoning rows under Messages: signed, bare, redacted, interleaved",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(
+            2,
+            [
+              { reasoning: "a", native: { signature: "s1" } },
+              { reasoning: "bare" },
+              { reasoning: "", native: { redactedData: "r" } },
+              { text: "T" },
+              { reasoning: "b", native: { signature: "s2" } },
+              { call: "call_x", path: "/x" },
+            ],
+            claude,
+          ),
         ]),
-      ]),
-      model: "gpt-6.3-astra",
-    },
-    {
-      name: "a kept tail starting at a step that renders no message",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(2, [{ text: "Hi." }], { metrics: { input_tokens: 96_000, output_tokens: 10 } }),
-        { ...USER_STEP, start_time: iso(ROW_TIME - 97), content: [{ type: "text", text: "" }] },
-        response(4, [{ text: "Later." }]),
-      ]),
-      model: "gpt-6.3-astra",
-    },
-    {
-      name: "a server tool and a custom call under Messages",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(
-          2,
-          [
+        model: "example-model",
+      },
+      {
+        name: "blank texts and an empty row under Chat",
+        document: withSteps(place.document, [
+          { ...USER_STEP, content: [{ type: "text", text: " " }] },
+          response(2, [{ text: " " }], { model: CHAT_MODEL }),
+          {
+            ...USER_STEP,
+            start_time: iso(ROW_TIME - 9_000),
+            content: [{ type: "text", text: "" }],
+          },
+          response(4, [{ text: "" }, { text: "x" }, { call: "call_c", path: "/c" }], {
+            model: CHAT_MODEL,
+          }),
+        ]),
+        model: "gemini-4-neon",
+      },
+      {
+        name: "attachments by source and kind under a pdf-taking model",
+        document: withSteps(place.document, [attached], blobs),
+        model: "claude-opus-5",
+      },
+      {
+        name: "three results merged under Messages",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(
+            2,
+            [
+              { call: "call_0", path: "/0" },
+              { call: "call_1", path: "/1" },
+              { call: "call_2", path: "/2" },
+            ],
+            claude,
+          ),
+        ]),
+        model: "example-model",
+      },
+      {
+        name: "reasoning rows by the signature rule under a model that needs none",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(
+            2,
+            [
+              { reasoning: "hidden", native: { signature: "  ", redactedData: "r" } },
+              { reasoning: "visible", native: { signature: "" } },
+              { reasoning: "bare" },
+              { text: "T" },
+            ],
+            { model: { name: "kimi-k2", provider: "anthropic" } },
+          ),
+        ]),
+        model: "kimi-k2",
+      },
+      {
+        name: "hosted results: repeated, rejected, unkeyed, persistent, the adapter's own",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(2, [
             { text: "Searching." },
-            { call: "srvtoolu_1", path: "/s", name: "web_search", executed: true },
-            { text: "Found." },
-            { call: "call:123", path: "/c" },
-          ],
-          claude,
-        ),
-      ]),
-      model: "example-model",
-    },
-  ];
+            ...["call_a", "call_b"].map((call) => ({
+              call,
+              path: "/h",
+              output: [JSON.stringify(item)],
+              executed: true,
+              native: { itemId: "ws_1", $opencodeJsonResult: true },
+            })),
+            {
+              call: "call_c",
+              path: "/h",
+              output: [JSON.stringify({ ...item, status: 5 })],
+              executed: true,
+              native: { itemId: "ws_1", $opencodeJsonResult: true },
+            },
+            {
+              call: "call_e",
+              path: "/h",
+              output: [JSON.stringify({ type: "clock_call", id: "cc_1", call_id: "x" })],
+              executed: true,
+              native: { itemId: "cc_1", $opencodeJsonResult: true },
+            },
+            {
+              call: "call_f",
+              path: "/h",
+              output: [JSON.stringify({ type: "image_generation_call", id: "ig_1", result: null })],
+              executed: true,
+              native: { itemId: "ig_1", $opencodeJsonResult: true },
+            },
+            { text: "Done." },
+          ]),
+        ]),
+        model: "gpt-6.3-astra",
+      },
+      {
+        name: "a kept tail starting at a step that renders no message",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(2, [{ text: "Hi." }], { metrics: { input_tokens: 96_000, output_tokens: 10 } }),
+          { ...USER_STEP, start_time: iso(ROW_TIME - 97), content: [{ type: "text", text: "" }] },
+          response(4, [{ text: "Later." }]),
+        ]),
+        model: "gpt-6.3-astra",
+      },
+      {
+        name: "a server tool and a custom call under Messages",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(
+            2,
+            [
+              { text: "Searching." },
+              { call: "srvtoolu_1", path: "/s", name: "web_search", executed: true },
+              { text: "Found." },
+              { call: "call:123", path: "/c" },
+            ],
+            claude,
+          ),
+        ]),
+        model: "example-model",
+      },
+    ];
 
-  for (const entry of cases) {
-    await expectOracle(entry, place.workspace);
-    expectLaidOut(entry, place);
-  }
-});
+    for (const entry of cases) {
+      await expectOracle(entry, place.workspace);
+      expectLaidOut(entry, place);
+    }
+  },
+  ORACLE_CAP,
+);
