@@ -579,23 +579,15 @@ function resumedOf(
   const today = slots.date;
   const date =
     typeof stored === "string" && today !== undefined ? dateChangedText(stored, today) : undefined;
-  // The working directory the rows record: the latest environment row's, which a relocation moves, else the
-  // trajectory's as the reader derives it (the first environment row's, else the first chain row's cwd).
-  const latestCwd = isJsonObject(snapshot) ? snapshot.workingDirectory : undefined;
-  const recordedCwd =
-    typeof latestCwd === "string" ? latestCwd : trajectory.trajectory.environments?.[0]?.cwd;
   const instructionsStep = steps.findLast(
     (step) => attachmentOf(step)?.type === INSTRUCTIONS_ROW_KIND,
   );
   const uuid =
     instructionsStep === undefined ? undefined : recordOf(instructionsStep)?.entries[0]?.row.uuid;
-  const files = storedInstructions(
-    {
-      uuid: typeof uuid === "string" ? uuid : undefined,
-      files: instructionsStep === undefined ? undefined : attachmentOf(instructionsStep)?.files,
-    },
-    recordedCwd,
-  );
+  const files = storedInstructions({
+    uuid: typeof uuid === "string" ? uuid : undefined,
+    files: instructionsStep === undefined ? undefined : attachmentOf(instructionsStep)?.files,
+  });
 
   return { environment, date, instructions: resumedInstructions(files, placement) };
 }

@@ -11,7 +11,7 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { devNull } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { difference } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -871,37 +871,18 @@ function refuseResume(what: string): never {
   );
 }
 
-// A path under the recorded working directory as the rows spell it: the cwd as recorded (a `..` or a link kept),
-// a separator unless it ends in one, the path. `join` would normalize the cwd and `claimedPath` reads the
-// placement's homes, which may sit inside the tree.
-function underRecorded(recordedCwd: string, path: string): string {
-  return recordedCwd.endsWith(sep) ? `${recordedCwd}${path}` : `${recordedCwd}${sep}${path}`;
-}
-
-// A stored entry the derive can answer for: a type it lays a file for, one User and one AutoMem at most, and a
-// project file at a measured location under the recorded working directory as the rows spell it (an ancestor's
-// or a subdirectory's file loads in a way no capture measured). Each refuses by name otherwise.
-function checkStored(stored: readonly StoredInstruction[], recordedCwd: string | undefined): void {
+// A stored entry the derive can answer for: a type it lays a file for, one User and one AutoMem at most. Each
+// refuses by name otherwise. A project file's location is not held to the workspace: the harness names a stored
+// path it reads no file at gone, an ancestor's or a subdirectory's included, as the fenced resumes at the recorded
+// cwd showed (the subdirectory's file standing with the same content, the ancestor's laid empty by the fence).
+function checkStored(stored: readonly StoredInstruction[]): void {
   const laid: readonly string[] = [USER_TYPE, PROJECT_TYPE, MEMORY_TYPE];
-  const locations = [...PROJECT_FILES, AGENTS_FILE].map((path) =>
-    recordedCwd === undefined ? undefined : underRecorded(recordedCwd, path),
-  );
   const paths = new Set<string>();
   const kinds = new Set<string>();
   for (const file of stored) {
     if (!laid.includes(file.type)) {
       refuseResume(
         `the session's instructions row stores a file of type ${file.type} (${file.path})`,
-      );
-    }
-    if (file.type === PROJECT_TYPE && recordedCwd === undefined) {
-      refuseResume(
-        `the session's instructions row stores a project file (${file.path}) and its rows record no working directory to hold its location to`,
-      );
-    }
-    if (file.type === PROJECT_TYPE && !locations.includes(file.path)) {
-      refuseResume(
-        `the session's instructions row stores a project file at ${file.path}, a location no capture measured`,
       );
     }
 
@@ -925,16 +906,12 @@ export interface StoredInstructionsRow {
 /**
  * The stored instruction files a row's `files` list holds, in the row's order, each one the derive can answer
  * for; store data is refused at this boundary, never healed, so an entry short of a path, a type, or a content
- * refuses by the row and its index. `recordedCwd` is the working directory the rows record, which a stored
- * project file's location is held to.
+ * refuses by the row and its index.
  *
- * @throws {Error} an entry out of shape, a stored file of a type the derive does not lay, one stored twice, a
- *   project file at an unmeasured location, or a stored CLAUDE.md that imports a file
+ * @throws {Error} an entry out of shape, a stored file of a type the derive does not lay, one stored twice, or a
+ *   stored CLAUDE.md that imports a file
  */
-export function storedInstructions(
-  row: StoredInstructionsRow,
-  recordedCwd: string | undefined,
-): StoredInstruction[] {
+export function storedInstructions(row: StoredInstructionsRow): StoredInstruction[] {
   if (row.files === undefined) return [];
   if (!Array.isArray(row.files)) {
     throw new Error(
@@ -956,7 +933,7 @@ export function storedInstructions(
 
     return { path: file.path, type: file.type, content: file.content };
   });
-  checkStored(stored, recordedCwd);
+  checkStored(stored);
   for (const file of stored) {
     if (file.type !== MEMORY_TYPE && importsAnother(file.content)) refuseImport(file.path);
   }
@@ -987,8 +964,9 @@ export interface ResumedInstructions {
  * 2.1.353, the placement moved and at the recorded cwd); nothing while every file stands as the row stores it. The
  * harness holds each stored file to its path: a read file with a stored entry at its path and the same content
  * stands; any other read file is quoted in the harness's order (the config directory's CLAUDE.md, the workspace's
- * project files) after the notice's sentence; a stored path no read file has is named gone, in the row's order. The
- * memory reminder goes out again, marked as replacing its earlier copy, where the row does not store it at its path.
+ * project files) after the notice's sentence; a stored path no read file has is named gone, in the row's order, a
+ * project file at an ancestor's or a subdirectory's location among them. The memory reminder goes out again, marked
+ * as replacing its earlier copy, where the row does not store it at its path.
  *
  * @throws {Error} a User or AutoMem file gone or changed at its own path, or a workspace file no capture measured
  */

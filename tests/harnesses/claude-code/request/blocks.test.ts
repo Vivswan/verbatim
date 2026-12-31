@@ -216,6 +216,19 @@ const CONTENTS_HERE = `Contents of ${WORKSPACE}/CLAUDE.md (project instructions,
 const CONTENTS_HERE_CHANGED = `Contents of ${WORKSPACE}/CLAUDE.md (project instructions, checked into the codebase):\n\n# Example project\n\nAnswer in full.`;
 const CONTENTS_AGENTS_HERE = `Contents of ${WORKSPACE}/AGENTS.md (project instructions, checked into the codebase):\n\n# Agents project\n\nAnswer kindly.`;
 const GONE_AGENTS = `Instructions no longer present: ${WORKSPACE}/AGENTS.md`;
+const STORED_ANCESTOR = {
+  path: "/home/example/CLAUDE.md",
+  type: "Project",
+  content: "# Example home\n\nAnswer plainly.",
+};
+const STORED_SUB = {
+  path: `${WORKSPACE}/sub/CLAUDE.md`,
+  type: "Project",
+  content: "# Sub project\n\nAnswer briefly.",
+};
+const WITH_SUB: Files = { ...PROJECT_FILE, "sub/CLAUDE.md": `${STORED_SUB.content}\n` };
+const GONE_ANCESTOR = `Instructions no longer present: ${STORED_ANCESTOR.path}`;
+const GONE_SUB = `Instructions no longer present: ${STORED_SUB.path}`;
 
 /** A placement under `home` for a workspace resumed at `workspace`, its tree holding `files` by relative path. */
 function placed(home: string, workspace: string, files: Files): Placement {
@@ -736,10 +749,10 @@ test.each<{
   });
 });
 
-// Measured at the recorded working directory, the fence binding the claim (fenced resumes at 2.1.353 under fable):
-// the harness holds each stored file to its path. A read file with a stored entry at its path and the same content
-// draws nothing; any other read file is quoted under the differing clause; a stored path no read file has is named
-// gone, whichever location it was. A dropped additional working directory's update goes out beside the notice.
+// Measured at the recorded working directory, the fence binding the claim (fenced resumes at 2.1.353 under fable,
+// the ancestor's and subdirectory's locations under sonnet-5-5 too): the harness holds each stored file to its path
+// and names a stored path it read no file at gone, whichever location it was. The fence lays an ancestor's
+// location empty; a subdirectory's file goes unread at a start, so it is named gone standing with the same content.
 test.each<{
   name: string;
   files: JsonValue;
@@ -786,6 +799,33 @@ test.each<{
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS_HERE}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
+  },
+  {
+    name: "a stored project file at an ancestor's location, the cwd's own the same",
+    files: [STORED_ANCESTOR, STORED_PROJECT],
+    tree: PROJECT_FILE,
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_ANCESTOR}`)}\n`, "And now?"],
+  },
+  {
+    name: "a stored project file at an ancestor's location, the cwd's own changed",
+    files: [STORED_ANCESTOR, STORED_PROJECT],
+    tree: CHANGED_FILE,
+    user: [
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}\n\n${GONE_ANCESTOR}`)}\n`,
+      "And now?",
+    ],
+  },
+  {
+    name: "a stored project file at a subdirectory's location, standing there with the same content",
+    files: [STORED_PROJECT, STORED_SUB],
+    tree: WITH_SUB,
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, "And now?"],
+  },
+  {
+    name: "a stored project file at a subdirectory's location, absent",
+    files: [STORED_PROJECT, STORED_SUB],
+    tree: PROJECT_FILE,
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, "And now?"],
   },
   {
     name: "the stored project file gone beside a dropped additional working directory",
@@ -937,9 +977,8 @@ test("a stored instructions entry without its content, or a files field that is 
   });
 });
 
-// A session relocated once carries two environment rows: the latest's working directory is where its
-// instructions row's paths sit, not the first's, which the trajectory's environment keeps.
-test("a stored project location is held to the latest environment row's working directory, not the first's", async () => {
+// A session relocated once carries two environment rows, the trajectory's environment keeping the first cwd.
+test("the environment update's former working directory is the latest environment row's, not the first's", async () => {
   await withScratch(async (home) => {
     const first = "/repo/old";
     const latest = "/repo/new";
@@ -984,9 +1023,9 @@ test("a stored project location is held to the latest environment row's working 
   });
 });
 
-// A stored project location is spelled under the recorded cwd alone: a config directory inside the tree
-// (`<tree>/cfg`) changes nothing, where a reading through the placement's homes would name the tree instead.
-test("a stored .claude/CLAUDE.md is held to the recorded cwd with the config directory inside the tree", async () => {
+// The notice names a read project file under the workspace with the config directory inside the tree
+// (`<tree>/cfg`): a home's exclusion from the tree covers the home's own files alone.
+test("a read .claude/CLAUDE.md is quoted under the workspace with the config directory inside the tree", async () => {
   await withScratch(async (scratch) => {
     const tree = join(scratch, "tree");
     const home = join(tree, "cfg");
@@ -998,24 +1037,6 @@ test("a stored .claude/CLAUDE.md is held to the recorded cwd with the config dir
 
     expect(tail(derivedAt(document, placement)).user[0]).toBe(
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`,
-    );
-  });
-});
-
-// A recorded working directory spelled through a link (`/bin/..` for `/usr`) is matched as spelled, as
-// `claimedPath` names the claim; a stored project file under that spelling is held to its location.
-test("a stored project location under a claim spelled through a link is matched as spelled", async () => {
-  await withScratch(async (home) => {
-    const spelled = "/bin/..";
-    const document = await written(home, (attachment) =>
-      withSnapshot({ workingDirectory: spelled })(
-        withFiles([{ ...STORED_PROJECT, path: `${spelled}/CLAUDE.md` }])(attachment),
-      ),
-    );
-    const placement = placed(home, ELSEWHERE, PROJECT_FILE);
-
-    expect(tail(derivedAt(document, placement)).user[0]).toContain(
-      `Instructions no longer present: ${spelled}/CLAUDE.md`,
     );
   });
 });
@@ -1056,13 +1077,6 @@ test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; r
     snapshot: {},
     tree: PROJECT_FILE,
     refused: /type Local/,
-  },
-  {
-    name: "a stored project file at an ancestor's location",
-    files: [STORED_PROJECT, { ...STORED_PROJECT, path: "/home/example/CLAUDE.md" }],
-    snapshot: {},
-    tree: PROJECT_FILE,
-    refused: /a location no capture measured/,
   },
   {
     name: "a stored project file listed twice",
