@@ -1,4 +1,4 @@
-// What read, write, and locate share: the store opened on a copy of the database file and its WAL sidecars, the
+// What the session modules share: the store opened on a copy of the database file and its WAL sidecars, the
 // schema check that refuses tables other than the verified ones by name, and the model a row's JSON names.
 
 import { copyFileSync } from "node:fs";
