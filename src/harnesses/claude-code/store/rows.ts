@@ -10,6 +10,7 @@ import { fileLines } from "../../../shared/lines.ts";
 import { verifiedAt } from "../../contract/harness.ts";
 import {
   type ChainKind,
+  type ChainRow,
   isChainKind,
   isSideKind,
   type Row,
@@ -142,6 +143,17 @@ export function rowOf(value: unknown, where: Where): Row {
   if (isSideKind(row.type)) return checkedRow(row, SIDE_ROW, at);
 
   throw new StoreError(at, { rule: "unknown-row", row: row.type });
+}
+
+/**
+ * The first chain row among `rows`, which names the session, the version its rows were written by, and the
+ * entrypoint the launcher hands a resume; none where no row is a chain row. Rows the reader validated come back as
+ * the chain row they are; rows the writer planned come back as planned, their fields unvalidated.
+ */
+export function firstChainRow(rows: Iterable<Row>): ChainRow | undefined;
+export function firstChainRow(rows: Iterable<StoreRow>): StoreRow | undefined;
+export function firstChainRow(rows: Iterable<StoreRow>): StoreRow | undefined {
+  return Iterator.from(rows).find((row) => isChainKind(row.type));
 }
 
 /**

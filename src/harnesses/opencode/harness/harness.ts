@@ -37,7 +37,7 @@ export const harness: Harness = {
   placementPaths,
   // The config's MCP servers and tool switches change the tool list; the skills listing and instruction sections
   // share their system block with the prompt, undeclared.
-  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
+  owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }],
   slotSite,
   unstableSpan,
   // The instructions and the skill listing ride in the system prompt of every request, so the two histories may

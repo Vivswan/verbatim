@@ -72,6 +72,9 @@ const BILLING_PAD = "0";
 const BILLING_SUFFIX_LENGTH = 3;
 const BILLING_VERSION = /(cc_version=)(\d+\.\d+\.\d+)\.[0-9a-f]+;/;
 
+// The header's entrypoint clause, which the derive fills from the session's rows (GAPS `launcher-owned`).
+const BILLING_ENTRYPOINT = /(cc_entrypoint=)([^;]*);/;
+
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
 
@@ -1704,21 +1707,36 @@ function billingSuffix(firstText: string, version: string): string {
     .slice(0, BILLING_SUFFIX_LENGTH);
 }
 
-// The clone's header carries the probe's suffix; the derived request's follows its own first message.
-export function withBillingSuffix(
+/**
+ * The system blocks with the billing header's suffix following `firstText` and its entrypoint clause `entrypoint`:
+ * the clone's header carries the probe's, and the derived request's follow its own first message and the session's
+ * rows (GAPS `launcher-owned`), as the user_id member does.
+ */
+export function withBillingHeader(
   system: JsonValue | undefined,
   firstText: string,
+  entrypoint: string,
 ): JsonValue | undefined {
   const [header, ...rest] = Array.isArray(system) ? system : [];
   if (!isJsonObject(header) || typeof header.text !== "string") return system;
 
-  const text = header.text.replace(
-    BILLING_VERSION,
-    (_match: string, key: string, version: string) =>
-      `${key}${version}.${billingSuffix(firstText, version)};`,
-  );
+  const text = header.text
+    .replace(
+      BILLING_VERSION,
+      (_match: string, key: string, version: string) =>
+        `${key}${version}.${billingSuffix(firstText, version)};`,
+    )
+    .replace(BILLING_ENTRYPOINT, (_match: string, key: string) => `${key}${entrypoint};`);
 
   return [{ ...header, text }, ...rest];
+}
+
+/** The entrypoint the billing header among `system` names; none where the header or its clause is absent. */
+export function headerEntrypoint(system: JsonValue | undefined): string | undefined {
+  const [header] = Array.isArray(system) ? system : [];
+  const text = isJsonObject(header) && typeof header.text === "string" ? header.text : "";
+
+  return BILLING_ENTRYPOINT.exec(text)?.[2];
 }
 
 // The effort of the new turn: the settings' variable over the session's own (rows at xhigh beside a `low` variable

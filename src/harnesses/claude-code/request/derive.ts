@@ -69,7 +69,7 @@ import {
 import { sessionIdOf } from "../session/locate.ts";
 import { type FileRows, mainFileRows } from "../session/write.ts";
 import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
-import { lastRowEffort } from "../store/rows.ts";
+import { firstChainRow, lastRowEffort } from "../store/rows.ts";
 import { strings } from "../store/tasks.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
 import {
@@ -165,6 +165,7 @@ import {
   type HistoryComposition,
   type HistoryFacts,
   type HistoryPlace,
+  headerEntrypoint,
   isPersonsTurn,
   type Layout,
   layoutOf,
@@ -178,7 +179,7 @@ import {
   type TurnItems,
   turnControlOf,
   type WireMessage,
-  withBillingSuffix,
+  withBillingHeader,
   withoutAdvancedToolUse,
   withoutCallers,
 } from "./wire.ts";
@@ -840,21 +841,12 @@ function latestInstructions(steps: readonly Step[]): StoredInstruction[] {
   });
 }
 
-function entrypointOf(trajectory: TrajectoryWithSteps, fallback: string): string {
-  for (const step of trajectory.steps) {
-    const record = recordOf(step);
-    const entrypoint = record?.entries[0]?.row.entrypoint;
-    if (typeof entrypoint === "string") return entrypoint;
-  }
+// The entrypoint the written file's first chain row carries, the row the launcher hands a resume too, so the two
+// sites and the variable agree (GAPS `launcher-owned`); none where the trajectory writes no chain row.
+function writtenEntrypoint(rows: readonly StoreRow[]): string | undefined {
+  const entrypoint = firstChainRow(rows)?.entrypoint;
 
-  return fallback;
-}
-
-function entrypointOfBody(body: JsonObject): string | undefined {
-  const [first] = Array.isArray(body.system) ? body.system : [];
-  const text = isJsonObject(first) && typeof first.text === "string" ? first.text : "";
-
-  return /cc_entrypoint=([^;]+);/.exec(text)?.[1];
+  return typeof entrypoint === "string" ? entrypoint : undefined;
 }
 
 function withCache(block: Block): Block {
@@ -2212,13 +2204,14 @@ export function deriveRequest(
   }
 }
 
-// What the metadata is rendered from: the placement, and the entrypoint the session records, else the body's.
+// What the metadata and the billing header are rendered from: the placement, and the entrypoint the written file's
+// first chain row carries, else the clone's.
 function metadataValuesOf(
-  main: TrajectoryWithSteps,
+  rows: readonly StoreRow[],
   body: JsonObject,
   placement: Placement,
 ): Values {
-  return { placement, entrypoint: entrypointOf(main, entrypointOfBody(body) ?? "") };
+  return { placement, entrypoint: writtenEntrypoint(rows) ?? headerEntrypoint(body.system) ?? "" };
 }
 
 // The live request of the turn's kind: the compaction's where the turn compacts and the profile holds one, else the
@@ -2247,6 +2240,7 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
   const { turn, model, placement, settings, deferred, layout, document } = inputs;
   const main = inputs.trajectory;
   const { body } = live;
+  const values = metadataValuesOf(file.rows, body, placement);
 
   const { shaped, controls } = withOwnControl(body, file, settings);
   const tools = toolsOf(staged.tools, inputs);
@@ -2270,7 +2264,7 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
     turn,
   );
   const { system, replayed } = withPrompt(
-    withBillingSuffix(shaped.system, composition.firstText),
+    withBillingHeader(shaped.system, composition.firstText, values.entrypoint),
     snapshot,
   );
 
@@ -2280,7 +2274,7 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
     ...(system === undefined ? {} : { system }),
     ...(tools === undefined ? {} : { tools }),
     model,
-    metadata: metadataOf(metadataValuesOf(main, body, placement), sessionId, settings.deviceId),
+    metadata: metadataOf(values, sessionId, settings.deviceId),
     messages: messages.map(asSent),
   };
   const parsed = anthropic.parse(wire, profile.harness, headOf(live, sessionId, toolSearch));

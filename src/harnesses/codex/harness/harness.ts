@@ -43,7 +43,7 @@ export const harness: Harness = {
   slotSite,
   // The MCP servers config.toml names extend the tool list; the skills and AGENTS.md items sit at turn-dependent
   // input indices, undeclared.
-  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
+  owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }],
   unstableSpan,
   // The turn injects every block (the skills, the permissions, the deferred namespaces, the AGENTS.md text, the
   // environment) for a rollout that kept no world_state, as one written from a trajectory has none; what a process

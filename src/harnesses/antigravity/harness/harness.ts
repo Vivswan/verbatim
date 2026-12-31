@@ -38,7 +38,7 @@ export const harness: Harness = {
   placementPaths,
   // Where a tool the home configures would land; the prompt's skills list and rules share one message with the
   // prompt, undeclared.
-  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
+  owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }],
   slotSite,
   unstableSpan,
   // A resumed turn carries the server-restart notice and the resume's framing of the first turn; what one process

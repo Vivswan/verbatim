@@ -115,7 +115,7 @@ function line() {
     .addOption(
       new Option(
         "--check",
-        "derived against live, each difference headed by its step where it has one; exit 1 on any",
+        "derived against live: each remaining difference headed by its step where it has one, a leaf the launcher owns named by class; exit 1 on any remaining difference",
       ).conflicts(["as", "map", "live"]),
     )
     .optionsGroup("Run:")

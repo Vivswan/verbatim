@@ -4,7 +4,8 @@
 // names, offering its own tool and the home's tools file's and running the one it can (read_file; any other call
 // comes back as an errored result), appends what happened to the session, and exits. It renders the same assembly
 // the derivation uses, so the two agree by construction, but for the tools file under its home, which the script
-// offers as a harness's plugins add tools and the derivation leaves to the live side (the harness record's `homeOwned`).
+// offers as a harness's plugins add tools and the derivation leaves to the live side (the harness record's `owned`,
+// under the home).
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";

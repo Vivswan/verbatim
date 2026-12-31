@@ -45,6 +45,8 @@ The table carries counts and classes only, never the session's content: a step t
 
 The check row sets the home's own content aside: a difference under a wire path the harness's `home-owned` row in [GAPS.md](GAPS.md) declares (the tool list a home's plugins extend) is counted by class on the row, `home-owned: tools 1`, and fails nothing; what is left is drift, and fails.
 
+A leaf the launcher owns (the harness's `launcher-owned` row in [GAPS.md](GAPS.md)) leaves the comparison first and is named on the row the same way, `launcher-owned: entrypoint at body.metadata.user_id`, so a path declared under both owners counts for the home only when a difference past the launcher's token remains.
+
 `--out-dir` keeps the homes and the ATIF file, one empty folder per file name; `--id` names the session where one file holds several; `--home` hands the request a copy of the harness's own home, since a check against a scratch home differs by that home's listings, tools, and device id.
 
 | Harness       | The file                                                                                       | Laid at                                                                                                                                                                               |
@@ -193,6 +195,10 @@ The report's shape:
 +++ body.messages[2].content[0].content (step 2, action call_1)	live
 ```
 
+A leaf the plug-in declares the launcher's own, where the two sides differ inside the declared token alone (Claude Code's entrypoint at both its sites, measured: a `-p` run rewrites a session's `cli` to `sdk-cli`), is named by class at the report's end, `launcher-owned: entrypoint at body.metadata.user_id, body.system[0].text`; [GAPS.md](GAPS.md) holds a `launcher-owned` row per harness whose launcher owns one.
+
+The exit is 1 on any difference remaining after the set-asides the `request` row names below (the slots, the unstable spans, the leaves the launcher owns), 0 on none.
+
 A call carries `arguments`, the object the model's text encodes, or `arguments_text`, that text itself where it encodes no object (`not json`), never both; the Responses dialect sends the text as the model wrote it, and the Anthropic and chat dialects take the object form alone and refuse such a call by its id.
 
 `params` holds what the dialects share: `max_tokens`, `stream`, `reasoning`, and `temperature`, which the two OpenAI dialects take; any other provider key rides in the nearest record's `extras`, so a rendered body differs from the parsed one only in key order.
@@ -214,9 +220,9 @@ verbatim profile build <harness>  builds the profile once per harness version an
 
 verbatim to                       reads the profile, and one per model string the session's request index records
 verbatim request                  derived from the profile; served under a history only where the build's derived
-                                  request equalled the probe's after the slots and the unstable spans (the resumed one at
-                                  a resume, the continuous one at the probe's own later turns), else it refuses and names
-                                  the open kinds
+                                  request equalled the probe's after the slots, the unstable spans, and the leaves
+                                  the launcher owns (the resumed one at a resume, the continuous one at the probe's
+                                  own later turns), else it refuses and names the open kinds
 verbatim request --live           the real binary, exact by construction
 ```
 

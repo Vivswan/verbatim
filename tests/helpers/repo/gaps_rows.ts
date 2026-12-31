@@ -373,6 +373,19 @@ export function gapRows(harness: string, list: string): Set<string> {
   return rowKindsUnder(gapsPage(harness), harness)?.get(list) ?? new Set<string>();
 }
 
+/** The rows of a kind in a harness's settled list, none where the list has none, or why the section could not be read. */
+export type SettledRows =
+  | { readonly rows: readonly Row[]; readonly failure?: never }
+  | { readonly rows?: never; readonly failure: string };
+
+/** The rows of `kind` in the harness's settled list of a page, in page order; a page without the section is the failure, named. */
+export function settledRows(markdown: string, harness: string, kind: string): SettledRows {
+  const lists = rowsUnder(markdown, harness);
+  if (lists === undefined) return { failure: `GAPS.md has no ## ${harness} section` };
+
+  return { rows: (lists.get(SETTLED_LIST) ?? []).filter((row) => row.kind === kind) };
+}
+
 /** The one row of a kind in a harness's settled list, or why there is none to read. */
 type SettledRow =
   | { readonly row: Row; readonly failure?: never }
@@ -381,10 +394,10 @@ type SettledRow =
 // The one row of `kind` in the harness's settled list of a page: a page without the section, a list without the
 // row, or one with two, is the failure, named.
 function settledRowIn(markdown: string, harness: string, kind: string): SettledRow {
-  const lists = rowsUnder(markdown, harness);
-  if (lists === undefined) return { failure: `GAPS.md has no ## ${harness} section` };
+  const found = settledRows(markdown, harness, kind);
+  if (found.failure !== undefined) return { failure: found.failure };
 
-  const rows = (lists.get(SETTLED_LIST) ?? []).filter((row) => row.kind === kind);
+  const { rows } = found;
   const [row, ...more] = rows;
   if (row === undefined || more.length > 0) {
     return {

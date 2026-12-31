@@ -1581,7 +1581,7 @@ test("a declared leaf's run-to-run variation is named at build time by its decla
 // declaration, how it spells a slot, and its own reading of one, and the leaves its rules declare under their
 // grammar, which every comparison of the profile reads; the slot declaration's order is no fact, so a reordered
 // one keeps every stored profile current.
-test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, and a declared leaf, not with the slot declaration's order", () => {
+test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, a declared leaf, and a launcher-owned leaf, not with the slot declaration's order", () => {
   const digest = probeDigest(example, PROBE_MODEL);
 
   // A plug-in that now routes the model to another dialect serves another body from the same suites: a stored
@@ -1622,6 +1622,35 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
   // The same grammar under both, the declared leaf alone apart.
   expect(probeDigest({ ...example, ...UNDECLARED_NAMER }, PROBE_MODEL)).not.toBe(
     probeDigest({ ...example, ...MINTING_NAMER }, PROBE_MODEL),
+  );
+  // A leaf the launcher owns moves the verdict too: the class declared, and the same class under another token.
+  const entrypoint = {
+    owner: "launcher",
+    kind: "entrypoint",
+    paths: ["body.metadata.user_id"],
+    pattern: /"cc_entrypoint":"[^"]*"/g,
+  } as const;
+  const launching = probeDigest({ ...example, owned: [...example.owned, entrypoint] }, PROBE_MODEL);
+  expect(launching).not.toBe(digest);
+  expect(
+    probeDigest(
+      {
+        ...example,
+        owned: [...example.owned, { ...entrypoint, pattern: /cc_entrypoint=[^;]*;/g }],
+      },
+      PROBE_MODEL,
+    ),
+  ).not.toBe(launching);
+  expect(
+    probeDigest(
+      { ...example, owned: [...example.owned, { ...entrypoint, paths: ["body.system[0].text"] }] },
+      PROBE_MODEL,
+    ),
+  ).not.toBe(launching);
+  // The home's own entries are verify's to count, not the verdict's: one more leaves the digest still.
+  const settings = { owner: "home", kind: "settings", paths: ["body.metadata.user_id"] } as const;
+  expect(probeDigest({ ...example, owned: [...example.owned, settings] }, PROBE_MODEL)).toBe(
+    digest,
   );
 });
 

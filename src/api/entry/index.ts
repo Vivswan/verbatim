@@ -84,6 +84,9 @@ export {
   type HarnessRef,
   type HomeOwned,
   type HomeOwnedKind,
+  type LauncherOwned,
+  type LauncherOwnedKind,
+  type Owned,
   parseHarnessRef,
   printHarnessRef,
   type SessionDocument,
@@ -106,7 +109,7 @@ export type {
   ProfileBuildOutcomes,
   StoredOutcome,
 } from "../../profile/build/profiles.ts";
-export type { Alignment, Remainder } from "../../profile/measure/compare.ts";
+export type { Alignment, LauncherLeaf, Remainder } from "../../profile/measure/compare.ts";
 export type { DiffEntry } from "../../profile/measure/diff.ts";
 export { TurnExitError } from "../../profile/probe/runner/run.ts";
 export type {
@@ -258,7 +261,8 @@ export {
   type HomeOwnedCount,
   type HomePair,
   type OkVerdict,
-  printHomeOwned,
+  printSetAside,
+  type SetAsideClasses,
   type SkippedVerdict,
   type ToVerdict,
   VERIFY_STEPS,

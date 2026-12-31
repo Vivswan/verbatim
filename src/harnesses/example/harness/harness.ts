@@ -38,8 +38,9 @@ export const harness: Harness = {
   slots: ["cwd", "home", "model", "date"],
   placementPaths,
   slotSite,
-  // The home's tools file extends the live tool list and the derive clones the profile's, so the list is the home's.
-  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
+  // The home's tools file extends the live tool list and the derive clones the profile's, so the list is the home's;
+  // the script's headless run sends nothing a terminal's would not, so the launcher owns no leaf.
+  owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }],
   unstableSpan,
   // The script frames nothing per turn (the history, then the turn; the prompt per request), so the two histories
   // coincide and the build holds the one derive to the probe's turn-N captures under both.

@@ -51,7 +51,7 @@ import {
 
 /**
  * What the example reads under its home: the tools file, which a live run lays and the script offers beside its own
- * tool; the derive clones the profile's tools instead, so the file's are the home's own (`homeOwned`). The prompt
+ * tool; the derive clones the profile's tools instead, so the file's are the home's own (`owned`). The prompt
  * takes the workspace's AGENTS.md alone.
  */
 export function placementPaths(): readonly HomePath[] {

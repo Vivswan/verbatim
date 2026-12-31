@@ -405,6 +405,32 @@ export function declaredPaths(namer: SpanNamer): string[] {
   return uniq(namer.unstableSpan.leaves.map((leaf) => leaf.path));
 }
 
+/**
+ * The kinds the grammar names at every place two texts disagree, given as spans of both, each kind once in text
+ * order, among the rules declaring the leaf at the wire path `at` where one is given and any does; nothing when some
+ * place is no token the grammar owns on both sides.
+ */
+export function ownedKinds(
+  reference: string,
+  live: string,
+  pairs: readonly SpanPair[],
+  namer: SpanNamer,
+  at?: string,
+): string[] | undefined {
+  const kinds = new Set<string>();
+  for (const pair of pairs) {
+    const named = namer.unstableSpan(
+      { first: { text: reference, span: pair.first }, second: { text: live, span: pair.second } },
+      at,
+    );
+    if (named === undefined) return undefined;
+
+    kinds.add(named.kind);
+  }
+
+  return [...kinds];
+}
+
 /** Whether every place two texts disagree, given as spans of both, is a token the grammar owns on both sides, among the rules declaring the leaf at the wire path `at` where one is given and any does. */
 export function ownedThroughout(
   reference: string,
@@ -413,16 +439,7 @@ export function ownedThroughout(
   namer: SpanNamer,
   at?: string,
 ): boolean {
-  return pairs.every(
-    (pair) =>
-      namer.unstableSpan(
-        {
-          first: { text: reference, span: pair.first },
-          second: { text: live, span: pair.second },
-        },
-        at,
-      ) !== undefined,
-  );
+  return ownedKinds(reference, live, pairs, namer, at) !== undefined;
 }
 
 /** The text a wire leaf is judged by: a string as it is, a number as its decimal spelling; any other value is no leaf. */

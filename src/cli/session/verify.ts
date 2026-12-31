@@ -8,7 +8,7 @@ import {
   DEFAULT_TURN,
   parseHarnessRef,
   printHarnessRef,
-  printHomeOwned,
+  printSetAside,
   resolveHarness,
   type UnsupportedField,
   VERIFY_STEPS,
@@ -98,19 +98,18 @@ function line() {
 }
 
 /**
- * A verdict as a row: an ok step shows its count line, a failed one its class, with the home's own classes counted
- * after it where the check set some aside, a skipped one the step it waited on. The reason stays in the JSON, since
- * a reader's message may quote the line it refused.
+ * A verdict as a row: an ok step shows its count line, a failed one its class, with the classes the check set aside
+ * after it where it set some, a skipped one the step it waited on. The reason stays in the JSON, since a reader's
+ * message may quote the line it refused.
  */
 export function rowOf(verdict: RowVerdict): VerdictRow {
   const { step, outcome } = verdict;
   if (verdict.outcome === "ok") return { step, outcome, cell: verdict.note };
   if (verdict.outcome === "skipped") return { step, outcome, cell: `after ${verdict.after}` };
-  if (verdict.step === "check" && verdict.homeOwned.length > 0) {
-    return { step, outcome, cell: `${verdict.class}; ${printHomeOwned(verdict.homeOwned)}` };
-  }
 
-  return { step, outcome, cell: verdict.class };
+  const setAside = verdict.step === "check" ? printSetAside(verdict) : "";
+
+  return { step, outcome, cell: setAside === "" ? verdict.class : `${verdict.class}; ${setAside}` };
 }
 
 /** The five rows of a result, in the steps' order. */

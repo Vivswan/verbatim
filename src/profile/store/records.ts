@@ -28,7 +28,8 @@ export const FIRST_TURN_KEYS: JsonKeys = ["wrapping", "first_turn"];
 /** The two digests a profile is built under, in the order a refusal names them. */
 export const DIGEST_KINDS: readonly DigestKind[] = ["probe", "rules"];
 
-// What each digest covers, as a refusal or a notice names what changed.
+// What each digest covers, as a refusal or a notice names what changed; the declared leaves are the grammar's and
+// the launcher's alike.
 const DIGEST_WORDS: Readonly<Record<DigestKind, string>> = {
   probe: "the probe suites, slot rules or declared leaves",
   rules: "the derive rules",
@@ -39,8 +40,8 @@ export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
 
 /**
  * A digest a profile is built under and serves derived under: `probe` over the probe suites, their trajectories,
- * the slot rules, and the leaves the unstable grammar declares (build.ts, probeDigest); `rules` over the sources the
- * derived request follows (contract/rules.ts).
+ * the slot rules, and the leaves the plug-in declares, its grammar's and its launcher's (build.ts, probeDigest);
+ * `rules` over the sources the derived request follows (contract/rules.ts).
  */
 export type DigestKind = "probe" | "rules";
 

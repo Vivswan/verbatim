@@ -376,6 +376,39 @@ test("latest is npm's tag for this platform's package, whose tarball at that ver
   });
 });
 
+// Measured on 2.1.353 in the fence: the binary carries CLAUDE_CODE_ENTRYPOINT into the billing header and the
+// user_id member (`t3-code`, `sdk-ts`, an invented word), so a resume under the rows' value sends what the session's
+// own process did; without it the headless default, `sdk-cli`, would differ from every session started elsewhere.
+// The first chain row is the one the derive reads too, so a session whose later rows carry another value (one
+// resumed through another surface) sends the first's on both sides.
+test("env hands the binary the written session's entrypoint, the first chain row's over a later row's; a session not yet written sets none", async () => {
+  await withScratch(async (home) => {
+    const id = "66666666-6666-4666-8666-666666666666";
+    const input = {
+      endpoint: RECORDER,
+      window: undefined,
+      home,
+      userHome: home,
+      workspace: WORKSPACE,
+      model: "probe-model",
+      sessionId: id,
+      tempDir: "/tmp/example-temp",
+      runtimeDir: "/tmp/example-runtime",
+    };
+    expect(await env(input)).not.toHaveProperty("CLAUDE_CODE_ENTRYPOINT");
+
+    const rows = await rowsOf<StoreRow>(FULL_SESSION);
+    let seen = 0;
+    await writeRows(
+      sessionPath(home, WORKSPACE, id),
+      rows.map((row) =>
+        "entrypoint" in row ? { ...row, entrypoint: seen++ === 0 ? "t3-code" : "sdk-ts" } : row,
+      ),
+    );
+    expect(await env(input)).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "t3-code" });
+  });
+});
+
 // The harness reads a turn's effort back from the session's rows (GAPS `per-turn-control`), so a resume carries the
 // session's own setting forward: the last response row's effort, its `perTurnEffort` where the row carries the key
 // (a null one none), else its `effort`, goes to the binary as `--effort`, and the new turn's control in the fence is

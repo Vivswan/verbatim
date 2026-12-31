@@ -20,11 +20,13 @@ import type {
   Launch,
   ResumeInput,
 } from "../../contract/harness.ts";
+
 import { unlimited } from "../../contract/harness.ts";
 import { headerLines, hostPlatform, npmLaunch } from "../../contract/launch.ts";
 import type { Endpoint, Roots } from "../../contract/records.ts";
 import { isDefaultLayout } from "../../contract/records.ts";
-import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
+import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder, isChainRow } from "../harness/records.ts";
+
 import { jsonFileOf } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
 import { lastRowEffort, readRows } from "../store/rows.ts";
@@ -94,6 +96,10 @@ const MANAGED_SETTINGS_ROOTS: Readonly<Record<string, string>> = {
   linux: "/etc/claude-code",
   win32: "C:\\Program Files\\ClaudeCode",
 };
+
+// The variable the binary takes its entrypoint from, into the billing header and the user_id member alike (GAPS
+// `launcher-owned`): set to the written session's own, so a resume sends what the session's rows carry.
+const ENTRYPOINT_VARIABLE = "CLAUDE_CODE_ENTRYPOINT";
 
 const PERMISSION_ARGS = [
   "-p",
@@ -246,6 +252,19 @@ function customHeaderLines(endpoint: Endpoint): string {
     .join("\n");
 }
 
+// The entrypoint the session's first chain row carries, the row the derive reads too (a later row may carry
+// another, a session resumed through another surface); none where the session is not written yet (a start under
+// the id), so the binary's own headless default stands. The rows stream by, and the first chain row ends the read.
+async function storedEntrypoint(path: string): Promise<string | undefined> {
+  if (!(await isFile(path))) return undefined;
+
+  for await (const { row } of readRows(path)) {
+    if (isChainRow(row)) return row.entrypoint;
+  }
+
+  return undefined;
+}
+
 /**
  * Refuses a managed settings file under `root` whose `env` block sets the binary's temp directory: a managed file
  * sits above `--settings`, so the pin would not hold and the binary's scratch would leave the sandbox. A user or
@@ -269,8 +288,9 @@ export function refuseManagedTemp(root: string | undefined): void {
  * The environment that points the binary at the endpoint and the placement's homes, asks for the model, carries the
  * key in the variable its header form names and the endpoint's header lines (empty when it carries none, so the
  * `--settings` pin holds the variable against a settings file's line; measured in the fence on 2.1.358), keeps it
- * quiet, and puts its temp directory under the sandbox's. The plug-in sets no compaction window
- * (CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset), so the probe's window is not read.
+ * quiet, puts its temp directory under the sandbox's, and hands it the written session's entrypoint where the home
+ * holds the session. The plug-in sets no compaction window (CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset), so the
+ * probe's window is not read.
  *
  * @throws {Error} a managed settings file on this machine sets a connection variable or the temp directory
  */
@@ -280,6 +300,9 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
   refuseManagedTemp(managedRoot);
   const { endpoint } = input;
   const models = Object.fromEntries(MODEL_VARIABLES.map((name) => [name, input.model]));
+  const entrypoint = await storedEntrypoint(
+    sessionPath(input.home, input.workspace, input.sessionId),
+  );
 
   return {
     ...QUIET_VARIABLES,
@@ -293,6 +316,7 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
     // every platform; its macOS default is /tmp whatever TMPDIR says (https://code.claude.com/docs/en/env-vars,
     // CLAUDE_CODE_TMPDIR). Pinned through --settings with the connection variables, so no user or project file moves it.
     [TEMP_VARIABLE]: input.tempDir,
+    ...(entrypoint === undefined ? {} : { [ENTRYPOINT_VARIABLE]: entrypoint }),
   };
 }
 

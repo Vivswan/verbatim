@@ -215,10 +215,13 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const captured = { request: live, body: JSON.stringify(dialect.render(live)) };
 
     const alignment = alignRequest(derived, rootTrajectory(document.trajectory));
-    const silent = { paths: [], namer: { unstableSpan: spanNamer([]) } };
+    const silent = {
+      unstable: { paths: [], namer: { unstableSpan: spanNamer([]) } },
+      owned: harness.owned,
+    };
     const standing = compareRequests(derived, captured, profile.prompt, dialect, silent, alignment);
     expect(standing.entries.length).toBeGreaterThan(0);
-    const none = { paths: [], namer: harness };
+    const none = { unstable: { paths: [], namer: harness }, owned: harness.owned };
     const declared = compareRequests(derived, captured, profile.prompt, dialect, none, alignment);
     expect(declared.entries).toEqual([]);
 
@@ -233,7 +236,10 @@ test("a live turn that differs from the derived one inside its clock stamp alone
       { live: liveOf(live), values, sessionId: "" },
     );
     expect(leaves.map((leaf) => leaf.named.map((span) => span.kind))).toEqual([["timestamp"]]);
-    const known = { paths: leaves.map((leaf) => leaf.path), namer: harness };
+    const known = {
+      unstable: { paths: leaves.map((leaf) => leaf.path), namer: harness },
+      owned: harness.owned,
+    };
     const named = compareRequests(derived, captured, profile.prompt, dialect, known, alignment);
     expect(named.entries).toEqual([]);
   });

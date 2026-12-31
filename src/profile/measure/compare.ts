@@ -10,7 +10,9 @@
 // A differing string leaf of the wire at a path the two probe runs showed vary (an id the harness mints at the
 // turn, a wall clock stamped into a message), or at a leaf the plug-in's rules declare (a clock the two runs may
 // agree on), is dropped from the diff when the two differ only in tokens the plug-in's grammar owns on both sides,
-// a declared leaf's by its declaring rules alone.
+// a declared leaf's by its declaring rules alone; one at a path the plug-in declares the launcher's own (an
+// entrypoint a headless run rewrites) is set aside by class and named in the report when the two differ inside
+// that token alone.
 //
 // What remains is the open gaps that turn derived off, and the diff a check prints, each leaf headed by the step it
 // came from.
@@ -25,8 +27,10 @@
 // common), else by the action ids and the order (the steps the compactions replaced passed over: the range each
 // names, else all before it); the one function the check and `--map` both read.
 
+import { partition } from "es-toolkit";
 import { stepIdAt } from "../../atif/document/model.ts";
 import type { CompactionInfo, Step, TrajectoryWithSteps } from "../../atif/document/records.ts";
+import type { LauncherOwned, LauncherOwnedKind, Owned } from "../../harnesses/contract/records.ts";
 import {
   BLOCK_SEPARATOR,
   callsOrigin,
@@ -59,11 +63,15 @@ import {
 } from "./signature.ts";
 import type { FilledPrompt } from "./slots.ts";
 import {
+  leafMatcher,
   matchesShape,
   occurrences,
+  ownedKinds,
   ownedVariation,
   pieceShape,
+  spanNamer,
   type UnstableLeaves,
+  variations,
 } from "./unstable.ts";
 
 // What the two sides of the report are called.
@@ -95,10 +103,26 @@ const REFUSED_KEY = /^request body: ([A-Za-z_][A-Za-z0-9_]*)\b/;
 // The Chat dialect joins a content list's texts into the block's text with this; the block is recognized by it.
 const CONTENT_SEPARATOR = "\n\n";
 
-/** What a comparison left: the differing wire leaves, the gap per top-level wire key, and the report. */
+// What heads the launcher's own leaves in a report, the word of the `launcher-owned` row.
+const LAUNCHER_OWNED_LABEL = "launcher-owned";
+
+/** What a live comparison sets aside as not drift: the profile's unstable leaves with the plug-in's grammar, and the plug-in's owned declaration, whose launcher entries the comparison reads. */
+export interface SetAside {
+  readonly unstable: UnstableLeaves;
+  readonly owned: readonly Owned[];
+}
+
+/** One differing wire leaf the launcher's own run decided: its class, in the words of the `launcher-owned` row, and its path. */
+export interface LauncherLeaf {
+  readonly kind: LauncherOwnedKind;
+  readonly path: string;
+}
+
+/** What a comparison left: the differing wire leaves, the gap per wire kind, the leaves set aside as the launcher's own, and the report. */
 export interface Remainder {
   readonly entries: readonly DiffEntry[];
   readonly gaps: readonly Gap[];
+  readonly launcherOwned: readonly LauncherLeaf[];
   readonly report: string;
 }
 
@@ -261,6 +285,7 @@ function refused(
   return {
     entries: [entry],
     gaps: [{ kind: wireKind(keys), note: `the dialect refused the derived request: ${message}` }],
+    launcherOwned: [],
     report: `${message}\n${renderDiff([entry], { labels: LABELS })}`,
   };
 }
@@ -300,6 +325,55 @@ function gapsOf(leaves: readonly Leaf[]): Gap[] {
       }`,
     };
   });
+}
+
+/** A differing leaf with the launcher's claims on it: none, or the classes whose token holds every difference. */
+interface JudgedEntry<Leaf extends DiffEntry> {
+  readonly entry: Leaf;
+  readonly claimed: readonly LauncherLeaf[];
+}
+
+// A string leaf at a path a launcher-owned class declares, whose every difference is held on both sides by a token
+// of the classes declared at that path, is theirs, under those classes in the declaration's order; any other
+// difference, there or elsewhere, is left to the diff.
+function launcherJudge(
+  owned: readonly Owned[],
+): <Leaf extends DiffEntry>(entry: Leaf) => JudgedEntry<Leaf> {
+  const declared = owned.flatMap((entry) => (entry.owner === "launcher" ? [entry] : []));
+  const classes = declared.map((rule) => ({ at: leafMatcher(rule.paths), rule }));
+
+  return (entry) => {
+    if (typeof entry.before !== "string" || typeof entry.after !== "string") {
+      return { entry, claimed: [] };
+    }
+
+    const rules: LauncherOwned[] = classes.flatMap(({ at, rule }) =>
+      at(entry.path) ? [rule] : [],
+    );
+    if (rules.length === 0) return { entry, claimed: [] };
+
+    const kinds = ownedKinds(entry.before, entry.after, variations(entry.before, entry.after), {
+      unstableSpan: spanNamer(rules),
+    });
+    const owning = rules.filter((rule) => kinds?.includes(rule.kind) === true);
+
+    return { entry, claimed: owning.map((rule) => ({ kind: rule.kind, path: entry.path })) };
+  };
+}
+
+/** The launcher's own leaves as a report and a verify row list them, one line per class with its paths, `launcher-owned: entrypoint at body.metadata.user_id`; none for none. */
+export function launcherOwnedLines(leaves: readonly LauncherLeaf[]): string[] {
+  return [...Map.groupBy(leaves, (leaf) => leaf.kind)].map(
+    ([kind, own]) =>
+      `${LAUNCHER_OWNED_LABEL}: ${kind} at ${own.map((leaf) => leaf.path).join(", ")}`,
+  );
+}
+
+// The lines as the report ends with them, each on its own.
+function printLauncherOwned(leaves: readonly LauncherLeaf[]): string {
+  return launcherOwnedLines(leaves)
+    .map((line) => `${line}\n`)
+    .join("");
 }
 
 /** An origin as a report or a map prints it. */
@@ -704,7 +778,8 @@ function onlyItemOn(entry: DiffEntry): string | undefined {
  * body as the bytes spell it.
  *
  * @param live - the live request as the recorder parsed it, head included, and the body it parsed
- * @param unstable - the profile's leaves the two runs showed vary, and the grammar settling a difference inside one
+ * @param setAside - the profile's leaves the two runs showed vary with the grammar settling a difference inside one,
+ *   and the plug-in's owned declaration, whose launcher entries set a differing leaf aside by class
  * @param alignment - where the derived request's blocks and messages came from, which heads each leaf of the report
  * @returns empty everywhere when they agree; a render or a read back the dialect refuses is one entry and one gap
  * @throws {SyntaxError} the live body is not JSON
@@ -714,7 +789,7 @@ export function compareRequests(
   live: { readonly request: Request; readonly body: string },
   prompt: FilledPrompt,
   dialect: Dialect,
-  unstable: UnstableLeaves,
+  setAside: SetAside,
   alignment: Alignment,
 ): Remainder {
   const liveWire = JSON.parse(live.body) as JsonValue;
@@ -730,8 +805,11 @@ export function compareRequests(
   const leaves = listLeaves(
     structuralDiff(wireOf(derived, system), wireOf(live.request, liveWire)),
   );
-  const owned = ownedVariation(unstable, leaves);
-  const kept = leaves.filter((leaf) => !owned(leaf));
+  const owned = ownedVariation(setAside.unstable, leaves);
+  const judged = leaves.filter((leaf) => !owned(leaf)).map(launcherJudge(setAside.owned));
+  const [theirs, ours] = partition(judged, ({ claimed }) => claimed.length > 0);
+  const launcherOwned = theirs.flatMap(({ claimed }) => claimed);
+  const kept = ours.map(({ entry }) => entry);
   // The entries keep the diff's own shape; the derived coordinates each leaf is placed at, and the live side's
   // own path to it, ride beside them.
   const placedEntries = kept.map(
@@ -764,6 +842,7 @@ export function compareRequests(
   return {
     entries,
     gaps: gapsOf(kept),
-    report: renderDiff(entries, { labels: LABELS, placeOf, afterPathOf }),
+    launcherOwned,
+    report: `${renderDiff(entries, { labels: LABELS, placeOf, afterPathOf })}${printLauncherOwned(launcherOwned)}`,
   };
 }

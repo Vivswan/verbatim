@@ -1074,6 +1074,7 @@ export type Digested = Pick<
   | "slotSite"
   | "slotRules"
   | "unstableSpan"
+  | "owned"
   | "providers"
   | "suite"
   | "continuousHistory"
@@ -1083,8 +1084,9 @@ export type Digested = Pick<
  * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement, the
  * suite trajectories, the plug-in's own members, the slot rules' identity, the leaves the grammar's rules declare,
  * each under its rule's grammar (a declaration, or the rule it sits on, moves what every comparison of the profile
- * reads), the declared providers (a provider whose compaction policy moved has its profile rebuilt), and the
- * histories the build measures (the continuous one where the plug-in derives it). A stored profile under another
+ * reads), the leaves the launcher owns under their token's grammar (the same reason: a declaration removed or narrowed
+ * moves the verdict), the declared providers (a provider whose compaction policy moved has its profile rebuilt), and
+ * the histories the build measures (the continuous one where the plug-in derives it). A stored profile under another
  * digest is unproven and is rebuilt on first use.
  */
 export function probeDigest(plugin: Digested, model: string): string {
@@ -1105,6 +1107,11 @@ export function probeDigest(plugin: Digested, model: string): string {
       members: plugin.suite ?? {},
       slots: slotIdentity(plugin),
       leaves: plugin.unstableSpan.leaves,
+      launcher: plugin.owned.flatMap((entry) =>
+        entry.owner === "launcher"
+          ? [{ kind: entry.kind, paths: entry.paths, grammar: String(entry.pattern) }]
+          : [],
+      ),
       providers: plugin.providers ?? [],
       histories,
     }),
@@ -1203,7 +1210,7 @@ function turnGaps(
     turn.first,
     fillPrompt(draft.prompt, values, render),
     DIALECTS[input.plugin.dialect(input.model)],
-    { paths: draft.unstable_leaves, namer: input.plugin },
+    { unstable: { paths: draft.unstable_leaves, namer: input.plugin }, owned: input.plugin.owned },
     alignRequest(derived, rootTrajectory(document.trajectory)),
   );
 

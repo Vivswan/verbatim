@@ -20,12 +20,13 @@
 // claims, a cell or a row behind it would state one it no longer holds, and a fixture profile behind it plants a
 // cache that `to <name>@<verified>` finds empty (the nightly's bump of two pins reddened the large-session test
 // that way).
-// The sixth is each plug-in's declaration of the wire paths its home owns: a path outside the pattern grammar or
-// outside the live request's roots, or a kind declared twice, would misclass a check's differences, and the page's
-// home-owned row must name the declared classes, else the page claims a class verify never counts or hides one it does.
+// The sixth is each plug-in's declaration of the wire paths the home and the launcher own: a path outside the
+// grammar or the live request's roots, a kind twice, or a launcher pattern without the global flag would misclass
+// a check's differences, and the page's home-owned and launcher-owned rows must name each owner's declared classes.
 // The seventh is the key's header form: a plug-in's env() takes each form its `keyHeaders` declares and refuses the
 // rest by name, so a field run never has the harness send one form while the post sends another; and each
 // harness's gaps page key-header row names every variable env() fills with the key, so the page says where it goes.
+
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +40,8 @@ import {
   lineOf,
 } from "../../../src/harnesses/contract/behavior.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness.ts";
+import type { Owned } from "../../../src/harnesses/contract/records.ts";
+
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { leafCoverage } from "../../../src/profile/measure/unstable.ts";
@@ -57,10 +60,12 @@ import {
   gatedModels,
   rowKindsUnder,
   settledRowOf,
+  settledRows,
   settledSpans,
   type VersionReading,
   verifiedVersion,
 } from "../../helpers/repo/gaps_rows.ts";
+
 import { type ModelsReading, type Pin, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
 import { harnessTable, listedModels, listedVersion } from "../../helpers/repo/readme.ts";
 import { exampleProfile, sessionWith } from "../example/harness/fixtures.ts";
@@ -90,7 +95,8 @@ const NAMES = [
 ];
 const SHIPPED = HARNESSES.filter((harness) => harness !== example).map((harness) => harness.name);
 const PINS_FILE = "tests/e2e/release/pins.json";
-const HOME_OWNED_KIND = "home-owned";
+// The owners whose rows the settled list holds, each under `<owner>-owned`.
+const OWNERS: readonly Owned["owner"][] = ["home", "launcher"];
 // Where a wire leaf's path starts: the live request's own keys, which every declared path must open with.
 const WIRE_ROOTS: readonly (keyof LiveRequest)[] = ["body", "headers", "query"];
 
@@ -237,42 +243,98 @@ function fixtureDisagreements(root: string, pins: readonly Pin[]): string[] {
   );
 }
 
-// A plug-in's declaration against itself and its page: a path the grammar refuses or one starting outside the live
-// request, a kind twice, then the row.
-function homeOwnedDisagreement(plugin: Harness, page: string | undefined): string[] {
+function ownedRowKind(owner: Owned["owner"]): string {
+  return `${owner}-owned`;
+}
+
+function declaredKinds(plugin: Harness, owner: Owned["owner"]): string[] {
+  return plugin.owned.flatMap((entry) => (entry.owner === owner ? [entry.kind] : []));
+}
+
+// One owner's entries of a plug-in's declaration against themselves: a path the grammar refuses or one starting
+// outside the live request, then a kind twice.
+function declarationDisagreement(plugin: Harness, owner: Owned["owner"]): string[] {
   const name = plugin.name;
-  const kinds = plugin.homeOwned.map((owned) => owned.kind);
+  const rowKind = ownedRowKind(owner);
+  const paths = plugin.owned.flatMap((entry) => (entry.owner === owner ? entry.paths : []));
   try {
-    leafCoverage(plugin.homeOwned.flatMap((owned) => owned.paths));
+    leafCoverage(paths);
   } catch (error) {
     return [`${name}: ${messageOf(error)}`];
   }
-  const outside = plugin.homeOwned
-    .flatMap((owned) => owned.paths)
-    .find((path) => !WIRE_ROOTS.some((root) => path === root || path.startsWith(`${root}.`)));
+  const outside = paths.find(
+    (path) => !WIRE_ROOTS.some((root) => path === root || path.startsWith(`${root}.`)),
+  );
   if (outside !== undefined) {
     return [
-      `${name}: the home-owned path ${JSON.stringify(outside)} starts outside the live request`,
+      `${name}: the ${rowKind} path ${JSON.stringify(outside)} starts outside the live request`,
     ];
   }
-  if (new Set(kinds).size !== kinds.length) return [`${name}: a home-owned kind is declared twice`];
-  if (page === undefined) return [`${name}: no ${gapsPagePath(name)}`];
 
-  const read = settledSpans(page, name, HOME_OWNED_KIND);
+  const kinds = declaredKinds(plugin, owner);
+
+  return new Set(kinds).size === kinds.length
+    ? []
+    : [`${name}: a ${rowKind} kind is declared twice`];
+}
+
+// A launcher entry's token pattern is searched with matchAll, which needs the global flag; one without it would
+// throw inside the comparison instead of here.
+function launcherPatternDisagreement(plugin: Harness): string[] {
+  return plugin.owned.flatMap((entry) =>
+    entry.owner === "launcher" && !entry.pattern.global
+      ? [`${plugin.name}: the launcher-owned ${entry.kind} pattern lacks the global flag`]
+      : [],
+  );
+}
+
+// A launcher declaring no class has no row: any launcher-owned row in the page's settled list, a bare "none"
+// included, claims a class no check sets aside.
+function undeclaredRows(name: string, rowKind: string, page: string): string[] {
+  const found = settledRows(page, name, rowKind);
+  if (found.failure !== undefined) return [`${name}: ${found.failure}`];
+
+  return found.rows.length === 0
+    ? []
+    : [
+        `${name}: GAPS.md ${name} has ${found.rows.length} - \`${rowKind}\` rows under ### settled, which the plug-in declares no class for`,
+      ];
+}
+
+// One owner's row on the page against the plug-in's declared kinds: the one settled row whose spans are the kinds,
+// which a launcher declaring no class has none of.
+function rowDisagreement(plugin: Harness, owner: Owned["owner"], page: string): string[] {
+  const name = plugin.name;
+  const rowKind = ownedRowKind(owner);
+  const kinds = declaredKinds(plugin, owner);
+  if (owner === "launcher" && kinds.length === 0) return undeclaredRows(name, rowKind, page);
+
+  const read = settledSpans(page, name, rowKind);
   if (read.failure !== undefined) return [`${name}: ${read.failure}`];
   if (isDeepStrictEqual(read.spans, kinds)) return [];
 
   return [
-    `${name}: the home-owned row lists ${listed(read.spans)}; the plug-in declares ${listed(kinds)}`,
+    `${name}: the ${rowKind} row lists ${listed(read.spans)}; the plug-in declares ${listed(kinds)}`,
   ];
 }
 
-/** Where a plug-in's home-owned declaration disagrees with itself or with its page's row, one line per plug-in, in the plug-ins' order. */
-function homeOwnedDisagreements(
+/** Where a plug-in's owned declaration disagrees with itself or with its page's home-owned and launcher-owned rows, in the plug-ins' order: a declaration at odds with itself is named alone, a plug-in without a page once, else each owner's row. */
+function ownedDisagreements(
   plugins: readonly Harness[],
   gaps: ReadonlyMap<string, string>,
 ): string[] {
-  return plugins.flatMap((plugin) => homeOwnedDisagreement(plugin, gaps.get(plugin.name)));
+  return plugins.flatMap((plugin) => {
+    const own = [
+      ...OWNERS.flatMap((owner) => declarationDisagreement(plugin, owner)),
+      ...launcherPatternDisagreement(plugin),
+    ];
+    if (own.length > 0) return own;
+
+    const page = gaps.get(plugin.name);
+    if (page === undefined) return [`${plugin.name}: no ${gapsPagePath(plugin.name)}`];
+
+    return OWNERS.flatMap((owner) => rowDisagreement(plugin, owner, page));
+  });
 }
 
 function documentsUnder(root: string): Documents {
@@ -588,35 +650,44 @@ test("the controls: a stem at another version is named by its path, a file that 
   ]);
 });
 
-test("every registered plug-in declares the wire paths its home owns in the pattern grammar, each kind once, and its page's home-owned row lists the declared classes", () => {
-  expect(homeOwnedDisagreements(HARNESSES, documentsUnder(REPO_ROOT).gaps)).toEqual([]);
+test("every registered plug-in declares the wire paths its home and its launcher own in the pattern grammar, each kind once, each launcher pattern global, and its page's home-owned and launcher-owned rows list the declared classes", () => {
+  expect(ownedDisagreements(HARNESSES, documentsUnder(REPO_ROOT).gaps)).toEqual([]);
 });
 
 // Hand-written plug-ins over the example and hand-written pages: a path outside the grammar, one starting outside
 // the live request, a kind twice, a row listing another class, a row listing one class fewer, a page without the
-// row, and a plug-in without a page, each named; the one that agrees names nothing, its bullet's spans not read as
-// classes.
-test("the controls: a malformed path, a path outside the live request, a repeated kind, a row that disagrees, a missing row, and a missing page are each named against the declaration", () => {
-  const declaring = (name: string, homeOwned: Harness["homeOwned"]): Harness => ({
+// row, a plug-in without a page, a launcher row with no launcher entry (a class named, or a bare "none"), and a
+// launcher pattern without the global flag, each named; the ones that agree name nothing, a bullet's spans not read
+// as classes, and the launcher row absent where the plug-in declares no launcher class.
+test("the controls: a malformed path, a path outside the live request, a repeated kind, a row that disagrees, a missing row, a missing page, a launcher row with no declaration, and a pattern without the global flag are each named", () => {
+  const declaring = (name: string, owned: Harness["owned"]): Harness => ({
     ...example,
     name,
-    homeOwned,
+    owned,
   });
+  const tools: Owned = { owner: "home", kind: "tools", paths: ["body.tools"] };
+  const entrypoint: Owned = {
+    owner: "launcher",
+    kind: "entrypoint",
+    paths: ["body.metadata.user_id"],
+    pattern: /"cc_entrypoint":"[^"]*"/g,
+  };
   const plugins = [
-    declaring("malformed", [{ kind: "tools", paths: ["body.tools["] }]),
-    declaring("bodyless", [{ kind: "tools", paths: ["tools"] }]),
-    declaring("repeated", [
-      { kind: "tools", paths: ["body.tools"] },
-      { kind: "tools", paths: ["body.tools[*].name"] },
-    ]),
-    declaring("other", [{ kind: "tools", paths: ["body.tools"] }]),
+    declaring("malformed", [{ ...tools, paths: ["body.tools["] }]),
+    declaring("bodyless", [{ ...tools, paths: ["tools"] }]),
+    declaring("repeated", [tools, { ...tools, paths: ["body.tools[*].name"] }]),
+    declaring("other", [tools]),
     declaring("fewer", [
-      { kind: "tools", paths: ["body.tools"] },
-      { kind: "settings", paths: ["body.metadata.user_id"] },
+      tools,
+      { owner: "home", kind: "settings", paths: ["body.metadata.user_id"] },
     ]),
-    declaring("rowless", [{ kind: "tools", paths: ["body.tools"] }]),
-    declaring("pageless", [{ kind: "tools", paths: ["body.tools"] }]),
-    declaring("agreeing", [{ kind: "tools", paths: ["body.tools"] }]),
+    declaring("rowless", [tools]),
+    declaring("pageless", [tools]),
+    declaring("agreeing", [tools]),
+    declaring("launching", [tools, entrypoint]),
+    declaring("undeclared", [tools]),
+    declaring("bare", [tools]),
+    declaring("global", [tools, { ...entrypoint, pattern: /"cc_entrypoint":"[^"]*"/ }]),
   ];
   const page = (name: string, rows: string): string =>
     [`## ${name}`, "", "### settled", "", rows, ""].join("\n");
@@ -631,9 +702,37 @@ test("the controls: a malformed path, a path outside the live request, a repeate
         "- `home-owned` `tools`: the tool list\n  - `tools` covers the list whole, a `metadata` span here counting for nothing",
       ),
     ],
+    [
+      "launching",
+      page(
+        "launching",
+        "- `home-owned` `tools`: the tool list\n- `launcher-owned` `entrypoint`: the headless flag's value",
+      ),
+    ],
+    [
+      "undeclared",
+      page(
+        "undeclared",
+        "- `home-owned` `tools`: the tool list\n- `launcher-owned` `entrypoint`: a class the plug-in does not declare",
+      ),
+    ],
+    [
+      "bare",
+      page(
+        "bare",
+        "- `home-owned` `tools`: the tool list\n- `launcher-owned` none: a row where the plug-in declares no class",
+      ),
+    ],
+    [
+      "global",
+      page(
+        "global",
+        "- `home-owned` `tools`: the tool list\n- `launcher-owned` `entrypoint`: the headless flag's value",
+      ),
+    ],
   ]);
 
-  expect(homeOwnedDisagreements(plugins, gaps)).toEqual([
+  expect(ownedDisagreements(plugins, gaps)).toEqual([
     'malformed: malformed leaf pattern "body.tools["',
     'bodyless: the home-owned path "tools" starts outside the live request',
     "repeated: a home-owned kind is declared twice",
@@ -641,6 +740,9 @@ test("the controls: a malformed path, a path outside the live request, a repeate
     "fewer: the home-owned row lists tools; the plug-in declares tools, settings",
     "rowless: GAPS.md rowless has 0 - `home-owned` rows under ### settled, not one",
     "pageless: no gaps/pageless.md",
+    "undeclared: GAPS.md undeclared has 1 - `launcher-owned` rows under ### settled, which the plug-in declares no class for",
+    "bare: GAPS.md bare has 1 - `launcher-owned` rows under ### settled, which the plug-in declares no class for",
+    "global: the launcher-owned entrypoint pattern lacks the global flag",
   ]);
 });
 

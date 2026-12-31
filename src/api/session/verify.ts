@@ -4,21 +4,28 @@
 // or a class with the reason's first line, never the session's content as such: a step's failure is a row, not a
 // thrown error, and a step whose input step failed is skipped. Both homes sit in the plug-in's default layout under
 // one root, the caller's `outDir` kept as it is, else a temp root removed before this returns. A check's differences
-// under a path the plug-in declares the home's own are counted by class on the row and fail nothing; the rest is
-// drift.
+// under a path the plug-in declares the home's own are counted by class on the row and fail nothing, as a leaf the
+// check set aside as the launcher's own is named on it; the rest is drift.
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
 import { modelOf } from "../../atif/document/model.ts";
+
 import { droppedBefore, type Harness } from "../../harnesses/contract/harness.ts";
 import type {
   HomeOwned,
   HomeOwnedKind,
+  Owned,
   SessionDocument,
 } from "../../harnesses/contract/records.ts";
 import { sessionDocumentOf } from "../../harnesses/contract/stream.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk.ts";
-import { type Remainder, wireKind } from "../../profile/measure/compare.ts";
+import {
+  type LauncherLeaf,
+  launcherOwnedLines,
+  type Remainder,
+  wireKind,
+} from "../../profile/measure/compare.ts";
 import type { DiffEntry } from "../../profile/measure/diff.ts";
 import { leafCoverage } from "../../profile/measure/unstable.ts";
 import type { HarnessId } from "../../request/records.ts";
@@ -99,10 +106,16 @@ export interface HomeOwnedCount {
   readonly entries: number;
 }
 
-/** The `check` step's verdict; one that ran carries the home's own differences by class, which fail nothing. */
+/** What a check that ran set aside: the home's own differences counted by class, and the leaves the launcher owns, each with its class and path; neither fails the row. */
+export interface SetAsideClasses {
+  readonly homeOwned: readonly HomeOwnedCount[];
+  readonly launcherOwned: readonly LauncherLeaf[];
+}
+
+/** The `check` step's verdict; one that ran carries what it set aside, which fails nothing. */
 export type CheckVerdict =
-  | (OkVerdict<"check"> & { readonly homeOwned: readonly HomeOwnedCount[] })
-  | (FailedVerdict<"check"> & { readonly homeOwned: readonly HomeOwnedCount[] })
+  | (OkVerdict<"check"> & SetAsideClasses)
+  | (FailedVerdict<"check"> & SetAsideClasses)
   | SkippedVerdict<"check">;
 
 /** The five verdicts, one per step. */
@@ -283,10 +296,11 @@ function restAfter(lay: Verdict<"lay">, from: Verdict<"from">, after: VerifyStep
   };
 }
 
-// The plug-in's declaration compiled once per run; a path outside the grammar or a kind declared twice is the
+// The plug-in's home entries compiled once per run; a path outside the grammar or a kind declared twice is the
 // plug-in's defect, thrown, since the count would fold the two under one kind in silence.
-function coveredClasses(declared: readonly HomeOwned[]): CoveredClass[] {
-  const kinds = declared.map((owned) => owned.kind);
+function coveredClasses(owned: readonly Owned[]): CoveredClass[] {
+  const declared = owned.flatMap((entry): HomeOwned[] => (entry.owner === "home" ? [entry] : []));
+  const kinds = declared.map((entry) => entry.kind);
   const twice = kinds.find((kind, index) => kinds.indexOf(kind) !== index);
   if (twice !== undefined) throw new Error(`the home-owned kind ${twice} is declared twice`);
 
@@ -315,29 +329,36 @@ function partitioned(entries: readonly DiffEntry[], classes: readonly CoveredCla
   return { homeOwned, drift };
 }
 
-/** The home's own classes as a check's row prints them, `home-owned: tools 1, settings 2`; the one spelling the ok note and the CLI's failed cell share. */
-export function printHomeOwned(counts: readonly HomeOwnedCount[]): string {
+// The home's own classes as a row lists them, `home-owned: tools 1, settings 2`; `printSetAside` leaves it out for none.
+function printHomeOwned(counts: readonly HomeOwnedCount[]): string {
   const listed = counts.map((count) => `${count.kind} ${count.entries}`).join(", ");
 
   return `${HOME_OWNED_LABEL}: ${listed}`;
 }
 
-// The check's row once it ran: ok, the home's classes counted, where nothing else differs; else the drift's size and
-// roots, the home's classes after them, and, with no home given, where the live side ran.
+/** The classes a check set aside as its row lists them after the verdict, `home-owned: tools 1; launcher-owned: entrypoint at body.metadata.user_id`: the home's counted, then the launcher's leaves as the check named them; empty for none. */
+export function printSetAside(classes: SetAsideClasses): string {
+  return [
+    ...(classes.homeOwned.length === 0 ? [] : [printHomeOwned(classes.homeOwned)]),
+    ...launcherOwnedLines(classes.launcherOwned),
+  ].join("; ");
+}
+
+// The check's row once it ran: ok, the classes it set aside listed, where nothing else differs; else the drift's size
+// and roots, those classes after them, and, with no home given, where the live side ran.
 function checkVerdict(
   remainder: Remainder,
   classes: readonly CoveredClass[],
   home: string | undefined,
 ): CheckVerdict {
   const { homeOwned, drift } = partitioned(remainder.entries, classes);
-  if (drift.length === 0) {
-    const note = homeOwned.length === 0 ? NO_REMAINDER : printHomeOwned(homeOwned);
-
-    return { ...ok("check", note), homeOwned };
-  }
+  const setAside: SetAsideClasses = { homeOwned, launcherOwned: remainder.launcherOwned };
+  const listed = printSetAside(setAside);
+  if (drift.length === 0)
+    return { ...ok("check", listed === "" ? NO_REMAINDER : listed), ...setAside };
 
   const roots = uniq(drift.map((entry) => wireKind(entry.keys)));
-  const classed = homeOwned.length === 0 ? "" : `; ${printHomeOwned(homeOwned)}`;
+  const classed = listed === "" ? "" : `; ${listed}`;
   const where = home === undefined ? `; ${SCRATCH_HOME_LINE}` : "";
 
   return {
@@ -346,7 +367,7 @@ function checkVerdict(
     class: REMAINDER,
     detail: `${drift.length} entries under ${roots.join(", ")}${classed}${where}`,
     dropped: [],
-    homeOwned,
+    ...setAside,
   };
 }
 
@@ -365,7 +386,7 @@ function countsOf(document: SessionDocument): string {
 export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const notice = options.notice ?? SILENT;
   const { plugin } = bindHarness(options.harness);
-  const classes = coveredClasses(plugin.homeOwned);
+  const classes = coveredClasses(plugin.owned);
   // An empty `model` is none, as `request` takes it; the trajectory's stands in once `from` has read it.
   const override = options.model || undefined;
   let model = override;
@@ -442,7 +463,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     const remainder = await requestCheck(inputs);
     check = checkVerdict(remainder, classes, options.home);
   } catch (error) {
-    check = { ...failedVerdict("check", error), homeOwned: [] };
+    check = { ...failedVerdict("check", error), homeOwned: [], launcherOwned: [] };
   }
 
   return result({ lay, from: read, to: wrote, derived, check });

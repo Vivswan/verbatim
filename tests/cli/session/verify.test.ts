@@ -149,26 +149,40 @@ test(
       outcome: "ok",
       note: "home-owned: tools 1",
       homeOwned: [{ kind: "tools", entries: 1 }],
+      launcherOwned: [],
     });
   },
   BUILD_CAP,
 );
 
-// The field script prints the same rows, and README promises the count on the row: a failed check that dropped it
-// would hide the home's classes wherever drift also stands.
-test("a failed check row carries the home's own classes after its class, as the ok row does; a failed row with none shows its class alone", () => {
+// The field script prints the same rows, and README promises the classes on the row: a failed check that dropped
+// them would hide the home's classes, or the launcher's leaf, wherever drift also stands.
+test("a failed check row carries the classes the check set aside after its class, as the ok row does; a failed row with none shows its class alone", () => {
   const detail = "1 entries under system; home-owned: tools 1";
+  const failed = {
+    step: "check",
+    outcome: "failed",
+    class: "remainder",
+    detail,
+    dropped: [],
+  } as const;
+  const entrypoint = { kind: "entrypoint", path: "body.metadata.user_id" } as const;
 
   expect(
-    rowOf({
-      step: "check",
-      outcome: "failed",
-      class: "remainder",
-      detail,
-      dropped: [],
-      homeOwned: [{ kind: "tools", entries: 1 }],
-    }),
+    rowOf({ ...failed, homeOwned: [{ kind: "tools", entries: 1 }], launcherOwned: [] }),
   ).toEqual({ step: "check", outcome: "failed", cell: "remainder; home-owned: tools 1" });
+  expect(rowOf({ ...failed, homeOwned: [], launcherOwned: [entrypoint] })).toEqual({
+    step: "check",
+    outcome: "failed",
+    cell: "remainder; launcher-owned: entrypoint at body.metadata.user_id",
+  });
+  expect(
+    rowOf({ ...failed, homeOwned: [{ kind: "tools", entries: 1 }], launcherOwned: [entrypoint] }),
+  ).toEqual({
+    step: "check",
+    outcome: "failed",
+    cell: "remainder; home-owned: tools 1; launcher-owned: entrypoint at body.metadata.user_id",
+  });
   expect(
     rowOf({
       step: "check",
@@ -177,6 +191,7 @@ test("a failed check row carries the home's own classes after its class, as the 
       detail: "x",
       dropped: [],
       homeOwned: [],
+      launcherOwned: [],
     }),
   ).toEqual({ step: "check", outcome: "failed", cell: "Error" });
 });

@@ -69,6 +69,7 @@ test(
       outcome: "ok",
       note: "home-owned: tools 1",
       homeOwned: [{ kind: "tools", entries: 1 }],
+      launcherOwned: [],
     });
     expect(Object.values(owned.steps).map((verdict) => verdict.outcome)).toEqual([
       "ok",
@@ -82,6 +83,7 @@ test(
       outcome: "ok",
       note: "no remainder",
       homeOwned: [],
+      launcherOwned: [],
     });
     expect(drifted.steps.check).toEqual({
       step: "check",
@@ -90,6 +92,7 @@ test(
       detail: `1 entries under system; ${SCRATCH_HOME_LINE}`,
       dropped: [],
       homeOwned: [],
+      launcherOwned: [],
     });
     expect(both.steps.check).toEqual({
       step: "check",
@@ -98,6 +101,7 @@ test(
       detail: "1 entries under system; home-owned: tools 1",
       dropped: [],
       homeOwned: [{ kind: "tools", entries: 1 }],
+      launcherOwned: [],
     });
   },
   BUILD_CAP,

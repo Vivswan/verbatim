@@ -1015,7 +1015,8 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
 /**
  * Both paths in the placement the live turn ran in, and what remains between them. The one live run measures no
  * variation of its own: the profile's unstable leaves, which the build's two runs measured, and the leaves the
- * plug-in's rules declare are where its grammar settles a differing message leaf.
+ * plug-in's rules declare are where its grammar settles a differing message leaf; a leaf the plug-in declares the
+ * launcher's own is set aside by class, named in the report and never counted.
  *
  * @throws as `request` with `live`
  */
@@ -1037,7 +1038,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
       DIALECTS[plugin.dialect(checked.settings.model)],
-      { paths: run.profile.unstable_leaves, namer: plugin },
+      { unstable: { paths: run.profile.unstable_leaves, namer: plugin }, owned: plugin.owned },
       callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
     );
   });

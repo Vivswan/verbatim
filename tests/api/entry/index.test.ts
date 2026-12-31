@@ -72,6 +72,7 @@ import {
   type InexactProfileError,
   type Inventory,
   inventory,
+  type LauncherLeaf,
   type MissingModelError,
   type MissingToolsError,
   type MissingToolsSource,
@@ -88,6 +89,7 @@ import {
   type ProfileCheckOptions,
   profileShow,
   type ProfileShowOptions,
+  printSetAside,
   renderRequest,
   type RenderRequestOptions,
   request,
@@ -107,6 +109,7 @@ import {
   type SerializeAtifOptions,
   sessionDocumentOf,
   type SessionDocument,
+  type SetAsideClasses,
   type StaleProfileError,
   to,
   type ToOptions,
@@ -155,6 +158,7 @@ export const wrapped = {
   serializeAtif: (options: SerializeAtifOptions) => serializeAtif(options),
   writeAtif: (options: WriteAtifOptions) => writeAtif(options),
   verify: (options: VerifyOptions) => verify(options),
+  printSetAside: (classes: SetAsideClasses) => printSetAside(classes),
 };
 
 export const nested = {
@@ -214,6 +218,11 @@ export const records = {
     const check = (await verify(options)).steps.check;
 
     return check.outcome === "skipped" ? [] : check.homeOwned;
+  },
+  launcherOwned: async (options: VerifyOptions): Promise<readonly LauncherLeaf[]> => {
+    const check = (await verify(options)).steps.check;
+
+    return check.outcome === "skipped" ? [] : check.launcherOwned;
   },
   layout: async (options: VerifyOptions): Promise<VerifyLayout> => (await verify(options)).layout,
 };

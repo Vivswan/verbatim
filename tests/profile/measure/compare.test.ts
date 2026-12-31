@@ -2,17 +2,20 @@
 // span counted as a gap would turn derived off for noise, a difference outside one not counted would serve a wrong
 // request as exact, a wall clock the harness stamps into a message counted though the two runs showed it vary
 // would keep a harness inexact for ever, a provider spelling lost between the neutral form and the wire would
-// pass as equal, and a gap kind named wrongly would send the user to the wrong rule.
+// pass as equal, a gap kind named wrongly would send the user to the wrong rule, and a leaf the launcher's own run
+// decides counted as drift would fail every check of a session the launcher cannot speak for.
 import { expect, test } from "bun:test";
 import type { TrajectoryWithSteps } from "../../../src/atif/document/records.ts";
+import type { Owned } from "../../../src/harnesses/contract/records.ts";
 import {
   type Alignment,
   alignRequest,
   compareRequests,
   printMap,
+  type SetAside,
 } from "../../../src/profile/measure/compare.ts";
 import type { FilledPrompt } from "../../../src/profile/measure/slots.ts";
-import { spanNamer, type UnstableLeaves } from "../../../src/profile/measure/unstable.ts";
+import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import { agentStep, toolAction, userStep } from "../../../src/profile/probe/suite/util.ts";
 import { DIALECTS } from "../../../src/request/dialects.ts";
 import type {
@@ -57,7 +60,7 @@ const LIST_TOOL = {
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]) };
 const NONE = { unstableSpan: spanNamer([]) };
-const NOTHING: UnstableLeaves = { paths: [], namer: NONE };
+const NOTHING: SetAside = { unstable: { paths: [], namer: NONE }, owned: [] };
 const RUN_ONE = stamped("The current local time is 10:00:07. Say hello.");
 // The leaf the build keeps once two runs stamped different seconds there: the user text, which the dialect renders
 // as the message's content.
@@ -116,7 +119,10 @@ test("a header or the query that differs is a remainder of its own kind with no 
     ...sent,
     headers: { ...sent.headers, "x-request-id": `${prefix}${id}` },
   });
-  const owned: UnstableLeaves = { paths: ["headers.x-request-id"], namer: clockNaming };
+  const owned: SetAside = {
+    ...NOTHING,
+    unstable: { paths: ["headers.x-request-id"], namer: clockNaming },
+  };
   expect(
     compareRequests(
       minted("10:00:07"),
@@ -155,6 +161,7 @@ test("equal requests leave nothing, and so does a live prompt that differs only 
   expect(compareRequests(DERIVED, body(DERIVED), PROMPT, ANTHROPIC, NOTHING, UNPLACED)).toEqual({
     entries: [],
     gaps: [],
+    launcherOwned: [],
     report: "",
   });
   expect(compareRequests(DERIVED, body(varied), PROMPT, ANTHROPIC, NOTHING, UNPLACED).gaps).toEqual(
@@ -182,6 +189,82 @@ test("a prompt that differs outside the span is one system gap, reported as its 
   expect(remainder.report).toContain(
     "-Session abc. Be brief.\n\\ No newline at end of file\n+Session abc. Be terse.\n",
   );
+});
+
+// A plug-in whose launcher rewrites the entrypoint member of a JSON string leaf: the token's grammar on the one
+// leaf, as the Claude Code plug-in declares it.
+const ENTRYPOINT: Owned = {
+  owner: "launcher",
+  kind: "entrypoint",
+  paths: ["body.metadata.user_id"],
+  pattern: /"cc_entrypoint":"[^"]*"/g,
+};
+const LAUNCHER: SetAside = {
+  ...NOTHING,
+  owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }, ENTRYPOINT],
+};
+
+function withUserId(request: Request, member: Record<string, string>): Request {
+  return {
+    ...request,
+    params: { ...request.params, extras: { metadata: { user_id: JSON.stringify(member) } } },
+  };
+}
+
+test("a leaf the launcher owns, differing inside its token alone, is set aside by class and named at the report's end; a difference past the token, under a home class, or at an undeclared leaf stays drift", () => {
+  const stored = withUserId(DERIVED, { session_id: "s1", cc_entrypoint: "cli" });
+  const headless = withUserId(DERIVED, { session_id: "s1", cc_entrypoint: "sdk-cli" });
+  const anotherSession = withUserId(DERIVED, { session_id: "s2", cc_entrypoint: "sdk-cli" });
+  const anotherTool = {
+    ...headless,
+    tools: [{ type: "function" as const, name: "write_file", parameters: { type: "object" } }],
+  };
+  const owned = compareRequests(stored, body(headless), PROMPT, ANTHROPIC, LAUNCHER, UNPLACED);
+
+  expect(owned).toEqual({
+    entries: [],
+    gaps: [],
+    launcherOwned: [{ kind: "entrypoint", path: "body.metadata.user_id" }],
+    report: "launcher-owned: entrypoint at body.metadata.user_id\n",
+  });
+  expect(compareRequests(stored, body(stored), PROMPT, ANTHROPIC, LAUNCHER, UNPLACED)).toEqual({
+    entries: [],
+    gaps: [],
+    launcherOwned: [],
+    report: "",
+  });
+
+  const past = compareRequests(stored, body(anotherSession), PROMPT, ANTHROPIC, LAUNCHER, UNPLACED);
+  expect(past.gaps).toEqual([
+    { kind: "metadata", note: "derived differs from live at body.metadata.user_id" },
+  ]);
+  expect(past.launcherOwned).toEqual([]);
+  expect(past.report).not.toContain("launcher-owned");
+
+  const beside = compareRequests(stored, body(anotherTool), PROMPT, ANTHROPIC, LAUNCHER, UNPLACED);
+  expect(beside.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
+  expect(beside.launcherOwned).toEqual([{ kind: "entrypoint", path: "body.metadata.user_id" }]);
+  expect(beside.report.endsWith("launcher-owned: entrypoint at body.metadata.user_id\n")).toBe(
+    true,
+  );
+
+  expect(
+    compareRequests(stored, body(headless), PROMPT, ANTHROPIC, NOTHING, UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
+  ).toEqual(["metadata"]);
+
+  // The declaration active, its token on a leaf it does not declare: the path, not the token, gates the set-aside.
+  const elsewhere = compareRequests(
+    stamped('Say hello. "cc_entrypoint":"cli"'),
+    body(stamped('Say hello. "cc_entrypoint":"sdk-cli"')),
+    PROMPT,
+    ANTHROPIC,
+    LAUNCHER,
+    UNPLACED,
+  );
+  expect(elsewhere.gaps.map((gap) => gap.kind)).toEqual(["messages"]);
+  expect(elsewhere.launcherOwned).toEqual([]);
 });
 
 test("a provider spelling kept in an extra is on the wire and counts", () => {
@@ -768,7 +851,7 @@ test.each([
       body(RUN_ONE),
       PROMPT,
       ANTHROPIC,
-      { paths: leaves, namer: clockNaming },
+      { unstable: { paths: leaves, namer: clockNaming }, owned: [] },
       UNPLACED,
     ).gaps,
   ).toEqual(gaps);
@@ -783,7 +866,7 @@ test("a grammar that owns nothing sets nothing aside, the leaf known: the contro
       body(RUN_ONE),
       PROMPT,
       ANTHROPIC,
-      { paths: STAMP, namer: NONE },
+      { unstable: { paths: STAMP, namer: NONE }, owned: [] },
       UNPLACED,
     ).gaps,
   ).toEqual([{ kind: "messages", note: "derived differs from live at body.messages[0].content" }]);
@@ -816,7 +899,7 @@ test("a leaf aligns at its own path alone: a pattern on the result's text leaves
       body(live),
       PROMPT,
       ANTHROPIC,
-      { paths: onText, namer: clockNaming },
+      { unstable: { paths: onText, namer: clockNaming }, owned: [] },
       UNPLACED,
     ).gaps,
   ).toEqual([]);
@@ -826,7 +909,7 @@ test("a leaf aligns at its own path alone: a pattern on the result's text leaves
       body(live),
       PROMPT,
       ANTHROPIC,
-      { paths: onResult, namer: clockNaming },
+      { unstable: { paths: onResult, namer: clockNaming }, owned: [] },
       UNPLACED,
     ).gaps,
   ).toEqual([

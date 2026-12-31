@@ -224,14 +224,37 @@ export type HomeOwnedKind =
   "tools" | "listing" | "instructions" | "memory" | "skills" | "agents" | "settings";
 
 /**
+ * A kind of wire leaf the launcher's own run decides under a live comparison: the entrypoint a headless flag sets
+ * (`entrypoint`). GAPS.md's `launcher-owned` row names a harness's declared kinds in these words.
+ */
+export type LauncherOwnedKind = "entrypoint";
+
+/**
  * One class of wire content the home owns: its kind, and the wire paths it sits at, each a pattern in the grammar
  * the profile's `unstable_leaves` use, named from the live request's root (`body.tools[*].description`, an index as
  * `*`) and covering the path and everything under it, so `body.tools` covers the list whole and every tool's fields.
  */
 export interface HomeOwned {
+  readonly owner: "home";
   readonly kind: HomeOwnedKind;
   readonly paths: readonly string[];
 }
+
+/**
+ * One class of wire leaf the launcher's own run decides under a live comparison: its kind, the string leaves it sits
+ * at, each a pattern in the same grammar naming the leaf itself, and the global pattern of the token the launcher's
+ * run changes there (`"cc_entrypoint":"<value>"`). A difference held inside that token on both sides is the
+ * launcher's; one past it is drift.
+ */
+export interface LauncherOwned {
+  readonly owner: "launcher";
+  readonly kind: LauncherOwnedKind;
+  readonly paths: readonly string[];
+  readonly pattern: RegExp;
+}
+
+/** One class of wire content an owner other than the derive decides under a live comparison, by that owner. */
+export type Owned = HomeOwned | LauncherOwned;
 
 /**
  * Whether a placement is a default install's: the harness home at the plug-in's own place under the user home, in any

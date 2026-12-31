@@ -19,8 +19,8 @@ import { documentKeys, holds, type Removed, stripFields } from "./paths.ts";
 import {
   type Binary,
   type Endpoint,
-  type HomeOwned,
   type HomePath,
+  type Owned,
   type Placement,
   printHarnessRef,
   type Roots,
@@ -333,12 +333,13 @@ export interface Harness {
   placementPaths(placement: Placement): readonly HomePath[];
 
   /**
-   * The wire paths whose content the home owns, by class: where a real home's tools or settings-driven fields
-   * differ from the probe home's, which `verify` counts by class and never as drift. A path is declared only where
-   * the home's content has a leaf of its own; a leaf shared with the prompt is not, so a prompt drift there still
-   * fails.
+   * The wire paths whose content an owner other than the derive decides under a live comparison, by class and owner:
+   * the home's, where a real home's tools or settings-driven fields differ from the probe home's, which `verify`
+   * counts by class and never as drift; the launcher's, a token its own run changes against the session's, which
+   * every comparison sets aside by class and never as drift. A home path is declared only where the home's content
+   * has a leaf of its own; a leaf shared with the prompt is not, so a prompt drift there still fails.
    */
-  readonly homeOwned: readonly HomeOwned[];
+  readonly owned: readonly Owned[];
 
   /**
    * Where and how this harness prints a declared slot's canonical value: the text as it spells it (a date as
