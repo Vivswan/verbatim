@@ -169,9 +169,9 @@ function listOf(items: SchemaObject): SchemaObject {
   return { type: "array", items };
 }
 
-// The variables a capture showed moving nothing in a user file. The base URL and the auth token pass at any string:
-// the launcher's `--settings` pin outranks the three files (launch/launch.ts), and a managed file, which it does
-// not outrank, the launcher refuses. Every other one passes at the words measured: the switches at `1` and `0`, or
+// The variables a capture showed moving nothing in a user file. The base URL, the auth token, and the binary's temp
+// directory pass at any string: the launcher's `--settings` pin outranks the three files (launch/launch.ts), and a
+// managed file, which it does not outrank, the launcher refuses. Every other one passes at the words measured: the switches at `1` and `0`, or
 // at `1` alone, the two limits at two numbers, the headers at one line, the two alias targets at two strings under
 // a request naming a full model id. One name the env-vars page does not document is among them (the advisor switch).
 const PASSED_VARIABLES: Readonly<Record<string, SchemaObject>> = {
@@ -188,6 +188,7 @@ const PASSED_VARIABLES: Readonly<Record<string, SchemaObject>> = {
   CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: words("8", "16"),
   CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: words("1", "2"),
   CLAUDE_CODE_NO_FLICKER: words("1", "0"),
+  CLAUDE_CODE_TMPDIR: STRING,
   DISABLE_ERROR_REPORTING: words("1", "0"),
   DISABLE_FEEDBACK_COMMAND: words("1", "0"),
   DISABLE_TELEMETRY: words("1", "0"),

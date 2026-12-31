@@ -51,12 +51,13 @@ const AUTH_TOKEN = "verbatim-probe";
 const CONNECTION_VARIABLES = [BASE_URL_VARIABLE, AUTH_TOKEN_VARIABLE];
 const SETTINGS_FLAG = "--settings";
 
+/** The pinned variables whose values are the run's own, not fixed words: what the derive's reader accepts at any string, since the pin keeps a settings file's value from the run. */
+export const PINNED_AT_ANY_STRING = [...CONNECTION_VARIABLES, TEMP_VARIABLE] as const;
 // What `--settings` pins on every turn; the model variables stay a file's to move, which the request reader judges by name.
 const PINNED_VARIABLES = [
   ...Object.keys(QUIET_VARIABLES),
   ...Object.keys(SANDBOX_MARKER),
-  ...CONNECTION_VARIABLES,
-  TEMP_VARIABLE,
+  ...PINNED_AT_ANY_STRING,
 ];
 
 const MANAGED_SETTINGS_FILE = "managed-settings.json";

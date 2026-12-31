@@ -16,6 +16,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
+import { PINNED_AT_ANY_STRING } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
@@ -347,14 +348,15 @@ const READ_VARIABLES = [
   "CLAUDE_CODE_SHELL",
 ];
 
-// The variables a capture showed moving nothing in a user file: the base URL and the auth token at any string, since
-// the launcher's `--settings` pin outranks the three files; every other one at the words the reader keeps, each
-// measured (the advisor switch is no row of the env-vars page), a word outside the list refusing by field. The
-// headers variable takes one header field line (a token name, a non-empty visible-ASCII value); its effect is on
-// the request's headers, not the body.
+// The variables a capture showed moving nothing in a user file: the base URL, the auth token, and the binary's temp
+// directory at any string (the two values each lists are examples), since the launcher's `--settings` pin outranks
+// the three files; every other one at the words the reader keeps, each measured (the advisor switch is no row of the
+// env-vars page), a word outside the list refusing by field. The headers variable takes one header field line (a
+// token name, a non-empty visible-ASCII value); its effect is on the request's headers, not the body.
 const PASSED_VARIABLES: readonly (readonly [string, readonly string[]])[] = [
   ["ANTHROPIC_AUTH_TOKEN", ["a-token", "another token"]],
   ["ANTHROPIC_BASE_URL", ["http://127.0.0.1:9", "https://proxy.example.com/v1"]],
+  ["CLAUDE_CODE_TMPDIR", ["/tmp", "/var/tmp/example scratch"]],
   ["ANTHROPIC_CUSTOM_HEADERS", ["X-Probe: 1", "X-Other: two words"]],
   ["ANTHROPIC_DEFAULT_HAIKU_MODEL", ["claude-haiku-5-5", "claude-fable-5-1"]],
   ["ANTHROPIC_DEFAULT_SONNET_MODEL", ["claude-sonnet-5-5", "claude-fable-5-1"]],
@@ -683,7 +685,6 @@ const REFUSED_VARIABLES = [
   "CLAUDE_CODE_SYNC_SKILLS_WAIT_TIMEOUT_MS",
   "CLAUDE_CODE_SYNTAX_HIGHLIGHT",
   "CLAUDE_CODE_TASK_LIST_ID",
-  "CLAUDE_CODE_TMPDIR",
   "CLAUDE_CODE_TMUX_TRUECOLOR",
   "CLAUDE_CODE_TOOL_MEMORY_CGROUP_EXCLUDE",
   "CLAUDE_CODE_TOOL_MEMORY_LIMIT",
@@ -884,6 +885,26 @@ test("every sub-key the settings index names refuses with its parent or is read 
     expect(() => requestSettings(placement)).toThrow(`${files.user} sets hooks.PreToolUse`);
     set(files.user, { attribution: { commit: "", pr: "", sessionUrl: false } });
     expect(() => requestSettings(placement)).toThrow(`${files.user} sets attribution.sessionUrl`);
+  });
+});
+
+// The launcher pins these through `--settings`, above the user, project, and local files, so a file's value never
+// reaches the run and the reader passes it at any string; a variable pinned here and refused there would refuse a
+// session the fenced run accepts, as CLAUDE_CODE_TMPDIR once did.
+test("every variable the launcher pins at any string is accepted by the reader at any string, so a newly pinned one cannot drift into the refused census", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    for (const name of PINNED_AT_ANY_STRING) {
+      set(files.user, { env: { [name]: "any string the file names" } });
+      expect(requestSettings(placement).unrenderable, name).toEqual([]);
+    }
+    expect([...PINNED_AT_ANY_STRING].sort()).toEqual(
+      PASSED_VARIABLES.map(([name]) => name)
+        .filter((name) =>
+          PINNED_AT_ANY_STRING.includes(name as (typeof PINNED_AT_ANY_STRING)[number]),
+        )
+        .sort(),
+    );
   });
 });
 
