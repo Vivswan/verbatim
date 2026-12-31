@@ -5,10 +5,7 @@
 // refused whole under the built-in provider's shape, whose passthrough on them no probe has measured; and the
 // selected-environment skills notice drawn as Codex's section draws it against the stored world and the history.
 import { expect, test } from "bun:test";
-import type {
-  Minted,
-  OriginatedItem,
-} from "../../../../src/harnesses/codex/request/passthrough.ts";
+import type { Minted, OriginatedItem } from "../../../../src/harnesses/codex/request/wire.ts";
 import {
   type Block,
   type ContextUpdate,

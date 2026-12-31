@@ -20,7 +20,7 @@ import {
   parsedObject,
 } from "../../../shared/json.ts";
 import { PASSTHROUGH_KEY, type WorldStateLine } from "../harness/records.ts";
-import { type OriginatedItem, recordList, stringList } from "../request/passthrough.ts";
+import { type OriginatedItem, recordList, stringList } from "../request/wire.ts";
 import { isBaseFragmentItem, OUTPUT_KIND_BY_CALL } from "../store/items.ts";
 import {
   foldWorld,
@@ -778,7 +778,7 @@ function isContextualDevFragment(part: JsonValue): boolean {
 }
 
 // `contextual_dev_fragments` (event_mapping.rs L67-77): a part by its stamped kind, else by its text; the kinds
-// list read as the `DefaultOnError` field it is (passthrough.ts `stringList`).
+// list read as the `DefaultOnError` field it is (wire.ts `stringList`).
 function contextualDevCount(entry: ReplayedItem): number {
   const kinds = stringList(entry.passthrough?.content_item_kinds) ?? [];
 

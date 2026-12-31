@@ -8,7 +8,7 @@
 // unanswered or an orphan output kept.
 import { expect, test } from "bun:test";
 import type { WorldStateLine } from "../../../../src/harnesses/codex/harness/records.ts";
-import type { OriginatedItem } from "../../../../src/harnesses/codex/request/passthrough.ts";
+import type { OriginatedItem } from "../../../../src/harnesses/codex/request/wire.ts";
 import {
   dropLastUserTurns,
   isContextualUserFragment,

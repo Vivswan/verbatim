@@ -9,7 +9,7 @@ import { omit } from "es-toolkit";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
-import { sentItem } from "../../../../src/harnesses/codex/request/passthrough.ts";
+import { sentItem } from "../../../../src/harnesses/codex/request/wire.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import {

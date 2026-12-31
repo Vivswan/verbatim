@@ -108,19 +108,6 @@ import {
 } from "./customizations.ts";
 import { fileText } from "./files.ts";
 import {
-  BLOCK_ATTRIBUTION,
-  CONFIGURATION_UPDATE_TYPE,
-  freshItem,
-  latestAdjacentUpdates,
-  MESSAGE_ID,
-  type Minted,
-  type OriginatedItem,
-  sentItem,
-  turnEntries,
-  type WireShape,
-  wireShape,
-} from "./passthrough.ts";
-import {
   askedTurn,
   CONFIG_FILE,
   type ConfiguredSettings,
@@ -137,6 +124,19 @@ import {
   unreportedItems,
 } from "./settings.ts";
 import { trustLookup } from "./trust.ts";
+import {
+  BLOCK_ATTRIBUTION,
+  CONFIGURATION_UPDATE_TYPE,
+  freshItem,
+  latestAdjacentUpdates,
+  MESSAGE_ID,
+  type Minted,
+  type OriginatedItem,
+  sentItem,
+  turnEntries,
+  type WireShape,
+  wireShape,
+} from "./wire.ts";
 
 // How Codex hashes a world-state fragment (`WorldStateHash::from_fragment` in `context/world_state/mod.rs`): a
 // salt, then the role and the text, each as its byte count and its bytes, a CRLF folded to LF first.

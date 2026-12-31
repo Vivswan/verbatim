@@ -32,8 +32,8 @@ import { isUserInstructionsText } from "../resumed/replay.ts";
 import { retainsFragment } from "../resumed/updates.ts";
 import { fileBytes, fileText, isAbsent } from "./files.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
-import type { OriginatedItem } from "./passthrough.ts";
 import { resolvedPath } from "./trust.ts";
+import type { OriginatedItem } from "./wire.ts";
 
 const SKILL_FILE = "SKILL.md";
 

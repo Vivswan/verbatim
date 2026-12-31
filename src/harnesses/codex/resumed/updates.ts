@@ -12,8 +12,8 @@ import {
   type InjectedKind,
   type MODEL_SWITCH_KIND,
 } from "../harness/records.ts";
-import type { Minted, OriginatedItem } from "../request/passthrough.ts";
 import type { ConfiguredSettings } from "../request/settings.ts";
+import type { Minted, OriginatedItem } from "../request/wire.ts";
 import { trimWhiteSpace } from "../store/util.ts";
 import { type CatalogBlockKind, type CatalogUpdate, exposesTool } from "./catalog.ts";
 import { matchesMarked } from "./replay.ts";

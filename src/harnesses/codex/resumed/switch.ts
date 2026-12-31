@@ -10,7 +10,7 @@ import type { Profile } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument, Turn } from "../../contract/records.ts";
 import { type BaseInstructionsProvenance, MODEL_SWITCH_KIND } from "../harness/records.ts";
-import type { OriginatedItem } from "../request/passthrough.ts";
+import type { OriginatedItem } from "../request/wire.ts";
 import { keptExtension, trimTrailingWhiteSpace, trimWhiteSpace } from "../store/util.ts";
 import { exemplarCompHash } from "./laid.ts";
 import { isModelSwitchText, MODEL_SWITCH_MARKERS, type PreviousTurnSettings } from "./replay.ts";

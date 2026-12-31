@@ -30,7 +30,7 @@ import {
 } from "../store/util.ts";
 import { fileBytes, fileText } from "./files.ts";
 import { approximateTokens, type ListingBudget, textTokens } from "./listing.ts";
-import type { ItemMetadata, WireShape } from "./passthrough.ts";
+import type { ItemMetadata, WireShape } from "./wire.ts";
 
 export const CONFIG_FILE = "config.toml";
 

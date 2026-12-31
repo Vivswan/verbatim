@@ -16,7 +16,7 @@ import {
   PASSTHROUGH_KEY,
   type TrajectoryExtension,
 } from "../harness/records.ts";
-import { CONFIGURATION_UPDATE_TYPE, harnessAuthored } from "../request/passthrough.ts";
+import { CONFIGURATION_UPDATE_TYPE, harnessAuthored } from "../request/wire.ts";
 import { keptEntriesOf, retainingIds } from "../session/write.ts";
 import {
   type BuiltItem,
@@ -113,7 +113,7 @@ function storedPartOrigins(step: Step): (Origin | undefined)[] {
 
 // A step's built items, each with the step it renders; the message item of a step the harness wrote carries the
 // kind of each block, as a fresh item does. The passthrough rides beside the item for the replay, with the kept
-// line's metadata, and stays on the item for the wire shape to settle (passthrough.ts, `sentItem`).
+// line's metadata, and stays on the item for the wire shape to settle (wire.ts, `sentItem`).
 function replayedItems(ids: StepIds, step: Step, items: readonly BuiltItem[]): ReplayedItem[] {
   const stepId = stepIdOf(ids, step);
   const blocks = storedPartOrigins(step);
