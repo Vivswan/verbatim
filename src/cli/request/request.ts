@@ -12,6 +12,7 @@ import {
   ContinuousLiveError,
   calendarDay,
   droppedBefore,
+  ExternalRunError,
   HISTORIES,
   InexactProfileError,
   MissingModelError,
@@ -191,11 +192,15 @@ function withFlag(error: unknown, flags: Flags): unknown {
   if (error instanceof ContinuousLiveError) {
     return new Error(`${error.message}; derive it without --live and --check`);
   }
+  const left = [
+    ...(flags.check === true ? ["--check"] : []),
+    ...(flags.date === undefined ? [] : ["--date"]),
+    ...(flags.history === "continuous" ? ["--history continuous"] : []),
+  ];
+  if (error instanceof ExternalRunError) {
+    return withDropped(new ExternalRunError(error.run, left), droppedBefore(error));
+  }
   if (error instanceof InexactProfileError || error instanceof MissingToolsError) {
-    const left = [
-      ...(flags.date === undefined ? [] : ["--date"]),
-      ...(flags.history === "continuous" ? ["--history continuous"] : []),
-    ];
     let hint =
       left.length === 0 ? "run with --live" : `run with --live, without ${left.join(" and ")}`;
     if (error instanceof InexactProfileError && error.history === "continuous") {

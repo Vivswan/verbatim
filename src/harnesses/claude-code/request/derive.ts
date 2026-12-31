@@ -56,8 +56,9 @@ import {
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { SlotProse } from "../../contract/harness/harness.ts";
+import { ExternalRunError, type SlotProse } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import { fieldPath } from "../../contract/walk/paths.ts";
 import {
   type Block,
   compareListedNames,
@@ -130,6 +131,7 @@ import {
   isMcpName,
   MCP_PREFIX,
   MCP_SEPARATOR,
+  MCP_SERVERS_KEY,
   type McpServers,
   mcpServerSegmentOf,
   type RequestSettings,
@@ -643,9 +645,10 @@ function listedNames(deltas: readonly JsonObject[], added: string, removed: stri
 }
 
 // A server the config file names with none of its tools in the latest snapshot row or in the deferred listing the
-// delta rows since the last boundary leave (the rows a turn after it reads, GAPS `reopening-rows`) refuses by file:
-// what the harness sends for them follows a handshake no derivation performs (its tools the rows lack joined the
-// turn's deferred listing in every capture, GAPS `mcp-row-tool`).
+// delta rows since the last boundary leave (the rows a turn after it reads, GAPS `reopening-rows`) refuses by file
+// as a run outside the process, the first such server named: what the harness sends for it follows a handshake no
+// derivation performs (its tools the rows lack joined the turn's deferred listing in every capture, GAPS
+// `mcp-row-tool`); a server the rows stand for is read from them.
 function refuseUnseenServers(
   servers: McpServers,
   snapshot: Snapshot | undefined,
@@ -659,17 +662,16 @@ function refuseUnseenServers(
     .map((name) => resolvedServer(name, servers, "the session's deferred-tool rows list"))
     .flatMap((resolved) => (resolved.kind === "server" ? [resolved.server] : []));
   const carried = [...(snapshot?.servers ?? []), ...listed];
-  const unseen = difference([...servers.names.keys()], carried);
-  if (unseen.length === 0) return;
+  const [unseen] = difference([...servers.names.keys()], carried);
+  if (unseen === undefined) return;
 
-  const keys = unseen.map((form) => servers.names.get(form) ?? form).join(", ");
-  throw new Error(
-    [
-      `${servers.file} names the MCP server ${keys}, none of whose tools the latest ${SNAPSHOT_KIND} row carries`,
-      "or the deferred listing lists; what the harness sends for them follows a handshake no derivation performs",
-      "(GAPS mcp-row-tool); run with --live",
-    ].join(" "),
-  );
+  throw new ExternalRunError({
+    kind: "server",
+    file: servers.file,
+    key: fieldPath(MCP_SERVERS_KEY, servers.names.get(unseen) ?? unseen),
+    effect: `none of whose tools the latest ${SNAPSHOT_KIND} row carries or the deferred listing lists, so what the harness sends for it follows a handshake`,
+    row: "mcp-row-tool",
+  });
 }
 
 // The listed deferred tools the placement lacks, as the harness withdraws them (GAPS `listing-withdrawal`,
@@ -1520,9 +1522,13 @@ function deferredNames(pieces: readonly SystemPiece[]): readonly string[] {
   return piece === undefined ? [] : piece.text.split("\n").slice(1);
 }
 
-// The first setting whose measured effect no profile renders, or whose pair no capture measured, refuses by file,
-// naming its reason.
-function refuseUnrenderable(settings: RequestSettings): void {
+// The settings refuse before anything is composed: the first hook or MCP server the files name that the harness
+// would start outside the process (the derive starts none, and the documents beside it stay read), else the first
+// setting whose measured effect no profile renders, or whose pair no capture measured, by file, naming its reason.
+function refuseSettings(settings: RequestSettings): void {
+  const [run] = settings.externalRuns;
+  if (run !== undefined) throw new ExternalRunError(run);
+
   const [unrenderable] = settings.unrenderable;
   if (unrenderable === undefined) return;
 
@@ -2201,12 +2207,16 @@ function compositionOf(inputs: TurnInputs): HistoryComposition {
  * fixed ones among them, which a resume compares the session's rows against; an image's bytes come from the
  * document's blobs.
  *
+ * @throws {ExternalRunError} a settings file names a hook handler whose output the harness adds as context, a
+ *   plug-in the files leave switched on, or an MCP server the session's rows cannot stand for (the local or
+ *   project scope, or a user-scope server with no tool in the latest snapshot row or the deferred listing): a run
+ *   outside the process the derive never makes
  * @throws {Error} no main trajectory, a compaction request with no prompt or whose history holds no response, a
  *   compacted session under a compaction prompt of another wording, an image naming a blob the document lacks,
  *   rows recording auto mode, a snapshot or deferred-tool row refused by name (a tool it lacks with tool search
  *   off, on a compaction turn, or under the reminders or wrapped-system-turns layout, and one the session also
  *   loaded through ToolSearch, among them), an MCP tool of a plugin's server or beside a loaded tool the listing
- *   lacks, a configured MCP server with no tool in the latest snapshot row or the deferred listing, a withdrawal
+ *   lacks, a withdrawal
  *   with no listing to place it in or on the turn after the harness's own compaction, a settings file out of
  *   shape or unmeasured, or under the continuous history a compaction step or a response without metrics
  */
@@ -2323,7 +2333,7 @@ function composeRequest(
   const opened = openedAt(main, history);
 
   const settings = requestSettings(placement, filled.model);
-  refuseUnrenderable(settings);
+  refuseSettings(settings);
 
   const since = sinceCompaction(main.steps);
   const snapshot = snapshotOf(main, settings.mcpServers);

@@ -11,6 +11,7 @@ import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isDirectorySync, rebased } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
 import type { HomePath, HomeRoot, Placement, Roots, Turn } from "../../contract/records/records.ts";
 import { valueAt } from "../../contract/walk/paths.ts";
 import {
@@ -39,7 +40,8 @@ const TOKEN_COUNT = "token_count";
 
 const TOKEN_COUNT_EXEMPLAR = "event_msg.token_count";
 
-// The key at the top level of config.toml, as the launcher writes it; a profile's or a project's layer is not read.
+// The key at the top level of config.toml, as the launcher writes it; a profile's layer is not read, and a trusted
+// project's layer only for the tables naming a run outside the process (`projectLayerRun`).
 const AUTO_COMPACT_KEY = "model_auto_compact_token_limit";
 
 const CONTEXT_WINDOW_KEY = "model_context_window";
@@ -134,13 +136,13 @@ const PROJECT_DOC_KEY = "project_doc_max_bytes";
 
 const PROJECTS_KEY = "projects";
 
-// A project's trust as the `projects` table marks it (`TrustLevel`); an untrusted one loads no project document.
-type TrustLevel = "trusted" | "untrusted";
+/** A project's trust as the `projects` table marks it (`TrustLevel`); an untrusted one loads no project document. */
+export type TrustLevel = "trusted" | "untrusted";
 
 const TRUST_LEVELS: readonly TrustLevel[] = ["trusted", "untrusted"];
 
 /** The `projects` table as Codex's loader reads it: each entry's `trust_level` under the entry's key, absent where the entry sets none. */
-type ProjectsTable = ReadonlyMap<string, TrustLevel | undefined>;
+export type ProjectsTable = ReadonlyMap<string, TrustLevel | undefined>;
 
 // The fields of a `thread_settings_applied` line whose decoding the rollout reader can fail on (`Err(_) => continue`
 // in `rollout/src/list.rs`, the line then skipped): `ThreadSettingsSnapshot`'s required fields but `cwd` and
@@ -182,21 +184,40 @@ const INERT_KEYS = [
 // The switch of a measured table's entry.
 const ENABLED_KEY = "enabled";
 
-// The keys whose loader shape is a nested typed table this module does not encode (an MCP server's transport rule,
-// `mcp_types.rs`; an app's, a plugin's, a computer-use entry's and a hook handler's fields), so their presence
-// refuses by name: forwarding a value the loader may refuse would derive a request Codex never sends. Each moved
-// nothing in the fence at the one value measured (GAPS `request-settings`); an enabled MCP server moved the tools.
+/** The GAPS row a refusal of a run outside the process names, the hooks file's (trust.ts) included. */
+export const SETTINGS_ROW = "request-settings";
+
+// The tables naming what Codex starts outside the process, each with what a refusal says of it: their presence
+// refuses as `ExternalRunError`, a disabled entry included, in the home's config.toml and in a trusted project's
+// layer alike (the project denylist leaves them to the layer). Each moved nothing in the fence at the one value
+// measured but an enabled MCP server, which moved the tools (GAPS `request-settings`); their loader shapes (an MCP
+// server's transport rule, `mcp_types.rs`; a plugin's and a hook handler's fields) are not encoded here, so no value
+// the loader may refuse is forwarded as a derived request.
+export const EXTERNAL_RUN_TABLES: Readonly<Record<string, Pick<ExternalRun, "kind" | "effect">>> = {
+  mcp_servers: {
+    kind: "server",
+    effect:
+      "a table of MCP servers, each enabled one adding its namespace to the deferred tool namespaces after a handshake (measured: a <tools> block adding mcp__<name>), its transport shape (mcp_types.rs) not encoded here",
+  },
+  hooks: {
+    kind: "hook",
+    effect:
+      "a table of hooks, which Codex runs once reviewed and trusted, the table refusing by presence, whatever its shape (HooksToml, the hooks file's events beside a state map)",
+  },
+  plugins: {
+    kind: "plug-in",
+    effect:
+      "a table of plug-ins, each able to bundle hooks and MCP servers, its loader shape (PluginsConfigToml, a table of typed plugin entries) not encoded here",
+  },
+};
+
+// The keys whose loader shape is a nested typed table this module does not encode (an app's and a computer-use
+// entry's fields), so their presence refuses by name: forwarding a value the loader may refuse would derive a
+// request Codex never sends. Each moved nothing in the fence at the one value measured (GAPS `request-settings`).
 const UNENCODED_TABLES: Readonly<Record<string, string>> = {
-  mcp_servers:
-    "Codex starts each enabled server and adds its namespace to the deferred tool namespaces after a handshake no derivation performs (measured: a <tools> block adding mcp__<name>), " +
-    "and an entry's transport shape (mcp_types.rs) is not encoded here, so use --live",
   apps: "its loader shape (AppsConfigToml, a table of typed app entries) is not encoded here, so use --live",
-  plugins:
-    "its loader shape (PluginsConfigToml, a table of typed plugin entries) is not encoded here, so use --live",
   computer_use:
     "its loader shape (ComputerUseConfigToml, typed per platform) is not encoded here, so use --live",
-  hooks:
-    "its loader shape (HooksToml, fourteen event tables of a handler union) is not encoded here, so use --live",
 };
 
 const MODEL_INSTRUCTIONS_EFFECT =
@@ -617,6 +638,7 @@ export const FORWARDED_KEYS = [
   MEMORIES_KEY,
   ...INERT_KEYS,
   ...Object.keys(REFUSED_KEYS),
+  ...Object.keys(EXTERNAL_RUN_TABLES),
   ...Object.keys(UNENCODED_TABLES),
   ...Object.keys(TOP_SWITCHES),
 ];
@@ -1336,7 +1358,7 @@ function checkedProjects(config: HomeConfig): ProjectsTable | undefined {
 /**
  * The trust the `projects` table gives the active project (`get_active_project`, `ProjectTrustLookup`): the first
  * of `paths` (the cwd by its canonical and its given spelling, then the repository root by both) the table keys
- * exactly, never an ancestor; nothing where the table names none of them or the entry sets no level.
+ * exactly, never an ancestor, its level or none where the entry sets no level; nothing where the table names none.
  */
 export function projectTrust(
   projects: ProjectsTable | undefined,
@@ -1350,6 +1372,19 @@ export function projectTrust(
 /** The keys of a home's config.toml table the launcher forwards into the fence's (`FORWARDED_KEYS`), as laid. */
 export function forwardedConfig(table: Record<string, unknown>): Record<string, unknown> {
   return pick(table, FORWARDED_KEYS);
+}
+
+/** The first run table `table` holds, in the tables' order, as the derive refuses it, under the file `fileOf` names for that key; nothing with none. */
+export function externalRunOf(
+  table: Record<string, unknown>,
+  fileOf: (key: string) => string,
+): ExternalRun | undefined {
+  const found = Object.entries(EXTERNAL_RUN_TABLES).find(([key]) => table[key] !== undefined);
+  if (found === undefined) return undefined;
+
+  const [key, { kind, effect }] = found;
+
+  return { kind, file: fileOf(key), key, effect, row: SETTINGS_ROW };
 }
 
 // A measured switch, its shape checked already: a boolean, or a table whose `enabled` is one, at the loader's
@@ -1649,8 +1684,9 @@ function metadataOf(
   return sortBy(kept, [([key]) => key]);
 }
 
-// The keys Codex refuses to load, the tables this module does not encode, and the keys whose request the derivation
-// has no copy of, each refused by name with the measured effect; then the measured tables' sub-keys.
+// The keys Codex refuses to load, the tables naming a run outside the process, the tables this module does not
+// encode, and the keys whose request the derivation has no copy of, each refused by name with the measured effect;
+// then the measured tables' sub-keys.
 function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
   const table = config.table ?? {};
   if (table[PROFILE_KEY] !== undefined) {
@@ -1658,6 +1694,9 @@ function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
       `${config.path} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex ${CODEX_VERSION} refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
     );
   }
+
+  const run = externalRunOf(table, () => config.path);
+  if (run !== undefined) throw new ExternalRunError(run);
 
   for (const [key, effect] of Object.entries({ ...UNENCODED_TABLES, ...REFUSED_KEYS })) {
     if (table[key] === undefined) continue;
@@ -1677,6 +1716,8 @@ function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
  * config.toml as Codex's loader reads it, whole and before any record is restored or any turn is chosen, since a
  * value the loader refuses stops the resume however the record would settle it and whatever turn was asked.
  *
+ * @throws {ExternalRunError} the file names an MCP server, a hook, or a plugin, which Codex would start outside the
+ * process and the derive never does
  * @throws {Error} a key Codex's loader refuses or one no fenced run measured, named with the key and what Codex
  * reads or sends
  */

@@ -39,7 +39,7 @@ const PERSONAL_SKILL_ROOTS = [".gemini/config/skills", ".agents/skills"];
 
 // What marks the repository root agy walks up to: a `.git` entry (a directory or a linked worktree's file) or a
 // `.jj` directory (measured on 1.6.5 and 1.6.6; a `.jj` file and an `.hg` directory are no root).
-const REPOSITORY_MARKERS: readonly RepositoryMarker[] = [
+export const REPOSITORY_MARKERS: readonly RepositoryMarker[] = [
   GIT_MARKER,
   { name: ".jj", directory: true },
 ];

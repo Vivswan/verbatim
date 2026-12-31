@@ -33,7 +33,7 @@ import {
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
-import { onPath } from "../../../helpers/host/env.ts";
+import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
 import {
   REAL_ENDPOINT,
@@ -422,6 +422,30 @@ test("the prompt follows the end of options, so a text that opens with a dash is
     );
     expect(args.slice(-2)).toEqual(["--", "-v"]);
   });
+});
+
+// The version probe runs the binary on this host, outside any fence, so it carries the switches the env-vars page
+// gives against the binary's own traffic (updates, telemetry, error reports, nonessential traffic, feature flags),
+// the set a run carries, over the parent's own values; the stub exits on one missing, which binary reports.
+test("a claude's --version on PATH runs under the quiet switches a run carries, over the parent's values", async () => {
+  const switches = [
+    "DISABLE_AUTOUPDATER",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_FEATURE_FLAGS",
+  ];
+  const checks = switches.map(
+    (name) => `[ "$${name}" = "1" ] || { echo "${name} is not 1" >&2; exit 5; }`,
+  );
+  const probe = (): Promise<void> =>
+    withStubOnPath(`${checks.join("\n")}\necho "1.2.3 (Claude Code)"`, async () => {
+      expect((await binary())?.version).toBe("1.2.3");
+    });
+  await switches.reduce<() => Promise<void>>(
+    (body, name) => () => withVariable(name, "0", body),
+    probe,
+  )();
 });
 
 test("a claude on PATH that fails or garbles --version is reported with the reason, not taken as absent", async () => {

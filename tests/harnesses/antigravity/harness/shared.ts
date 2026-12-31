@@ -2,9 +2,9 @@
 // database built into it, a hand-authored ATIF fixture parsed, the profile and the values as the derive is handed
 // them, the record extensions stripped from a document so the ATIF fields can be compared on their own, and a
 // document with its steps replaced.
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setInUnsafe, updateIn } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
@@ -39,6 +39,34 @@ export async function withScratch<T>(body: (dir: string) => Promise<T> | T): Pro
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-antigravity-"));
 
   return await body(scratch.path);
+}
+
+/** A trajectory agy has not written: no steps, so a request is the prompt, the settings change, and the turn. */
+export function emptyDocument(): SessionDocument {
+  return {
+    trajectory: {
+      meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+      sessions: [],
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: "fresh",
+          trajectory: { agent: { name: "example-agent", model: { name: "example-model" } } },
+          steps: [],
+        },
+      ],
+      extensions: [],
+    },
+    blobs: new Map(),
+  };
+}
+
+/** Writes each of `files` under `root` at its relative path, the directories made as needed. */
+export function lay(root: string, files: Readonly<Record<string, string>>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
 }
 
 /** The fixture conversation built as a database under `dir`, and its path. */

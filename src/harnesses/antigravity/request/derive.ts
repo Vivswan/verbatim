@@ -43,6 +43,7 @@ import {
 } from "../harness/records.ts";
 import { exemplarRecord } from "../session/retained.ts";
 import { conversationIdOf } from "../session/write.ts";
+import { CONFIG_PATHS, refuseExternalRuns } from "./config.ts";
 import {
   HOME_PATHS,
   placementSkills,
@@ -528,6 +529,8 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
  *
  * @throws {UnwritableDocumentError} the document holds more than one trajectory, or a kept user step's record
  *   holds a scope item that is no slash command, named by the item's path
+ * @throws {ExternalRunError} the placement names a hook whose output enters the first model call, an MCP server, or
+ *   a plug-in, which agy would start outside the process and the derive never does
  * @throws {Error} the placement's harness home is not its user home, the trajectory names no model and the slots give
  *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, either renders a year
  *   outside 0000 to 9999 in local or UTC time, the profile holds no compaction request for a compaction turn, the
@@ -552,6 +555,7 @@ export function deriveRequest(
   }
   // agy has one home, which the home slot already filled; a placement with two is for a run it cannot make.
   homeOf(placement);
+  refuseExternalRuns(placement);
   const model = slots.model ?? modelOf(document.trajectory);
   if (model === undefined) {
     throw new Error("the trajectory names no model, so there is no model to ask for");
@@ -615,7 +619,7 @@ export function deriveRequest(
   return withOrigins(request, originsOf(request));
 }
 
-/** What agy reads under its home for a request: its rule files and folder and its skill roots; the workspace's own are read whole. */
+/** What agy reads under its home for a request: its rule files and folder, its skill roots, and its hooks and MCP files; the workspace's own are read whole. */
 export function placementPaths(): readonly HomePath[] {
-  return HOME_PATHS;
+  return [...HOME_PATHS, ...CONFIG_PATHS];
 }

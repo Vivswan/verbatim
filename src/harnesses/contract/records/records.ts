@@ -107,6 +107,21 @@ export function spelledUnder(base: string, path: string): string {
 }
 
 /**
+ * The path the harness names for the host path `path`: one under the laid tree is spelled under the claimed
+ * workspace, except under a home that sits inside the tree, which is laid at its own path; any other path as given.
+ * The inverse of `laidPath` for a path the tree holds.
+ */
+export function claimedHostPath(placement: Placement, path: string): string {
+  const { tree } = placement;
+  if (!within(tree, path)) return path;
+
+  const homes = [placement.home, placement.userHome];
+  if (homes.some((home) => home !== tree && within(tree, home) && within(home, path))) return path;
+
+  return claimedPath(placement, { root: "workspace", path: relative(tree, path) });
+}
+
+/**
  * The path on this host holding what the harness names at `named`: one spelled under the workspace's recorded
  * spelling is the tree's (a trailing separator on the workspace changes nothing; a `..` in it is kept as spelled,
  * never collapsed ahead of the links the kernel would follow); any other path as it is, a path under a home that

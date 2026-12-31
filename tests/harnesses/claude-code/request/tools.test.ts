@@ -1155,7 +1155,8 @@ test(
       // refuses by file; a delta row listing one of its tools as deferred counts, and the control's list stands.
       configureMcpServers(placement, "example");
       expect(() => sent(controlRow)).toThrow(
-        `${configFile} names the MCP server example, none of whose tools the latest prompt_snapshot row carries or the deferred listing lists`,
+        `${configFile} sets mcpServers.example, none of whose tools the latest prompt_snapshot row carries or the deferred listing lists, ` +
+          "so what the harness sends for it follows a handshake; the derive starts no MCP server outside the process (GAPS mcp-row-tool); run with --live",
       );
       const listed = withStepBeforeLast(
         read,
@@ -1167,7 +1168,7 @@ test(
       );
       expect(sent(controlRow, own, turn, listed)).toEqual(control);
       configureMcpServers(placement, "example", "docs");
-      expect(() => sent(row)).toThrow("names the MCP server docs, none of whose tools");
+      expect(() => sent(row)).toThrow("sets mcpServers.docs, none of whose tools");
 
       // Unmeasured and refused: a plugin's server, read on the segment before the first separator of a name no
       // configured server prefixes (a configured server named `plugin` keeps its tool), and an MCP name with no

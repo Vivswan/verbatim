@@ -14,10 +14,13 @@
 // the betas switch.
 
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { attempt } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import { PINNED_AT_ANY_STRING } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
+import { ExternalRunError } from "../../../../src/harnesses/contract/harness/harness.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
@@ -76,10 +79,10 @@ const READ_KEYS: readonly (readonly [string, readonly JsonValue[]])[] = [
   ["useAutoModeDuringPlan", [false, true]],
 ];
 
-// The keys a capture showed moving the body in a way no profile renders, each at a value measured, with the name
-// the entry carries and a phrase of the effect it names: a SessionStart hook's output leads the environment message
-// (a silent one moved nothing, which the derive cannot know without running it).
-const UNRENDERABLE_KEYS: readonly (readonly [string, JsonValue, string, RegExp])[] = [
+// The keys naming a run outside the process, each at a value measured, with the key the run names and a phrase of
+// its effect: a SessionStart hook's output leads the environment message (a silent one moved nothing, which the
+// derive cannot know without running it).
+const EXTERNAL_RUN_KEYS: readonly (readonly [string, JsonValue, string, RegExp])[] = [
   [
     "hooks",
     { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] },
@@ -169,7 +172,6 @@ const REFUSED_KEYS = [
   "enableAllProjectMcpServers",
   "enableArtifact",
   "enabledMcpjsonServers",
-  "enabledPlugins",
   "enforceAnthropicSignIn",
   "enforceAvailableModels",
   "externalEditorContext",
@@ -812,7 +814,7 @@ const REFUSED_VARIABLES = [
   "VERTEX_REGION_CLAUDE_HAIKU_5_5",
 ];
 
-test("every top-level key the index names is read or refused by name as the census says: a read key leaves no effect at every value measured, an unrenderable one comes back with its entry, an unknown key refuses by name", async () => {
+test("every top-level key the index names is read or refused by name as the census says: a read key leaves no effect at every value measured, one naming a run comes back as its external run, an unknown key refuses by name", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     for (const [key, values] of READ_KEYS) {
@@ -823,14 +825,17 @@ test("every top-level key the index names is read or refused by name as the cens
         );
       }
     }
-    for (const [key, value, name, effect] of UNRENDERABLE_KEYS) {
+    for (const [key, value, name, effect] of EXTERNAL_RUN_KEYS) {
       set(files.user, { [key]: value });
-      expect(requestSettings(placement).unrenderable, key).toEqual([
+      const settings = requestSettings(placement);
+      expect(settings.unrenderable, key).toEqual([]);
+      expect(settings.externalRuns, key).toEqual([
         {
-          name,
-          value: key === "hooks" ? "command" : JSON.stringify(value),
+          kind: "hook",
           file: files.user,
+          key: name,
           effect: expect.stringMatching(effect),
+          row: "settings-files",
         },
       ]);
     }
@@ -962,6 +967,7 @@ test("every documented variable is read or refused by name as the census says; a
       attribution: undefined,
       workflowsOff: undefined,
       unrenderable: [],
+      externalRuns: [],
       mcpServers: { file: files.config, names: new Map() },
       deviceId: "",
       directories: [],
@@ -973,9 +979,10 @@ test("every documented variable is read or refused by name as the census says; a
 // the fence, GAPS mcp-row-tool), each matched by the form its tools' names carry, a character outside letters,
 // digits, `_` and `-` as `_` (the permissions page: `my.server` writes `mcp__my_server__*`): the local scope, the
 // config file's entry for the workspace with its servers or its per-project toggles, and the project scope, the
-// workspace's .mcp.json, which the harness loads under -p without asking (the MCP page), are unmeasured and refuse
-// by file; an entry for another workspace counts for nothing.
-test("the config file names its MCP servers in their tool-name form and the device id; two keys of one form, a non-object, the workspace's entry with servers or toggles, and a .mcp.json with servers refuse; another workspace's entry passes", async () => {
+// workspace's .mcp.json, which the harness loads under -p without asking (the MCP page), are unmeasured and start
+// servers no row stands for, so they come back as external runs, which the derive refuses and the launch's shell
+// rule reads past; an entry for another workspace counts for nothing.
+test("the config file names its MCP servers in their tool-name form and the device id; two keys of one form and a non-object refuse; the workspace's entry and a .mcp.json with servers come back as runs; another workspace's entry passes", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     const projectFile = join(placement.tree, ".mcp.json");
@@ -1013,18 +1020,30 @@ test("the config file names its MCP servers in their tool-name form and the devi
     for (const key of ["mcpServers", "disabledMcpServers", "enabledMcpServers"]) {
       const entry = key === "mcpServers" ? { example: server } : ["example"];
       set(files.config, { projects: { [placement.workspace]: { [key]: entry } } });
-      expect(() => requestSettings(placement), key).toThrow(
-        `${files.config} sets ${key} under projects for this workspace, the local scope`,
-      );
+      expect(requestSettings(placement).externalRuns, key).toEqual([
+        {
+          kind: "server",
+          file: files.config,
+          key: `projects[${JSON.stringify(placement.workspace)}].${key}`,
+          effect: expect.stringContaining("the local scope"),
+          row: "mcp-row-tool",
+        },
+      ]);
     }
 
     set(files.config, undefined);
     set(projectFile, { mcpServers: {} });
     expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
     set(projectFile, { mcpServers: { shared: server } });
-    expect(() => requestSettings(placement)).toThrow(
-      `${projectFile} names MCP servers, the project scope`,
-    );
+    expect(requestSettings(placement).externalRuns).toEqual([
+      {
+        kind: "server",
+        file: projectFile,
+        key: "mcpServers",
+        effect: expect.stringContaining("the project scope"),
+        row: "mcp-row-tool",
+      },
+    ]);
   });
 });
 
@@ -1073,9 +1092,9 @@ test("a fault names its field in the record grammar, an object key of digits as 
     expect(() => requestSettings(placement)).toThrow(
       "hooks.SessionStart[0].hooks: a required property",
     );
-    set(files.project, { hooks: { SessionStart: [{ hooks: [{ type: "command" }] }] } });
+    set(files.project, { hooks: { SessionStart: [{ hooks: ["echo probe"] }] } });
     expect(() => requestSettings(placement)).toThrow(
-      "hooks.SessionStart[0].hooks[0].command: a required property",
+      "hooks.SessionStart[0].hooks[0]: must be object",
     );
     set(files.project, "{");
     expect(() => requestSettings(placement)).toThrow(`${files.project} is not JSON`);
@@ -1173,39 +1192,52 @@ test("the three files merge in order for a variable, the user file first, and th
 
 // The captures measured each effect alone and one user file carrying every key at once (workflows on, a silent
 // hook, no betas switch), which drew the sum of the single effects and nothing more; the three-file combination
-// below is the reader's own order, not a captured body. A later file's switch word stands over an earlier one's, as
-// the harness merges variables; an empty hook group and an empty SessionStart list left the file read and moved
-// nothing; the attribution strings and the workflows switch in one file are followed, not refused.
-test("the measured effects come back as each file's hook, then the merged betas and teams switches; a later file's off-word leaves no betas entry, an empty hook group or list none, and the followed keys no entry", async () => {
+// below is the reader's own order, not a captured body. A hook handler under a context-adding event comes back as
+// an external run per file and event, in file order, which the derive refuses by the first; an empty hook group
+// and an empty list left the file read and moved nothing; a later file's switch word stands over an earlier one's,
+// as the harness merges variables; the attribution strings and the workflows switch in one file are followed.
+test("a hook handler under a context-adding event comes back as each file's external run, the merged switches as unrenderable entries; a later off-word leaves no betas entry, an empty group or list no run, a followed key no entry", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
+    const hook = { hooks: [{ type: "command", command: "true" }] };
     set(files.user, {
       attribution: { commit: "", pr: "" },
-      hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] },
+      hooks: { SessionStart: [hook], PostModelSwitch: [hook] },
       enableWorkflows: false,
       env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1", [TEAMS_VARIABLE]: "1" },
     });
     set(files.project, {
-      hooks: { SessionStart: [] },
+      hooks: { SessionStart: [], UserPromptSubmit: [hook] },
       env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "0" },
     });
     set(files.local, {
       hooks: {
         SessionStart: [{ hooks: [] }, { hooks: [{ type: "command", command: "echo probe" }] }],
+        UserPromptExpansion: [hook],
       },
     });
     const names = (): (readonly [string, string])[] =>
       requestSettings(placement).unrenderable.map(({ name, file }) => [name, file]);
-    expect(names()).toEqual([
+    const runs = (): (readonly [string | undefined, string])[] =>
+      requestSettings(placement).externalRuns.map(({ key, file }) => [key, file]);
+    expect(runs()).toEqual([
       ["hooks.SessionStart", files.user],
+      ["hooks.PostModelSwitch", files.user],
+      ["hooks.UserPromptSubmit", files.project],
       ["hooks.SessionStart", files.local],
-      [TEAMS_VARIABLE, files.user],
+      ["hooks.UserPromptExpansion", files.local],
     ]);
+    expect(requestSettings(placement).externalRuns[0]).toEqual({
+      kind: "hook",
+      file: files.user,
+      key: "hooks.SessionStart",
+      effect: "whose hook's output leads the environment message (a command hook measured)",
+      row: "settings-files",
+    });
+    expect(names()).toEqual([[TEAMS_VARIABLE, files.user]]);
 
     set(files.project, { env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" } });
     expect(names()).toEqual([
-      ["hooks.SessionStart", files.user],
-      ["hooks.SessionStart", files.local],
       ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", files.project],
       [TEAMS_VARIABLE, files.user],
     ]);
@@ -1214,6 +1246,7 @@ test("the measured effects come back as each file's hook, then the merged betas 
     set(files.project, undefined);
     set(files.local, undefined);
     expect(requestSettings(placement).unrenderable).toEqual([]);
+    expect(requestSettings(placement).externalRuns).toEqual([]);
   });
 });
 
@@ -1381,5 +1414,70 @@ test("the betas switch refuses naming the user settings file, the one the live p
     );
     set(files.user, env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "0" }));
     expect(anthropic.render(at(foreign))).toEqual(control);
+  });
+});
+
+// The derive starts nothing outside the process (GAPS settings-files, mcp-row-tool): a settings file naming a
+// hook handler whose output the harness adds as context, or an MCP server the session's rows cannot stand for,
+// refuses as ExternalRunError naming the file and key and pointing at --live, where the live run lays the file and
+// leaves the run to the harness; the same placement without them derives with the workspace's CLAUDE.md quoted, so
+// the refusal is about the run, never about the documents beside it. A handler of another documented type, or with
+// the page's other fields, refuses the same way rather than as a shape outside the measured settings.
+test("a hook handler or a project-scope MCP server refuses the derive as ExternalRunError naming the file and key and pointing at --live; the same placement without them derives with the CLAUDE.md quoted", async () => {
+  const foreign = foreignDocument();
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    const { files, set, at, placement } = lab;
+    const rule = "Answer in one short line.";
+    writeFileSync(join(placement.tree, "CLAUDE.md"), `# Example project\n\n${rule}\n`);
+    const quoted = (): string => JSON.stringify(anthropic.render(at(foreign)));
+    expect(quoted()).toContain(rule);
+
+    const hook = { hooks: [{ type: "command", command: "echo probe" }] };
+    set(files.project, { hooks: { SessionStart: [hook] } });
+    const [refused] = attempt(() => at(foreign));
+    expect(refused).toBeInstanceOf(ExternalRunError);
+    expect((refused as Error).message).toBe(
+      `${files.project} sets hooks.SessionStart, whose hook's output leads the environment message (a command hook measured); the derive starts no hook outside the process (GAPS settings-files); run with --live, which leaves it to the harness`,
+    );
+    set(files.project, { hooks: { UserPromptSubmit: [hook] } });
+    expect(() => at(foreign)).toThrow(
+      `${files.project} sets hooks.UserPromptSubmit, whose hook's output the hooks page says is added as context beside the prompt; the derive starts no hook outside the process`,
+    );
+    const timed = { type: "command", command: "echo probe", timeout: 5, statusMessage: "probing" };
+    const prompted = { type: "prompt", prompt: "Summarize the session.", model: "haiku" };
+    set(files.project, { hooks: { UserPromptSubmit: [{ hooks: [timed, prompted] }] } });
+    expect(attempt(() => at(foreign))[0]).toBeInstanceOf(ExternalRunError);
+    // A plug-in the file enables is a run too (the settings reference's enabledPlugins), named by its entry; one
+    // switched off enables nothing.
+    set(files.project, { enabledPlugins: { "example@local": true } });
+    const [plugged] = attempt(() => at(foreign));
+    expect(plugged).toBeInstanceOf(ExternalRunError);
+    expect((plugged as ExternalRunError).run).toMatchObject({
+      kind: "plug-in",
+      file: files.project,
+      key: 'enabledPlugins["example@local"]',
+    });
+    set(files.project, { enabledPlugins: { "example@local": false } });
+    expect(quoted()).toContain(rule);
+    // The switches merge in file order: a project file's off stands over the user file's on, and the reverse refuses
+    // by the project file.
+    set(files.user, { enabledPlugins: { "example@local": true } });
+    expect(quoted()).toContain(rule);
+    set(files.user, { enabledPlugins: { "example@local": false } });
+    set(files.project, { enabledPlugins: { "example@local": true } });
+    expect((attempt(() => at(foreign))[0] as ExternalRunError).run).toMatchObject({
+      file: files.project,
+    });
+    set(files.user, undefined);
+
+    set(files.project, undefined);
+    const projectFile = join(placement.tree, ".mcp.json");
+    set(projectFile, { mcpServers: { shared: { type: "stdio", command: "node" } } });
+    expect(() => at(foreign)).toThrow(
+      `${projectFile} sets mcpServers, the project scope, which the harness loads without asking under -p (the MCP page) and no capture measured; the derive starts no MCP server outside the process (GAPS mcp-row-tool); run with --live`,
+    );
+    set(projectFile, undefined);
+    expect(quoted()).toContain(rule);
   });
 });

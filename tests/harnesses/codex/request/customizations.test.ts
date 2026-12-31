@@ -441,6 +441,36 @@ test("a tree that is the user home lists its .agents/skills as the home's root a
   );
 });
 
+// The skills walk ends where a marker lookup fails otherwise than by absence (ext/skills/src/host_roots.rs: an
+// inconclusive nearer marker must not expose a parent repository's skills), while the AGENTS.md walk passes such a
+// lookup over (agents_md.rs, FindUpErrorPolicy::Ignore): under a parent marked by `.git/HEAD`, a checkout whose
+// `.git` is a regular file lists no parent skill and quotes the parent's document.
+test("a marker lookup failing under a file ends the skills walk at that directory while the AGENTS.md walk passes it", async () => {
+  await withPlacement(
+    {
+      "home/config.toml": 'project_root_markers = [".git/HEAD"]\n',
+      "workspace/.git/HEAD": "ref: refs/heads/main\n",
+      "workspace/AGENTS.md": "# Parent document\n",
+      "workspace/.agents/skills/parent-only/SKILL.md":
+        "---\nname: parent-only\ndescription: Lists under the parent alone.\n---\n",
+      "workspace/checkout/.git": "gitdir: /nowhere\n",
+    },
+    async (placement) => {
+      const checkout = {
+        ...placement,
+        workspace: join(placement.workspace, "checkout"),
+        tree: join(placement.tree, "checkout"),
+      };
+      const all = JSON.stringify(
+        inputOf(await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, checkout, {})),
+      );
+
+      expect(all).toContain("# Parent document");
+      expect(all).not.toContain("parent-only");
+    },
+  );
+});
+
 // A home root the fence lays as a copy keeps its configured path: two configured roots linked to one directory
 // outside both are two roots inside the fence, each with the skill, where a derive that named them by their host
 // target kept one.
@@ -623,3 +653,25 @@ test.each(UNREADABLE_ROOTS)(
     });
   },
 );
+
+// A relative marker is resolved in the harness's coordinates and mapped once: with the tree laid under the claim's
+// own path, the tree's `.git` is the claim's, so the claim is the root and nothing above the tree on this host is
+// read.
+test("a claim above the tree's own path on this host is the root when the tree holds the marker, the host's parent document never read", async () => {
+  await withPlacement(
+    {
+      "AGENTS.md": "# Above the tree\n",
+      "workspace/.git/HEAD": "ref: refs/heads/main\n",
+      "workspace/AGENTS.md": "# The tree\n",
+    },
+    async (placement) => {
+      const claimed = { ...placement, workspace: dirname(placement.tree) };
+      const all = JSON.stringify(
+        inputOf(await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, claimed, {})),
+      );
+
+      expect(all).toContain("# The tree");
+      expect(all).not.toContain("# Above the tree");
+    },
+  );
+});

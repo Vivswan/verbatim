@@ -403,7 +403,11 @@ export interface Harness {
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
    * are read from `placement` by the plug-in's own rules, each from the root the harness reads it under; the sandbox
-   * and the CLI pass those directories. `profile` arrives as built, its slots marked: the plug-in fills what it
+   * and the CLI pass those directories. The derive starts nothing the placement configures: no hook, MCP server, or
+   * plug-in it names runs, and where the request would depend on one's output the plug-in refuses with
+   * `ExternalRunError`, naming the file and key, while the documents beside it stay read; `--live` leaves it to the
+   * harness; the one program a derive runs is the slot rules' `git rev-parse` over the tree, under no user
+   * configuration (`gitEnvironment`). `profile` arrives as built, its slots marked: the plug-in fills what it
    * clones (`fillProfile`, with its own `slotSite`) and cuts the structure it regenerates in the marked text, where
    * no value can spell a boundary, filling the pieces around it (`fillText`, `fillSpliced`). `slots` holds every
    * value for the request, the rules' answers for the placement with the caller's fixed ones over them (the CLI's
@@ -545,6 +549,50 @@ export class WriteAfterDropError extends Error {
     super(message, { cause });
     this.name = "WriteAfterDropError";
     this.dropped = dropped;
+  }
+}
+
+/** What a harness would start outside the process for a request: a hook, an MCP server, or a plug-in. */
+export type ExternalRunKind = "hook" | "server" | "plug-in";
+
+/** What every run carries: the file naming it, what that entry can contribute to the request, in the plug-in's words, and the GAPS row that measured or sourced that. */
+interface NamedRun {
+  readonly file: string;
+  readonly effect: string;
+  readonly row: string;
+}
+
+/**
+ * One thing the harness would start outside the process, as a placement names it: a hook or an MCP server under
+ * the key the file names it by; a plug-in under its key where a table names it, or by its manifest file alone.
+ */
+export type ExternalRun =
+  | (NamedRun & { readonly kind: "hook" | "server"; readonly key: string })
+  | (NamedRun & { readonly kind: "plug-in"; readonly key?: string });
+
+const RUN_NOUNS: Readonly<Record<ExternalRunKind, string>> = {
+  hook: "hook",
+  server: "MCP server",
+  "plug-in": "plug-in",
+};
+
+/**
+ * The request depends on the output of something the harness would start outside the process, which the derive
+ * never runs: refused where the placement is read, before anything is composed, the file and key named and
+ * `--live` pointed at, which leaves it to the harness, `without` the flags a live run cannot take (the CLI names
+ * them). The refusal fires on the entry's presence, so it never says the harness starts it.
+ */
+export class ExternalRunError extends Error {
+  readonly run: ExternalRun;
+
+  constructor(run: ExternalRun, without: readonly string[] = []) {
+    const named = run.key === undefined ? run.file : `${run.file} sets ${run.key}`;
+    const left = without.length === 0 ? "" : `, without ${without.join(" and ")}`;
+    super(
+      `${named}, ${run.effect}; the derive starts no ${RUN_NOUNS[run.kind]} outside the process (GAPS ${run.row}); run with --live${left}, which leaves it to the harness`,
+    );
+    this.name = "ExternalRunError";
+    this.run = run;
   }
 }
 

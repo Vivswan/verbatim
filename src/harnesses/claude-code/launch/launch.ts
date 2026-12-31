@@ -12,7 +12,7 @@ import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject, jsonFileOf } from "../../../shared/json.ts";
 import type {
   CompactInput,
   ContinuousInput,
@@ -31,7 +31,7 @@ import {
 import type { Endpoint, Roots } from "../../contract/records/records.ts";
 import { isDefaultLayout } from "../../contract/records/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder, SETTINGS_FILE } from "../harness/records.ts";
-import { jsonFileOf, placedDirectory } from "../request/settings.ts";
+import { placedDirectory } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
 import { firstChainRow, lastRowEffort, readRows } from "../store/rows.ts";
 
@@ -164,6 +164,8 @@ export const {
   binary: BINARY_NAME,
   versionLine: VERSION_LINE,
   platform: platformPackage,
+  // The version probe runs on this host, outside any fence, under the quiet switches a run carries.
+  versionEnv: () => QUIET_VARIABLES,
 });
 
 // The variable is set only off the default layout, so a default install's run keeps its config file where the

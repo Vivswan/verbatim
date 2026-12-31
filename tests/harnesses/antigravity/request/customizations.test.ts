@@ -3,8 +3,8 @@
 // ignores, a cut at the wrong byte, or a name collision resolved the other way would pass every other test and only
 // show as a live diff.
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import {
   HOME_PATHS,
   placementSkills,
@@ -13,7 +13,7 @@ import {
 } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { repositoryDirectories } from "../../../../src/shared/fs.ts";
-import { withScratch } from "../harness/shared.ts";
+import { lay, withScratch } from "../harness/shared.ts";
 
 const PREAMBLE =
   "The following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\n" +
@@ -21,13 +21,6 @@ const PREAMBLE =
 const CONDITIONAL =
   "The following are conditional rules, formatted as: - [absolute path]: [description].\n" +
   "The description provides conditions under which the rule applies. If you believe a rule should apply, view the file for further instructions.\n";
-
-function lay(root: string, files: Readonly<Record<string, string>>): void {
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-}
 
 function skill(name: string, description?: string): string {
   const line = description === undefined ? "" : `description: ${description}\n`;

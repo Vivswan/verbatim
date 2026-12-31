@@ -3,17 +3,22 @@
 // and the home's config.toml settle, each rendered into the body as a fenced run of 0.180.0 measured Codex sends
 // it. The rollouts and profiles are the hand-authored fixtures under tests/fixtures/sessions/codex.
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { Buffer } from "node:buffer";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { omit, pick } from "es-toolkit";
+import { attempt, omit, pick } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { CODEX_VERSION } from "../../../../src/harnesses/codex/harness/records.ts";
-import type { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
+import {
+  type ExternalRun,
+  ExternalRunError,
+} from "../../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
@@ -24,7 +29,7 @@ import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { planted, without } from "../../census/record-contract.ts";
-import { PROFILE, readFixtureDocument, withSteps } from "../harness/fixtures.ts";
+import { PROFILE, readFixtureDocument, withRoot, withSteps } from "../harness/fixtures.ts";
 import {
   bodyOf,
   FIXTURES,
@@ -45,6 +50,16 @@ import {
 } from "./helpers.ts";
 
 const GO_ON: Turn = { type: "user", text: "Go on." };
+
+// The placement tests start from a stepless document the walk admits whole, no model name on it since a stepless
+// document writes no turn context to carry one (NO_TURN_LINE), and name the model through the slot, as the CLI's
+// request does after its one drop (`requestFor`).
+const stepless = () =>
+  withRoot(fresh(), (root) => ({
+    ...root,
+    trajectory: { ...root.trajectory, agent: { name: "codex" } },
+  }));
+const NAMED = { ...RECORDED, model: "m" };
 
 // A fresh thread's one exchange, the reply's usage summing to `total`, then a developer message after it where
 // `trailing` says so.
@@ -874,27 +889,25 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       '[mcp_servers.docs]\ncommand = "docs-server"\n',
-      "sets mcp_servers; Codex starts each enabled server and adds its namespace to the deferred tool namespaces after a handshake no derivation performs (measured: a <tools> block adding mcp__<name>)",
+      "sets mcp_servers, a table of MCP servers, each enabled one adding its namespace to the deferred tool namespaces after a handshake (measured: a <tools> block adding mcp__<name>), " +
+        "its transport shape (mcp_types.rs) not encoded here; the derive starts no MCP server outside the process (GAPS request-settings); run with --live, which leaves it to the harness",
     ],
     [
       '[mcp_servers.docs]\ncommand = "docs-server"\nenabled = false\n',
-      "sets mcp_servers; Codex starts each enabled server",
+      "sets mcp_servers, a table of MCP servers",
     ],
     [
       "[apps._default]\nenabled = false\n",
       "sets apps; its loader shape (AppsConfigToml, a table of typed app entries) is not encoded here, so use --live",
     ],
-    [
-      '[plugins."example@local"]\nenabled = false\n',
-      "sets plugins; its loader shape (PluginsConfigToml, a table of typed plugin entries) is not encoded here, so use --live",
-    ],
+    ['[plugins."example@local"]\nenabled = false\n', "sets plugins, a table of plug-ins"],
     [
       '[computer_use]\ndefault_app_access = "deny"\n',
       "sets computer_use; its loader shape (ComputerUseConfigToml, typed per platform) is not encoded here, so use --live",
     ],
     [
       "[hooks.state.example]\nenabled = false\n",
-      "sets hooks; its loader shape (HooksToml, fourteen event tables of a handler union) is not encoded here, so use --live",
+      "sets hooks, a table of hooks, which Codex runs once reviewed and trusted, the table refusing by presence, whatever its shape (HooksToml, the hooks file's events beside a state map); the derive starts no hook outside the process",
     ],
     [
       "[agents]\nmax_threads = 2\nmax_concurrent_threads_per_session = 2\n",
@@ -1544,6 +1557,7 @@ test("project_root_markers decide the project root the AGENTS.md walk starts fro
         "workspace/.git/HEAD": "ref: refs/heads/main\n",
         "workspace/AGENTS.md": "# Parent\n",
         "workspace/.hg/requires": "\n",
+        "workspace/~/.codex/keep": "",
         "workspace/sub/AGENTS.md": "# Child\n",
         "home/config.toml": config,
       },
@@ -1569,6 +1583,8 @@ test("project_root_markers decide the project root the AGENTS.md walk starts fro
   expect(await agentsBlock("project_root_markers = []\n")).not.toContain("# Parent");
   expect(await agentsBlock("project_root_markers = []\n")).toContain("# Child");
   expect(await agentsBlock('project_root_markers = [".svn"]\n')).not.toContain("# Parent");
+  // The AGENTS.md walk joins a marker literally (PathUri::join), so `~/.codex` names the parent's own `~` folder.
+  expect(await agentsBlock('project_root_markers = ["~/.codex"]\n')).toContain("# Parent");
 });
 
 // Codex's usage boundary sits after the last model item on a resumed thread (`reset_last_usage_boundary` in
@@ -1879,5 +1895,390 @@ test("the skills listing refuses by name where a configured window's budget woul
     ).rejects.toThrow(
       `marks the project untrusted and ${join(laid.workspace, ".agents", "skills")} holds 1 skill(s); whether Codex lists an untrusted project's skills is unmeasured`,
     );
+  });
+});
+
+/** The run a derive refuses with, as ExternalRunError; a derive that does not refuse fails here. */
+function refusedRun(derive: () => unknown): ExternalRun {
+  const [refused] = attempt(derive);
+  expect(refused).toBeInstanceOf(ExternalRunError);
+
+  return (refused as ExternalRunError).run;
+}
+
+// The derive starts nothing outside the process (GAPS request-settings): a run table in the home's config.toml
+// refuses as ExternalRunError naming the file and key and pointing at --live, where the launcher forwards the key
+// and Codex starts it; a project layer's .codex/config.toml, which 0.180.0 loads where the
+// projects table trusts its directory, the project root the markers find, or the checkout root
+// (decision_for_dir, an entry without a level deciding nothing), refuses the same way, while an unmarked or
+// untrusted layer is disabled on both sides, and the control derives with the AGENTS.md quoted. A layer file that
+// cannot be read stops Codex whatever the trust; a missing one is an empty layer.
+test("a run table refuses as ExternalRunError from the home's config.toml and from a layer trusted by its directory, the marker root past a level-less entry, or the checkout root; an untrusted layer and one without a run table derive", async () => {
+  const layer = '[mcp_servers.docs]\ncommand = "docs-server"\n';
+  await withPlacement(
+    {
+      "workspace/AGENTS.md": "# Example project\n\nAnswer briefly.\n",
+      "workspace/.codex/config.toml": layer,
+    },
+    (placement) => {
+      const home = join(placement.home, "config.toml");
+      const layerFile = join(placement.tree, ".codex", "config.toml");
+      const project = (key: string, level?: string): string =>
+        `[projects.${JSON.stringify(key)}]\n${level === undefined ? "" : `trust_level = "${level}"\n`}`;
+      const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+      const quoted = (): string => JSON.stringify(inputOf(derive()));
+      const configure = (...lines: string[]): void =>
+        writeFileSync(home, ["model_auto_compact_token_limit = 1000000", ...lines, ""].join("\n"));
+      const runOf = (): ExternalRun => refusedRun(derive);
+
+      expect(quoted()).toContain("Answer briefly.");
+      configure('[plugins."example@local"]\nenabled = false');
+      expect(runOf()).toMatchObject({ kind: "plug-in", file: home, key: "plugins" });
+      configure(project(placement.workspace, "untrusted"));
+      expect(() => derive()).not.toThrow();
+
+      configure(project(placement.workspace, "trusted"));
+      const [refused] = attempt(derive);
+      expect(refused).toBeInstanceOf(ExternalRunError);
+      expect((refused as Error).message).toBe(
+        `${join(placement.workspace, ".codex", "config.toml")} sets mcp_servers, a table of MCP servers, ` +
+          "each enabled one adding its namespace to the deferred tool namespaces after a handshake (measured: a <tools> block adding mcp__<name>), " +
+          "its transport shape (mcp_types.rs) not encoded here; the derive starts no MCP server outside the process (GAPS request-settings); run with --live, which leaves it to the harness",
+      );
+      writeFileSync(layerFile, "# a layer naming no run\n");
+      expect(quoted()).toContain("Answer briefly.");
+
+      // The layer's trust: a level-less entry for the workspace decides nothing, so the marker root's trusted entry
+      // decides; an explicit untrusted level on the workspace disables the layer.
+      const root = dirname(placement.tree);
+      mkdirSync(join(root, ".hg"), { recursive: true });
+      mkdirSync(join(root, ".codex"), { recursive: true });
+      writeFileSync(join(root, ".codex", "config.toml"), "# a root layer naming no run\n");
+      writeFileSync(layerFile, "[hooks.state.example]\nenabled = false\n");
+      configure(
+        'project_root_markers = [".hg"]',
+        project(placement.workspace),
+        project(root, "trusted"),
+      );
+      expect(runOf()).toMatchObject({
+        kind: "hook",
+        file: join(placement.workspace, ".codex", "config.toml"),
+        key: "hooks",
+      });
+      configure(
+        'project_root_markers = [".hg"]',
+        project(placement.workspace, "untrusted"),
+        project(root, "trusted"),
+      );
+      expect(() => derive()).not.toThrow();
+
+      // The root's own layer is walked first and refuses through the root's trust.
+      writeFileSync(
+        join(root, ".codex", "config.toml"),
+        '[plugins."example@local"]\nenabled = false\n',
+      );
+      expect(runOf()).toMatchObject({
+        kind: "plug-in",
+        file: join(root, ".codex", "config.toml"),
+        key: "plugins",
+      });
+      configure('project_root_markers = [".hg"]', project(root, "untrusted"));
+      expect(() => derive()).not.toThrow();
+      writeFileSync(join(root, ".codex", "config.toml"), "");
+
+      // A directory at the layer file's path cannot be read and stops Codex, trusted or not; bytes that are not
+      // UTF-8 do too; an absent file is an empty layer.
+      configure(project(placement.workspace, "untrusted"));
+      rmSync(layerFile);
+      mkdirSync(layerFile);
+      expect(() => derive()).toThrow(/EISDIR/);
+      rmSync(layerFile, { recursive: true });
+      writeFileSync(join(placement.tree, ".codex", "settings"), "");
+      symlinkSync(join(placement.tree, ".codex", "settings", "config.toml"), layerFile);
+      expect(() => derive()).toThrow(/ENOTDIR/);
+      rmSync(layerFile);
+      writeFileSync(layerFile, Buffer.from([0x23, 0x20, 0xff, 0x0a]));
+      expect(() => derive()).toThrow(`${layerFile} is not UTF-8`);
+      rmSync(layerFile);
+      expect(() => derive()).not.toThrow();
+
+      // A `.git` directory without HEAD is no project root (discover_project_root): the walk passes it and the
+      // marker root's trust reaches the layer; with a HEAD inside, the tree is its own root and that trust does not.
+      writeFileSync(layerFile, layer);
+      mkdirSync(join(placement.tree, ".git"), { recursive: true });
+      configure('project_root_markers = [".git", ".hg"]', project(root, "trusted"));
+      expect(runOf()).toMatchObject({ kind: "server", file: layerFile, key: "mcp_servers" });
+      writeFileSync(join(placement.tree, ".git", "HEAD"), "ref: refs/heads/main\n");
+      expect(() => derive()).not.toThrow();
+
+      // An absolute marker names its own path (absolutize), so standing anywhere it makes the tree its own root and
+      // the parent's trusted layer is never read; the same marker spelled beside each directory reaches the parent.
+      rmSync(join(placement.tree, ".git"), { recursive: true });
+      writeFileSync(join(root, "MARK"), "");
+      writeFileSync(join(root, ".codex", "config.toml"), layer);
+      configure(
+        `project_root_markers = [${JSON.stringify(join(root, "MARK"))}]`,
+        project(root, "trusted"),
+      );
+      expect(() => derive()).not.toThrow();
+      configure('project_root_markers = ["MARK"]', project(root, "trusted"));
+      expect(runOf()).toMatchObject({
+        file: join(root, ".codex", "config.toml"),
+        key: "mcp_servers",
+      });
+      // A marker is resolved as a path, so a trailing separator on a file's name still finds the file.
+      configure('project_root_markers = ["MARK/"]', project(root, "trusted"));
+      expect(runOf()).toMatchObject({
+        file: join(root, ".codex", "config.toml"),
+        key: "mcp_servers",
+      });
+      // A marker opening with `~` is read against the user home (AbsolutePathBuf::join), so one standing there
+      // makes the tree its own root and the parent's trusted layer is never read.
+      mkdirSync(join(placement.userHome, ".codex"), { recursive: true });
+      configure('project_root_markers = ["~/.codex", ".hg"]', project(root, "trusted"));
+      expect(() => derive()).not.toThrow();
+
+      // An absolute marker under the claimed workspace is looked up where the tree holds it, as Codex sees the
+      // marker at its cwd: standing there, the tree is its own root; missing there, the walk climbs to the parent.
+      const claim = "/home/example/project";
+      const claimed = { ...placement, workspace: claim };
+      writeFileSync(join(placement.tree, "MARK"), "");
+      configure(
+        `project_root_markers = [${JSON.stringify(`${claim}/MARK`)}, ".hg"]`,
+        project(root, "trusted"),
+      );
+      expect(() => deriveRequest(stepless(), PROFILE, GO_ON, claimed, NAMED)).not.toThrow();
+      configure(
+        `project_root_markers = [${JSON.stringify(`${claim}/MISSING`)}, ".hg"]`,
+        project(root, "trusted"),
+      );
+      expect(
+        refusedRun(() => deriveRequest(stepless(), PROFILE, GO_ON, claimed, NAMED)),
+      ).toMatchObject({
+        file: join(root, ".codex", "config.toml"),
+        key: "mcp_servers",
+      });
+    },
+  );
+});
+
+// In a linked worktree Codex puts the main checkout's `.codex/config.toml` hooks table in place of the worktree
+// layer's own (merge_root_checkout_project_hooks), a missing worktree file being an empty layer that still takes
+// them, and removes the worktree's hooks where the main checkout has none; the other run tables stay the layer's.
+test("a linked worktree's layer takes the main checkout's hooks table, named by that file, and loses its own where the main checkout has none, while its MCP servers table stays its own", async () => {
+  await withPlacement({ "workspace/AGENTS.md": "# Example project\n" }, (placement) => {
+    const root = dirname(placement.tree);
+    const main = layRepositories(root, placement.tree);
+    const home = join(placement.home, "config.toml");
+    const mainFile = join(main, ".codex", "config.toml");
+    const layerFile = join(placement.tree, ".codex", "config.toml");
+    const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+    const runOf = (): ExternalRun => refusedRun(derive);
+    writeFileSync(
+      home,
+      `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(main)}]\ntrust_level = "trusted"\n`,
+    );
+    mkdirSync(join(placement.tree, ".codex"), { recursive: true });
+    mkdirSync(join(main, ".codex"), { recursive: true });
+
+    writeFileSync(mainFile, "[hooks.state.example]\nenabled = false\n");
+    expect(runOf()).toMatchObject({ kind: "hook", file: mainFile, key: "hooks" });
+
+    writeFileSync(mainFile, "# no hooks here\n");
+    writeFileSync(layerFile, "[hooks.state.example]\nenabled = false\n");
+    expect(() => derive()).not.toThrow();
+
+    writeFileSync(layerFile, '[mcp_servers.docs]\ncommand = "docs-server"\n');
+    expect(runOf()).toMatchObject({ kind: "server", file: layerFile, key: "mcp_servers" });
+  });
+});
+
+// Codex spells a trust key by the path's canonical spelling first (normalized_project_trust_keys), so a workspace
+// reached through a link is trusted under its real path; the control, the link's own path trusted, decides too.
+test("a workspace reached through a link is trusted under its real path, the canonical key first", async () => {
+  await withPlacement(
+    { "workspace/.codex/config.toml": '[mcp_servers.docs]\ncommand = "docs-server"\n' },
+    (placement) => {
+      const link = join(dirname(placement.tree), "link");
+      symlinkSync(placement.tree, link);
+      const linked = { ...placement, workspace: link, tree: link };
+      const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, linked, NAMED);
+      const trust = (key: string): void =>
+        writeFileSync(
+          join(placement.home, "config.toml"),
+          `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(key)}]\ntrust_level = "trusted"\n`,
+        );
+
+      for (const key of [placement.workspace, link]) {
+        trust(key);
+        const [refused] = attempt(derive);
+        expect(refused, key).toBeInstanceOf(ExternalRunError);
+        expect((refused as ExternalRunError).run).toMatchObject({
+          kind: "server",
+          file: join(link, ".codex", "config.toml"),
+          key: "mcp_servers",
+        });
+      }
+
+      // The canonical key decides before the given one: the real path trusted beside the link untrusted refuses,
+      // and the reverse derives.
+      const levels = (real: string, linked: string): void =>
+        writeFileSync(
+          join(placement.home, "config.toml"),
+          `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(placement.workspace)}]\ntrust_level = "${real}"\n` +
+            `[projects.${JSON.stringify(link)}]\ntrust_level = "${linked}"\n`,
+        );
+      levels("trusted", "untrusted");
+      expect(attempt(derive)[0]).toBeInstanceOf(ExternalRunError);
+      levels("untrusted", "trusted");
+      expect(() => derive()).not.toThrow();
+
+      // The active project's trust reads the canonical spelling first too (ProjectTrustLookup::from_paths): with
+      // the real path untrusted the AGENTS.md beside the layer leaves the request, with it trusted it stays.
+      writeFileSync(join(placement.tree, "AGENTS.md"), "# Linked project\n");
+      rmSync(join(placement.tree, ".codex", "config.toml"));
+      expect(JSON.stringify(inputOf(derive()))).not.toContain("Linked project");
+      levels("trusted", "untrusted");
+      expect(JSON.stringify(inputOf(derive()))).toContain("Linked project");
+    },
+  );
+});
+
+// A layer under a laid tree is trusted under the claim and named by its claimed path, as the harness names it; a
+// claim standing on no host is canonicalized lexically, so one spelled with a trailing separator is trusted under
+// the path without it.
+test("a trusted layer under a laid tree refuses by its claimed path, a trailing separator on the claim canonicalized away", async () => {
+  await withPlacement(
+    { "workspace/.codex/config.toml": '[mcp_servers.docs]\ncommand = "docs-server"\n' },
+    (placement) => {
+      const claimed = join(dirname(placement.tree), "claimed");
+      const laid = { ...placement, workspace: `${claimed}/` };
+      writeFileSync(
+        join(placement.home, "config.toml"),
+        `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(claimed)}]\ntrust_level = "trusted"\n`,
+      );
+      expect(
+        refusedRun(() => deriveRequest(stepless(), PROFILE, GO_ON, laid, NAMED)),
+      ).toMatchObject({
+        file: join(claimed, ".codex", "config.toml"),
+        key: "mcp_servers",
+      });
+    },
+  );
+});
+
+// The hooks page places a hooks.json beside config.toml, in the home and in a trusted project's .codex; Codex runs
+// its hooks once reviewed and trusted, so the file refuses as a run outside the process by its first event, a file
+// naming no event, or one Codex discards for certain, passing.
+test("a hooks.json in the home or in a trusted layer refuses as ExternalRunError by its first event; one naming no event, or one Codex cannot read as UTF-8 or JSON, derives", async () => {
+  await withPlacement({ "workspace/AGENTS.md": "# Example project\n" }, (placement) => {
+    const hooks = JSON.stringify({
+      hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+    });
+    const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+    const home = join(placement.home, "hooks.json");
+    writeFileSync(
+      join(placement.home, "config.toml"),
+      "model_auto_compact_token_limit = 1000000\n",
+    );
+
+    writeFileSync(home, hooks);
+    expect(refusedRun(derive)).toMatchObject({
+      kind: "hook",
+      file: home,
+      key: "hooks.UserPromptSubmit",
+    });
+    // A firing event with one entry refuses by name whatever the entry's shape, the refusal wider than Codex's
+    // acceptance (a group as a map or as serde's list, a unit variant mapped to an object, a duplicate key, a
+    // negative zero, a lone surrogate, a bare number): the derive never says Codex discards a file it would load,
+    // and --live leaves the file to Codex.
+    for (const entry of [
+      '{"hooks":[{"type":"command","command":"echo context"}]}',
+      '[null,[{"type":"command","command":"echo context"}]]',
+      '{"hooks":[{"type":"command","command":"echo context","onFailure":{"block":{}}}]}',
+      '{"hooks":[],"hooks":[{"type":"command","command":"echo context"}]}',
+      '{"hooks":[{"type":"command","command":"echo context","timeout":-0}]}',
+      '{"hooks":[{"type":"command","command":"\\ud800"}]}',
+      "1",
+    ]) {
+      writeFileSync(home, `{"hooks":{"SessionStart":[${entry}]}}`);
+      expect(refusedRun(derive), entry).toMatchObject({
+        kind: "hook",
+        file: home,
+        key: "hooks.SessionStart",
+      });
+    }
+    // A positional file (serde takes a struct as a list of its fields in declaration order: the description, then
+    // the events, SessionStart the eighth) refuses by the event at its index.
+    writeFileSync(
+      home,
+      '[null,[[],[],[],[],[],[],[],[{"hooks":[{"type":"command","command":"echo context"}]}]]]',
+    );
+    expect(refusedRun(derive)).toMatchObject({
+      kind: "hook",
+      file: home,
+      key: "hooks.SessionStart",
+    });
+    // An empty hooks member, an event with no entry, a key naming no event, and a file Codex discards for certain
+    // (not UTF-8, not JSON) pass over.
+    for (const text of [
+      JSON.stringify({ hooks: {} }),
+      JSON.stringify({ hooks: { UserPromptSubmit: [] } }),
+      JSON.stringify({
+        hooks: { UserPromptExpansion: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+      }),
+      Buffer.concat([
+        Buffer.from('{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"echo '),
+        Buffer.from([0xff]),
+        Buffer.from('"}]}]}}'),
+      ]),
+      "{",
+    ]) {
+      writeFileSync(home, text);
+      expect(() => derive(), text.toString()).not.toThrow();
+    }
+    rmSync(home);
+
+    const layer = join(placement.tree, ".codex", "hooks.json");
+    mkdirSync(join(placement.tree, ".codex"), { recursive: true });
+    writeFileSync(layer, hooks);
+    expect(() => derive()).not.toThrow();
+    writeFileSync(
+      join(placement.home, "config.toml"),
+      `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(placement.workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    expect(refusedRun(derive)).toMatchObject({
+      kind: "hook",
+      file: join(placement.workspace, ".codex", "hooks.json"),
+      key: "hooks.UserPromptSubmit",
+    });
+  });
+});
+
+// In a linked worktree Codex reads the hooks file from the main checkout's hooks folder (`hooks_config_folder`,
+// discovery.rs), never the worktree's own: the main checkout's hooks.json refuses, the worktree's own passes.
+test("a trusted linked worktree's hooks.json is the main checkout's, the worktree's own passing", async () => {
+  await withPlacement({ "workspace/AGENTS.md": "# Example project\n" }, (placement) => {
+    const root = dirname(placement.tree);
+    const main = layRepositories(root, placement.tree);
+    const hooks = JSON.stringify({
+      hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+    });
+    const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+    writeFileSync(
+      join(placement.home, "config.toml"),
+      `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(main)}]\ntrust_level = "trusted"\n`,
+    );
+    mkdirSync(join(placement.tree, ".codex"), { recursive: true });
+    mkdirSync(join(main, ".codex"), { recursive: true });
+
+    writeFileSync(join(placement.tree, ".codex", "hooks.json"), hooks);
+    expect(() => derive()).not.toThrow();
+    writeFileSync(join(main, ".codex", "hooks.json"), hooks);
+    expect(refusedRun(derive)).toMatchObject({
+      kind: "hook",
+      file: join(main, ".codex", "hooks.json"),
+      key: "hooks.UserPromptSubmit",
+    });
   });
 });

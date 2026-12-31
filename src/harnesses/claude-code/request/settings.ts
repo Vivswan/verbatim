@@ -5,25 +5,29 @@
 // the betas and task switches at their measured words, the shell override, the deny rules, the attribution strings,
 // the workflows switch), the keys a capture showed moving nothing, each at the values measured, and the keys a
 // capture showed moving the body in a way no profile renders, which the derive refuses by file naming the effect.
+// A hook whose output the harness adds as context, and an MCP server at a scope the rows cannot stand for, come back
+// as `externalRuns`, which the derive refuses by the first (the derive starts nothing outside the process) and the
+// launch's shell rule reads past, since the live run leaves them to the harness.
 // Every other key the settings reference's index names, every variable the env-vars page documents but those read,
 // and every value outside the measured set refuses by name until a capture measures it: a derived request is exact
 // or off, and nothing is classified from the pages alone (the census of both pages, read on 2026-12-29, is
 // settings.test.ts under tests). A variable the page does not document, outside the harness's prefixes, is the
 // user's own and rides along. A file that is not a JSON object, or whose read fails for any reason but absence, is
-// refused by its path.
+// refused by its path (the shared reader); a workspace file is named under the claimed workspace, as the harness
+// names it.
 
-import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import type { SchemaObject, ValidateFunction } from "ajv";
+import type { SchemaObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
-import { compact, keyBy, mapValues, partition, uniq } from "es-toolkit";
+import { compact, keyBy, mapValues, memoize, partition, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
-import { messageOf } from "../../../shared/error.ts";
-import { isMissing, type Placed, walkedPath, within } from "../../../shared/fs.ts";
-import { childrenOf, isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { laidPath, type Placement } from "../../contract/records/records.ts";
+import { type Placed, walkedPath, within } from "../../../shared/fs.ts";
+import { childrenOf, isJsonObject, jsonFileOf } from "../../../shared/json.ts";
+import type { ExternalRun } from "../../contract/harness/harness.ts";
+import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
+import { fieldPath, spelledField } from "../../contract/walk/paths.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
-import { errorFault, faultText, spelledField } from "../store/schema.ts";
+import { errorFault, faultText } from "../store/schema.ts";
 
 const WORKSPACE_SETTINGS_DIR = ".claude";
 const LOCAL_SETTINGS_FILE = "settings.local.json";
@@ -90,7 +94,7 @@ const MCP_TOOL = new RegExp(`^mcp__${MCP_SEGMENT}__${MCP_SEGMENT}$`);
 // servers and its per-project toggles, and the project scope, the workspace's `.mcp.json`, which `claude -p` loads
 // without asking (the MCP page), unmeasured, so each refuses by file where it names a server. The config file also
 // holds the `userID` the request's `device_id` carries.
-const MCP_SERVERS_KEY = "mcpServers";
+export const MCP_SERVERS_KEY = "mcpServers";
 const USER_ID_KEY = "userID";
 const PROJECTS_KEY = "projects";
 const PROJECT_MCP_KEYS = ["mcpServers", "disabledMcpServers", "enabledMcpServers"];
@@ -138,6 +142,35 @@ const ALIAS_TARGETS: Readonly<Record<string, string>> = {
 const MODEL_ALIASES = new Set(["default", "best", "fable", "sonnet", "opus", "haiku", "opusplan"]);
 const LONG_CONTEXT_SUFFIX = "[1m]";
 
+// The GAPS rows an external run's refusal names: the settings files' for a hook, the MCP row for a server.
+const SETTINGS_ROW = "settings-files";
+const MCP_ROW = "mcp-row-tool";
+
+// The hook events whose hook output the harness adds as context the model sees, each with what a refusal says of
+// it: SessionStart measured on 2.1.353 with a command hook (its output leads the environment message; a silent hook
+// moved nothing, which the derive cannot know without running it), the other three by the hooks page (read
+// 2026-12-31). A handler of any of the page's five types under them (a command, an HTTP endpoint, an MCP tool, a
+// prompt, a subagent) is a run outside the process the derive never makes, so a handler's fields go unread; every
+// other event stays outside the shape read, unmeasured.
+const HOOKS_KEY = "hooks";
+
+// The plug-ins a settings file enables (the settings reference's `enabledPlugins`: a map of `name@marketplace` to
+// a switch), each a run outside the process: the plugins reference says a plug-in bundles hooks, skills, agents and
+// MCP servers, which join the session from the installed cache, or in place for a relative-path plug-in of a
+// marketplace added from a local path (the loading page); the derive reads neither, and an entry switched off
+// enables nothing.
+const PLUGINS_KEY = "enabledPlugins";
+const PLUGIN_EFFECT =
+  "a plug-in the file enables, whose hooks, skills, agents and MCP servers the plugins reference says join the session, from the installed cache or in place from a local marketplace, neither of which the derive reads";
+const HOOK_EVENTS: Readonly<Record<string, string>> = {
+  SessionStart: "whose hook's output leads the environment message (a command hook measured)",
+  UserPromptSubmit: "whose hook's output the hooks page says is added as context beside the prompt",
+  UserPromptExpansion:
+    "whose hook's output the hooks page says is added as context beside the expanded prompt",
+  PostModelSwitch:
+    "whose hook's output the hooks page says is added as context after a model switch",
+};
+
 const STRING: SchemaObject = { type: "string" };
 const STRINGS: SchemaObject = { type: "array", items: STRING };
 const BOOLEAN: SchemaObject = { type: "boolean" };
@@ -160,6 +193,11 @@ function closed(
 function listOf(items: SchemaObject): SchemaObject {
   return { type: "array", items };
 }
+
+// An event's hook groups as the shape reads them: each group's `hooks` list of handlers, every handler an object
+// whose fields go unread since its presence refuses (one group of one command hook measured, as were an empty group
+// and an empty list, which moved nothing); a `matcher` is outside the shape.
+const HOOK_GROUPS = listOf(closed({ hooks: listOf({ type: "object" }) }, ["hooks"]));
 
 // The variables a capture showed moving nothing in a user file. The base URL, the two key variables, the custom
 // headers, and the binary's temp directory pass at any string: the launcher's `--settings` pin outranks the three
@@ -240,13 +278,9 @@ const PASSED_KEYS: Readonly<Record<string, SchemaObject>> = {
 const BETAS_EFFECT = "which loads the deferred tools' schemas the profile does not keep";
 const TEAMS_EFFECT =
   "which adds the mode, name, and team_name properties to the Agent tool's schema, text no profile keeps";
-const HOOK_EFFECT =
-  "whose hook's output leads the environment message, a command the derive does not run";
-const HOOK_TYPE = "command";
 const ATTRIBUTION_KEY = "attribution";
 const WORKFLOWS_KEY = "enableWorkflows";
 const OFF_WORKFLOWS = "false";
-const HOOKS_KEY = "hooks.SessionStart";
 
 // The words that turn a switch on, in any casing, the env-vars page's list; a settings file's switch reaches here
 // at its measured words alone, while a skill frontmatter's string forms use the whole list.
@@ -269,9 +303,8 @@ const REFUSING_KEYWORDS = new Set(["additionalProperties", "propertyNames"]);
 // launcher's flag names the effort. The allow and ask rules are not read, so their syntax goes unchecked: the
 // settings page skips a malformed rule with a warning and keeps the file. The additional directories are read by
 // `directoriesOf`. The last three keys are read for their effects: `attribution` at its two strings, both required
-// (a partial object is unmeasured), `hooks` as SessionStart groups of command hooks (one group of one hook measured,
-// as were an empty group and an empty list, which moved nothing), `enableWorkflows` at both values, of which `true`
-// moved nothing.
+// (a partial object is unmeasured), `hooks` as the context-adding events' groups of handlers (`HOOK_EVENTS`),
+// `enableWorkflows` at both values, of which `true` moved nothing.
 const SETTINGS_SCHEMA: SchemaObject = {
   type: "object",
   properties: {
@@ -313,23 +346,17 @@ const SETTINGS_SCHEMA: SchemaObject = {
     effortLevel: words(...SAVED_EFFORT),
     ...PASSED_KEYS,
     [ATTRIBUTION_KEY]: closed({ commit: STRING, pr: STRING }, ["commit", "pr"]),
-    hooks: closed({
-      SessionStart: listOf(
-        closed(
-          {
-            hooks: listOf(closed({ type: words(HOOK_TYPE), command: STRING }, ["type", "command"])),
-          },
-          ["hooks"],
-        ),
-      ),
-    }),
+    [HOOKS_KEY]: closed(mapValues(HOOK_EVENTS, () => HOOK_GROUPS)),
+    [PLUGINS_KEY]: { type: "object", additionalProperties: BOOLEAN },
     [WORKFLOWS_KEY]: BOOLEAN,
   },
   additionalProperties: false,
 };
 
 // The validator is compiled on the first settings file read, so the CLI starts without it.
-let validate: ValidateFunction<Settings> | undefined;
+const settingsValidator = memoize(() =>
+  new Ajv2020({ strict: true }).compile<Settings>(SETTINGS_SCHEMA),
+);
 
 /** A settings file as the shape read has it, the keys the derive reads nothing from left out. */
 interface Settings {
@@ -340,7 +367,8 @@ interface Settings {
   };
   readonly maxEffortLevel?: string;
   readonly attribution?: { readonly commit: string; readonly pr: string };
-  readonly hooks?: { readonly SessionStart?: readonly { readonly hooks: readonly unknown[] }[] };
+  readonly hooks?: Readonly<Record<string, readonly { readonly hooks: readonly unknown[] }[]>>;
+  readonly enabledPlugins?: Readonly<Record<string, boolean>>;
   readonly enableWorkflows?: boolean;
 }
 
@@ -399,10 +427,11 @@ export type McpToolServer =
   /** Two configured servers or more prefix the name, each spelled as the file does. */
   | { readonly kind: "ambiguous"; readonly keys: readonly string[] };
 
-/** What the config file holds for a request: the device id the metadata carries (empty where the file has none), and the MCP servers. */
+/** What the config file holds for a request: the device id the metadata carries (empty where the file has none), the MCP servers of the user scope, and the servers named at the two scopes the rows cannot stand for. */
 interface ConfigFile {
   readonly deviceId: string;
   readonly mcpServers: McpServers;
+  readonly runs: readonly ExternalRun[];
 }
 
 /** What the placement's settings files set that the request follows; each absent where no file sets it. */
@@ -431,8 +460,15 @@ export interface RequestSettings {
   /** The workflows switch, present where one file turns it off: the Workflow tool leaves the request where the harness opens or reopens a session and stays on a continued one, while its skill's entry leaves every listing a turn sends. */
   readonly workflowsOff: Setting | undefined;
 
-  /** The settings the derive refuses by file, the first named with its reason: each file's hook (an effect no profile renders), a single-value key set in several files, the merged switches, an alias target (pairs no capture measured). */
+  /** The settings the derive refuses by file, the first named with its reason: a single-value key set in several files, the merged switches (effects no profile renders), an alias target (pairs no capture measured). */
   readonly unrenderable: readonly Unrenderable[];
+
+  /**
+   * What the files name that the harness would start outside the process, in file order: each file's hook handlers
+   * under the context-adding events, then the plug-ins the files leave switched on once merged, then the MCP
+   * servers of the local and project scopes; the derive refuses by the first, the launch reads past them.
+   */
+  readonly externalRuns: readonly ExternalRun[];
 
   /** The MCP servers the config file's user scope names. */
   readonly mcpServers: McpServers;
@@ -444,6 +480,13 @@ export interface RequestSettings {
   readonly directories: readonly string[];
 }
 
+/** One `enabledPlugins` entry a settings file sets: the plug-in, its switch, and the file. */
+interface PluginSwitch {
+  readonly name: string;
+  readonly on: boolean;
+  readonly file: string;
+}
+
 // What one settings file holds of the shape read: the single-value keys read for their effects as settings, judged
 // across the files.
 interface FileSettings {
@@ -451,7 +494,8 @@ interface FileSettings {
   readonly denied: readonly Setting[];
   readonly mcp: readonly Setting[];
   readonly cap: Setting | undefined;
-  readonly hook: Setting | undefined;
+  readonly hooks: readonly ExternalRun[];
+  readonly plugins: readonly PluginSwitch[];
   readonly attribution: AttributionStrings | undefined;
   readonly workflows: Setting | undefined;
 
@@ -554,38 +598,11 @@ export function refusedBy(setting: Pick<Setting, "file" | "name">): string {
   return `${setting.file} sets ${setting.name}`;
 }
 
-/**
- * The JSON object the file at `path` holds, or nothing for a file that is not there, as the request and the launch
- * read a settings file.
- *
- * @throws {Error} a read that fails for any reason but absence, or a text that is not a JSON object, by its path
- */
-export function jsonFileOf(path: string): JsonObject | undefined {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-
-    throw error;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    throw new Error(`${path} is not JSON: ${messageOf(error)}`);
-  }
-  if (!isJsonObject(parsed)) throw new Error(`${path} is not a JSON object`);
-
-  return parsed;
-}
-
 // `settings` held to the shape read, or the refusal. A key or variable outside the list is refused by its name: the
 // deepest fault names it, since the validator reports an unknown key before its value. Any other fault is refused
 // by its field, the value being outside the measured set.
 function checkShape(file: string, settings: unknown): Settings {
-  validate ??= new Ajv2020({ strict: true }).compile<Settings>(SETTINGS_SCHEMA);
+  const validate = settingsValidator();
   if (validate(settings)) return settings;
 
   const error = deepestError(validate.errors);
@@ -645,11 +662,45 @@ function denyRuleOf(rule: string, file: string): Setting | undefined {
   return mcp ? setting : undefined;
 }
 
-// What the settings file at `file` holds of the shape read; nothing for a missing file. A SessionStart list holding
-// a command hook is the file's hook setting (a silent hook moved nothing, which the derive cannot know without
-// running it; an empty group or list moved nothing and counts for nothing).
-function settingsOf(file: string): FileSettings | undefined {
-  const parsed = jsonFileOf(file);
+// The hooks a settings file names under the context-adding events, one run per event whose list holds a handler
+// (an empty group or list moved nothing and counts for nothing).
+function hooksOf(file: string, settings: Settings): ExternalRun[] {
+  return Object.entries(HOOK_EVENTS).flatMap(([event, effect]) => {
+    const groups = settings.hooks?.[event] ?? [];
+    if (!groups.some((group) => group.hooks.length > 0)) return [];
+
+    return [{ kind: "hook", file, key: fieldPath(HOOKS_KEY, event), effect, row: SETTINGS_ROW }];
+  });
+}
+
+// The plug-in switches a settings file sets, as given.
+function pluginsOf(file: string, settings: Settings): PluginSwitch[] {
+  return Object.entries(settings.enabledPlugins ?? {}).map(([name, on]) => ({ name, on, file }));
+}
+
+// The plug-ins the files leave switched on once merged in their order (a later file's switch stands over an
+// earlier one's, as the settings merge), each a run named by the file whose switch stands.
+function pluginRuns(files: readonly FileSettings[]): ExternalRun[] {
+  const standing = keyBy(
+    files.flatMap((file) => file.plugins),
+    (plugin) => plugin.name,
+  );
+
+  return Object.values(standing)
+    .filter((plugin) => plugin.on)
+    .map((plugin) => ({
+      kind: "plug-in",
+      file: plugin.file,
+      key: fieldPath(PLUGINS_KEY, plugin.name),
+      effect: PLUGIN_EFFECT,
+      row: SETTINGS_ROW,
+    }));
+}
+
+// What the settings file at `path` holds of the shape read, every setting and refusal naming it `file`, the path
+// the harness names it by (a workspace file under the claimed workspace); nothing for a missing file.
+function settingsOf(path: string, file: string): FileSettings | undefined {
+  const parsed = jsonFileOf(path, file);
   if (parsed === undefined) return undefined;
 
   const settings = checkShape(file, parsed);
@@ -658,7 +709,6 @@ function settingsOf(file: string): FileSettings | undefined {
     (settings.permissions?.deny ?? []).flatMap((rule) => denyRuleOf(rule, file) ?? []),
     (rule) => isMcpName(rule.value),
   );
-  const hooked = (settings.hooks?.SessionStart ?? []).some((group) => group.hooks.length > 0);
   const { attribution, enableWorkflows } = settings;
 
   return {
@@ -666,7 +716,8 @@ function settingsOf(file: string): FileSettings | undefined {
     denied,
     mcp,
     cap: cap === undefined || cap === NO_CAP ? undefined : { name: CAP_KEY, value: cap, file },
-    hook: hooked ? { name: HOOKS_KEY, value: HOOK_TYPE, file } : undefined,
+    hooks: hooksOf(file, settings),
+    plugins: pluginsOf(file, settings),
     attribution:
       attribution === undefined
         ? undefined
@@ -683,8 +734,8 @@ function settingsOf(file: string): FileSettings | undefined {
 }
 
 // The config file as a request reads it, in one read: the device id, and the MCP servers the file names at the
-// user scope (GAPS `mcp-row-tool`); the local scope's entry for the workspace and the workspace's project file
-// refuse by file where they hold an entry, unmeasured.
+// user scope (GAPS `mcp-row-tool`), which the session's rows stand for; the local scope's entry for the workspace
+// and the workspace's project file, unmeasured and starting servers no row stands for, come back as external runs.
 function configOf(placement: Placement): ConfigFile {
   const { root, path } = configFileOf(placement);
   const file = join(placement[root], path);
@@ -707,22 +758,34 @@ function configOf(placement: Placement): ConfigFile {
     names.set(form, key);
   }
 
+  const runs: ExternalRun[] = [];
   const projects = config?.[PROJECTS_KEY];
   const project = isJsonObject(projects) ? projects[placement.workspace] : undefined;
   const local = isJsonObject(project)
     ? PROJECT_MCP_KEYS.find((key) => childrenOf(project[key] ?? null).length > 0)
     : undefined;
   if (local !== undefined) {
-    throw new Error(
-      `${file} sets ${local} under ${PROJECTS_KEY} for this workspace, the local scope, whose servers and toggles no capture measured (GAPS mcp-row-tool); run with --live`,
-    );
+    runs.push({
+      kind: "server",
+      file,
+      key: fieldPath(PROJECTS_KEY, placement.workspace, local),
+      effect:
+        "the local scope, whose servers and toggles the harness follows at the next turn and no capture measured",
+      row: MCP_ROW,
+    });
   }
 
   const projectFile = join(placement.tree, PROJECT_MCP_FILE);
-  if (childrenOf(jsonFileOf(projectFile)?.[MCP_SERVERS_KEY] ?? null).length > 0) {
-    throw new Error(
-      `${projectFile} names MCP servers, the project scope, which the harness loads without asking under -p (the MCP page) and no capture measured (GAPS mcp-row-tool); run with --live`,
-    );
+  const projectNamed = claimedHostPath(placement, projectFile);
+  if (childrenOf(jsonFileOf(projectFile, projectNamed)?.[MCP_SERVERS_KEY] ?? null).length > 0) {
+    runs.push({
+      kind: "server",
+      file: projectNamed,
+      key: MCP_SERVERS_KEY,
+      effect:
+        "the project scope, which the harness loads without asking under -p (the MCP page) and no capture measured",
+      row: MCP_ROW,
+    });
   }
 
   const userId = config?.[USER_ID_KEY];
@@ -730,6 +793,7 @@ function configOf(placement: Placement): ConfigFile {
   return {
     deviceId: typeof userId === "string" ? userId : "",
     mcpServers: { file, names },
+    runs,
   };
 }
 
@@ -869,18 +933,14 @@ function singleOf<T extends Setting>(
   };
 }
 
-// The settings whose measured effect no profile renders: each file's hook, a single-value key set in several files,
-// then the merged switches (the betas switch at an on-word, the teams switch), then an alias target under a request
-// naming an alias.
+// The settings whose measured effect no profile renders: a single-value key set in several files, then the merged
+// switches (the betas switch at an on-word, the teams switch), then an alias target under a request naming an alias.
 function unrenderableOf(
-  files: readonly FileSettings[],
   singles: readonly Single<Setting>[],
   merged: Readonly<Record<string, Setting>>,
   model: string | undefined,
 ): Unrenderable[] {
-  const effects: Unrenderable[] = files.flatMap((file) =>
-    file.hook === undefined ? [] : [{ ...file.hook, effect: HOOK_EFFECT }],
-  );
+  const effects: Unrenderable[] = [];
   for (const single of singles) {
     if (single.kind === "several") effects.push(single.refusal);
   }
@@ -917,12 +977,17 @@ function unrenderableOf(
  *   a variable, or a value no capture measured, a switch's spelling or a saved effort level among them); a deny rule
  *   takes a form other than a bare name or a command pattern (a hyphenated MCP name, a whole-tool, glob, empty, or
  *   malformed form, or a scoped rule on Agent, Skill, Read, or ToolSearch); or a cap stands where the derive cannot
- *   follow it; or an MCP server is named at an unmeasured scope (the config file's entry for the workspace, the
- *   workspace's `.mcp.json`), or the config file's `mcpServers` is no object; or an additional directory is
- *   relative, under the automount root, a link reaching no directory, a file, or listed by a project or local file
+ *   follow it; or the config file's `mcpServers` is no object, or two of its names share a form; or an additional
+ *   directory is relative, under the automount root, a link reaching no directory, a file, or listed by a project
+ *   or local file. A hook, a plug-in, or a server the harness would start comes back in `externalRuns`, never
+ *   thrown here,
+ *   since the launch's shell rule reads through this function too.
  */
 export function requestSettings(placement: Placement, model?: string): RequestSettings {
-  const read = mapValues(settingsFiles(placement), (file) => settingsOf(file));
+  // The user file is the home's and keeps its path; the two workspace files are named under the claimed workspace.
+  const read = mapValues(settingsFiles(placement), (path, kind) =>
+    settingsOf(path, kind === "user" ? path : claimedHostPath(placement, path)),
+  );
   const files = compact([read.user, read.project, read.local]);
   const merged = mergedEnvironment(files);
   const todoTools = merged[TODO_TOOLS_VARIABLE];
@@ -948,7 +1013,8 @@ export function requestSettings(placement: Placement, model?: string): RequestSe
       workflows.kind === "one" && workflows.setting.value === OFF_WORKFLOWS
         ? workflows.setting
         : undefined,
-    unrenderable: unrenderableOf(files, [attribution, workflows], merged, model),
+    unrenderable: unrenderableOf([attribution, workflows], merged, model),
+    externalRuns: [...files.flatMap((file) => file.hooks), ...pluginRuns(files), ...config.runs],
     mcpServers: config.mcpServers,
     deviceId: config.deviceId,
     directories: directoriesOf(placement, read),

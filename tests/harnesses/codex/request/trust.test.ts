@@ -5,9 +5,14 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { trustLookup } from "../../../../src/harnesses/codex/request/trust.ts";
+import { checkoutTrustOf, trustLookup } from "../../../../src/harnesses/codex/request/trust.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { layRepositories, withPlacement } from "./helpers.ts";
+
+// The lookup keys of a placement, its checkout trust read as a derive reads it once.
+function lookup(placement: Placement): string[] {
+  return trustLookup(placement, checkoutTrustOf(placement));
+}
 
 // A worktree registration under `main` for `checkout`, sound on its own: `gitdir` names the checkout's `.git`,
 // `commondir` the common directory. Returns the registration's directory.
@@ -29,22 +34,22 @@ test("the lookup keys are the cwd and the trust root: the checkout for a reposit
     const nested = join(main, "src");
     mkdirSync(nested);
 
-    expect(trustLookup(here(nested))).toEqual([nested, main]);
-    expect(trustLookup(here(worktree))).toEqual([worktree, main]);
-    expect(trustLookup(here(main))).toEqual([main]);
-    expect(trustLookup(laid)).toEqual([laid.workspace]);
+    expect(lookup(here(nested))).toEqual([nested, main]);
+    expect(lookup(here(worktree))).toEqual([worktree, main]);
+    expect(lookup(here(main))).toEqual([main]);
+    expect(lookup(laid)).toEqual([laid.workspace]);
 
     // A `.git` directory with no HEAD is no repository; the walk goes on to the one above.
     const inner = join(main, "vendor");
     mkdirSync(join(inner, ".git"), { recursive: true });
-    expect(trustLookup(here(inner))).toEqual([inner, main]);
+    expect(lookup(here(inner))).toEqual([inner, main]);
 
     // A worktree whose gitdir names another checkout is nobody's main repository.
     writeFileSync(
       join(main, ".git", "worktrees", "wt", "gitdir"),
       `${join(laid.userHome, "other", ".git")}\n`,
     );
-    expect(trustLookup(here(worktree))).toEqual([worktree]);
+    expect(lookup(here(worktree))).toEqual([worktree]);
   });
 });
 
@@ -60,34 +65,34 @@ test("a .git file without the gitdir: prefix and a gitdir that is a link each re
     const bare = join(laid.userHome, "bare");
     const bareDir = registered(main, "bare", bare);
     writeFileSync(join(bare, ".git"), `gitdir: ${bareDir}\n`);
-    expect(trustLookup(here(bare))).toEqual([bare, main]);
+    expect(lookup(here(bare))).toEqual([bare, main]);
     writeFileSync(join(bare, ".git"), `${bareDir}\n`);
-    expect(trustLookup(here(bare))).toEqual([bare]);
+    expect(lookup(here(bare))).toEqual([bare]);
 
     // A nested cwd keys the checkout behind a `.git` directory, reached directly or through a link.
     const nested = join(main, "src");
     mkdirSync(nested);
-    expect(trustLookup(here(nested))).toEqual([nested, main]);
+    expect(lookup(here(nested))).toEqual([nested, main]);
     const linked = join(laid.userHome, "linked");
     const linkedNested = join(linked, "src");
     mkdirSync(linkedNested, { recursive: true });
     symlinkSync(join(main, ".git"), join(linked, ".git"));
-    expect(trustLookup(here(linkedNested))).toEqual([linkedNested, linked]);
+    expect(lookup(here(linkedNested))).toEqual([linkedNested, linked]);
     // A `.git` file reached through a link is none.
     const fileLinked = join(laid.userHome, "file-linked");
     const fileDir = registered(main, "file-linked", fileLinked);
     writeFileSync(join(laid.userHome, "pointer"), `gitdir: ${fileDir}\n`);
     symlinkSync(join(laid.userHome, "pointer"), join(fileLinked, ".git"));
-    expect(trustLookup(here(fileLinked))).toEqual([fileLinked]);
+    expect(lookup(here(fileLinked))).toEqual([fileLinked]);
 
     const via = join(laid.userHome, "via");
     const viaDir = registered(main, "via", via);
     const viaLink = join(laid.userHome, "via-link");
     symlinkSync(viaDir, viaLink);
     writeFileSync(join(via, ".git"), `gitdir: ${viaDir}\n`);
-    expect(trustLookup(here(via))).toEqual([via, main]);
+    expect(lookup(here(via))).toEqual([via, main]);
     writeFileSync(join(via, ".git"), `gitdir: ${viaLink}\n`);
-    expect(trustLookup(here(via))).toEqual([via]);
+    expect(lookup(here(via))).toEqual([via]);
   });
 });
 
@@ -102,30 +107,30 @@ test("in a laid tree the root is found within the tree and named under the works
     mkdirSync(nested);
 
     // The main repository above the laid tree is not the fence's.
-    expect(trustLookup({ ...laid, tree: nested, workspace: "/home/example/project" })).toEqual([
+    expect(lookup({ ...laid, tree: nested, workspace: "/home/example/project" })).toEqual([
       "/home/example/project",
     ]);
     // The tree is the worktree, named `/home/example/wt`, which its registration names back.
     writeFileSync(join(main, ".git", "worktrees", "wt", "gitdir"), "/home/example/wt/.git\n");
-    expect(trustLookup({ ...laid, tree: worktree, workspace: "/home/example/wt" })).toEqual([
+    expect(lookup({ ...laid, tree: worktree, workspace: "/home/example/wt" })).toEqual([
       "/home/example/wt",
       main,
     ]);
     // Read on this host instead, the registration names a checkout that is not this one.
-    expect(trustLookup({ ...laid, tree: worktree, workspace: worktree })).toEqual([worktree]);
+    expect(lookup({ ...laid, tree: worktree, workspace: worktree })).toEqual([worktree]);
     // A relative gitdir target walks from the claimed `.git`: on this host it reaches the main repository beside
     // the worktree; in a laid tree the claimed sibling is not laid, never the tree's host sibling.
     const relative = join(laid.userHome, "rel");
     registered(main, "rel", relative);
     writeFileSync(join(relative, ".git"), "gitdir: ../main/.git/worktrees/rel\n");
-    expect(trustLookup({ ...laid, tree: relative, workspace: relative })).toEqual([relative, main]);
-    expect(trustLookup({ ...laid, tree: relative, workspace: "/home/example/rel" })).toEqual([
+    expect(lookup({ ...laid, tree: relative, workspace: relative })).toEqual([relative, main]);
+    expect(lookup({ ...laid, tree: relative, workspace: "/home/example/rel" })).toEqual([
       "/home/example/rel",
     ]);
     // A `.git` directory in the tree itself roots the workspace.
     mkdirSync(join(laid.tree, ".git"));
     writeFileSync(join(laid.tree, ".git", "HEAD"), "ref: refs/heads/main\n");
-    expect(trustLookup({ ...laid, workspace: "/home/example/project" })).toEqual([
+    expect(lookup({ ...laid, workspace: "/home/example/project" })).toEqual([
       "/home/example/project",
     ]);
   });

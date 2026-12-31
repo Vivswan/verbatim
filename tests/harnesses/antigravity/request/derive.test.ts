@@ -55,6 +55,7 @@ import { planted } from "../../census/record-contract.ts";
 import {
   bareGenericRecord,
   CONVERSATION,
+  emptyDocument,
   FIXTURES,
   filledFor,
   fixtureDb,
@@ -253,22 +254,7 @@ test("a placement whose harness home is not its user home is refused by name bef
 test("a workspace without rule files gets no user_rules block, and an empty history gets the settings change and no restart notice", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, false);
-    const empty: SessionDocument = {
-      trajectory: {
-        meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
-        sessions: [],
-        trajectories: [
-          {
-            type: "trajectory",
-            trajectory_id: "fresh",
-            trajectory: { agent: { name: "example-agent", model: { name: "example-model" } } },
-            steps: [],
-          },
-        ],
-        extensions: [],
-      },
-      blobs: new Map(),
-    };
+    const empty = emptyDocument();
     const { profile, values } = filledFor(profileFixture(), empty, placement);
 
     const request = deriveRequest(

@@ -3,6 +3,7 @@
 // paths, and the drop that takes the named fields off.
 
 import { attempt, isEmptyObject, uniqBy } from "es-toolkit";
+import pointer from "json-pointer";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import {
@@ -31,6 +32,14 @@ export const PATH_PATTERN = new RegExp(
 
 // A key an identifier spells, which the grammar writes bare; any other is quoted.
 const IDENTIFIER = new RegExp(`^${NAME}$`);
+
+// The keywords whose fault names a property the instance path does not reach: one missing, one past the record, one
+// whose name is out of shape.
+const NAMED_KEYWORDS: Readonly<Record<string, string>> = {
+  required: "missingProperty",
+  additionalProperties: "additionalProperty",
+  propertyNames: "propertyName",
+};
 
 /** The document's own key for its header record. */
 export const META = "meta";
@@ -73,6 +82,37 @@ export function fieldPath(...keys: readonly FieldKey[]): string {
       return index === 0 ? key : `.${key}`;
     })
     .join("");
+}
+
+/** What a validator reports of one fault, as far as a field spelling reads it: the JSON pointer to the value, the keyword, and the keyword's parameters (Ajv's `ErrorObject` is one). */
+export interface ReportedFault {
+  readonly instancePath: string;
+  readonly keyword: string;
+  readonly params: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The field a validator's `error` names on `value`, in the field grammar: `entries[0].row.uuid`, with the property
+ * a keyword names appended. A segment of digits is an index only where the value holds an array there, so an object
+ * key of digits keeps its quotes.
+ */
+export function spelledField(error: ReportedFault, value: unknown): string {
+  const keys: FieldKey[] = [];
+  let current: unknown = value;
+  for (const segment of pointer.parse(error.instancePath)) {
+    if (Array.isArray(current)) {
+      keys.push(Number(segment));
+      current = current[Number(segment)];
+      continue;
+    }
+
+    keys.push(segment);
+    current = isJsonObject(current) ? current[segment] : undefined;
+  }
+  const named = NAMED_KEYWORDS[error.keyword];
+  const missing = named === undefined ? [] : [String(error.params[named])];
+
+  return fieldPath(...keys, ...missing);
 }
 
 // The key one token of a path spells: a bare or dotted name, an index, or a JSON string in brackets; a quoted

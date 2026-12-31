@@ -7,9 +7,12 @@
 // which the slot marker, the slot filler, and the probe's placement substitution map a wire body through.
 // The order Go's encoding/json and serde_json write an object's keys in, UTF-8 byte order, is one comparator here.
 import { Buffer } from "node:buffer";
+import { readFileSync } from "node:fs";
 import { isInteger, isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
 import { visit } from "tree-visit";
+import { messageOf } from "./error.ts";
+import { isMissing } from "./fs.ts";
 
 // How deep a wire body may nest. A parse with a reviver meets an engine limit some thousands of levels in (V8
 // recurses through its internalization and runs out about two thousand levels in, JavaScriptCore guards its
@@ -198,4 +201,40 @@ export function stringLeaves(value: JsonValue): string[] {
   }
 
   return leaves;
+}
+
+// A failed call's errno code, or its message where it has none.
+function codeOf(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+
+  return typeof code === "string" ? code : messageOf(error);
+}
+
+/**
+ * The JSON object the file at `path` holds, or nothing for a file that is not there, as a harness reads one of its
+ * settings or configuration files; a refusal names the file `named`, the path the harness names it by (a laid
+ * tree's file under the claimed workspace), the read path when none is given.
+ *
+ * @throws {Error} the read fails for any reason but absence (by its code, the cause kept), or the text is not a
+ *   JSON object, by `named`
+ */
+export function jsonFileOf(path: string, named = path): JsonObject | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+
+    throw new Error(`${named} cannot be read (${codeOf(error)})`, { cause: error });
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${named} is not JSON: ${messageOf(error)}`);
+  }
+  if (!isJsonObject(parsed)) throw new Error(`${named} is not a JSON object`);
+
+  return parsed;
 }

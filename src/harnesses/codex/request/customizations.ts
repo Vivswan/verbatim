@@ -22,12 +22,7 @@ import {
 } from "yaml";
 import { type FilledProfile, fillText, type SlotRenderer } from "../../../profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../profile/store/records.ts";
-import {
-  isMissing,
-  type RepositoryMarker,
-  repositoryDirectories,
-  within,
-} from "../../../shared/fs.ts";
+import { isMissing, within } from "../../../shared/fs.ts";
 import {
   byUtf8Bytes,
   isJsonObject,
@@ -45,7 +40,7 @@ import { isUserInstructionsText } from "../resumed/replay.ts";
 import { retainsFragment } from "../resumed/updates.ts";
 import { fileBytes, fileText, isAbsent } from "./files.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
-import { resolvedPath } from "./trust.ts";
+import { instructionDirectories, resolvedPath, skillProjectDirectories } from "./trust.ts";
 import type { OriginatedItem } from "./wire.ts";
 
 export const AGENTS_FILES = ["AGENTS.override.md", "AGENTS.md"];
@@ -264,10 +259,14 @@ function regularFile(directory: string, names: readonly string[]): string | unde
 // remainder is cut at the byte (a cut character reads as U+FFFD, as Codex's lossy decode has it), and nothing is
 // read once the budget is spent, a budget of zero reading none. The budget is a `usize`, so it stays a bigint
 // until a document's own length bounds it.
-function projectDocuments(workspace: string, budget: bigint, markers: readonly string[]): string[] {
+function projectDocuments(
+  placement: Placement,
+  budget: bigint,
+  markers: readonly string[],
+): string[] {
   const documents: string[] = [];
   let remaining = budget;
-  for (const directory of repositoryDirectories(workspace, rootMarkersOf(markers))) {
+  for (const directory of instructionDirectories(placement, markers)) {
     if (remaining === 0n) break;
 
     const path = regularFile(directory, AGENTS_FILES);
@@ -309,7 +308,7 @@ function agentsText(
   budget: bigint,
   markers: readonly string[],
 ): AgentsText | undefined {
-  const documents = projectDocuments(placement.tree, budget, markers);
+  const documents = projectDocuments(placement, budget, markers);
   let text = homeInstructions(placement.home);
   for (const [index, document] of documents.entries()) {
     if (text === undefined) {
@@ -854,12 +853,6 @@ function exemplarSystemSkills(lines: readonly string[]): Skill[] {
   });
 }
 
-// Codex's root markers (`project_root_markers`) are entry names: a directory holding one, as a file or a directory,
-// is the project root.
-export function rootMarkersOf(names: readonly string[]): RepositoryMarker[] {
-  return names.map((name) => ({ name }));
-}
-
 // A skill root's identity: the path as the filesystem canonicalizes it, or as spelled where the filesystem refuses
 // it (an absent root is still a root, with no skills).
 function rootPath(path: string): string {
@@ -929,7 +922,7 @@ export function skillRoots(
       rank: SYSTEM_RANK,
       skills: skillsUnder(system, SYSTEM_WALK) ?? exemplarSystemSkills(exemplar),
     },
-    ...repositoryDirectories(treePath, rootMarkersOf(markers)).map(repository),
+    ...skillProjectDirectories(placement, markers).map(repository),
   ];
   // Two roots the harness sees at one path are one root, whatever host directory each reads; a skill is listed
   // under the first root that reaches the path the harness canonicalizes it to inside the fence.

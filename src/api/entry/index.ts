@@ -73,6 +73,9 @@ export {
 } from "../../atif/document/records.ts";
 export {
   droppedBefore,
+  type ExternalRun,
+  ExternalRunError,
+  type ExternalRunKind,
   verifiedClause,
   verifiedClauseFor,
   WriteAfterDropError,

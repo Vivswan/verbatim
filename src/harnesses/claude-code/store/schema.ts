@@ -5,19 +5,10 @@
 
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
-import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
-import { isJsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
+import { spelledField } from "../../contract/walk/paths.ts";
 import schema from "./record.schema.json" with { type: "json" };
 
-// The keywords whose fault names a property the instance path does not reach: one missing, one past the record, one
-// whose name is out of shape.
-const NAMED_KEYWORDS: Readonly<Record<string, string>> = {
-  required: "missingProperty",
-  additionalProperties: "additionalProperty",
-  propertyNames: "propertyName",
-};
 // The schema is compiled on the first fault asked for, definition by definition, so the CLI starts without it.
 let ajv: Ajv2020 | undefined;
 
@@ -37,30 +28,6 @@ function validatorOf(definition: string): ValidateFunction {
   if (validate === undefined) throw new Error(`record.schema.json has no definition ${definition}`);
 
   return validate;
-}
-
-/**
- * The field `error` names on `value`, in the field grammar: `entries[0].row.uuid`, with the property a keyword
- * names appended. A segment of digits is an index only where the value holds an array there, so an object key of
- * digits keeps its quotes.
- */
-export function spelledField(error: ErrorObject, value: unknown): string {
-  const keys: FieldKey[] = [];
-  let current: unknown = value;
-  for (const segment of pointer.parse(error.instancePath)) {
-    if (Array.isArray(current)) {
-      keys.push(Number(segment));
-      current = current[Number(segment)];
-      continue;
-    }
-
-    keys.push(segment);
-    current = isJsonObject(current) ? current[segment] : undefined;
-  }
-  const named = NAMED_KEYWORDS[error.keyword];
-  const missing = named === undefined ? [] : [String(error.params[named])];
-
-  return fieldPath(...keys, ...missing);
 }
 
 // What `error` says of its field, in the record grammar's words.

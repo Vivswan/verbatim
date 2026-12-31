@@ -55,7 +55,7 @@ import {
 } from "../../../request/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
-import type { SlotProse } from "../../contract/harness/harness.ts";
+import { ExternalRunError, type SlotProse } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import { type ContextLine, type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
@@ -118,6 +118,7 @@ import {
   catalogWindow,
   configuredHomePaths,
   configuredSettings,
+  type HomeConfig,
   homeConfig,
   projectTrust,
   resumeState,
@@ -127,7 +128,14 @@ import {
   skillsBudget,
   unreportedItems,
 } from "./settings.ts";
-import { trustLookup } from "./trust.ts";
+import {
+  type CheckoutTrust,
+  checkoutTrustOf,
+  hooksFileBeside,
+  hooksFileRun,
+  projectLayerRun,
+  trustLookup,
+} from "./trust.ts";
 import {
   BLOCK_ATTRIBUTION,
   CONFIGURATION_UPDATE_TYPE,
@@ -518,6 +526,7 @@ interface DerivedFrom {
   readonly slots: SlotValues;
   readonly placement: Placement;
   readonly configured: ConfiguredSettings;
+  readonly trust: CheckoutTrust;
 }
 
 // The blocks of an ordinary turn, once the stored world is held to what the derivation can render. With no turn
@@ -598,11 +607,12 @@ function deltaBlocks(
   from: DerivedFrom,
   opened = false,
 ): Omit<Delta, "catalog"> {
-  const { profiles, slots, placement, configured, history } = from;
+  const { profiles, slots, placement, configured, history, trust } = from;
   const profile = profiles.filled;
   // A project the `projects` table marks untrusted loads no project document (`load_project_instructions` returns
   // before reading), whatever the budget.
-  const untrusted = projectTrust(configured.projects, trustLookup(placement)) === "untrusted";
+  const untrusted =
+    projectTrust(configured.projects, trustLookup(placement, trust)) === "untrusted";
   const skills = configured.skillsListing
     ? skillsBlock(profiles, placement, slots, slotSite, {
         budget: skillsBudget(configured, catalogWindow(profile)),
@@ -1123,6 +1133,27 @@ function requestFill(
   return { profiles: { marked: profile, filled }, named };
 }
 
+/** What a placement settles before anything is composed: the home's configuration, its settings, and the checkout trust. */
+interface ConfiguredPlacement {
+  readonly config: HomeConfig;
+  readonly configured: ConfiguredSettings;
+  readonly trust: CheckoutTrust;
+}
+
+// The placement read once for a derive: the home's config.toml and the checkout trust; what it names that Codex
+// would start outside the process (the home's hooks.json, a run table or hooks.json of a trusted layer) refuses
+// first, since the derive starts none of it.
+function configuredPlacement(placement: Placement): ConfiguredPlacement {
+  const config = homeConfig(placement);
+  const configured = configuredSettings(config);
+  const homeHooks = hooksFileBeside(placement.home);
+  const trust = checkoutTrustOf(placement);
+  const run = hooksFileRun(homeHooks, homeHooks) ?? projectLayerRun(configured, placement, trust);
+  if (run !== undefined) throw new ExternalRunError(run);
+
+  return { config, configured, trust };
+}
+
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
@@ -1135,6 +1166,9 @@ function requestFill(
  * walk admits the document first, the one way to the item builder
  * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
  * and names no model for it
+ * @throws {ExternalRunError} the home's config.toml or hooks.json, or a trusted project's `.codex/config.toml` or
+ * hooks.json (a linked worktree's from the main checkout), names an MCP server, a hook, or a plugin, which Codex
+ * would start outside the process and the derive never does
  * @throws {Error} the profile holds no live request of the turn's kind, lacks a block or an exemplar a step
  * needs, the home's config.toml holds a value Codex's loader refuses or a key no fenced run measured, a compact
  * turn finds no threshold in config.toml nor a window in the profile, or a placement file cannot be read for a
@@ -1154,8 +1188,7 @@ export function deriveRequest(
   const { filled } = profiles;
   const { steps, baseText } = admitted(document, filled, new Date().toISOString());
   const trajectory: AdmittedTrajectory = { ...root, steps };
-  const config = homeConfig(placement);
-  const configured = configuredSettings(config);
+  const { config, configured, trust } = configuredPlacement(placement);
   const threadId = threadIdOf(trajectory.trajectory_id);
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
   const builder = new ItemBuilder(filled, { id: threadId, steps: trajectory.steps, context });
@@ -1197,7 +1230,7 @@ export function deriveRequest(
   const injected = turnInjected(asked, filled, minted, switched, !replay.reference, () =>
     checkedDelta(
       stored,
-      { document, trajectory, history, profiles, slots, placement, configured },
+      { document, trajectory, history, profiles, slots, placement, configured, trust },
       { carried, behind: replay, model, opening, incremental: text.incremental },
     ),
   );
@@ -1284,6 +1317,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
  * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
  * installation id, and its config.toml under the harness home, the `.agents/skills` host root under the user home,
  * and the files that config.toml names under either home (`configuredHomePaths`).
+ * The home's hooks.json, which the hooks page places beside config.toml, is laid too.
  *
  * @throws {Error} the home's config.toml is not TOML, or names a relative path that walks out of its home or a directory
  */
@@ -1293,6 +1327,7 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
     ...AGENTS_FILES.map((path) => ({ root: "home", path }) as const),
     { root: "home", path: INSTALLATION_FILE },
     { root: "home", path: CONFIG_FILE },
+    { root: "home", path: hooksFileBeside("") },
     { root: "userHome", path: AGENTS_SKILLS },
     ...configuredHomePaths(homeConfig(placement)),
   ];
