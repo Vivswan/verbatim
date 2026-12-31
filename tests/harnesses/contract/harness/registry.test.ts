@@ -2,8 +2,9 @@
 // profile, or the CLI would be special-casing one harness, and adding a harness would take more than one folder and
 // one registry line. Registered plug-ins join the checked set by themselves; the static list is for names not yet
 // registered and for aliases. Prose counts too: a comment under src/ avoids every registered name, the example
-// plug-in's included. A name is matched at its own word boundaries only, so `codeX` is not codex while
-// `launchAntiGravity` is antigravity. The guard takes a root, so the planted case runs against a scratch tree.
+// plug-in's included, a gaps page cited by its path (gaps/<name>.md) aside. A name is matched at its own word
+// boundaries only, so `codeX` is not codex while `launchAntiGravity` is antigravity. The guard takes a root, so the
+// planted case runs against a scratch tree.
 // The second concern is the contract line every plug-in must keep: an unwritten session in an empty home reads
 // as none yet, with no files, without a throw, since the probe reads the session before its first turn; and only
 // absence is none yet, so a home that cannot be a store refuses rather than passing as unwritten.
@@ -32,7 +33,11 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { sortBy, unionBy, uniqBy } from "es-toolkit";
 import { compare, gt, inc, lt, Range, SemVer, satisfies, truncate } from "semver";
+import { type Node, SyntaxKind } from "typescript/ast";
+import { getLeadingCommentRanges, getTrailingCommentRanges } from "typescript/ast/scanner";
+import { API } from "typescript/async";
 import {
   type Behavior,
   behavior,
@@ -85,20 +90,30 @@ const STATIC_NAMES: readonly {
   { name: "antigravity", words: ["anti", "gravity"], folder: "antigravity" },
   { name: "agy", words: ["agy"], folder: "antigravity" },
 ];
-const NAMES = [
-  ...STATIC_NAMES,
-  ...HARNESSES.map((harness) => ({
+const NAMES = unionBy(
+  STATIC_NAMES,
+  HARNESSES.map((harness) => ({
     name: harness.name,
     words: harness.name.split("-"),
     folder: harness.name,
-  })).filter((entry) => STATIC_NAMES.every((known) => known.name !== entry.name)),
-];
+  })),
+  (entry) => entry.name,
+);
 const SHIPPED = HARNESSES.filter((harness) => harness !== example).map((harness) => harness.name);
 const PINS_FILE = "tests/e2e/release/pins.json";
 // The owners whose rows the settled list holds, each under `<owner>-owned`.
 const OWNERS: readonly Owned["owner"][] = ["home", "launcher"];
 // Where a wire leaf's path starts: the live request's own keys, which every declared path must open with.
 const WIRE_ROOTS: readonly (keyof LiveRequest)[] = ["body", "headers", "query"];
+// A registered plug-in's page cited by its path inside a comment is a citation, not a name (gaps/<name>.md; an alias
+// such as agy has no page); the same path in code, inside a longer path (notgaps/codex.md, old.gaps/codex.md,
+// gaps/codex.md-old, gaps/other-codex.md) or as the prefix of a longer name (gaps/codex.md.ts, gaps/codex.md._bak, in
+// either case: the scan reads the source as written) counts. TypeScript's parser tells a comment from a string,
+// template or regular expression holding the same characters.
+const PAGE_CITATION = new RegExp(
+  `(?<![a-zA-Z0-9_./-])gaps/(?:${HARNESSES.map(({ name }) => name).join("|")})\\.md(?![a-zA-Z0-9_/-]|\\.[a-zA-Z0-9_~])`,
+  "g",
+);
 
 /** The three places that list the shipped plug-ins, as their text: the README, the gaps pages by harness, and the pins. */
 interface Documents {
@@ -115,12 +130,49 @@ function patternFor(words: readonly string[]): RegExp {
   return new RegExp(`(?<![a-z])${words.join("[^a-z0-9]?")}(?![a-z])`);
 }
 
-function mentionsOutsideOwnFolder(root: string): string[] {
+// `source` with every page citation inside a comment blanked and every other byte kept: TypeScript's parser reads
+// the file, and a comment is the trivia before a node's start or after its end, every node and token of the tree
+// (getChildren lists the braces and keywords forEachChild skips, where a comment beside one would otherwise sit at
+// no visited boundary), so a string, template or regular expression holding the same characters is never one. The
+// parser is the installed typescript's own process, held by `api` for the whole scan.
+async function withoutCitations(api: API, path: string, source: string): Promise<string> {
+  await using retained = await api.createSourceFile(path, source);
+  const found: [start: number, end: number][] = [];
+  const visit = (node: Node): void => {
+    // A JSDoc block is one comment; its inner tags are nodes whose boundaries sit inside it, where a `//` in the
+    // text would read as a comment of its own.
+    if (node.kind >= SyntaxKind.FirstJSDocNode && node.kind <= SyntaxKind.LastJSDocNode) return;
+    for (const range of getLeadingCommentRanges(source, node.pos) ?? [])
+      found.push([range.pos, range.end]);
+    for (const range of getTrailingCommentRanges(source, node.end) ?? [])
+      found.push([range.pos, range.end]);
+    for (const child of node.getChildren()) visit(child);
+  };
+  visit(retained.sourceFile);
+
+  // Two found ranges may overlap (one comment reached from two boundaries, or a range running into the next); a
+  // range starting behind the cursor is dropped, so every byte is kept once.
+  let kept = "";
+  let cursor = 0;
+  for (const [start, end] of sortBy(
+    uniqBy(found, ([start]) => start),
+    [([start]) => start],
+  )) {
+    if (start < cursor) continue;
+    kept += source.slice(cursor, start) + source.slice(start, end).replaceAll(PAGE_CITATION, " ");
+    cursor = end;
+  }
+
+  return kept + source.slice(cursor);
+}
+
+async function mentionsOutsideOwnFolder(root: string): Promise<string[]> {
+  await using api = new API({ cwd: root });
   const findings: string[] = [];
   for (const path of pathsUnder(root, (entry) => entry.isFile() && entry.name.endsWith(".ts"))) {
     if (path === REGISTRY) continue;
 
-    const text = wordsOf(readFileSync(join(root, path), "utf8"));
+    const text = wordsOf(await withoutCitations(api, path, readFileSync(join(root, path), "utf8")));
     for (const { name, words, folder } of NAMES) {
       if (path.startsWith(`harnesses/${folder}/`)) continue;
       if (patternFor(words).test(text)) findings.push(`${path} names ${name}`);
@@ -351,12 +403,23 @@ function documentsUnder(root: string): Documents {
   };
 }
 
-test("no harness name appears under src/ outside its own folder and the registry", () => {
-  expect(mentionsOutsideOwnFolder(SRC)).toEqual([]);
+test("no harness name appears under src/ outside its own folder and the registry", async () => {
+  expect(await mentionsOutsideOwnFolder(SRC)).toEqual([]);
 });
 
-test("every spelling is seen, a cross-harness mention included; unrelated names, data files, and allowed places pass", () => {
+test("every spelling is seen, a page path in code or inside a longer path too; unrelated names, data files, allowed places and a page cited in a comment pass", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-guard-"));
+  // The planted files and the shape each pins. Counted: home.ts and run.ts, a name in code, bare and in camel
+  // case; harnesses/codex/launch.ts, a cross-harness mention; pages.ts, the page path in a string; url.ts, in a URL
+  // string; block.ts, a string holding a block comment; string.ts, a string holding a line comment; jsdoc.ts, a
+  // string after a JSDoc tag line holding `//`; template.ts, a
+  // template holding the path; regexstring.ts, the path in a template's text after a substitution holding a brace
+  // in a regex; near-left.ts, near-right.ts, near-inner.ts, dotted.ts, prefix.ts, upper.ts and suffix.ts, longer
+  // paths and names around the page path; alias.ts, an alias's page, which is none. Passing: fence.ts, spellings
+  // that are no name; notes.ts, a page cited in a line and a block comment; regexbrace.ts, a citation after that
+  // template; punct.ts, citations beside braces and brackets, which the parser exposes as tokens; decorator.ts, one
+  // between a decorator and its class, reached through the class keyword; descriptor.json, a data file; the planted
+  // registry at harnesses/contract/harness/registry.ts, which the scan exempts by path.
 
   mkdirSync(join(root.path, "sandbox"));
   mkdirSync(join(root.path, "harnesses", "codex"), { recursive: true });
@@ -375,6 +438,91 @@ test("every spelling is seen, a cross-harness mention included; unrelated names,
     "const home = env.CODEX_HOME; // unlike Claude Code's\n",
   );
   writeFileSync(
+    join(root.path, "sandbox", "notes.ts"),
+    "/* The rows: gaps/codex.md and gaps/claude-code.md. */\n// The slot rows sit in gaps/codex.md and gaps/claude-code.md.\nexport const noted = 1;\n",
+  );
+  writeFileSync(join(root.path, "sandbox", "pages.ts"), 'export const page = "gaps/codex.md";\n');
+  writeFileSync(
+    join(root.path, "sandbox", "block.ts"),
+    'export const text = "a /* gaps/codex.md */ b";\n',
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "url.ts"),
+    'export const url = "https://host.test/gaps/codex.md";\n',
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "dotted.ts"),
+    "// old.gaps/codex.md is a longer path, not the page.\nexport const dotted = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "near-left.ts"),
+    "// notgaps/codex.md is a longer path, not the page.\nexport const left = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "near-right.ts"),
+    "// gaps/codex.md-old is a longer path, not the page.\nexport const right = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "near-inner.ts"),
+    "// gaps/other-codex.md is another page's path, not this one.\nexport const inner = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "prefix.ts"),
+    "// gaps/codex.md.ts is a module name, not the page.\nexport const prefixed = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "upper.ts"),
+    "// gaps/codex.md.TS is a module name, not the page.\nexport const upper = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "string.ts"),
+    'export const text = "see // gaps/codex.md";\n',
+  );
+  writeFileSync(join(root.path, "sandbox", "template.ts"), "export const t = `gaps/codex.md`;\n");
+  writeFileSync(
+    join(root.path, "sandbox", "punct.ts"),
+    [
+      "export const x = { /* gaps/codex.md */ };",
+      "export const y = [",
+      "  // gaps/claude-code.md",
+      "];",
+      "function f(): void {",
+      "  return;",
+      "  // gaps/opencode.md",
+      "}",
+      "export const z = f;",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "jsdoc.ts"),
+    '/** @remarks // gaps/codex.md */\nexport const page = "gaps/codex.md";\n',
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "decorator.ts"),
+    "function dec(target: unknown): void {}\n@dec\n// gaps/codex.md\nclass C {}\nexport const c = C;\n",
+  );
+  // `@` stands for the dollar sign, which biome lets no string literal spell before a brace.
+  writeFileSync(
+    join(root.path, "sandbox", "regexbrace.ts"),
+    'export const a = `@{/[}]/.test("x")}`;\n// See gaps/codex.md.\nexport const b = 2;\n'.replace(
+      "@",
+      "$",
+    ),
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "regexstring.ts"),
+    'export const t = `@{/[}]/.test("x")} // gaps/codex.md`;\n'.replace("@", "$"),
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "suffix.ts"),
+    "// gaps/codex.md._bak and gaps/claude-code.md.~1~ are copies, not the page.\nexport const suffix = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "alias.ts"),
+    "// gaps/agy.md is no page: the alias has none of its own.\nexport const alias = 1;\n",
+  );
+  writeFileSync(
     join(root.path, REGISTRY),
     'import { harness as codex } from "../../codex/harness.ts";\n',
   );
@@ -383,12 +531,28 @@ test("every spelling is seen, a cross-harness mention included; unrelated names,
     '{"enum": "MODEL_CODEX_LEGACY", "note": "opencode and antigravity"}\n',
   );
 
-  expect(mentionsOutsideOwnFolder(root.path)).toEqual([
+  expect(await mentionsOutsideOwnFolder(root.path)).toEqual([
     "harnesses/codex/launch.ts names claude-code",
+    "sandbox/alias.ts names agy",
+    "sandbox/block.ts names codex",
+    "sandbox/dotted.ts names codex",
     "sandbox/home.ts names codex",
+    "sandbox/jsdoc.ts names codex",
+    "sandbox/near-inner.ts names codex",
+    "sandbox/near-left.ts names codex",
+    "sandbox/near-right.ts names codex",
+    "sandbox/pages.ts names codex",
+    "sandbox/prefix.ts names codex",
+    "sandbox/regexstring.ts names codex",
     "sandbox/run.ts names codex",
     "sandbox/run.ts names opencode",
     "sandbox/run.ts names antigravity",
+    "sandbox/string.ts names codex",
+    "sandbox/suffix.ts names claude-code",
+    "sandbox/suffix.ts names codex",
+    "sandbox/template.ts names codex",
+    "sandbox/upper.ts names codex",
+    "sandbox/url.ts names codex",
   ]);
 });
 
