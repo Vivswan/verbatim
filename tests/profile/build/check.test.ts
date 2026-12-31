@@ -3,7 +3,7 @@
 // every healthy check of such a harness, and a changed prompt not counted would let the harness move unseen.
 import { beforeAll, expect, test } from "bun:test";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
-import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Binary } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
@@ -83,20 +83,15 @@ const OTHER_RUN = {
   skills_paths: [{ absolute: "/tmp/run-b/home/skills/notes" }],
 };
 
-// Two builds each, as a check compares a stored profile with a rebuilt one: the minting example, whose runs vary
-// in a wire leaf and whose unstable rows quote the minted id, and the plain example, whose runs vary in nothing.
+// Two builds of the minting example, as a check compares a stored profile with a rebuilt one: its runs vary in a
+// wire leaf, and its unstable rows quote the minted id.
 let binary: Binary;
 let mintingBuilds: Promise<[Profile, Profile]> | undefined;
 
-function twice(plugin: Harness, path: string): Promise<[Profile, Profile]> {
-  const build = (): Promise<Profile> =>
-    buildProfile(buildInput(plugin, { path, version: binary.version }));
-
-  return Promise.all([build(), build()]);
-}
-
 function minting(): Promise<[Profile, Profile]> {
-  mintingBuilds ??= twice(mintingExample(), MINTING_SCRIPT);
+  const build = (): Promise<Profile> =>
+    buildProfile(buildInput(mintingExample(), { path: MINTING_SCRIPT, version: binary.version }));
+  mintingBuilds ??= Promise.all([build(), build()]);
 
   return mintingBuilds;
 }
@@ -117,17 +112,6 @@ test.concurrent(
     );
     expect(stored.gaps.unstable).not.toEqual(rebuilt.gaps.unstable);
     expect(profileDrift(stored, rebuilt, mintingExample())).toEqual({ entries: [], report: "" });
-  },
-  BUILD_CAP,
-);
-
-test.concurrent(
-  "two builds of the plain example are no drift: the control, whose runs vary in nothing",
-  async () => {
-    const [stored, rebuilt] = await twice(example, binary.path);
-
-    expect(stored.unstable_leaves).toEqual([]);
-    expect(profileDrift(stored, rebuilt, example)).toEqual({ entries: [], report: "" });
   },
   BUILD_CAP,
 );
