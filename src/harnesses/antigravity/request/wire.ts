@@ -541,8 +541,11 @@ function goMarshaled(wellFormed: JsonObject): string {
   const text = stableStringify(wellFormed, { cmp: (a, b) => byUtf8Bytes(a.key, b.key) }) ?? "{}";
 
   // @tanstack/router-core's escapeHtml makes the same five replacements on serialized text, as a router's helper
-  // for embedding JSON in its own HTML, a contract that follows its rendering. This pass follows Go's encode.go,
-  // which the fence measures.
+  // for embedding JSON in its own HTML, a contract that follows its rendering. This pass follows Go's encode.go.
+  // The guard is the fence's live-versus-derived comparison in the profile build, repeated by the nightly at
+  // `latest` before each pin bump:
+  //   key order  observed today
+  //   escapes    once a probe tool argument carries one of the five characters; none does
   return text.replace(
     GO_ESCAPED,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
