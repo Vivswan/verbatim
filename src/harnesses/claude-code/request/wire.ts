@@ -15,6 +15,7 @@
 // request and the writer's answerable forms carry it alike.
 
 import { constants } from "node:buffer";
+import { createHash } from "node:crypto";
 import { partition } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
@@ -49,11 +50,26 @@ import {
   turnRowOf,
 } from "../store/retained.ts";
 import { autoModeRulesText, opensReminder, reminder, unwrapped } from "./blocks.ts";
+import {
+  cappedEffort,
+  exceedsCap,
+  isMaxEffort,
+  type RequestSettings,
+  refusedBy,
+} from "./settings.ts";
 
 const TEXT = "text";
 const TOOL_RESULT = "tool_result";
 const TOOL_USE = "tool_use";
 const SYSTEM_TURN_JOINER = "\n\n";
+
+// The billing header's version suffix: a sha256 over this salt, which the 2.1.353 binary carries, three characters
+// of the conversation's first message, and the version, cut to three hex digits (GAPS `billing-suffix`).
+const BILLING_SALT = "59cf53e54c78";
+const BILLING_CHARS = [4, 7, 20] as const;
+const BILLING_PAD = "0";
+const BILLING_SUFFIX_LENGTH = 3;
+const BILLING_VERSION = /(cc_version=)(\d+\.\d+\.\d+)\.[0-9a-f]+;/;
 
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
@@ -1379,4 +1395,77 @@ export function sentForms(message: ComposedMessage): HashedMessage[] {
   if (message.sentOnce === undefined) return [later];
 
   return [later, { ...later, content: [...message.content, ...message.sentOnce] }];
+}
+
+/** The effort the new turn runs at, for the body's own control, and the fallback for a turn whose rows carry none. */
+export interface TurnEffort {
+  readonly body: string | undefined;
+  readonly fallback: JsonValue | undefined;
+}
+
+// A character the first message lacks hashes as the pad, so a three-letter message has its suffix too (measured).
+function billingSuffix(firstText: string, version: string): string {
+  const picked = BILLING_CHARS.map((at) => firstText[at] ?? BILLING_PAD).join("");
+
+  return createHash("sha256")
+    .update(`${BILLING_SALT}${picked}${version}`)
+    .digest("hex")
+    .slice(0, BILLING_SUFFIX_LENGTH);
+}
+
+// The clone's header carries the probe's suffix; the derived request's follows its own first message.
+export function withBillingSuffix(
+  system: JsonValue | undefined,
+  firstText: string,
+): JsonValue | undefined {
+  const [header, ...rest] = Array.isArray(system) ? system : [];
+  if (!isJsonObject(header) || typeof header.text !== "string") return system;
+
+  const text = header.text.replace(
+    BILLING_VERSION,
+    (_match: string, key: string, version: string) =>
+      `${key}${version}.${billingSuffix(firstText, version)};`,
+  );
+
+  return [{ ...header, text }, ...rest];
+}
+
+// The effort of the new turn: the settings' variable over the session's own (rows at xhigh beside a `low` variable
+// drew low on the body and the new turn, xhigh on the first turn's own control), the body's own where neither names
+// one; `maxEffortLevel` caps it, the default included (a cap of low alone drew low), and a stored turn above the
+// cap is refused, its control under a cap being unmeasured, as is `max`, the level no capture sent as given.
+export function effectiveEffort(
+  settings: RequestSettings,
+  efforts: StepEfforts,
+  session: string | undefined,
+  body: JsonObject,
+  control: JsonObject | undefined,
+): TurnEffort {
+  const requested = settings.effort?.value ?? session;
+  const { cap } = settings;
+  if (cap === undefined) {
+    if (settings.effort !== undefined && isMaxEffort(settings.effort.value)) {
+      throw new Error(
+        `${refusedBy(settings.effort)} to ${settings.effort.value}, the level no capture sent as given (GAPS settings-files); run with --live`,
+      );
+    }
+
+    return { body: requested, fallback: requested ?? control?.effort };
+  }
+
+  const above = efforts.find((stored) => stored !== undefined && exceedsCap(stored, cap));
+  if (above !== undefined) {
+    throw new Error(
+      `${refusedBy(cap)} to ${cap.value} under a stored turn at ${above}, whose control under a cap is unmeasured (GAPS settings-files); run with --live`,
+    );
+  }
+
+  const own = isJsonObject(body[CONTROL_KEY]) ? body[CONTROL_KEY].effort : undefined;
+  const bodyEffort = requested ?? (typeof own === "string" ? own : undefined);
+  const fallback = requested ?? (typeof control?.effort === "string" ? control.effort : undefined);
+
+  return {
+    body: bodyEffort === undefined ? undefined : cappedEffort(bodyEffort, cap),
+    fallback: fallback === undefined ? undefined : cappedEffort(fallback, cap),
+  };
 }

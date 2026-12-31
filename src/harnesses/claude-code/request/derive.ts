@@ -23,7 +23,6 @@
 // session whose rows record auto mode is refused by name, since its requests carry the server review's `safeguards`
 // context while that review is on, which the derive cannot reproduce.
 
-import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { difference, partition, sortBy, union, uniq, uniqBy } from "es-toolkit";
 import { rootTrajectory } from "../../../atif/document/model.ts";
@@ -93,9 +92,6 @@ import {
   withDirectories,
 } from "./blocks.ts";
 import {
-  cappedEffort,
-  exceedsCap,
-  isMaxEffort,
   isMcpName,
   type McpServers,
   type McpToolServer,
@@ -111,17 +107,18 @@ import {
   CONTROL_KEY,
   type ComposedMessage,
   composeMessages,
+  effectiveEffort,
   inRowOrder,
   isPersonsTurn,
   type Layout,
   layoutOf,
-  type StepEfforts,
   SYSTEM_ROLE,
   type TurnAttachment,
   type TurnControls,
   type TurnItems,
   turnControlOf,
   type WireMessage,
+  withBillingSuffix,
 } from "./wire.ts";
 
 const EPHEMERAL = { type: "ephemeral" };
@@ -258,14 +255,6 @@ const DENIED_UNMEASURED: Readonly<Record<string, string>> = {
 // The one tool the todo switch lists when the tasks variable is off, in place of the four Task tools.
 const TODO_TOOL_NAMES = ["TodoWrite"];
 
-// The billing header's version suffix: a sha256 over this salt, which the 2.1.353 binary carries, three characters
-// of the conversation's first message, and the version, cut to three hex digits (GAPS `billing-suffix`).
-const BILLING_SALT = "59cf53e54c78";
-const BILLING_CHARS = [4, 7, 20] as const;
-const BILLING_PAD = "0";
-const BILLING_SUFFIX_LENGTH = 3;
-const BILLING_VERSION = /(cc_version=)(\d+\.\d+\.\d+)\.[0-9a-f]+;/;
-
 // The sentence the compaction prompt's sixth item ends with when the history holds two user turns or more (five
 // such compactions measured, none of seven with one): the probe's compaction had two, so the clone carries it.
 const MULTI_TURN_NOTE = / This summarization request itself [^\n]*/;
@@ -308,12 +297,6 @@ interface DeferredListing {
   readonly names: readonly string[];
   readonly added: readonly string[];
   readonly listing: readonly string[];
-}
-
-/** The effort the new turn runs at, for the body's own control, and the fallback for a turn whose rows carry none. */
-interface TurnEffort {
-  readonly body: string | undefined;
-  readonly fallback: JsonValue | undefined;
 }
 
 /** What the latest prompt_snapshot row replays on resume (`mcpToolsOf` parts the MCP tools off). */
@@ -1402,33 +1385,6 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   };
 }
 
-// A character the first message lacks hashes as the pad, so a three-letter message has its suffix too (measured).
-function billingSuffix(firstText: string, version: string): string {
-  const picked = BILLING_CHARS.map((at) => firstText[at] ?? BILLING_PAD).join("");
-
-  return createHash("sha256")
-    .update(`${BILLING_SALT}${picked}${version}`)
-    .digest("hex")
-    .slice(0, BILLING_SUFFIX_LENGTH);
-}
-
-// The clone's header carries the probe's suffix; the derived request's follows its own first message.
-function withBillingSuffix(
-  system: JsonValue | undefined,
-  firstText: string,
-): JsonValue | undefined {
-  const [header, ...rest] = Array.isArray(system) ? system : [];
-  if (!isJsonObject(header) || typeof header.text !== "string") return system;
-
-  const text = header.text.replace(
-    BILLING_VERSION,
-    (_match: string, key: string, version: string) =>
-      `${key}${version}.${billingSuffix(firstText, version)};`,
-  );
-
-  return [{ ...header, text }, ...rest];
-}
-
 // The prompt block is the last system block (the billing header and the SDK preamble stand before it in the
 // profile's bodies): the snapshot's text replaces it where the session has one, its cache mark kept.
 function withPrompt(
@@ -1714,46 +1670,6 @@ function toolsOf(tools: JsonValue | undefined, settings: RequestSettings): JsonV
 
     return [{ ...tool, input_schema: { ...tool.input_schema, properties } }];
   });
-}
-
-// The effort of the new turn: the settings' variable over the session's own (rows at xhigh beside a `low` variable
-// drew low on the body and the new turn, xhigh on the first turn's own control), the body's own where neither names
-// one; `maxEffortLevel` caps it, the default included (a cap of low alone drew low), and a stored turn above the
-// cap is refused, its control under a cap being unmeasured, as is `max`, the level no capture sent as given.
-function effectiveEffort(
-  settings: RequestSettings,
-  efforts: StepEfforts,
-  session: string | undefined,
-  body: JsonObject,
-  control: JsonObject | undefined,
-): TurnEffort {
-  const requested = settings.effort?.value ?? session;
-  const { cap } = settings;
-  if (cap === undefined) {
-    if (settings.effort !== undefined && isMaxEffort(settings.effort.value)) {
-      throw new Error(
-        `${refusedBy(settings.effort)} to ${settings.effort.value}, the level no capture sent as given (GAPS settings-files); run with --live`,
-      );
-    }
-
-    return { body: requested, fallback: requested ?? control?.effort };
-  }
-
-  const above = efforts.find((stored) => stored !== undefined && exceedsCap(stored, cap));
-  if (above !== undefined) {
-    throw new Error(
-      `${refusedBy(cap)} to ${cap.value} under a stored turn at ${above}, whose control under a cap is unmeasured (GAPS settings-files); run with --live`,
-    );
-  }
-
-  const own = isJsonObject(body[CONTROL_KEY]) ? body[CONTROL_KEY].effort : undefined;
-  const bodyEffort = requested ?? (typeof own === "string" ? own : undefined);
-  const fallback = requested ?? (typeof control?.effort === "string" ? control.effort : undefined);
-
-  return {
-    body: bodyEffort === undefined ? undefined : cappedEffort(bodyEffort, cap),
-    fallback: fallback === undefined ? undefined : cappedEffort(fallback, cap),
-  };
 }
 
 // The tools the harness has under the string and the settings, which a stored tool reference is held to (GAPS
