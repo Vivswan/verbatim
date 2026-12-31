@@ -14,12 +14,12 @@ import { harness as example } from "../../../src/harnesses/example/harness/harne
 import { cachedBinary, fetchedBinaries } from "../../../src/profile/store/binaries.ts";
 import { binaryDir, type CacheRoot, cacheRoot } from "../../../src/profile/store/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
-import { STORE_CAP } from "../../helpers/host/constants.ts";
+import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
 
 const CHILD = resolve(import.meta.dir, "binaries_child.ts");
 // How long the two calls of the concurrency case stay in flight together, far under any cap.
 const IN_FLIGHT_MS = 50;
-const CHILD_CAP = 60_000;
+const CHILD_CAP = scaled(60_000);
 const READ_ONLY = 0o555;
 const WRITABLE = 0o755;
 // Every case fetches the example at least once, and a fetch from a checkout bundles the script, so the file runs

@@ -25,7 +25,7 @@ import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
-import { STORE_CAP } from "../../helpers/host/constants.ts";
+import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -418,7 +418,7 @@ test.each([
     ]);
     expect(existsSync(home)).toBe(false);
   },
-  30_000,
+  scaled(30_000),
 );
 
 // The document is read before the harness's profile is looked up, so the unwritable document is the refusal
@@ -491,7 +491,7 @@ test.each(["example", CODEX, OPENCODE, CLAUDE_CODE, ANTIGRAVITY])(
       expect(homes.some((home) => existsSync(home))).toBe(false);
     }
   },
-  30_000,
+  scaled(30_000),
 );
 
 // The example's one refusal through the command: the member's compaction count is dropped and listed once, and the

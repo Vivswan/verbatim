@@ -21,6 +21,7 @@ import {
   withScratch,
   writeUnder,
 } from "../../../harnesses/claude-code/harness/fixtures.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
 import { pinsOf } from "../../../helpers/repo/pins.ts";
 import { disposition, resolveBinary, unfetchedTest } from "../../helpers/binary.ts";
 import { openingSuite } from "../../helpers/cross.ts";
@@ -35,7 +36,7 @@ const ISOLATE = createCommand()
   .opts().isolate;
 const BINARIES =
   process.env.VERBATIM_E2E_BINARIES || join(process.env.HOME ?? "", "e2e", "binaries");
-const TIMEOUT_MS = 10 * 60 * 1000;
+const TIMEOUT_MS = scaled(10 * 60 * 1000);
 
 const PIN = pinsOf(readFileSync(PINS_FILE, "utf8")).find((pin) => pin.plugin.name === harness.name);
 if (PIN === undefined) throw new Error(`${PINS_FILE} does not pin ${harness.name}`);

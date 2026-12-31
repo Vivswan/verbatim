@@ -2,7 +2,7 @@
 // extracted into a scratch consumer where only TypeScript and Node's types sit beside it, imported under node with
 // the expected values, typed and declaration-emitted under tsc (so a result type the entry forgot to export, or a
 // type taken from any other package, fails there), and run on a fixture against the source's own answer.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
   mkdirSync,
@@ -15,6 +15,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { extract } from "tar";
 import * as api from "../../src/api/index.ts";
+import { scaled } from "../helpers/host/constants.ts";
+
+setDefaultTimeout(scaled(180_000));
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const BUILD = join(REPO_ROOT, "scripts", "build.ts");
@@ -357,4 +360,4 @@ test("from a package outside the repository, the built entry imports under node 
     if (previous === undefined) delete process.env.XDG_CACHE_HOME;
     else process.env.XDG_CACHE_HOME = previous;
   }
-}, 180_000);
+});

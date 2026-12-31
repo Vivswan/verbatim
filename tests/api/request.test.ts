@@ -66,7 +66,7 @@ import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
-import { STORE_CAP } from "../helpers/host/constants.ts";
+import { STORE_CAP, scaled } from "../helpers/host/constants.ts";
 import { tmpdirScope } from "../helpers/host/env.ts";
 import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
@@ -820,23 +820,27 @@ test("a derive refusal after a drop names the caller's path: opencode names the 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
 // drop the failure carries the dropped fields, as the write's own failure would, its type kept; with nothing dropped
 // (fresh, the control) it carries none.
-test("a live turn that exits non-zero rejects with TurnExitError, carrying what the write dropped before it", async () => {
-  const failing = (name: string) =>
-    request({
-      harness: example,
-      atif: fx.atif(name),
-      turn: { type: "user", text: "" },
-      dropUnsupported: true,
-      live: true,
-    });
+test(
+  "a live turn that exits non-zero rejects with TurnExitError, carrying what the write dropped before it",
+  async () => {
+    const failing = (name: string) =>
+      request({
+        harness: example,
+        atif: fx.atif(name),
+        turn: { type: "user", text: "" },
+        dropUnsupported: true,
+        live: true,
+      });
 
-  await expect(failing("fresh")).rejects.toBeInstanceOf(TurnExitError);
-  await expect(failing("fresh")).rejects.not.toHaveProperty("dropped");
-  await expect(failing("after-compaction")).rejects.toBeInstanceOf(TurnExitError);
-  await expect(failing("after-compaction")).rejects.toMatchObject({
-    dropped: [{ path: COMPACTION_COUNT }],
-  });
-}, 120_000);
+    await expect(failing("fresh")).rejects.toBeInstanceOf(TurnExitError);
+    await expect(failing("fresh")).rejects.not.toHaveProperty("dropped");
+    await expect(failing("after-compaction")).rejects.toBeInstanceOf(TurnExitError);
+    await expect(failing("after-compaction")).rejects.toMatchObject({
+      dropped: [{ path: COMPACTION_COUNT }],
+    });
+  },
+  scaled(120_000),
+);
 
 // A trajectory that records a cwd has the live run claim it: the fence shows the laid workspace there, so every
 // session write targets the recorded cwd and a store that holds the cwd against its target, as claude-code's

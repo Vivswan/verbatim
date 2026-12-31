@@ -9,6 +9,7 @@ import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 import { EXAMPLE_FIELDS, exampleProfile } from "../../helpers/profile/example.ts";
 import { verbatimWith } from "../app/run.ts";
 
@@ -117,5 +118,5 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
       ),
     );
   },
-  20_000,
+  scaled(20_000),
 );

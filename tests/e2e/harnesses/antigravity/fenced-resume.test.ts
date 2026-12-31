@@ -2,7 +2,7 @@
 // conversation verbatim wrote must resume under `agy --conversation <id> -p`, the request agy then sends must carry
 // the written history, the `/compact` turn must send agy's summary instruction, and a fresh id must start a
 // conversation. Without agy on PATH this skips and says so; a fence that cannot be raised fails loudly.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import { launch } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
@@ -16,6 +16,9 @@ import {
   profileFixture,
   withScratch,
 } from "../../../harnesses/antigravity/harness/shared.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(scaled(300_000));
 
 const MODEL = "example-model";
 const USAGE = {
@@ -96,4 +99,4 @@ test("a written conversation resumes and compacts under the installed agy inside
     expect(started.exitCode, started.stderr).toBe(0);
     expect(lastRequest(started.calls)[0]?.[0]).toStartWith("<USER_REQUEST>\nStart here.");
   });
-}, 300_000);
+});

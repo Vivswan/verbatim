@@ -61,6 +61,7 @@ import {
   versionNotice,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FORKED_SESSION,
@@ -2384,7 +2385,7 @@ test.each([
     if (lines === undefined) await run(FORKED_SESSION);
     else await withSession(lines, run);
   },
-  30_000,
+  scaled(30_000),
 );
 
 // A result row's head run of results answers calls and the blocks after it are the turn after it (GAPS

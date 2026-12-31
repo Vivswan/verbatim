@@ -305,7 +305,7 @@ beforeAll(async () => {
 // The scratch holds gigabytes by the end, which the removal takes seconds over.
 afterAll(() => {
   scratch[Symbol.dispose]();
-}, 60_000);
+}, scaled(60_000));
 
 test(
   "the built CLI under node reads a session file past the engine's maximum string length, which node's whole-file read refuses",

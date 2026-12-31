@@ -621,19 +621,23 @@ test("the writer gives one line per record, the same lines on a second pass, and
 // of the text, and a write to a file leaves no more behind, where the text held whole (the control) is the file's
 // size at least. Each reading follows a forced collection in a fresh process, so it is what is held and not what is
 // yet to be collected; a document past the runtime's string limit is tests/scripts/build/large-session.test.ts.
-test("the writer holds the records' shells, not the text: a 32 MB document spelled and written grows the heap by a fraction of the file, held whole by the file or more", () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
-  const path = join(scratch.path, "probe.atif.jsonl");
+test(
+  "the writer holds the records' shells, not the text: a 32 MB document spelled and written grows the heap by a fraction of the file, held whole by the file or more",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const path = join(scratch.path, "probe.atif.jsonl");
 
-  const growth = heapGrowth(path);
-  const { size } = statSync(path);
+    const growth = heapGrowth(path);
+    const { size } = statSync(path);
 
-  expect(size).toBeGreaterThan(PROBE_STEPS * PROBE_TEXT_BYTES);
-  expect(growth.length).toBe(size);
-  expect(growth.made).toBeLessThan(size / 4);
-  expect(growth.written).toBeLessThan(size / 4);
-  expect(growth.whole).toBeGreaterThanOrEqual(size);
-}, 60_000);
+    expect(size).toBeGreaterThan(PROBE_STEPS * PROBE_TEXT_BYTES);
+    expect(growth.length).toBe(size);
+    expect(growth.made).toBeLessThan(size / 4);
+    expect(growth.written).toBeLessThan(size / 4);
+    expect(growth.whole).toBeGreaterThanOrEqual(size);
+  },
+  scaled(60_000),
+);
 
 test(
   "the writer checks and writes a document whose text is half the heap budget, which the check's second copy of every step ran out of",
