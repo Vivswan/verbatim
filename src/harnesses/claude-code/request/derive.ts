@@ -10,7 +10,8 @@
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
 // session the harness wrote carries its prompt, and from its second snapshot row its tools, in its latest
-// prompt_snapshot row since its last compaction, which a resume replays whatever the model string, its MCP tools
+// prompt_snapshot row since its last compaction, which a resume replays whatever the model string, the identity
+// sentence the row's cliPrefix names with them where it is one of the binary's own, its MCP tools
 // riding where the config file names their server and dropped where it does not; a later turn
 // announces what the session's rows have not, a piece per row: the model piece under another string, the deferred
 // names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder,
@@ -1444,16 +1445,35 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   };
 }
 
-// The prompt block is the last system block (the billing header and the SDK preamble stand before it in the
-// profile's bodies): the snapshot's text replaces it where the session has one, its cache mark kept.
+/** The system blocks with the snapshot's texts in them, and how many of the trailing blocks the snapshot stood in, for their origins. */
+interface SystemWithSnapshot {
+  readonly system: JsonValue | undefined;
+  readonly replayed: 0 | 1 | 2;
+}
+
+// The prompt block is the last system block and the identity block the one before it (the billing header stands
+// first in the profile's bodies): the snapshot's prompt replaces the one where the session has a row, and its
+// prefix the other where the row's is replayed, each block's cache mark kept.
 function withPrompt(
   system: JsonValue | undefined,
   snapshot: Snapshot | undefined,
-): JsonValue | undefined {
-  const last = Array.isArray(system) ? system.at(-1) : undefined;
-  if (snapshot === undefined || !Array.isArray(system) || !isJsonObject(last)) return system;
+): SystemWithSnapshot {
+  const prompt = Array.isArray(system) ? system.at(-1) : undefined;
+  if (snapshot === undefined || !Array.isArray(system) || !isJsonObject(prompt)) {
+    return { system, replayed: 0 };
+  }
 
-  return [...system.slice(0, -1), { ...last, text: snapshot.prompt }];
+  const identity = system.at(-2);
+  const before = system.slice(0, -1);
+  const replaced = { ...prompt, text: snapshot.prompt };
+  if (snapshot.prefix === undefined || !isJsonObject(identity)) {
+    return { system: [...before, replaced], replayed: 1 };
+  }
+
+  return {
+    system: [...before.slice(0, -1), { ...identity, text: snapshot.prefix }, replaced],
+    replayed: 2,
+  };
 }
 
 // A response's reasoning parts go out as stored under the response row's own model string and not under another
@@ -1537,17 +1557,21 @@ function withTurnBreakpoint(composed: readonly ComposedMessage[], turn: Turn): C
 }
 
 // The origins the composed messages name, in the shape the parsed request takes them back in: every system block
-// is the profile's prompt (its header included) but the prompt block a snapshot stood in, each message its own,
-// each block with one of its own by index.
+// is the profile's prompt (its header included) but the trailing `replayed` a snapshot stood in, each message its
+// own, each block with one of its own by index.
 function composedOrigins(
   messages: readonly ComposedMessage[],
   system: number,
-  snapshot: boolean,
+  replayed: SystemWithSnapshot["replayed"],
 ): Parameters<typeof withOrigins>[1] {
-  const blocks = Array.from({ length: system }, (): SystemOrigin => ({ from: "prompt" }));
+  const blocks = Array.from(
+    { length: system },
+    (_, at): SystemOrigin =>
+      at < system - replayed ? { from: "prompt" } : injected(SNAPSHOT_KIND),
+  );
 
   return {
-    system: snapshot && system > 0 ? [...blocks.slice(0, -1), injected(SNAPSHOT_KIND)] : blocks,
+    system: blocks,
     messages: messages.map((message) => message.origin),
     parts: messages.flatMap((message, at) =>
       message.blockOrigins.flatMap((origin, part): PartOrigin[] =>
@@ -1845,7 +1869,10 @@ export function deriveRequest(
     inline === undefined ? composition.messages : withoutCallers(composition.messages),
     turn,
   );
-  const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);
+  const { system, replayed } = withPrompt(
+    withBillingSuffix(shaped.system, composition.firstText),
+    snapshot,
+  );
   const sessionId = sessionIdOf(main.trajectory_id);
   const wire: JsonObject = {
     ...shaped,
@@ -1861,8 +1888,5 @@ export function deriveRequest(
     headOf(live, sessionId, inline === undefined),
   );
 
-  return withOrigins(
-    parsed,
-    composedOrigins(messages, parsed.system?.length ?? 0, snapshot !== undefined),
-  );
+  return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0, replayed));
 }

@@ -32,6 +32,12 @@ import { attachmentsOf, inRowOrder, type Layout, sinceCompaction, TOOL_REFERENCE
 /** The attachment kind of the row a prompt writes with the system prompt's sections and the tool definitions it sent. */
 export const SNAPSHOT_KIND = "prompt_snapshot";
 
+// The identity sentences a resume replays whole from the latest snapshot row's `cliPrefix` (GAPS `prompt-snapshot`).
+const REPLAYED_PREFIXES: ReadonlySet<string> = new Set([
+  "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+  "You are Claude Code, Anthropic's official CLI for Claude.",
+]);
+
 // The tool the harness lists to keep deferred loading on, which it adds beside the tools a snapshot row names.
 const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
 
@@ -66,6 +72,9 @@ export interface DeferredListing {
 export interface Snapshot {
   /** The prompt block's text. */
   readonly prompt: string;
+
+  /** The identity block's text, the row's `cliPrefix` where it is one the resume replays; none leaves the string's own. */
+  readonly prefix: string | undefined;
 
   /** The tool definitions by name where the row carries them, its MCP tools apart. */
   readonly tools: ReadonlyMap<string, NamedTool> | undefined;
@@ -190,13 +199,15 @@ function mcpToolsOf(definitions: readonly NamedTool[], servers: McpServers): Par
 /**
  * What the harness replays on resume from the latest prompt_snapshot row since its last compaction, under the
  * session's model string and under another, on a user turn and a compaction alike (GAPS `prompt-snapshot`): the
- * row's sections joined by a blank line as the prompt block, and its `tools`, where the row carries them, as the
- * tool definitions. None for a session without such a row (one verbatim wrote, or the turn after the harness's
- * own compaction), whose prompt and tools the harness builds afresh, as the profile's.
- * A row whose sections are not strings, or whose tools carry no whole definition, is refused: the binary carries
- * a refusal for a row that does not read as one, and what it sends then is unmeasured. The row's MCP tools are
- * parted off by `servers`, the config file's. A row naming the placeholder, which the harness adds itself, refuses
- * before either tool list is composed from the row.
+ * row's sections joined by a blank line as the prompt block, its `cliPrefix` as the identity block where it is
+ * one of `REPLAYED_PREFIXES`, and its `tools`, where the row carries them, as the tool definitions. None for a
+ * session without such a row (one verbatim wrote, or the turn after the harness's own compaction), whose prompt
+ * and tools the harness builds afresh, as the profile's.
+ * A row whose sections are not strings, whose cliPrefix is no string, or whose tools carry no whole definition,
+ * is refused: the binary carries a refusal for a row that does not read as one, and what it sends then is
+ * unmeasured beyond the numeric cliPrefix case (a number drew its own sentence and prompt, the row dropped
+ * whole). The row's MCP tools are parted off by `servers`, the config file's. A row naming the placeholder,
+ * which the harness adds itself, refuses before either tool list is composed from the row.
  */
 export function snapshotOf(
   trajectory: TrajectoryWithSteps,
@@ -213,11 +224,18 @@ export function snapshotOf(
     refuseSnapshotShape("no systemPrompt list of strings");
   }
 
+  const { cliPrefix } = latest;
+  if (cliPrefix !== undefined && typeof cliPrefix !== "string") {
+    refuseSnapshotShape("a cliPrefix that is no string");
+  }
+
   const prompt = sections.join(SECTION_SEPARATOR);
+  const prefix =
+    cliPrefix !== undefined && REPLAYED_PREFIXES.has(cliPrefix) ? cliPrefix : undefined;
   const { tools } = latest;
   // An empty list reads as no tools: the string's own, tool search on (a hand-authored row under fable).
   if (tools === undefined || (Array.isArray(tools) && tools.length === 0)) {
-    return { prompt, tools: undefined, mcp: [], servers: new Set(), dropped: new Set() };
+    return { prompt, prefix, tools: undefined, mcp: [], servers: new Set(), dropped: new Set() };
   }
 
   const definitions = Array.isArray(tools) ? tools.map(snapshotToolOf) : [];
@@ -235,7 +253,7 @@ export function snapshotOf(
     );
   }
 
-  return { prompt, ...mcpToolsOf(named, servers) };
+  return { prompt, prefix, ...mcpToolsOf(named, servers) };
 }
 
 /**

@@ -26,7 +26,7 @@ import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Message, Part, Request } from "../../../../src/request/records.ts";
+import type { Message, Part, Request, SystemOrigin } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
@@ -111,7 +111,8 @@ function otherModelProfile(placement: Placement): Profile {
 // Measured on 2.1.353 by fenced resumes of hand-authored sessions and of the harness's own under the string they
 // were written under and under another (GAPS `prompt-snapshot`): the prompt block is the latest prompt_snapshot
 // row's sections joined by a blank line, verbatim, on a user turn and a compaction alike; the preamble is the
-// string's own; the tools are the row's definitions by name where it carries them, else the string's own; a row
+// string's own where the row carries no `cliPrefix` the resume replays (the identity test below holds the rest);
+// the tools are the row's definitions by name where it carries them, else the string's own; a row
 // before the harness's own compaction counts for nothing on the turn after it, which draws the string's own.
 // A snapshot row's tool as the harness writes it from its second row at a prompt on: the wire definition under
 // `schema`, the name and description repeated outside it.
@@ -123,7 +124,7 @@ function snapshotTool(name: string, description: string, properties: JsonObject 
   };
 }
 
-test("the prompt block and the named tools come from the latest prompt_snapshot row since the last compaction under any model string, the preamble from the string; no row since, the profile's; a row that does not read as one refuses", async () => {
+test("the prompt block and the named tools are the latest prompt_snapshot row's since the last compaction under any string, the preamble the string's own without a cliPrefix; no row since, the profile's; a row out of shape refuses", async () => {
   await withScratch(async (home) => {
     const read = await readSession(await beforeCompaction(home));
     const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
@@ -252,6 +253,89 @@ test("the prompt block and the named tools come from the latest prompt_snapshot 
     expect(() =>
       deriveRequest(withSnapshot(read, latest, "not a list"), ownProfile, turn, placement, {}),
     ).toThrow("latest prompt_snapshot row");
+  });
+});
+
+/** The facts the identity test reads off a derived request's system blocks: the identity block's text and origin, and the origins of the prompt block and the header. */
+interface SystemShape {
+  readonly identity: {
+    readonly text: string | undefined;
+    readonly origin: SystemOrigin | undefined;
+  };
+  readonly prompt: SystemOrigin | undefined;
+  readonly header: SystemOrigin | undefined;
+}
+
+function systemShapeOf(request: Request): SystemShape {
+  const [header, identity, prompt] = request.system ?? [];
+
+  return {
+    identity: { text: identity?.text, origin: identity?.origin },
+    prompt: prompt?.origin,
+    header: header?.origin,
+  };
+}
+
+// The shape a snapshot row draws: the identity block the sentence the resume replays where there is one, else the
+// string's own (the marked one of `otherModelProfile`'s turn body, the fixture's of its compaction body), the prompt
+// block the row's, the header the profile's.
+function expectedShape(turn: Turn, replayed: string | undefined): SystemShape {
+  const own =
+    turn.type === "compact"
+      ? "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+      : "You are a Claude agent, built on Anthropic's Claude Agent SDK. Other preamble.";
+  const injected = { from: "injected", kind: "prompt_snapshot" } as const;
+  const kept = { from: "prompt" } as const;
+
+  return {
+    identity:
+      replayed === undefined ? { text: own, origin: kept } : { text: replayed, origin: injected },
+    prompt: injected,
+    header: kept,
+  };
+}
+
+test("the identity block is the latest prompt_snapshot row's cliPrefix where it is one of the binary's own sentences, else the string's own, on a user turn and a compaction alike; a non-string refuses", async () => {
+  // Measured on 2.1.353 and 2.1.358 by fenced resumes of hand-authored sessions, one field varied per run (GAPS
+  // `prompt-snapshot`): the two Claude Code sentences came back verbatim; an arbitrary sentence, the SDK sentence
+  // with words after it or without its period, an empty string, and the sentence on an earlier row alone each
+  // drew the string's own; a number drew the string's own sentence and prompt, the row dropped whole.
+  await withScratch(async (home) => {
+    const read = await readSession(await beforeCompaction(home));
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const [first, latest] = snapshotSteps(read);
+    if (first === undefined || latest === undefined)
+      throw new Error("the fixture lost its snapshot rows");
+    const profile = otherModelProfile(placement);
+    const sdk =
+      "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.";
+    const cli = "You are Claude Code, Anthropic's official CLI for Claude.";
+    const turns: readonly Turn[] = [{ type: "user", text: "And now?" }, { type: "compact" }];
+    const derive = (document: SessionDocument, turn: Turn): Request =>
+      deriveRequest(document, profile, turn, placement, {});
+    // Each case: the row the field goes on, its value, and the sentence replayed, none for the string's own.
+    const cases: readonly (readonly [string, number, string, string | undefined])[] = [
+      ["the SDK sentence", latest, sdk, sdk],
+      ["the CLI sentence", latest, cli, cli],
+      ["an arbitrary sentence", latest, "You are a hand-authored preamble.", undefined],
+      ["the SDK sentence with words after it", latest, `${sdk} Extra words.`, undefined],
+      ["the SDK sentence without its period", latest, sdk.slice(0, -1), undefined],
+      ["an empty string", latest, "", undefined],
+      ["the SDK sentence on an earlier row alone", first, sdk, undefined],
+    ];
+
+    for (const [name, index, value, replayed] of cases) {
+      const document = planted(read, snapshotKeys(index, "cliPrefix"), value);
+      for (const turn of turns) {
+        expect(systemShapeOf(derive(document, turn)), `${name} on a ${turn.type} turn`).toEqual(
+          expectedShape(turn, replayed),
+        );
+      }
+    }
+
+    expect(() =>
+      derive(planted(read, snapshotKeys(latest, "cliPrefix"), 7), { type: "compact" }),
+    ).toThrow("cliPrefix that is no string");
   });
 });
 
