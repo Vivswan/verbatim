@@ -2343,8 +2343,10 @@ test("a wide retained arguments text still encoding its object is compared witho
 });
 
 // A leading instruction turn becomes Anthropic system blocks, which carry no stamps: a part the derive stamped would
-// lose them in silence, so the promotion refuses it by name. No harness stamps an instruction today.
-test("anthropic: a leading instruction turn whose text part carries stamps is refused by name, never promoted without them", () => {
+// lose them in silence, so the promotion lists the stamps as dropped by path, through the one contract renderRequest
+// promises (an UnsupportedFieldsError without `dropUnsupported`, the listed drop with it); the text itself is
+// carried. No harness stamps an instruction today.
+test("anthropic: a leading instruction turn whose text part carries stamps lists the stamps as dropped by path and carries the text, never refusing outside the public contract", () => {
   const parsed = DIALECTS["openai-responses"].parse(
     {
       model: "m",
@@ -2370,9 +2372,17 @@ test("anthropic: a leading instruction turn whose text part carries stamps is re
     ],
   });
 
-  expect(() =>
-    translate(withStamps([{ start: 12, end: 32, kind: "timestamp" }]), "anthropic"),
-  ).toThrow(/messages\[0\]\.parts\[0\] carries stamps/);
+  const stamped = translate(withStamps([{ start: 12, end: 32, kind: "timestamp" }]), "anthropic");
+
+  expect(stamped.dropped).toEqual([
+    {
+      path: "messages[0].parts[0].stamps",
+      why: "the stamps of an instruction turn's text, which the anthropic shape carries as a system block that holds none",
+    },
+  ]);
+  expect(stamped.request.system?.map((block) => block.text)).toEqual([
+    "The time is 2026-01-01T01:02:03Z.",
+  ]);
   // The controls: no stamps, and an empty list, which loses nothing, both translate clean.
   expect(translate(parsed, "anthropic").dropped).toEqual([]);
   expect(translate(withStamps([]), "anthropic").dropped).toEqual([]);

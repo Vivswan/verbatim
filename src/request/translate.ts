@@ -175,6 +175,9 @@ const STRICT_DEFAULT =
   "a function tool with no strict, which chat reads as false and the openai-responses shape as strict where the schema allows, so false is spelled";
 const BLANK_TEXT = "a text of whitespace alone, which the anthropic shape refuses";
 
+const INSTRUCTION_STAMPS =
+  "the stamps of an instruction turn's text, which the anthropic shape carries as a system block that holds none";
+
 // The key a dialect's call names the declaration it belongs to by, beyond its own name: a Responses namespace, an
 // Anthropic toolset; chat has none.
 const QUALIFIER: { readonly [D in DialectName]?: string } = {
@@ -579,8 +582,7 @@ function lossyNumbers(value: JsonValue): string[] {
  * its neutral fields, every source key with a rule mapped, the rest dropped by path and listed. The chat shape takes
  * adjacent assistant messages as one, with the merged message's origin by `callsOrigin`.
  *
- * @throws {Error} the target shape requires a field the request does not carry, the drops leave it no message, or a
- *   leading instruction text part carries stamps where the target promotes it to a system block
+ * @throws {Error} the target shape requires a field the request does not carry, or the drops leave it no message
  */
 export function translate(request: Request, target: DialectName): Translated {
   if (request.dialect === target) return { request, dropped: [], mapped: [] };
@@ -1018,11 +1020,9 @@ class Translation {
 
         return [];
       }
-      // A system block carries no stamps, so a stamped part would lose the derive's own silently.
+      // A system block carries no stamps, so a stamped part's stamps are listed as dropped, never lost in silence.
       if (part.stamps !== undefined && part.stamps.length > 0) {
-        throw new Error(
-          `the ${this.#to} shape promotes the leading instruction turn to system blocks, and ${fieldPath(...here)} carries stamps a system block cannot hold`,
-        );
+        this.#drop([...here, "stamps"], INSTRUCTION_STAMPS);
       }
 
       return [
