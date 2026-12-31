@@ -24,7 +24,7 @@ The release tier lists the host's temp directory and the runtime parent's `vs-` 
 
 A binary lookup's `--version` run, on the host outside any sandbox, gets `TMPDIR`, `TMP`, `TEMP`, and `BUN_TMPDIR` at a temp root of its own under the caller's temp directory, removed when the run ends, so scratch a binary lays under those four at start goes with it.
 
-The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/entry/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/cli_imports.test.ts`); `src/api/entry/index.ts` is the surface the package exports.
+The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/entry/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/imports/cli_imports.test.ts`); `src/api/entry/index.ts` is the surface the package exports.
 
 | Tier    | Runs                                                                                                                                                                                                                                              | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -124,3 +124,25 @@ The layout test holds the shape:
 - every folder under `src/` has its mirror under `tests/`, and every folder under `tests/` outside its own six (e2e, fixtures, harnesses/census, helpers, lint, and scripts, as `tests/lint/repository/layout.test.ts` lists them) mirrors one under `src/`
 - no folder holds both files and folders; `tests/fixtures/` is exempt
 - no folder lists more than eight names, a module and its test counting as one; the two roots and `tests/fixtures/` are exempt
+
+## Adding and removing a line
+
+A plug-in reads a range of harness versions, `floor` through `current` in its `harness/lines.ts`, and writes and derives at `current` alone. Every decision a reader makes by version is a behavior file: `behavior(line, name, rules)` from `src/harnesses/contract/behavior.ts`, one rule per semver range, asked with the store's stamp as `fileShape.for(version)`.
+
+`src/harnesses/example/session/file-shape.ts` is the template. No file or folder is named by a version, and a behavior file past the size cap splits by sub-behavior, never by version.
+
+Three guards hold the lines. `tests/harnesses/contract/registry.test.ts` resolves every behavior to one rule at every boundary of its line and lists each rule no version of the line reaches. `biome/version_literal.grit` refuses a version literal anywhere else in a plug-in; its allow entries in `biome.local.jsonc` are the literals written before the behavior files, and `tests/harnesses/census/version-literals.test.ts` refuses an entry whose file holds none.
+
+Removing a line:
+
+1. Raise `floor` in the plug-in's `harness/lines.ts`.
+2. Run `bun run test tests/harnesses/contract/registry.test.ts`: the dead-rules test lists the rules by behavior and name. Delete each, its fixtures, and its row on the harness's gaps page.
+3. The coverage test proves what remains resolves at every version of the line; the landing message names the floor move and the deleted rules.
+
+Adding a line, the pin bump:
+
+1. Measure the new line in the fence, `verbatim prefetch <name>@<version>` and its probe.
+2. Each reader decision the line moved becomes a new rule in its behavior file, its range opening at the new line and the previous rule's closing there; a new decision is a new behavior file.
+3. `bun run pins:bump <artifact directory> <repository root>` moves `current` with the pin and changes the version field of the authored fixture profiles; the writer and the derive follow it.
+
+A gaps page row that is one rule of a behavior opens with the rule's range after its kind, `since 0.172.0 until 0.179.0:`, each word optional; a behavior with two rules has two rows of one kind under two ranges.

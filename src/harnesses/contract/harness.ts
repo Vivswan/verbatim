@@ -14,6 +14,7 @@ import type {
 } from "../../profile/store/records.ts";
 import type { DialectName, History, KeyHeader, Request } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
+import { type Line, withinLine } from "./behavior.ts";
 import { documentKeys, holds, type Removed, stripFields } from "./paths.ts";
 import {
   type Binary,
@@ -284,6 +285,9 @@ export interface SessionStore {
 export interface Harness {
   readonly name: string;
   readonly verifiedVersion: string;
+
+  /** The harness versions its readers accept, `current` the verified version, with every behavior keyed on them. */
+  readonly lines: Line;
   readonly launch: Launch;
   readonly session: SessionStore;
 
@@ -433,11 +437,13 @@ export function verifiedAt(verified: string, writtenBy?: string): string {
 }
 
 /**
- * The one line naming the versions a read session's store says but the plug-in's verified one, in the store's
- * order, or nothing when it says no other: `<name> session written by 1.2.0; this plug-in is verified at 1.3.0`.
+ * The one line naming the versions a read session's store says outside the plug-in's line, in the store's order,
+ * or nothing when every one is inside it: `<name> session written by 1.4.0; this plug-in is verified at 1.3.0`.
+ * Inside the line a version takes its own rule and needs no word; above the current the store is newer than the
+ * verified version, and below the floor the plug-in read what no behavior refused.
  */
 export function versionNotice(plugin: Harness, document: SessionDocument): string | undefined {
-  const others = (document.writtenBy ?? []).filter((version) => version !== plugin.verifiedVersion);
+  const others = (document.writtenBy ?? []).filter((version) => !withinLine(plugin.lines, version));
   if (others.length === 0) return undefined;
 
   return `${plugin.name} session ${verifiedAt(plugin.verifiedVersion, others.join(", "))}`;

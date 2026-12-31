@@ -10,12 +10,14 @@ import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { admit, mint, writeTrajectory } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
+import { line } from "./lines.ts";
 import { HARNESS_NAME, STORE_VERSION } from "./records.ts";
 
 /** The antigravity plug-in. */
 export const harness: Harness = {
   name: HARNESS_NAME,
   verifiedVersion: STORE_VERSION,
+  lines: line,
   dialect: () => "openai-chat",
   launch,
   session: {

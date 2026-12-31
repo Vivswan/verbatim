@@ -19,6 +19,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { countBy } from "es-toolkit";
+import { valid } from "semver";
 import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
 import type { ModelsReading } from "./pins.ts";
 
@@ -39,8 +40,14 @@ export interface Bullet {
   readonly names: readonly string[];
 }
 
-/** A row: the kind its opening code span names, the code spans of its own text past the kind, and the bullets nested under it, each in order. */
-export interface Row {
+/** The versions a row opens with after its kind where it is one rule of a behavior (`since 0.172.0 until 0.179.0:`, each word optional): the rule's range. */
+export interface RowRange {
+  readonly since?: string;
+  readonly until?: string;
+}
+
+/** A row: the kind its opening code span names, its range where it has one, the code spans of its own text past the kind, and the bullets nested under it, each in order. */
+export interface Row extends RowRange {
   readonly kind: string;
   readonly spans: readonly string[];
   readonly bullets: readonly Bullet[];
@@ -49,8 +56,8 @@ export interface Row {
 /** One of the five list names. */
 export type ListName = (typeof LISTS)[number];
 
-/** A row's coordinates as the walk meets it: its `##` section and `###` list, each absent where it sits in none, and its kind. */
-export interface Located {
+/** A row's coordinates as the walk meets it: its `##` section and `###` list, each absent where it sits in none, its kind, and its range where it has one. */
+export interface Located extends RowRange {
   readonly harness: string | undefined;
   readonly list: string | undefined;
   readonly kind: string;
@@ -149,6 +156,15 @@ const BULLET_TOKEN = /\uE001B:[^\uE002]*\uE002/g;
 /** A code span as a bullet's text marks it, the span's text its one group; built from the mark, for every reader. */
 export const SPAN = new RegExp(`${SPAN_MARK}([^${SPAN_MARK}]*)${SPAN_MARK}`, "g");
 
+// The range a row may open with after its kind span, up to the colon that closes it: the word `since` or `until`
+// followed by a version-shaped token opens one; a row opening with the word before prose is one rule for every
+// version, and a row opening with a bare colon is a fault.
+const RANGE_CLAUSE = /^ (?<clause>(?:since|until) \d[^:]*):/;
+const BARE_COLON = /^ ?:/;
+
+// The clause's one grammar: `since <version>`, `until <version>`, or both in that order, one space between words.
+const RANGE_FORM = /^(?:since (?<since>\S+)(?: until (?<until>\S+))?|until (?<alone>\S+))$/;
+
 // The field grammar a name is read by: a field, or `record.field`.
 const NAME = /^[a-z_]+(?:\.[a-z_]+)*$/;
 
@@ -204,6 +220,33 @@ function bulletOf(text: string): Bullet {
   return { text, opening: colon === -1 ? spelled : spelled.slice(0, colon + 1), names };
 }
 
+// The range a row opens with, each version read as a semver version; a bare colon, a clause off the grammar
+// (a word glued to its version, the words out of order), or a version semver does not read is the page's fault, named.
+function rangeOf(kind: string, text: string): RowRange {
+  if (BARE_COLON.test(text)) throw new Error(`the \`${kind}\` row opens with a bare colon`);
+
+  const clause = RANGE_CLAUSE.exec(text)?.groups?.clause;
+  if (clause === undefined) return {};
+
+  const groups = RANGE_FORM.exec(clause)?.groups;
+  if (groups === undefined) {
+    throw new Error(
+      `the \`${kind}\` row's range ${JSON.stringify(clause)} is not \`since <version>\`, \`until <version>\`, or both in that order`,
+    );
+  }
+
+  const range = { since: groups.since, until: groups.until ?? groups.alone };
+  for (const [word, version] of Object.entries(range)) {
+    if (version !== undefined && valid(version) === null) {
+      throw new Error(
+        `the \`${kind}\` row's ${word} ${JSON.stringify(version)} is not a semver version`,
+      );
+    }
+  }
+
+  return range;
+}
+
 // A heading above the harness level ends the section, one at the harness level opens another, one at the list
 // level names the list, and any heading ends the list before it.
 function atHeading(cursor: Cursor, level: number, text: string): void {
@@ -228,8 +271,9 @@ function pageOf(markdown: string): Page {
     }
     if (row !== undefined) {
       const [kind = "", ...spans] = spansOf(row);
+      const { since, until } = rangeOf(kind, row.slice(row.indexOf(SPAN_MARK, 1) + 1));
       const bullets: Bullet[] = [];
-      rows.push({ harness: cursor.harness, list: cursor.list, kind, spans, bullets });
+      rows.push({ harness: cursor.harness, list: cursor.list, kind, since, until, spans, bullets });
       cursor.bullets = bullets;
     }
     if (bullet !== undefined) cursor.bullets?.push(bulletOf(bullet));
@@ -244,10 +288,10 @@ export function rowsUnder(markdown: string, harness: string): Map<string, Row[]>
   if (!page.sections.includes(harness)) return undefined;
 
   const lists = new Map<string, Row[]>();
-  for (const { harness: section, list, kind, spans, bullets } of page.rows) {
+  for (const { harness: section, list, kind, since, until, spans, bullets } of page.rows) {
     if (section !== harness || list === undefined) continue;
 
-    lists.getOrInsertComputed(list, () => []).push({ kind, spans, bullets });
+    lists.getOrInsertComputed(list, () => []).push({ kind, since, until, spans, bullets });
   }
 
   return lists;
@@ -271,19 +315,19 @@ export function sectionsOf(markdown: string): string[] {
 export function strayRows(markdown: string): Located[] {
   return pageOf(markdown)
     .rows.filter((row) => !placed(row))
-    .map(({ harness, list, kind }) => ({ harness, list, kind }));
+    .map(({ harness, list, kind, since, until }) => ({ harness, list, kind, since, until }));
 }
 
-/** The kinds a list holds more than once, each named once with its section and list, in page order. */
+/** The kinds a list holds more than once under one range, each named once with its section, list, and range, in page order; two rules of one behavior are two rows of one kind under two ranges. */
 export function repeatedKinds(markdown: string): Placed[] {
   const seen = new Set<string>();
   const repeated = new Map<string, Placed>();
   for (const row of pageOf(markdown).rows) {
     if (!placed(row)) continue;
 
-    const { harness, list, kind } = row;
-    const key = JSON.stringify([harness, list, kind]);
-    if (seen.has(key)) repeated.set(key, { harness, list, kind });
+    const { harness, list, kind, since, until } = row;
+    const key = JSON.stringify([harness, list, kind, since, until]);
+    if (seen.has(key)) repeated.set(key, { harness, list, kind, since, until });
     seen.add(key);
   }
 

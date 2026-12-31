@@ -557,7 +557,7 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
 
   mkdirSync(dirname(run.session), { recursive: true });
   const written: SessionFile = { ...file, document: { ...file.document, trajectory: document } };
-  writeFileAtomic.sync(run.session, renderSessionFile(written));
+  writeFileAtomic.sync(run.session, renderSessionFile(written, run.version));
 }
 
 /**

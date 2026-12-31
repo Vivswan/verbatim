@@ -1,5 +1,6 @@
-// Writing a session file: the document as the ATIF writer serializes it, kept as that text, its blobs beside it as
-// base64 by digest, and the home it was written under, named by the session id the document carries. The writer
+// Writing a session file: the current line's version stamp, the document as the ATIF writer serializes it, kept as
+// that text, its blobs beside it as base64 by digest, and the home it was written under, named by the session id the
+// document carries. The writer
 // validates on the way out, so a session the reader would refuse is never written. The file's compaction record
 // has no count: the script never measures one, so the serializer leaves `tokens_before` out, and the writer refuses
 // it rather than lose it, the template's specimen of the contract every store fills.
@@ -21,6 +22,8 @@ import type {
   SessionFiles,
   SessionTarget,
 } from "../../contract/records.ts";
+
+import { line } from "../harness/lines.ts";
 import {
   EXAMPLE_NAME,
   SESSION_ID_GRAMMAR,
@@ -68,13 +71,14 @@ export function sessionIdOf(trajectory: AtifTrajectory): string {
 }
 
 /**
- * Serialize a session file: the document as the file spells it, a compaction's count left out.
+ * Serialize a session file under `version`, its stamp: the writer's current line, or the version the script runs
+ * as; the document as the file spells it, a compaction's count left out.
  *
  * @throws {Error} a blob does not hash to the digest it sits under, or a blob's base64 or the file's one string
  *   would pass the runtime's string limit, named with the limit
  * @throws {AtifError} the document would not read back as valid ATIF
  */
-export function renderSessionFile(file: SessionFile): string {
+export function renderSessionFile(file: SessionFile, version: string): string {
   const blobs = Object.fromEntries(
     [...file.document.blobs].map(([digest, bytes]) => {
       if (sha256Urn(bytes) !== digest)
@@ -97,7 +101,7 @@ export function renderSessionFile(file: SessionFile): string {
   try {
     const atif = [...writeAtifV2(storedTrajectory(file.document.trajectory))].join("");
 
-    return `${JSON.stringify({ home: file.home, atif, blobs }, null, 2)}\n`;
+    return `${JSON.stringify({ version, home: file.home, atif, blobs }, null, 2)}\n`;
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
 
@@ -138,7 +142,7 @@ export async function write(
 ): Promise<SessionFiles> {
   const sessionId = admitted(document, target);
   const path = locate(target.home, sessionId);
-  const text = renderSessionFile({ home: target.home, document });
+  const text = renderSessionFile({ home: target.home, document }, line.current);
   await mkdir(dirname(path), { recursive: true });
   await writeFileAtomic(path, text);
 

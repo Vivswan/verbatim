@@ -20,6 +20,7 @@ import {
   modelLabelsOf,
   ownNameOf,
   repeatedKinds,
+  rowsUnder,
   sectionsOf,
   strayRows,
 } from "./gaps_rows.ts";
@@ -103,6 +104,49 @@ test("no list of a gaps page holds a kind twice, which rowKindsUnder would fold 
   expect(repeatedKinds(PLANTED)).toEqual([
     { harness: "alpha", list: "unverified", kind: "compaction" },
   ]);
+});
+
+// A behavior's rules on the page: one row per rule, the kind repeated under two ranges, which is no repeat; a row
+// opening with neither word, or with the word before prose, is a rule for every version; a word glued to its
+// version, the words out of order, a version semver does not read, and a bare colon are the page's faults.
+const RANGED = [
+  "## alpha",
+  "",
+  "### settled",
+  "",
+  "- `result-row` since 0.172.0 until 0.179.0: two rows for one call, the second holding the result",
+  "- `result-row` since 0.179.0: one row holds the call and its result",
+  "- `window` until 0.176.0: the legacy window",
+  "- `reasoning` since no line differs: null, absent, or an array",
+  "- `window` until 0.176.0: the same rule twice",
+  "",
+].join("\n");
+
+test("a row opening `since <version> until <version>:` after its kind carries the two as its range, each word optional, and a kind repeats under another range without being a repeat", () => {
+  const rows = rowsUnder(RANGED, "alpha")?.get("settled") ?? [];
+
+  expect(rows.map(({ kind, since, until }) => [kind, since, until])).toEqual([
+    ["result-row", "0.172.0", "0.179.0"],
+    ["result-row", "0.179.0", undefined],
+    ["window", undefined, "0.176.0"],
+    ["reasoning", undefined, undefined],
+    ["window", undefined, "0.176.0"],
+  ]);
+  expect(repeatedKinds(RANGED)).toEqual([
+    { harness: "alpha", list: "settled", kind: "window", until: "0.176.0" },
+  ]);
+  const faults: readonly (readonly [row: string, message: string])[] = [
+    ["- `window` until 0.176:", 'the `window` row\'s until "0.176" is not a semver version'],
+    [
+      "- `window` since 0.172.0until 0.176.0:",
+      'the `window` row\'s range "since 0.172.0until 0.176.0" is not `since <version>`, `until <version>`, or both in that order',
+    ],
+    ["- `window` until 0.176.0 since 0.172.0:", "the `window` row's range"],
+    ["- `window` : the legacy window", "the `window` row opens with a bare colon"],
+  ];
+  for (const [row, message] of faults) {
+    expect(() => rowsUnder(`## alpha\n\n### settled\n\n${row}`, "alpha"), row).toThrow(message);
+  }
 });
 
 test("the pages under gaps/ are the registry's harnesses, one each, headed `##` by its name once, and the index links each once: an unnamed page is read by no test, two sections under one name merge; the planted page's name heads two", () => {

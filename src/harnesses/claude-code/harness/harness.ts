@@ -23,6 +23,7 @@ import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
 import { admit, writeSession } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
+import { line } from "./lines.ts";
 import { HARNESS_NAME, homeUnder, STORE_VERSION } from "./records.ts";
 import { unstableSpan } from "./unstable.ts";
 
@@ -30,6 +31,7 @@ import { unstableSpan } from "./unstable.ts";
 export const harness: Harness = {
   name: HARNESS_NAME,
   verifiedVersion: STORE_VERSION,
+  lines: line,
   dialect: () => "anthropic",
   launch: {
     binary,

@@ -31,6 +31,13 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { compare, gt, inc, lt, Range, SemVer, satisfies, truncate } from "semver";
+import {
+  type Behavior,
+  behavior,
+  type Line,
+  lineOf,
+} from "../../../src/harnesses/contract/behavior.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
@@ -746,5 +753,132 @@ test("the control: a key-header row that forgets the bearer variable while namin
 
   expect(keyHeaderRowGaps(PLANTED_GAPS, "alpha", variables)).toEqual([
     "alpha: the key-header row names no ALPHA_AUTH_TOKEN, which env() fills with the key under authorization",
+  ]);
+});
+
+// The sixth concern is the versions a plug-in reads: its line and the behaviors declared on it. A behavior's rules
+// are semver ranges, so a gap or an overlap between two rules shows at a version no author tried, and a rule left
+// behind a raised floor is read by no store yet maintained forever. The coverage census asks every behavior through
+// its own `for` at the floor, the current, the release of every comparator version a rule names, and the patch
+// after each, which stands for the open interval after it (`<=v` closes at v, so the piece after v is a sample of
+// its own; `for` reads a prerelease as its release, so no release lies between a boundary and its next patch); the
+// dead-rules census lists each rule no sample selects, by behavior and rule name with its range, the list a floor
+// raise deletes. Both take any line, so the controls plant each fault beside a line that passes.
+
+// The release of every comparator version a behavior's ranges name (`>=0.172.0 <0.179.0 || 0.180.x` names
+// 0.172.0, 0.179.0, 0.180.0, and 0.181.0, the last from the x-range's `<0.181.0-0`); a bare `*` names none.
+function boundaries(behavior: Behavior<unknown>): string[] {
+  return behavior.rules.flatMap((rule) =>
+    new Range(rule.range).set
+      .flat()
+      .flatMap((comparator) =>
+        comparator.semver instanceof SemVer
+          ? [truncate(comparator.semver.version, "patch") ?? ""]
+          : [],
+      ),
+  );
+}
+
+// The versions a behavior is asked at: the line's two ends, every boundary inside it, and the patch after each
+// boundary, in version order.
+function samples(behavior: Behavior<unknown>): string[] {
+  const { floor, current } = behavior.line;
+  const inside = (version: string): boolean => !lt(version, floor) && !gt(version, current);
+  const past = boundaries(behavior).flatMap((boundary) => [
+    boundary,
+    inc(boundary, "patch") ?? boundary,
+  ]);
+
+  return [...new Set([floor, current, ...past].filter(inside))].sort(compare);
+}
+
+/** Where a plug-in's behaviors fail to resolve to one rule inside its line, one line each: the sampled version with the behavior's own refusal. */
+function coverageFaults(name: string, line: Line): string[] {
+  return line.behaviors.flatMap((behavior) =>
+    samples(behavior).flatMap((version) => {
+      try {
+        behavior.for(version);
+
+        return [];
+      } catch (error) {
+        return [`${name} ${messageOf(error)}`];
+      }
+    }),
+  );
+}
+
+/** The rules of a plug-in no version of its line selects, by behavior and rule name with the declared range: what a floor raise deletes, with their fixtures and gaps rows. */
+function deadRules(name: string, line: Line): string[] {
+  return line.behaviors.flatMap((behavior) => {
+    const versions = samples(behavior);
+
+    return behavior.rules.flatMap((rule) =>
+      versions.some((version) => satisfies(version, rule.range))
+        ? []
+        : [
+            `${name} ${behavior.name} ${rule.name} (${rule.range}): no version from ${line.floor} through ${line.current} holds it`,
+          ],
+    );
+  });
+}
+
+test("every registered plug-in's behaviors resolve to one rule at every version of its line, the boundaries and the point past each sampled", () => {
+  expect(HARNESSES.flatMap((plugin) => coverageFaults(plugin.name, plugin.lines))).toEqual([]);
+});
+
+// Hand-authored lines: a gap between two rules, which no boundary shows and the patch past the first rule's end
+// does; an overlap at a boundary; and beside them a line whose three rules meet exactly, x-ranges included, which
+// passes.
+test("the controls: a gap past a rule's end and an overlap at a boundary are each named with the behavior's own refusal; rules that meet pass", () => {
+  const line = lineOf("0.172.0", "0.180.0");
+  behavior(line, "window", [
+    { name: "legacy", range: ">=0.172.0 <=0.175.0", rule: 1 },
+    { name: "incremental", range: ">=0.179.0", rule: 2 },
+  ]);
+  behavior(line, "result-row", [
+    { name: "two-rows", range: "<=0.179.0", rule: 1 },
+    { name: "one-row", range: ">=0.179.0", rule: 2 },
+  ]);
+  const meeting = lineOf("0.172.0", "0.180.0");
+  behavior(meeting, "catalog", [
+    { name: "first", range: "<0.175.0", rule: 1 },
+    { name: "second", range: "0.175.x || 0.176.x", rule: 2 },
+    { name: "third", range: ">=0.177.0", rule: 3 },
+  ]);
+
+  expect(coverageFaults("planted", line)).toEqual([
+    "planted window: no rule holds at 0.175.1; this plug-in reads 0.172.0 through 0.180.0",
+    "planted result-row: two-rows, one-row hold together at 0.179.0; this plug-in reads 0.172.0 through 0.180.0",
+  ]);
+  expect(coverageFaults("planted", meeting)).toEqual([]);
+});
+
+test("no registered plug-in keeps a rule no version of its line selects, which a floor raise would have deleted", () => {
+  expect(HARNESSES.flatMap((plugin) => deadRules(plugin.name, plugin.lines))).toEqual([]);
+});
+
+// A hand-authored line after a floor raise from 0.172.0 to 0.179.0: the older rule ends below the new floor, a rule
+// closing at the floor itself still holds there, a rule opening past the current is listed, and so is one whose two
+// ranges surround the line, which no end comparison shows.
+test("the control: a rule ending below the floor, one opening past the current, and one surrounding the line are listed by behavior and rule name with the range; one closing at the floor stays", () => {
+  const line = lineOf("0.179.0", "0.180.0");
+  behavior(line, "result-row", [
+    { name: "two-rows", range: ">=0.172.0 <0.179.0", rule: 1 },
+    { name: "one-row", range: ">=0.179.0", rule: 2 },
+  ]);
+  behavior(line, "window", [
+    { name: "legacy", range: "<=0.179.0", rule: 1 },
+    { name: "incremental", range: ">0.179.0 <0.181.0", rule: 2 },
+    { name: "next", range: ">=0.181.0", rule: 3 },
+  ]);
+  behavior(line, "reasoning", [
+    { name: "inside", range: ">=0.179.0 <=0.180.0", rule: 1 },
+    { name: "outside", range: "<0.179.0 || >0.180.0", rule: 2 },
+  ]);
+
+  expect(deadRules("planted", line)).toEqual([
+    "planted result-row two-rows (>=0.172.0 <0.179.0): no version from 0.179.0 through 0.180.0 holds it",
+    "planted window next (>=0.181.0): no version from 0.179.0 through 0.180.0 holds it",
+    "planted reasoning outside (<0.179.0 || >0.180.0): no version from 0.179.0 through 0.180.0 holds it",
   ]);
 });

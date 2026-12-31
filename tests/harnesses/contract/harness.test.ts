@@ -3,6 +3,7 @@
 // admission through one rule, and a failure after the drop carries the dropped fields. The version notice `from`
 // prints is built from what the store said.
 import { expect, type Mock, mock, test } from "bun:test";
+import { lineOf } from "../../../src/harnesses/contract/behavior.ts";
 import {
   droppedBefore,
   type Harness,
@@ -164,17 +165,18 @@ test("withDropped puts the dropped fields on an error once and leaves one carryi
   expect(droppedBefore("text")).toEqual([]);
 });
 
-// The line `from` prints is built here from what the store said: each version but the verified one, once, in the
-// store's own order (never sorted), and nothing when the store said no other or stamps none.
-test("versionNotice names each other version in the store's order, and is silent with none", () => {
+// The line `from` prints is built here from what the store said against the plug-in's line: a version inside the
+// line takes its own rule and needs no word (a prerelease as its release), one above the current or below the
+// floor is named in the store's own order (never sorted), as is one that is no version, and nothing is printed
+// when every version is inside or the store stamps none.
+test("versionNotice names each version outside the line in the store's order, and is silent when every one is inside", () => {
   const trajectory = twoTrajectories();
-  const plugin = (verifiedVersion: string) => ({ ...example, verifiedVersion });
+  const plugin = { ...example, verifiedVersion: "1.3.0", lines: lineOf("1.2.0", "1.3.0") };
+  const stamped = (writtenBy: string[]) => ({ trajectory, blobs: new Map(), writtenBy });
 
-  expect(
-    versionNotice(plugin("2"), { trajectory, blobs: new Map(), writtenBy: ["3", "2", "1"] }),
-  ).toBe("example session written by 3, 1; this plug-in is verified at 2");
-  expect(
-    versionNotice(plugin("1"), { trajectory, blobs: new Map(), writtenBy: ["1"] }),
-  ).toBeUndefined();
-  expect(versionNotice(plugin("1"), { trajectory, blobs: new Map() })).toBeUndefined();
+  expect(versionNotice(plugin, stamped(["1.4.0", "1.2.5", "1.1.0", "1.3.0", "0"]))).toBe(
+    "example session written by 1.4.0, 1.1.0, 0; this plug-in is verified at 1.3.0",
+  );
+  expect(versionNotice(plugin, stamped(["1.2.0", "1.3.0-rc.1"]))).toBeUndefined();
+  expect(versionNotice(plugin, { trajectory, blobs: new Map() })).toBeUndefined();
 });

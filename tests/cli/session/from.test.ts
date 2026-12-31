@@ -2,9 +2,10 @@
 // back, or a round trip that changes a byte would each corrupt a user's trajectory silently.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import { locate } from "../../../src/harnesses/example/session/locate.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixture } from "../app/fixture.ts";
@@ -90,13 +91,8 @@ test("--out writes the file and prints its path; --tar writes an archive the rea
     "--tar",
   );
 
-  // The suite's agent is stamped "0" and the example plug-in is verified at 1.0.0, so the one notice line is the
-  // whole of stderr.
-  expect(plain).toEqual({
-    code: 0,
-    stdout: `${out}\n`,
-    stderr: "verbatim: example session written by 0; this plug-in is verified at 1.0.0\n",
-  });
+  // The file is stamped at the verified version, so the read gives no notice and stderr is empty.
+  expect(plain).toEqual({ code: 0, stdout: `${out}\n`, stderr: "" });
   expect(await readFile(out, "utf8")).toBe(await readFile(fx.atif("long"), "utf8"));
   expect(archived.code).toBe(0);
   expect((await readAtifFile(tar)).document.trajectories[0]?.steps.length).toBe(7);
@@ -138,14 +134,31 @@ test("without --id the newest session is read, and a missing --home is a usage r
   expect(usage.stderr).toMatch(/^verbatim from: required option '--home <dir>' not specified/);
 });
 
-// A reader that closes the pipe before the tool writes (`verbatim from ... | head`, done early) is the reader's
-// business: the tool exits 0 with the one notice line a full read prints, where the pipeline's EPIPE alone would
-// exit 2 with the error.
-test("a reader closing stdout early leaves from at exit 0 with its one notice line", async () => {
-  const outcome = await verbatimUnread("from", "example", "--home", home, "--id", "probe-long");
+// A session a newer example wrote, its stamp rewritten by hand above the verified version: the trajectory still
+// comes back whole on stdout, and stderr is the one notice line and nothing else.
+test("a session stamped above the verified version reads with the trajectory on stdout and exactly one notice line on stderr", async () => {
+  const newer = join(fx.work, "home-newer");
+  const written = await verbatim("to", "example", "--atif", fx.atif("fresh"), "--home", newer);
+  if (written.code !== 0) throw new Error(written.stderr);
+
+  const path = locate(newer, "probe-fresh");
+  const file = JSON.parse(await readFile(path, "utf8")) as { version: string };
+  await writeFile(path, JSON.stringify({ ...file, version: "1.1.0" }));
+
+  const outcome = await verbatim("from", "example", "--home", newer, "--id", "probe-fresh");
 
   expect(outcome).toEqual({
     code: 0,
-    stderr: "verbatim: example session written by 0; this plug-in is verified at 1.0.0\n",
+    stdout: await readFile(fx.atif("fresh"), "utf8"),
+    stderr: "verbatim: example session written by 1.1.0; this plug-in is verified at 1.0.0\n",
   });
+});
+
+// A reader that closes the pipe before the tool writes (`verbatim from ... | head`, done early) is the reader's
+// business: the tool exits 0 and says nothing, as a full read of a file at the verified version does, where the
+// pipeline's EPIPE alone would exit 2 with the error.
+test("a reader closing stdout early leaves from at exit 0 and silent", async () => {
+  const outcome = await verbatimUnread("from", "example", "--home", home, "--id", "probe-long");
+
+  expect(outcome).toEqual({ code: 0, stderr: "" });
 });

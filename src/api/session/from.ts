@@ -10,7 +10,8 @@ import { type Notice, SILENT } from "../profile/harnesses.ts";
 /**
  * What `from` reads: the harness whose store the home holds, and the session id. Absent, the harness's own rule
  * picks what it resumes when told nothing, and the operation refuses when that rule cannot pick one among several.
- * `notice` gets the one line naming the session's version against the plug-in's verified one, when they differ.
+ * `notice` gets the one line naming the session's versions outside the plug-in's line, above the verified one or
+ * below the floor where no behavior refused them; a version inside the line, a prerelease included, draws none.
  */
 export interface FromOptions {
   readonly harness: HarnessRef;

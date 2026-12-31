@@ -1,0 +1,43 @@
+// A plug-in's readers accept a range of harness versions and decide by version through behavior files, each rule
+// declaring its range (src/harnesses/contract/behavior.ts), and the line's two ends sit in harness/lines.ts. A version
+// written anywhere else in a plug-in is a rule the guards cannot see, so a line is dropped by raising the floor and
+// deleting what the dead-rules test lists, nothing more. The rule names a string, a template chunk, an object key, a string
+// literal type, or a template literal type's chunk holding a version-shaped token that is not itself the string or template value of a `range:` member; a comment is prose and is not read. biome.local.jsonc
+// scopes it to src/harnesses/ less every harness/lines.ts and the files the plug-ins' own migrations empty.
+// tests/harnesses/census/version-literals.test.ts plants each form.
+language js(typescript)
+
+predicate report($span) {
+  register_diagnostic(span=$span, message="a harness version belongs in a `range:` of a behavior file or in harness/lines.ts, nowhere else in a plug-in", severity="error")
+}
+
+// A version-shaped token not glued to another digit or dot, so an address (127.0.0.1) and a date (2023-06-01)
+// are none; grit's regex matches the whole text, hence the `.*` either side.
+pattern version_text() { r"(?s).*(?:^|[^0-9.])[0-9]+\.[0-9]+\.[0-9]+(?:$|[^0-9.]).*" }
+
+// The one exemption: the value itself of a `range:` member, a string or a template; a literal under one inside an
+// object, a concatenation, or a call is no declared range.
+pattern range_value($value) {
+  within JsPropertyObjectMember(name=$name, value=$direct) where {
+    $name <: r"^range$",
+    $direct <: $value
+  }
+}
+
+or {
+  JsStringLiteralExpression() as $literal where {
+    $literal <: version_text(),
+    not $literal <: range_value($literal),
+    report($literal)
+  },
+  JsTemplateChunkElement() as $chunk where {
+    $chunk <: version_text(),
+    not $chunk <: within JsTemplateExpression() as $template where {
+      $template <: range_value($template)
+    },
+    report($chunk)
+  },
+  JsLiteralMemberName() as $key where { $key <: version_text(), report($key) },
+  TsStringLiteralType() as $type where { $type <: version_text(), report($type) },
+  TsTemplateChunkElement() as $typeChunk where { $typeChunk <: version_text(), report($typeChunk) }
+}

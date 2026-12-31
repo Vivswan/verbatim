@@ -54,9 +54,10 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
   expect(await read(written.paths[0] ?? "")).toEqual({
     trajectory: asWritten(document.trajectory),
     blobs,
-    writtenBy: [],
+    writtenBy: [example.verifiedVersion],
   });
   const stored = JSON.parse(readFileSync(written.paths[0] ?? "", "utf8"));
+  expect(stored.version).toBe(example.verifiedVersion);
   expect(stored.home).toBe(target.home);
   expect(stored.atif).toBe(atifText(document.trajectory));
 });
@@ -266,7 +267,9 @@ test("the file has no place for a compaction's count: a member carrying one is r
     `example has no place for one field of the trajectory:\n  ${COUNT_PATH}: the example's compaction holds what replaced the history, never a count`,
   );
   expect(existsSync(target.home)).toBe(false);
-  expect(renderSessionFile({ home: target.home, document: whole })).not.toContain("tokens_before");
+  expect(
+    renderSessionFile({ home: target.home, document: whole }, example.verifiedVersion),
+  ).not.toContain("tokens_before");
 
   const { written, dropped } = await writeLessRefused(
     example,
@@ -282,6 +285,7 @@ test("the file has no place for a compaction's count: a member carrying one is r
   // The control: the plain ATIF writer keeps the count, so the loss above is the file's shape and not the member's;
   // a file spelled that way reads back in the file's shape all the same, the count gone.
   const kept = JSON.stringify({
+    version: example.verifiedVersion,
     home: target.home,
     atif: atifText(whole.trajectory),
     blobs: {},

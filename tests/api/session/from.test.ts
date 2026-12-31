@@ -3,7 +3,7 @@
 // `writeAtif` lays it out by the path's suffix.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { readFile, symlink, utimes } from "node:fs/promises";
+import { readFile, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import {
@@ -65,34 +65,30 @@ test("writeAtif writes the text at a .atif.jsonl path and the archive at a .atif
   expect((await readAtifFile(archive)).document).toEqual(document.trajectory);
 });
 
-// `from` is where a reader's version stamp meets the plug-in's verified one: the line goes to `notice` once per
-// read, and a session at the verified version draws none. Both arms are written through `to` from one document,
-// its agent version set by hand, since the example store carries the version as given.
-test("from gives notice one line naming a session's version against the verified one, and none at the verified version", async () => {
-  const read = await readAtifFile(fx.atif("fresh"));
+// `from` is where a store's version stamp meets the plug-in's line: a stamp at the verified version draws no line,
+// one above it goes to `notice` once per read, and one below the floor refuses by name with the line. The example
+// stamps the current line on every file it writes, so the other two are planted by rewriting the stamp.
+test("from gives notice one line for a session stamped above the verified version, none at it, and refuses one below the floor naming the line", async () => {
   const example = await resolveHarness({ harness: EXAMPLE });
-  const linesAt = async (version: string): Promise<string[]> => {
-    const document = {
-      ...read.document,
-      trajectories: read.document.trajectories.map((record) => ({
-        ...record,
-        trajectory: { ...record.trajectory, agent: { ...record.trajectory.agent, version } },
-      })),
-    };
-    const path = join(fx.work, `at-${version}.atif.jsonl`);
+  const stampedAt = async (version: string): Promise<string[]> => {
     const versionHome = join(fx.work, `home-at-${version}`);
-    await writeAtif({ document: { trajectory: document, blobs: new Map() }, path });
-    await to({ harness: example, atif: path, home: versionHome });
+    const written = await to({ harness: example, atif: fx.atif("fresh"), home: versionHome });
+    const [path = ""] = written.paths;
+    const file = JSON.parse(await readFile(path, "utf8")) as { version: string };
+    await writeFile(path, JSON.stringify({ ...file, version }));
     const lines: string[] = [];
     await from({ harness: EXAMPLE, home: versionHome, notice: (line) => lines.push(line) });
 
     return lines;
   };
 
-  expect(await linesAt("1.0.0")).toEqual([]);
-  expect(await linesAt("0.9.0")).toEqual([
-    "example session written by 0.9.0; this plug-in is verified at 1.0.0",
+  expect(await stampedAt("1.0.0")).toEqual([]);
+  expect(await stampedAt("1.1.0")).toEqual([
+    "example session written by 1.1.0; this plug-in is verified at 1.0.0",
   ]);
+  await expect(stampedAt("0.9.0")).rejects.toThrow(
+    "file-shape: written by 0.9.0, below the floor 1.0.0; this plug-in reads 1.0.0 alone",
+  );
 });
 
 // A home the kernel finds nothing at holds no session, and its spelling must never reach the store: `missing/..`,
