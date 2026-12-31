@@ -12,18 +12,18 @@ import type { KeyHeader } from "../../../request/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { headerLines, headerVariable, hostPlatform, npmLaunch } from "../../contract/launch.ts";
 import type {
   CompactInput,
   ContinuousInput,
   ContinuousProcess,
-  Endpoint,
   EnvInput,
   Launch,
   ResumeInput,
-  Roots,
-} from "../../contract/records.ts";
-import { isDefaultLayout, unlimited } from "../../contract/records.ts";
+} from "../../contract/harness.ts";
+import { unlimited } from "../../contract/harness.ts";
+import { headerLines, headerVariable, hostPlatform, npmLaunch } from "../../contract/launch.ts";
+import type { Endpoint, Roots } from "../../contract/records.ts";
+import { isDefaultLayout } from "../../contract/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
 import { jsonFileOf } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";

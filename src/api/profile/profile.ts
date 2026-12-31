@@ -1,7 +1,8 @@
 // The profiles of one harness version, one per model string, the only thing the conversions read: made to exist by
 // `profileBuild`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
 import { uniq } from "es-toolkit";
-import type { Harness, HarnessRef } from "../../harnesses/contract/records.ts";
+import type { Harness } from "../../harnesses/contract/harness.ts";
+import type { HarnessRef } from "../../harnesses/contract/records.ts";
 import { harnessNamed } from "../../harnesses/contract/registry.ts";
 import { concurrencyOf } from "../../profile/build/build.ts";
 import { checkProfile, type Drift } from "../../profile/build/check.ts";

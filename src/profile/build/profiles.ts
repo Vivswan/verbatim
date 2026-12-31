@@ -7,13 +7,11 @@ import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "es-toolkit";
 import {
-  type Binary,
-  type HarnessRef,
   installedVersion,
   type Harness as Plugin,
-  printHarnessRef,
   verifiedClauseFor,
-} from "../../harnesses/contract/records.ts";
+} from "../../harnesses/contract/harness.ts";
+import { type Binary, type HarnessRef, printHarnessRef } from "../../harnesses/contract/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { tempRoot } from "../../shared/temp.ts";

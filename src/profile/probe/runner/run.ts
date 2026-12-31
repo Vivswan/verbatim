@@ -8,10 +8,10 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { takeWhile } from "es-toolkit";
 import { ATIF_SCHEMA_VERSION, type AtifTrajectory } from "../../../atif/document/records.ts";
+import type { Harness as Plugin } from "../../../harnesses/contract/harness.ts";
 import type {
   Binary,
   Placement,
-  Harness as Plugin,
   SessionDocument,
   SessionFiles,
   Turn,
@@ -21,12 +21,12 @@ import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records
 import type { Metrics, Request } from "../../../request/records.ts";
 import type { PickedFence } from "../../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../sandbox/process/home.ts";
-import type { SandboxRun, SlotReading } from "../../../sandbox/process/records.ts";
+import type { LaidFile, SandboxRun, SlotReading } from "../../../sandbox/process/records.ts";
 import { openPickedSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, mapStrings } from "../../../shared/json.ts";
 import type { Fence } from "../../store/records.ts";
-import { laidText, type ModelStep, type ProbeSuite } from "./records.ts";
+import type { ModelStep, ProbeFile, ProbeSuite } from "./records.ts";
 import { beforeCompaction, type Segment, segmentsOf } from "./segments.ts";
 
 // What every reply reports, except the last one before a compact step, which reports the plug-in's own number.
@@ -45,6 +45,9 @@ const HOME_MARK = "{home}";
 // Where a turn's evidence keeps the recorder's log and the session's files.
 const EVIDENCE_LOG = "requests.jsonl";
 const EVIDENCE_SESSION_DIR = "session";
+
+// The mode a suite's file is laid with: a plain file's.
+const TEXT_MODE = 0o644;
 
 /** The text the recorder answers a turn the suite scripts nothing for: a compaction, or a written session's next turn. */
 export const SUMMARY_TURN: ScriptedTurn = {
@@ -460,6 +463,17 @@ export async function runContinuousProbe(
     os: run.os,
     fence: sandbox.fence,
     temp: sandbox.tempDir,
+  };
+}
+
+/** A suite's file as the sandbox lays it: its text as UTF-8 bytes, with a plain file's mode. */
+export function laidText(file: ProbeFile): LaidFile {
+  return {
+    kind: "file",
+    root: file.root,
+    path: file.path,
+    bytes: Buffer.from(file.text),
+    mode: TEXT_MODE,
   };
 }
 

@@ -1,6 +1,6 @@
 // The plug-in as the registry lists it: the six parts gathered into one Harness value.
 
-import type { Harness } from "../../contract/records.ts";
+import type { Harness } from "../../contract/harness.ts";
 import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";

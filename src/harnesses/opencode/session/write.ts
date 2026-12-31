@@ -46,13 +46,13 @@ import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { admitByWalk } from "../../contract/harness.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
-import {
-  admitByWalk,
-  type Placement,
-  type SessionDocument,
-  type SessionFiles,
-  type SessionTarget,
+import type {
+  Placement,
+  SessionDocument,
+  SessionFiles,
+  SessionTarget,
 } from "../../contract/records.ts";
 import { storeSession } from "../../contract/walk.ts";
 import { spellingOf, stopReasonOf, withCalls } from "../harness/end-state.ts";

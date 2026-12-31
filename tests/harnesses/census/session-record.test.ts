@@ -18,12 +18,9 @@ import { harness as antigravity } from "../../../src/harnesses/antigravity/harne
 import { readTrajectory as readAntigravity } from "../../../src/harnesses/antigravity/session/read.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
+import { type Harness, writeLessRefused } from "../../../src/harnesses/contract/harness.ts";
 import { rootIndex } from "../../../src/harnesses/contract/paths.ts";
-import {
-  type Harness,
-  type SessionDocument,
-  writeLessRefused,
-} from "../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
 import {
   SESSION_STORE_FIELDS,
   type SessionStoreField,

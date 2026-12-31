@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { isPresent, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { tempRoot } from "../../../shared/temp.ts";
-import { verifiedAt } from "../../contract/records.ts";
+import { verifiedAt } from "../../contract/harness.ts";
 import {
   DATA_DIR,
   DATABASE_FILE,

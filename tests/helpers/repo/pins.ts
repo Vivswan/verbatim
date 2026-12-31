@@ -12,11 +12,8 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import { cartesianProduct, countBy, findKey, identity } from "es-toolkit";
 import pointer from "json-pointer";
-import {
-  type Harness,
-  parseHarnessRef,
-  printHarnessRef,
-} from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
+import { parseHarnessRef, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { PROBE_MODEL, type ProfileKey } from "../../../src/profile/store/records.ts";
 

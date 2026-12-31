@@ -1,6 +1,6 @@
 // The walk every store's writer runs before it creates anything: the refusal helpers, the shared rules (the
 // document's own records, the encoding, the derived fields, verbatim's namespace), the fold, and the fixed point
-// (refusalOf) the writer's one refusal is. The field grammar is paths.ts; the plug-in contract is records.ts, which
+// (refusalOf) the writer's one refusal is. The field grammar is paths.ts; the plug-in contract is harness.ts, which
 // imports this module and never the other way.
 
 import { isDeepStrictEqual } from "node:util";

@@ -1,6 +1,6 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
-import type { Harness } from "../../contract/records.ts";
+import type { Harness } from "../../contract/harness.ts";
 import { launch } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";

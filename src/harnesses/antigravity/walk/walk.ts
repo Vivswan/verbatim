@@ -32,6 +32,7 @@ import type {
 import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import type { SessionWalk } from "../../contract/harness.ts";
 import {
   documentKeys,
   type FieldKey,
@@ -43,7 +44,6 @@ import {
   trajectoryKeys,
   withoutFields,
 } from "../../contract/paths.ts";
-import type { SessionWalk } from "../../contract/records.ts";
 import {
   allRefused,
   checkMark,

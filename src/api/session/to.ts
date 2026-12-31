@@ -6,7 +6,8 @@
 // `request` writes by too.
 import { modelOf, rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
-import { type SessionDocument, writeSession } from "../../harnesses/contract/records.ts";
+import { writeSession } from "../../harnesses/contract/harness.ts";
+import type { SessionDocument } from "../../harnesses/contract/records.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk.ts";
 import { PROBE_MODEL } from "../../profile/store/records.ts";
 import type { HarnessId } from "../../request/records.ts";

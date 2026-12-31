@@ -11,10 +11,8 @@ import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { sentItem } from "../../../../src/harnesses/codex/request/wire.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import {
-  type SessionDocument,
-  writeLessRefused,
-} from "../../../../src/harnesses/contract/records.ts";
+import { writeLessRefused } from "../../../../src/harnesses/contract/harness.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { SUITE_TRAJECTORIES } from "../../../../src/profile/probe/suite/trajectories.ts";
 import { underModel } from "../../../../src/profile/probe/suite/util.ts";

@@ -31,7 +31,7 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { leafCoverage } from "../../../src/profile/measure/unstable.ts";

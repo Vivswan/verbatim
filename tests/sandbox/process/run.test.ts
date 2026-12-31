@@ -21,9 +21,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import type {
   Binary,
-  Harness,
   Placement,
   SessionDocument,
   Turn,
@@ -43,7 +43,7 @@ import {
   requestOf,
 } from "../../../src/harnesses/example/request/request.ts";
 import { locate } from "../../../src/harnesses/example/session/locate.ts";
-import { laidText } from "../../../src/profile/probe/runner/records.ts";
+import { laidText } from "../../../src/profile/probe/runner/run.ts";
 import type { Fence } from "../../../src/profile/store/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readLog } from "../../../src/recorder/log.ts";

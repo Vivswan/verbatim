@@ -13,13 +13,13 @@ import { pathToFileURL } from "node:url";
 import { markedStep, rootTrajectory } from "../../../atif/document/model.ts";
 import type { Trajectory, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { admitByWalk } from "../../contract/harness.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
-import {
-  admitByWalk,
-  type Placement,
-  type SessionDocument,
-  type SessionFiles,
-  type SessionTarget,
+import type {
+  Placement,
+  SessionDocument,
+  SessionFiles,
+  SessionTarget,
 } from "../../contract/records.ts";
 
 import type {

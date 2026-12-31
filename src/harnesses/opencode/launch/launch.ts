@@ -32,20 +32,14 @@ import { execa, type Result } from "execa";
 import { credentialHeader, KEY_HEADERS } from "../../../request/records.ts";
 import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
 import { rootWriter } from "../../../shared/temp.ts";
+import type { CompactInput, EnvInput, Launch, ResumeInput } from "../../contract/harness.ts";
 import {
   headerLines,
   hostPlatform,
   npmLaunch,
   type PlatformPackage,
 } from "../../contract/launch.ts";
-import type {
-  Binary,
-  CompactInput,
-  EnvInput,
-  Launch,
-  ResumeInput,
-  Roots,
-} from "../../contract/records.ts";
+import type { Binary, Roots } from "../../contract/records.ts";
 import {
   CONTEXT_LIMIT,
   OUTPUT_LIMIT,

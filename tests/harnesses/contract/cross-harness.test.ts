@@ -32,10 +32,10 @@ import {
   type Harness,
   type Reduced,
   reduceSession,
-  type SessionDocument,
   writeLessRefused,
   writeSession,
-} from "../../../src/harnesses/contract/records.ts";
+} from "../../../src/harnesses/contract/harness.ts";
+import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";

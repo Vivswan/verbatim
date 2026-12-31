@@ -30,6 +30,14 @@ import { identity } from "es-toolkit";
 import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
+import type {
+  CompactInput,
+  EnvInput,
+  Launch,
+  ProbeWindow,
+  ResumeInput,
+} from "../../contract/harness.ts";
+import { pastLimit } from "../../contract/harness.ts";
 import {
   bearerKey,
   headerLines,
@@ -37,15 +45,7 @@ import {
   npmLaunch,
   type PlatformPackage,
 } from "../../contract/launch.ts";
-import type {
-  CompactInput,
-  EnvInput,
-  Launch,
-  ProbeWindow,
-  ResumeInput,
-  Roots,
-} from "../../contract/records.ts";
-import { pastLimit } from "../../contract/records.ts";
+import type { Roots } from "../../contract/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,

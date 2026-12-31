@@ -22,8 +22,8 @@ import {
 } from "../../../atif/document/records.ts";
 import type { DialectName } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import { underLimit } from "../../contract/harness.ts";
 import type { FieldKey } from "../../contract/paths.ts";
-import { underLimit } from "../../contract/records.ts";
 import {
   type EncodingLimits,
   RECORD_KEYS,

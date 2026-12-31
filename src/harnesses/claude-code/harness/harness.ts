@@ -1,7 +1,7 @@
 // The Claude Code plug-in as the registry lists it, assembled from the five names.
 
 import { KEY_HEADERS } from "../../../request/records.ts";
-import type { Harness } from "../../contract/records.ts";
+import type { Harness } from "../../contract/harness.ts";
 import {
   binary,
   compact,

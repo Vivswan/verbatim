@@ -26,6 +26,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import type { SessionWalk } from "../../contract/harness.ts";
 import {
   documentKeys,
   type FieldKey,
@@ -34,7 +35,6 @@ import {
   trajectoryKeys,
   withoutFields,
 } from "../../contract/paths.ts";
-import type { SessionWalk } from "../../contract/records.ts";
 import {
   allRefused,
   DERIVED_HEADER,

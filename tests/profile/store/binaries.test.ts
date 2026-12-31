@@ -9,7 +9,8 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { lock } from "proper-lockfile";
-import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
+import type { Binary } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { cachedBinary, fetchedBinaries } from "../../../src/profile/store/binaries.ts";
 import { binaryDir, type CacheRoot, cacheRoot } from "../../../src/profile/store/records.ts";

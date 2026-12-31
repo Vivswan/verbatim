@@ -18,15 +18,10 @@ import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { UnservedVersionError } from "../../../shared/error.ts";
 import { EXECUTABLE_MODE } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import type { CompactInput, EnvInput, Launch, ResumeInput } from "../../contract/harness.ts";
+import { unlimited } from "../../contract/harness.ts";
 import { bearerKey, headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
-import type {
-  Binary,
-  CompactInput,
-  EnvInput,
-  Launch,
-  ResumeInput,
-} from "../../contract/records.ts";
-import { unlimited } from "../../contract/records.ts";
+import type { Binary } from "../../contract/records.ts";
 import {
   COMPACT_TURN,
   HARNESS_NAME,

@@ -52,12 +52,12 @@ import {
   TRAILING_DUPLICATE,
 } from "../../../../src/harnesses/claude-code/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
+import { versionNotice } from "../../../../src/harnesses/contract/harness.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import {
-  type Placement,
-  type SessionDocument,
-  type SessionFiles,
-  versionNotice,
+import type {
+  Placement,
+  SessionDocument,
+  SessionFiles,
 } from "../../../../src/harnesses/contract/records.ts";
 import { refusalOf } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";

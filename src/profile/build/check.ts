@@ -8,8 +8,9 @@
 // expected; every other difference is drift.
 
 import { difference, differenceBy } from "es-toolkit";
+import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
 import { atOrUnder } from "../../harnesses/contract/paths.ts";
-import type { Binary, Harness as Plugin } from "../../harnesses/contract/records.ts";
+import type { Binary } from "../../harnesses/contract/records.ts";
 import { BLOCK_SEPARATOR } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { ownValue } from "../../shared/json.ts";

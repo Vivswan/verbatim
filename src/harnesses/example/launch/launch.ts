@@ -13,17 +13,18 @@ import {
   runCollected,
   shippedCopy,
 } from "../../../sandbox/process/util.ts";
-import { headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
 import type {
-  Binary,
   CompactInput,
   ContinuousInput,
   ContinuousProcess,
   EnvInput,
   Launch,
   ResumeInput,
-} from "../../contract/records.ts";
-import { parseHarnessRef, unlimited } from "../../contract/records.ts";
+} from "../../contract/harness.ts";
+import { unlimited } from "../../contract/harness.ts";
+import { headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
+import type { Binary } from "../../contract/records.ts";
+import { parseHarnessRef } from "../../contract/records.ts";
 import {
   ENDPOINT_VAR,
   EXAMPLE_NAME,

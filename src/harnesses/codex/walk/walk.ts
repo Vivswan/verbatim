@@ -26,6 +26,7 @@ import {
 import { instantOf } from "../../../atif/document/util.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import type { SessionWalk } from "../../contract/harness.ts";
 import {
   atOrUnder,
   type FieldKey,
@@ -35,7 +36,6 @@ import {
   trajectoryKeys,
   withoutFields,
 } from "../../contract/paths.ts";
-import type { SessionWalk } from "../../contract/records.ts";
 import {
   allRefused,
   foldEmptied,

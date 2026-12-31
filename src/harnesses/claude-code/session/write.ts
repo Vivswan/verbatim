@@ -20,14 +20,12 @@ import type { Profile } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
-import {
-  admitByWalk,
-  type Placement,
-  type ProfilesUnder,
-  type RecordedProfiles,
-  type SessionDocument,
-  type SessionFiles,
-  type SessionTarget,
+import { admitByWalk, type ProfilesUnder, type RecordedProfiles } from "../../contract/harness.ts";
+import type {
+  Placement,
+  SessionDocument,
+  SessionFiles,
+  SessionTarget,
 } from "../../contract/records.ts";
 import { rowStopReasonOf, stopReasonOf } from "../harness/end-state.ts";
 import {

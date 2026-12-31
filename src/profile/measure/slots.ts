@@ -8,11 +8,8 @@ import { realpathSync } from "node:fs";
 import { platform, release, type, version } from "node:os";
 import { basename, resolve } from "node:path";
 import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
-import type {
-  Harness as Plugin,
-  SlotInputs,
-  SlotValueRule,
-} from "../../harnesses/contract/records.ts";
+import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
+import type { SlotInputs, SlotValueRule } from "../../harnesses/contract/records.ts";
 import { type Collected, gitEnvironment, runCollectedSync } from "../../sandbox/process/util.ts";
 import {
   type JsonKeys,

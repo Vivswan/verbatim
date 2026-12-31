@@ -21,6 +21,13 @@ import {
   UnwritableDocumentError,
 } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
+import type { Harness as Plugin, Reduced } from "../../harnesses/contract/harness.ts";
+import {
+  reduceSession,
+  verifiedClauseFor,
+  withDropped,
+  writeSession,
+} from "../../harnesses/contract/harness.ts";
 import type { FieldKey, Removed } from "../../harnesses/contract/paths.ts";
 import {
   documentKeys,
@@ -30,19 +37,11 @@ import {
 } from "../../harnesses/contract/paths.ts";
 import type {
   Placement,
-  Harness as Plugin,
-  Reduced,
   SessionDocument,
   SlotInputs,
   Turn,
 } from "../../harnesses/contract/records.ts";
-import {
-  printHarnessRef,
-  reduceSession,
-  verifiedClauseFor,
-  withDropped,
-  writeSession,
-} from "../../harnesses/contract/records.ts";
+import { printHarnessRef } from "../../harnesses/contract/records.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk.ts";
 import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk.ts";
 import { fetchForFence } from "../../profile/build/build.ts";

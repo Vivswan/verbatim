@@ -8,7 +8,7 @@ import { readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { modelOf } from "../../../src/atif/document/model.ts";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";

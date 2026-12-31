@@ -19,11 +19,8 @@ import { createCommand } from "commander";
 import { once } from "es-toolkit";
 import { declaredProvider } from "../../../src/api/profile/harnesses.ts";
 import { fenceOption } from "../../../src/cli/app/util.ts";
-import {
-  type Binary,
-  type Harness,
-  printHarnessRef,
-} from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
+import { type Binary, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import { fetchForFence } from "../../../src/profile/build/build.ts";
 import { type Fence, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";

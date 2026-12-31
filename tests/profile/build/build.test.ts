@@ -16,10 +16,10 @@ import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import type {
   Binary,
-  Harness,
   Placement,
   SessionDocument,
   Turn,

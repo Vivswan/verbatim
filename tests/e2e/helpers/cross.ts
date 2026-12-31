@@ -7,7 +7,7 @@ import {
   type ContentPart,
   verbatimExtension,
 } from "../../../src/atif/document/records.ts";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import type { ProbeSuite } from "../../../src/profile/probe/runner/records.ts";
 import { segmentsOf } from "../../../src/profile/probe/runner/segments.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";

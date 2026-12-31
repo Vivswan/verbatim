@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { identity, range } from "es-toolkit";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { authoredProfilePaths, FIXTURES_PATH } from "../../helpers/profile/fixtures.ts";

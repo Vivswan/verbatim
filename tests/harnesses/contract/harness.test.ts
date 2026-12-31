@@ -1,0 +1,180 @@
+// The plug-in contract's shared rules, each as case tables. A token count before a compaction is one number a
+// plug-in states beside its limit. The one drop under --drop-unsupported runs under the store's write and its
+// admission through one rule, and a failure after the drop carries the dropped fields. The version notice `from`
+// prints is built from what the store said.
+import { expect, type Mock, mock, test } from "bun:test";
+import {
+  droppedBefore,
+  type Harness,
+  pastLimit,
+  reduceSession,
+  underLimit,
+  unlimited,
+  versionNotice,
+  WriteAfterDropError,
+  withDropped,
+  writeLessRefused,
+} from "../../../src/harnesses/contract/harness.ts";
+import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
+import { UnsupportedFieldsError } from "../../../src/harnesses/contract/walk.ts";
+import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
+import { twoTrajectories } from "../../helpers/atif/lineage.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
+
+// The reply before a compact step is one number a plug-in states beside the limit its env configures; a usage at
+// or past the window for a harness compacted through its own command makes the harness compact inside the turn
+// (two unscripted calls), and one under the limit for a harness compacted on overflow draws no compaction at all.
+// Each case: the constructor call as written, and the number it gives or the words of its refusal.
+const TOKEN_CASES: readonly [call: string, make: () => number, outcome: number | string][] = [
+  ["underLimit(19_500, 20_000)", () => underLimit(19_500, 20_000), 19_500],
+  ["underLimit(20_000, 20_000)", () => underLimit(20_000, 20_000), "needs it under the limit"],
+  ["underLimit(95_000, 20_000)", () => underLimit(95_000, 20_000), "needs it under the limit"],
+  ["pastLimit(95_000, 20_000)", () => pastLimit(95_000, 20_000), 95_000],
+  ["pastLimit(20_000, 20_000)", () => pastLimit(20_000, 20_000), "needs it past the limit"],
+  ["pastLimit(19_500, 20_000)", () => pastLimit(19_500, 20_000), "needs it past the limit"],
+  ["unlimited(1200)", () => unlimited(1200), 1200],
+  ["unlimited(0)", () => unlimited(0), "positive whole number"],
+  ["unlimited(1.5)", () => unlimited(1.5), "positive whole number"],
+];
+
+test.each(TOKEN_CASES)("tokens before a compaction: %s", (_call, make, outcome) => {
+  if (typeof outcome === "number") {
+    expect(make()).toBe(outcome);
+  } else {
+    expect(make).toThrow(outcome);
+  }
+});
+
+// The one drop runs under two attempts, the store's write (`writeLessRefused`) and its admission (`reduceSession`),
+// through one rule. A writer that refuses a path the document does not hold has a defect, named before any drop or
+// second attempt; otherwise a false drop would be listed and the document written, or derived on, unchanged.
+const TARGET = {
+  home: "/home/user/h",
+  userHome: "/home/user/h",
+  workspace: "/home/user/w",
+  tree: "/home/user/w",
+};
+
+const WHOLE = { trajectory: FRESH.trajectory, blobs: new Map() };
+
+/** The attempt a drop runs under: the store member that answers it, and the shared function that drives it. */
+type Attempt = readonly [
+  name: string,
+  member: "write" | "admit",
+  run: (stub: Pick<Harness, "name" | "session">, document: SessionDocument) => Promise<unknown>,
+];
+
+const ATTEMPTS: readonly Attempt[] = [
+  [
+    "writeLessRefused",
+    "write",
+    (stub, document) =>
+      writeLessRefused(stub, document, exampleProfile(), TARGET, async () => new Map()),
+  ],
+  [
+    "reduceSession",
+    "admit",
+    (stub, document) => reduceSession(stub, document, exampleProfile(), TARGET, true),
+  ],
+];
+
+/** A stub store whose `member` fails each attempt with the next of `failures`; the mock counts the attempts. */
+function failing(
+  member: Attempt[1],
+  failures: readonly Error[],
+): { stub: Pick<Harness, "name" | "session">; attempts: Mock<(...args: never[]) => unknown> } {
+  if (member === "write") {
+    const write = mock<typeof example.session.write>();
+    for (const failure of failures) write.mockRejectedValueOnce(failure);
+
+    return { stub: { name: "stub", session: { ...example.session, write } }, attempts: write };
+  }
+
+  const admit = mock<typeof example.session.admit>();
+  for (const failure of failures) admit.mockThrowOnce(failure);
+
+  return { stub: { name: "stub", session: { ...example.session, admit } }, attempts: admit };
+}
+
+test.each(ATTEMPTS)(
+  "%s refuses a refusal naming a path the document does not hold, by writer and path, and asks the store once",
+  async (_name, member, run) => {
+    const { stub, attempts } = failing(member, [
+      new UnsupportedFieldsError("stub", [{ path: "steps[99].a", why: "a field no member has" }]),
+    ]);
+
+    await expect(run(stub, WHOLE)).rejects.toThrow(
+      "the stub writer refused steps[99].a, which the document does not hold, a defect of that writer",
+    );
+    expect(attempts).toHaveBeenCalledTimes(1);
+  },
+);
+
+// A failure after the drop carries the dropped fields, so a caller lists the drop before the error as `to` does: the
+// failure is the cause, kept whole, and the message its own, or for a writer that refuses again (its own defect) the
+// defect spelled out; the second refusal names another path, so the fields reported are the first drop's.
+const REFUSED = [{ path: "agent.model", why: "planted" }];
+
+const AGAIN = new UnsupportedFieldsError("stub", [{ path: "agent.version", why: "planted again" }]);
+
+const FULL = new Error("the home is full");
+
+const FAILURES: readonly (readonly [name: string, failure: Error, message: string])[] = [
+  [
+    "a second refusal",
+    AGAIN,
+    "the stub writer refused again after dropping what it named, which is a defect of that writer: agent.version",
+  ],
+  ["a failure that is no refusal", FULL, "the home is full"],
+];
+
+test.each(
+  ATTEMPTS.flatMap(([name, member, run]) =>
+    FAILURES.map(
+      ([failing, failure, message]) => [name, failing, member, run, failure, message] as const,
+    ),
+  ),
+)(
+  "%s wraps %s after the drop in WriteAfterDropError with the dropped fields, the failure its cause",
+  async (_name, _failing, member, run, failure, message) => {
+    const { stub } = failing(member, [new UnsupportedFieldsError("stub", REFUSED), failure]);
+
+    const thrown = run(stub, WHOLE);
+    await expect(thrown).rejects.toBeInstanceOf(WriteAfterDropError);
+    await expect(thrown).rejects.toMatchObject({ dropped: REFUSED, cause: failure, message });
+  },
+);
+
+// The drop before a later failure rides on the error itself, as WriteAfterDropError carries its own: an Error takes it
+// once and keeps the first list, a WriteAfterDropError keeps the list it has, and a value that is no Error, or an
+// empty drop, passes as given; `droppedBefore` reads the list back, none where there is none.
+test("withDropped puts the dropped fields on an error once and leaves one carrying its own, a non-error, or an empty drop as given", () => {
+  const dropped = [{ path: "agent.model", why: "planted" }];
+  const again = [{ path: "agent.version", why: "again" }];
+  const plain = new Error("the turn failed");
+
+  expect(withDropped(plain, dropped)).toBe(plain);
+  expect(droppedBefore(withDropped(plain, again))).toEqual(dropped);
+  expect(
+    droppedBefore(withDropped(new WriteAfterDropError(dropped, plain, "failed"), again)),
+  ).toEqual(dropped);
+  expect(withDropped("text", dropped)).toBe("text");
+  expect(droppedBefore(withDropped(new Error("none"), []))).toEqual([]);
+  expect(droppedBefore("text")).toEqual([]);
+});
+
+// The line `from` prints is built here from what the store said: each version but the verified one, once, in the
+// store's own order (never sorted), and nothing when the store said no other or stamps none.
+test("versionNotice names each other version in the store's order, and is silent with none", () => {
+  const trajectory = twoTrajectories();
+  const plugin = (verifiedVersion: string) => ({ ...example, verifiedVersion });
+
+  expect(
+    versionNotice(plugin("2"), { trajectory, blobs: new Map(), writtenBy: ["3", "2", "1"] }),
+  ).toBe("example session written by 3, 1; this plug-in is verified at 2");
+  expect(
+    versionNotice(plugin("1"), { trajectory, blobs: new Map(), writtenBy: ["1"] }),
+  ).toBeUndefined();
+  expect(versionNotice(plugin("1"), { trajectory, blobs: new Map() })).toBeUndefined();
+});

@@ -10,11 +10,11 @@ import { modelOf } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
-import {
-  type Placement,
-  reduceSession,
-  type SessionDocument,
-  type Turn,
+import { reduceSession } from "../../../../src/harnesses/contract/harness.ts";
+import type {
+  Placement,
+  SessionDocument,
+  Turn,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";

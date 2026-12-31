@@ -71,9 +71,15 @@ export {
   type VcsMetadata,
 } from "../../atif/document/records.ts";
 export {
+  droppedBefore,
+  verifiedClause,
+  verifiedClauseFor,
+  WriteAfterDropError,
+  withDropped,
+} from "../../harnesses/contract/harness.ts";
+export {
   type Binary,
   type Compaction,
-  droppedBefore,
   type HarnessRef,
   type HomeOwned,
   type HomeOwnedKind,
@@ -82,10 +88,6 @@ export {
   type SessionDocument,
   type Turn,
   type UserTurn,
-  verifiedClause,
-  verifiedClauseFor,
-  WriteAfterDropError,
-  withDropped,
 } from "../../harnesses/contract/records.ts";
 export { type UnsupportedField, UnsupportedFieldsError } from "../../harnesses/contract/walk.ts";
 export {

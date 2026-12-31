@@ -5,7 +5,7 @@
 // and the pins bump moves, so a cache planted from one serves `<name>@<verified>`.
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { Harness, ProfilesUnder } from "../../../src/harnesses/contract/records.ts";
+import type { Harness, ProfilesUnder } from "../../../src/harnesses/contract/harness.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";

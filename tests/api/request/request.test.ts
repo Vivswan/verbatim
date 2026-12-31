@@ -51,8 +51,8 @@ import type { AtifTrajectory, ContentPart, Step } from "../../../src/atif/docume
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { droppedBefore } from "../../../src/harnesses/contract/harness.ts";
 import { pathUnder, stripFields, withoutFields } from "../../../src/harnesses/contract/paths.ts";
-import { droppedBefore } from "../../../src/harnesses/contract/records.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import { MODEL_VAR } from "../../../src/harnesses/example/harness/records.ts";

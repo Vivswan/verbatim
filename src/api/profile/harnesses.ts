@@ -8,14 +8,12 @@ import { noop } from "es-toolkit";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
-  type Binary,
-  type HarnessRef,
   installedVersion,
   type Harness as Plugin,
   type ProfilesUnder,
-  printHarnessRef,
   verifiedClause,
-} from "../../harnesses/contract/records.ts";
+} from "../../harnesses/contract/harness.ts";
+import { type Binary, type HarnessRef, printHarnessRef } from "../../harnesses/contract/records.ts";
 import { HARNESSES, harnessNamed } from "../../harnesses/contract/registry.ts";
 import { buildProfile, staleDigests } from "../../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../../profile/store/binaries.ts";

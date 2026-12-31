@@ -16,11 +16,9 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
+import { writeLessRefused } from "../../../../src/harnesses/contract/harness.ts";
 import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import {
-  type SessionDocument,
-  writeLessRefused,
-} from "../../../../src/harnesses/contract/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   RECORD_KEYS,
   type UnsupportedFieldsError,

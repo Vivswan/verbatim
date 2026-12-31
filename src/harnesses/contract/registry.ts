@@ -7,7 +7,7 @@ import { harness as claudeCode } from "../claude-code/harness/harness.ts";
 import { harness as codex } from "../codex/harness/harness.ts";
 import { harness as example } from "../example/harness/harness.ts";
 import { harness as opencode } from "../opencode/harness/harness.ts";
-import type { Harness } from "./records.ts";
+import type { Harness } from "./harness.ts";
 
 /** The plug-ins verbatim ships, each found by the CLI through its `name`. */
 export const HARNESSES: readonly Harness[] = [example, claudeCode, codex, opencode, antigravity];

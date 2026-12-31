@@ -2,7 +2,7 @@
 // zone, the one the sandbox hands the harness as TZ, never the build's own clock. One field pass's opencode build
 // under claude-fable-5.1 straddled local midnight and came out inexact at the prompt's date line for that alone.
 import { expect, setSystemTime, test } from "bun:test";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { localDate, processZone } from "../../../src/profile/measure/slots.ts";

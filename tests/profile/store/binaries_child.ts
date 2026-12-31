@@ -3,7 +3,7 @@
 // the cache says on stderr, and refuses to fetch anything itself, so a binary it prints is one another process
 // published. Arguments: the XDG cache home, the version, the marker.
 import { writeFileSync } from "node:fs";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { cachedBinary } from "../../../src/profile/store/binaries.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";

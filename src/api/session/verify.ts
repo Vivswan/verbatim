@@ -10,12 +10,11 @@ import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
 import { modelOf } from "../../atif/document/model.ts";
-import {
-  droppedBefore,
-  type Harness,
-  type HomeOwned,
-  type HomeOwnedKind,
-  type SessionDocument,
+import { droppedBefore, type Harness } from "../../harnesses/contract/harness.ts";
+import type {
+  HomeOwned,
+  HomeOwnedKind,
+  SessionDocument,
 } from "../../harnesses/contract/records.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk.ts";
 import { type Remainder, wireKind } from "../../profile/measure/compare.ts";

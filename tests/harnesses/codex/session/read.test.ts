@@ -31,7 +31,8 @@ import {
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { walk } from "../../../../src/harnesses/codex/walk/walk.ts";
-import { type SessionDocument, versionNotice } from "../../../../src/harnesses/contract/records.ts";
+import { versionNotice } from "../../../../src/harnesses/contract/harness.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { planted } from "../../census/record-contract.ts";
 import {

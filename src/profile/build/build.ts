@@ -33,16 +33,13 @@ import { createMatrix, munkres } from "munkres";
 import pMemoize from "p-memoize";
 import { authored, rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
-import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
 import {
-  type Binary,
   type DroppedWrite,
-  type Placement,
   type Harness as Plugin,
-  type SessionDocument,
-  type Turn,
   writeLessRefused,
-} from "../../harnesses/contract/records.ts";
+} from "../../harnesses/contract/harness.ts";
+import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
+import type { Binary, Placement, SessionDocument, Turn } from "../../harnesses/contract/records.ts";
 import { rulesDigest } from "../../harnesses/contract/rules.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";

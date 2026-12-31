@@ -10,12 +10,12 @@ import {
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { skillOfText } from "../../../../src/harnesses/claude-code/request/skills.ts";
 import { slotValues } from "../../../../src/profile/measure/slots.ts";
-import {
-  laidText,
-  type ModelStep,
-  type ProbeFile,
-  type ProbeStep,
+import type {
+  ModelStep,
+  ProbeFile,
+  ProbeStep,
 } from "../../../../src/profile/probe/runner/records.ts";
+import { laidText } from "../../../../src/profile/probe/runner/run.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { profile } from "../harness/fixtures.ts";

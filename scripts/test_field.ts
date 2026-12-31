@@ -40,8 +40,9 @@ import {
   type VerdictRow,
   verifyOptions,
 } from "../src/cli/session/verify.ts";
+import type { Harness } from "../src/harnesses/contract/harness.ts";
 import { headerLines } from "../src/harnesses/contract/launch.ts";
-import type { Endpoint, Harness, Header, Roots } from "../src/harnesses/contract/records.ts";
+import type { Endpoint, Header, Roots } from "../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../src/harnesses/contract/registry.ts";
 import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
 import { DIALECTS } from "../src/request/dialects.ts";

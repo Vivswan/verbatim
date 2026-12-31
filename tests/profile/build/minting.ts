@@ -4,7 +4,7 @@
 // only its rule's declaration makes the leaf the profile's.
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   ISO_TIMESTAMP,

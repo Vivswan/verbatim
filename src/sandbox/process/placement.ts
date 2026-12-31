@@ -10,13 +10,13 @@ import { isUtf8 } from "node:buffer";
 import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { join, posix, relative, resolve, sep } from "node:path";
+import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
 import {
   type HomePath,
   type HomeRoot,
   isDefaultLayout,
   type Placement,
   type PlacementRoot,
-  type Harness as Plugin,
 } from "../../harnesses/contract/records.ts";
 import { isMissing, repositoryRoot, within } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
