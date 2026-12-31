@@ -597,85 +597,90 @@ function censused(
   return withUnverified(reminded("notes.txt", leaf), listed);
 }
 
-test("an undeclared-site row one build alone lists at a leaf the other measured as varying is no drift either way; one at a leaf neither measured, or an unverified row of another kind on one side, is drift at its place; the rows' order is none; a request leaf's drift is matched by its request and leaf apart", () => {
-  const reminders = { unstableSpan: claudeCodeSpans };
-  const paths = (stored: Profile, rebuilt: Profile): string[] =>
-    profileDrift(stored, rebuilt, reminders).entries.map((entry) => entry.path);
+test(
+  "an undeclared-site row one build alone lists at a leaf the other measured as varying is no drift either way; " +
+    "one at a leaf neither measured, or an unverified row of another kind on one side, is drift at its place; " +
+    "the rows' order is none; a request leaf's drift is matched by its request and leaf apart",
+  () => {
+    const reminders = { unstableSpan: claudeCodeSpans };
+    const paths = (stored: Profile, rebuilt: Profile): string[] =>
+      profileDrift(stored, rebuilt, reminders).entries.map((entry) => entry.path);
 
-  expect(paths(censused(true, false), censused(false, true))).toEqual([]);
-  expect(paths(censused(false, true), censused(true, false))).toEqual([]);
-  expect(paths(censused(true, false), censused(false, false))).toEqual(["gaps.unverified[1]"]);
-  expect(paths(censused(false, false), censused(true, false))).toEqual(["gaps.unverified[1]"]);
-  expect(
-    paths(
-      censused(true, false, { kind: UNDECLARED_SITE_KIND, note: 'model "notes" at prompt.text' }),
-      censused(false, true),
-    ),
-  ).toEqual(["gaps.unverified[1]"]);
-  // A row under a member is read by its typed wire leaf, never by its printed path: with members `a` and `a.body`
-  // the path `request.members.a.body.body.messages[*].content` reads as `a` with a leaf no build measured to any
-  // split of the text, while the row names its request (`a.body`) and leaf, so a leaf the other build measured as
-  // varying is no drift under `a.body` either.
-  const paired = (profile: Profile): Profile => ({
-    ...profile,
-    request: {
-      ...profile.request,
-      members: {
-        [memberNameOf("a", "the test's members")]: live({ model: "{model}" }),
-        [memberNameOf("a.body", "the test's members")]: live({ model: "{model}" }),
-      },
-    },
-    sessions: {
-      ...profile.sessions,
-      members: {
-        [memberNameOf("a", "the test's members")]: "session-a",
-        [memberNameOf("a.body", "the test's members")]: "session-a-body",
-      },
-    },
-  });
-  const underMember: UndeclaredSiteGap = {
-    kind: UNDECLARED_SITE_KIND,
-    note: 'model "notes" at request.members.a.body.body.messages[*].content',
-    wire: {
-      request: ["members", memberNameOf("a.body", "the test's members")],
-      leaf: "body.messages[*].content",
-    },
-  };
-  expect(paths(paired(censused(true, false, underMember)), paired(censused(false, true)))).toEqual(
-    [],
-  );
-  expect(paths(paired(censused(true, false, underMember)), paired(censused(false, false)))).toEqual(
-    ["gaps.unverified[1]"],
-  );
-  // A request leaf's drift is matched by its request and leaf apart: member `a`'s leaf `body.body.note` is no
-  // `body.note` of member `a.body`, though the two print alike, so an unowned `body.note` sets the second aside
-  // and leaves the first as drift at its path.
-  const nested = (note: string, memberNote: string): Profile => {
-    const base = censused(false, false);
-
-    return {
-      ...base,
+    expect(paths(censused(true, false), censused(false, true))).toEqual([]);
+    expect(paths(censused(false, true), censused(true, false))).toEqual([]);
+    expect(paths(censused(true, false), censused(false, false))).toEqual(["gaps.unverified[1]"]);
+    expect(paths(censused(false, false), censused(true, false))).toEqual(["gaps.unverified[1]"]);
+    expect(
+      paths(
+        censused(true, false, { kind: UNDECLARED_SITE_KIND, note: 'model "notes" at prompt.text' }),
+        censused(false, true),
+      ),
+    ).toEqual(["gaps.unverified[1]"]);
+    // A row under a member is read by its typed wire leaf, never by its printed path: with members `a` and `a.body`
+    // the path `request.members.a.body.body.messages[*].content` reads as `a` with a leaf no build measured to any
+    // split of the text, while the row names its request (`a.body`) and leaf, so a leaf the other build measured as
+    // varying is no drift under `a.body` either.
+    const paired = (profile: Profile): Profile => ({
+      ...profile,
       request: {
-        ...base.request,
+        ...profile.request,
         members: {
-          a: live({ model: "{model}", body: { note } }),
-          "a.body": live({ model: "{model}", note: memberNote }),
+          [memberNameOf("a", "the test's members")]: live({ model: "{model}" }),
+          [memberNameOf("a.body", "the test's members")]: live({ model: "{model}" }),
         },
       },
-      sessions: { ...base.sessions, members: { a: "session-a", "a.body": "session-a-body" } },
-      unstable_leaves: ["body.note"],
+      sessions: {
+        ...profile.sessions,
+        members: {
+          [memberNameOf("a", "the test's members")]: "session-a",
+          [memberNameOf("a.body", "the test's members")]: "session-a-body",
+        },
+      },
+    });
+    const underMember: UndeclaredSiteGap = {
+      kind: UNDECLARED_SITE_KIND,
+      note: 'model "notes" at request.members.a.body.body.messages[*].content',
+      wire: {
+        request: ["members", memberNameOf("a.body", "the test's members")],
+        leaf: "body.messages[*].content",
+      },
     };
-  };
-  expect(paths(nested("one", "x"), nested("two", "x"))).toEqual([
-    "request.members.a.body.body.note",
-  ]);
-  expect(paths(nested("one", "x"), nested("one", "y"))).toEqual([]);
-  const other: Gap = { kind: "compaction", note: "fresh: the suite has no compact step" };
-  const listed = censused(true, false);
-  const rows = listed.gaps.unverified;
-  expect(paths(listed, withUnverified(listed, [...rows].reverse()))).toEqual([]);
-  expect(paths(listed, withUnverified(listed, [...rows, other]))).toEqual(["gaps.unverified[2]"]);
-});
+    expect(
+      paths(paired(censused(true, false, underMember)), paired(censused(false, true))),
+    ).toEqual([]);
+    expect(
+      paths(paired(censused(true, false, underMember)), paired(censused(false, false))),
+    ).toEqual(["gaps.unverified[1]"]);
+    // A request leaf's drift is matched by its request and leaf apart: member `a`'s leaf `body.body.note` is no
+    // `body.note` of member `a.body`, though the two print alike, so an unowned `body.note` sets the second aside
+    // and leaves the first as drift at its path.
+    const nested = (note: string, memberNote: string): Profile => {
+      const base = censused(false, false);
+
+      return {
+        ...base,
+        request: {
+          ...base.request,
+          members: {
+            a: live({ model: "{model}", body: { note } }),
+            "a.body": live({ model: "{model}", note: memberNote }),
+          },
+        },
+        sessions: { ...base.sessions, members: { a: "session-a", "a.body": "session-a-body" } },
+        unstable_leaves: ["body.note"],
+      };
+    };
+    expect(paths(nested("one", "x"), nested("two", "x"))).toEqual([
+      "request.members.a.body.body.note",
+    ]);
+    expect(paths(nested("one", "x"), nested("one", "y"))).toEqual([]);
+    const other: Gap = { kind: "compaction", note: "fresh: the suite has no compact step" };
+    const listed = censused(true, false);
+    const rows = listed.gaps.unverified;
+    expect(paths(listed, withUnverified(listed, [...rows].reverse()))).toEqual([]);
+    expect(paths(listed, withUnverified(listed, [...rows, other]))).toEqual(["gaps.unverified[2]"]);
+  },
+);
 
 // A message's blocks in another order: the probe's two-call turn lands its two results as they finish, so two
 // builds may carry them swapped while neither build's own two runs did.

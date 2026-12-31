@@ -16,7 +16,11 @@ export const REWRITTEN_ORIGIN = "https://example.com/octocat/Example.git";
 /** The rewritten origin's host and path as opencode's project id normalizes them (GAPS `project-id`): the host lowercased, the path without its `.git`. */
 export const NORMALIZED_ORIGIN = "example.com/octocat/Example";
 
-/** The trees laid under a scratch directory: a repository with one commit and a `sub`, its linked worktree with a `sub`, a plain directory, and a directory holding no git; `git` runs under `gitEnv` with the scratch as the home, the machine's configuration out. */
+/**
+ * The trees laid under a scratch directory: a repository with one commit and a `sub`, its linked worktree with a
+ * `sub`, a plain directory, and a directory holding no git; `git` runs under `gitEnv` with the scratch as the home,
+ * the machine's configuration out.
+ */
 export interface ScratchRepositories {
   readonly repository: string;
   readonly linked: string;
