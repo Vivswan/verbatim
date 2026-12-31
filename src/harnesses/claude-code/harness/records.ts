@@ -4,7 +4,7 @@
 // bookkeeping between them. Every row keeps keys this file does not name, so each shape is open-ended.
 
 import { join } from "node:path";
-import type { JsonObject, JsonValue } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { type HomePath, isDefaultLayout, type Placement } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
@@ -18,6 +18,12 @@ export const COMPACT_SUMMARY_KIND = "compact_summary";
 export const META_KIND = "meta";
 /** The turn row kind of a notice (a system row beside the boundary), which the writer restores as read. */
 export const NOTICE_KIND = "notice";
+/** The model string of a response the harness made up itself: an API error's row, an interrupt's. */
+export const SYNTHETIC_MODEL = "<synthetic>";
+/** The mark the reader gives the text of the harness's own response row, and that row's turn kind, which the writer restores as read. */
+export const SYNTHETIC_KIND = "synthetic";
+/** The side row the harness writes after each prompt, naming the row it stood at by `leafUuid` (store/chain.ts reads the file's last). */
+export const LAST_PROMPT_KIND = "last-prompt";
 /** The exemplar kind of a sidechain's meta file. */
 export const SUBAGENT_META_KIND = "subagent-meta";
 
@@ -48,9 +54,6 @@ export const SESSION_SUFFIX = ".jsonl";
 /** What a sidechain's transcript is named by when no record names it: this prefix, its trajectory id, the suffix. */
 export const SUBAGENT_FILE_PREFIX = "agent-";
 
-/** What a session id may be: a UUID, the one name the harness gives a session file, so an id names a file and nothing beyond it. */
-export const SESSION_ID_GRAMMAR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** The suffix of the file beside a sidechain transcript that describes the agent. */
 export const SUBAGENT_META_SUFFIX = ".meta.json";
 
@@ -78,7 +81,7 @@ export const SIDE_KINDS = [
   "custom-title",
   "file-history-delta",
   "file-history-snapshot",
-  "last-prompt",
+  LAST_PROMPT_KIND,
   "mode",
   "permission-mode",
   "pr-link",
@@ -162,7 +165,7 @@ export const ROW_REFERENCES: Readonly<Record<ChainKind | SideKind, readonly Refe
     { path: "compactMetadata.preservedSegment.anchorUuid", target: "row" },
     { path: "compactMetadata.preservedSegment.tailUuid", target: "row", before: true },
   ],
-  "last-prompt": [{ path: "leafUuid", target: "row" }],
+  [LAST_PROMPT_KIND]: [{ path: "leafUuid", target: "row" }],
   "call-started": [
     { path: "promptUuid", target: "row" },
     { path: "lastRowUuid", target: "row" },
@@ -252,12 +255,13 @@ export interface AssistantMessage {
 /**
  * The blocks of one model response a row holds, one in the measured store; rows sharing `message.id` are one
  * response, ordered by `apiBlockIndex`. A response the harness made up itself (model `<synthetic>`, closing a
- * turn it could not answer) has one block and no index.
+ * turn it could not answer) has one block and no index, and an API error's carries `isApiErrorMessage`.
  */
 export interface AssistantRow extends ChainFields {
   readonly type: "assistant";
   readonly message: AssistantMessage;
   readonly apiBlockIndex?: number;
+  readonly isApiErrorMessage?: boolean;
 }
 
 /** How a field of an assistant row relates to its response: the response's, the row's own identity, or the call's. */
@@ -324,15 +328,16 @@ export interface CacheControlPath {
 }
 
 /**
- * One request the harness sent: its parameters, the shape it used, and the messages as hashes. `tail` names the
- * last messages; `base` and `keep` say which earlier request supplied the ones before them.
+ * One request the harness sent: its parameters, the shape it used, and the messages as hashes. `params.model` is
+ * the string the request went out under, the key its profile is stored by; `tail` names the last messages; `base`
+ * and `keep` say which earlier request supplied the ones before them.
  */
 export interface ApiRequestRow extends StoreRow {
   readonly type: "api-request";
   readonly id: string;
   readonly timestamp: string;
   readonly shapeHash: string;
-  readonly params: JsonObject;
+  readonly params: JsonObject & { readonly model: string };
   readonly cacheControl: readonly CacheControlPath[];
   readonly base?: string;
   readonly keep: number;
@@ -389,13 +394,29 @@ export const NAMESPACE_KEYS = {
 export type NamespaceKey<K extends keyof typeof NAMESPACE_KEYS> =
   (typeof NAMESPACE_KEYS)[K][number];
 
-/** The file beside a sidechain transcript: the agent's type, the tool call that spawned it, and its model. */
-export interface SubagentMeta {
+/**
+ * The file beside a sidechain transcript: the agent's type and model, and the call that spawned it where the file
+ * names one. The one discriminant is `toolUseId`: a linked meta names a call, and an unlinked one (an in-process
+ * teammate's, a forked skill's; GAPS `unlinked-sidechain`) has no key for it.
+ */
+export type SubagentMeta = LinkedMeta | UnlinkedMeta;
+
+/** The meta that names the call that spawned the sidechain, as the file and a retained meta both do. */
+export interface LinkedMeta {
   /** The agent's type, description, model, and whatever else the harness wrote beside the call. */
   readonly [key: string]: unknown;
 
-  /** The call that spawned the sidechain, which the file and a retained meta both name. */
+  /** The call that spawned the sidechain. */
   readonly toolUseId: string;
+}
+
+/** The meta that names no call: the teammate's or the forked skill's keys, carried as read. */
+export interface UnlinkedMeta {
+  /** The agent's type, model, and whatever else the harness wrote. */
+  readonly [key: string]: unknown;
+
+  /** Never present: a key here is the linked shape, and one of another type is refused on read. */
+  readonly toolUseId?: undefined;
 }
 
 /** What a turn's `tail` holds: the uuid of the result row the turn was read from, after its results. */
@@ -450,6 +471,19 @@ export function isChainKind(type: string): type is ChainKind {
 /** Whether a row links by `parentUuid`. */
 export function isChainRow(row: Row): row is ChainRow {
   return isChainKind(row.type);
+}
+
+/**
+ * Whether an assistant row is the harness's own, text no model wrote: an API error's row, flagged, or any row under
+ * the synthetic model (an interrupt's; an older API error's, which carried no flag).
+ */
+export function isSyntheticRow(row: StoreRow): boolean {
+  if (row.type !== "assistant") return false;
+
+  return (
+    row.isApiErrorMessage === true ||
+    (isJsonObject(row.message) && row.message.model === SYNTHETIC_MODEL)
+  );
 }
 
 /** Whether a row kind is one the harness writes between chain rows. */

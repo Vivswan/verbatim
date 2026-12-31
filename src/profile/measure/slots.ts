@@ -1,9 +1,12 @@
 // The slot rules: the values a request varies by, each with one rule that names its value from where a request is
-// made. The probe finds a value in the live prompt where the plug-in says the harness prints it, by bounded exact
-// match of its spelling right after the text that precedes it, and marks it; the same rule fills the mark at
-// request time, so the derived-vs-live diff is taken after the rule has spoken.
+// made. The probe finds a value in the live request where the plug-in says the harness prints it, by bounded exact
+// match of its spelling right after the text that precedes it, or in the wire leaf named, and marks it; the same
+// rule fills the mark at request time, so the derived-vs-live diff is taken after the rule has spoken. A spelling
+// of a name slot's value outside every declared site is left as text and listed, never marked: a model string equal
+// to a tag name marked away would lose the derive its boundary.
 import { platform, release, type, version } from "node:os";
 import { basename } from "node:path";
+import { sortBy, uniqBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
 import { runCollectedSync } from "../../sandbox/process/util.ts";
 import {
@@ -14,31 +17,49 @@ import {
   stringLeaves,
 } from "../../shared/json.ts";
 import type {
+  Gap,
+  LiveRequest,
+  LiveRequests,
   ProfileFields,
   Prompt,
+  RequestSessions,
   SlotName,
   SlotSite,
   SlotSites,
   Span,
 } from "../store/records.ts";
 import { pathOf } from "./diff.ts";
-import { occurrences } from "./unstable.ts";
+import { leafMatcher, leafPattern, occurrences, sessionPlacements } from "./unstable.ts";
+
+/** The kind of the unverified row a build adds where a name slot's value stands outside every declared site. */
+export const UNDECLARED_SITE_KIND = "undeclared-site";
 
 /** The rule of every slot; the record's key type holds it complete, and its key order is the slots' order. */
 export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
-  cwd: { note: "the workspace path the session claims", value: (inputs) => inputs.workspace },
-  home: { note: "the harness home path", value: (inputs) => inputs.home },
-  model: { note: "the model id the harness asks for", value: (inputs) => inputs.model },
+  cwd: {
+    kind: "path",
+    note: "the workspace path the session claims",
+    value: (inputs) => inputs.workspace,
+  },
+  home: { kind: "path", note: "the harness home path", value: (inputs) => inputs.home },
+  model: {
+    kind: "name",
+    note: "the model id the harness asks for",
+    value: (inputs) => inputs.model,
+  },
   date: {
+    kind: "name",
     note: "the day as YYYY-MM-DD, the live call's instant in the zone the harness ran in",
     value: (inputs) => inputs.date,
   },
-  os: { note: "the platform name node reports", value: () => platform() },
+  os: { kind: "name", note: "the platform name node reports", value: () => platform() },
   "os-version": {
+    kind: "name",
     note: "the kernel name and release node reports, as uname -sr; on Windows its version and release",
     value: () => (platform() === "win32" ? `${version()} ${release()}` : `${type()} ${release()}`),
   },
   shell: {
+    kind: "word",
     note: "the login shell's name, from SHELL",
     value: (inputs) => {
       const shell = inputs.env.SHELL;
@@ -46,6 +67,7 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
     },
   },
   git: {
+    kind: "word",
     note: "whether git sees a work tree at the workspace's files, as true or false",
     // What git answers is what the harness prints: git.ts repo.discover runs `git rev-parse` beside the nearest
     // `.git`. The caller's git variables stay out, as under the fence; a GIT_DIR would answer for another
@@ -64,10 +86,12 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
     },
   },
   "token-budget": {
+    kind: "name",
     note: "the context budget the harness reports, in tokens",
     value: (inputs) => (inputs.tokenBudget === undefined ? undefined : String(inputs.tokenBudget)),
   },
   timezone: {
+    kind: "name",
     note: "the IANA zone name the runtime resolves, from TZ or the system",
     value: processZone,
   },
@@ -103,6 +127,10 @@ const MEASURED_KEYS = Object.keys(FIELD_KINDS).filter(
 const sameText = (_name: SlotName, value: string): SlotSites => [{ before: "", text: value }];
 // A marker: the slot's name in braces, with the spelling's form after a colon where the site has one.
 const MARKER = new RegExp(`\\{(${SLOT_NAMES.join("|")})(?::([a-z][a-z-]*))?\\}`, "g");
+// How much of a leaf's text an undeclared-site row keeps on either side of the spelling.
+const EXCERPT_AROUND = 20;
+// The leaf at the end of an undeclared-site row's note, after the spelling in its quotes.
+const UNDECLARED_LEAF = / at (?<leaf>\S+)$/;
 // Where the digest's path samples sit: a root already resolved on this platform, so a plug-in that resolves a path
 // spells the same site from any directory (a POSIX root takes the current drive on Windows; a UNC root has none).
 const DIGEST_ROOT = platform() === "win32" ? "\\\\digest\\share\\" : "/digest/";
@@ -136,8 +164,19 @@ export interface SlotInputs {
   readonly env: Readonly<Record<string, string | undefined>>;
 }
 
-/** One rule: what the slot stands for, and its value for a given request. */
+/**
+ * What a slot's value is like, which decides where a plug-in may declare it and what a spelling outside its sites
+ * means.
+ *
+ *   path  a workspace or home path, the sandbox's own at build time -> printed wherever it is referred to, so a bare site stands
+ *   name  a string only the slot spells (a model id, a date, a zone) -> declared sites alone; a spelling elsewhere is listed
+ *   word  a word prose spells too (a git state, a shell's name)      -> declared sites alone; a spelling elsewhere is prose
+ */
+export type SlotKind = "path" | "name" | "word";
+
+/** One rule: what the slot's value is like, what the slot stands for, and its value for a given request. */
 export interface SlotRule {
+  readonly kind: SlotKind;
   readonly note: string;
   value(inputs: SlotInputs): string | undefined;
 }
@@ -146,27 +185,39 @@ export interface SlotRule {
 export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
 
 /**
- * Where and how a harness prints a slot's value, every spelling, or none for one it never prints: the plug-in's
- * `slotSite`, or the value itself anywhere.
+ * Where and how a harness prints a slot's value, every spelling, or none for one it never prints: a plug-in's
+ * declaration through `rendererOf`. The functions here default to the value itself anywhere, which a test of the
+ * marking alone passes; a build always marks through a plug-in's renderer.
  */
 export type SlotRenderer = (name: SlotName, value: string) => readonly SlotSite[];
 
 /** What a plug-in says of the slots: the ones its requests carry, and how it spells each; the renderer and the digest read it. */
 export type SlotDeclaration = Pick<Plugin, "slots" | "slotSite">;
 
-/** The slot rules as a profile's probe digest covers them: every rule's name and note in order, and each declared slot's sites for a fixed value. */
+/** The slot rules as a profile's probe digest covers them: every rule's name, kind, and note in order, and each declared slot's sites for a fixed value. */
 export interface SlotIdentity {
-  readonly rules: readonly { readonly name: SlotName; readonly note: string }[];
+  readonly rules: readonly {
+    readonly name: SlotName;
+    readonly kind: SlotKind;
+    readonly note: string;
+  }[];
   readonly declared: readonly { readonly name: SlotName; readonly sites: SlotSites }[];
 }
 
-/** How a plug-in spells a declared slot: its `slotSite`, or the value itself anywhere. */
-type Spelling = (name: SlotName, value: string) => SlotSites;
+/** How a plug-in spells a declared slot: its `slotSite`. */
+type Spelling = SlotDeclaration["slotSite"];
 
 /** A declaration read once: the declared names as a set, and the spelling of a declared slot. */
 interface Declaration {
   readonly declared: ReadonlySet<SlotName>;
   readonly spell: Spelling;
+}
+
+/** A site to search a text for, with its slot and, where it names a wire leaf, the test of a leaf's path. */
+interface PlacedSite {
+  readonly name: SlotName;
+  readonly site: SlotSite;
+  readonly inLeaf: ((path: string) => boolean) | undefined;
 }
 
 /** A prompt with its slot values marked: what the probe records before the two-run diff adds the unstable spans. */
@@ -179,6 +230,40 @@ type MeasuredKey = {
 
 /** The fields of a profile the probe measured and a request fills, as the classification names them. */
 export type MeasuredFields = Pick<ProfileFields, MeasuredKey>;
+
+/** The measured fields as the text the harness sent: the prompt's text alone of the prompt, whose slot list and spans are the build's own. */
+type MeasuredText = Omit<MeasuredFields, "prompt"> & { readonly prompt: Pick<Prompt, "text"> };
+
+/**
+ * The text a build measured as its own placement or the harness's variation, which the census does not read: the
+ * prompt's unstable spans, the wire leaves (patterns, an index as `*`) the two runs disagreed in, and the session
+ * each live body continued, which the build masked where it measured the bodies. A spelling inside such text is
+ * variation standing where a value stands for one run (a stamp's minutes spelling a model string), no site.
+ */
+export interface Varying {
+  readonly prompt: readonly Span[];
+  readonly leaves: readonly string[];
+  readonly sessions: RequestSessions;
+}
+
+/**
+ * The slot values each measured field was marked with: the first call's for the prompt, the tools, and the
+ * wrapping, the last user call's for the turn body, and the compacting suite's own for the compaction body, each
+ * under its placement and the day of its call.
+ */
+export interface MarkingValues {
+  readonly prompt: SlotValues;
+  readonly turn: SlotValues;
+  readonly compact: SlotValues;
+}
+
+/** A name slot's value standing outside every declared site: the slot, the spelling found, the leaf pattern, and the text around it, which a build reports and never stores. */
+export interface UndeclaredSite {
+  readonly name: SlotName;
+  readonly spelling: string;
+  readonly leaf: string;
+  readonly excerpt: string;
+}
 
 /** A profile prompt with its slots filled, the unstable spans moved to the filled text's offsets. */
 export interface FilledPrompt {
@@ -203,13 +288,40 @@ function literalMarker(text: string): string | undefined {
   return text.match(MARKER)?.[0];
 }
 
-function declarationOf(plugin: SlotDeclaration): Declaration {
-  return { declared: new Set<SlotName>(plugin.slots), spell: plugin.slotSite ?? sameText };
+// Whether a site is bare: the value wherever it stands as a whole word, which a path slot alone may declare; an
+// empty leaf pattern names no leaf, so it leaves a site bare.
+function isBare(site: SlotSite): boolean {
+  return site.before === "" && (site.at === undefined || site.at === "");
 }
 
-/** The renderer of a plug-in: nothing for a slot it does not declare, else its `slotSite`, or the value itself anywhere. */
+// A declaration read once: its spelling of a name or word slot refused where a site is bare, for every value
+// asked, since a spelling may turn bare under one value alone; a value equal to a literal the request carries (a
+// model string spelling a tag name or an item type) would mark the literal away.
+function declarationOf(plugin: SlotDeclaration): Declaration {
+  const spell: Spelling = (name, value) => {
+    const sites = plugin.slotSite(name, value);
+    const { kind } = SLOT_RULES[name];
+    if (kind !== "path" && sites.some(isBare)) {
+      throw new Error(
+        `the ${name} slot is declared with a bare site: a ${kind} is marked after the text before it or at a wire leaf alone`,
+      );
+    }
+
+    return sites;
+  };
+
+  return { declared: new Set<SlotName>(plugin.slots), spell };
+}
+
+/**
+ * The renderer of a plug-in: nothing for a slot it does not declare, else its `slotSite`.
+ *
+ * @throws {Error} a name or word slot is declared with a bare site, named by slot: here for the digest's sample
+ *   value, and from the renderer for the value asked
+ */
 export function rendererOf(plugin: SlotDeclaration): SlotRenderer {
   const { declared, spell } = declarationOf(plugin);
+  for (const name of declared) spell(name, DIGEST_VALUES[name]);
 
   return (name, value) => (declared.has(name) ? spell(name, value) : []);
 }
@@ -217,12 +329,18 @@ export function rendererOf(plugin: SlotDeclaration): SlotRenderer {
 /**
  * The slot rules' identity for `plugin`, which its profiles' probe digest covers, so a changed rule, declaration, or
  * spelling rebuilds a stored profile on first use; a declaration's order is no part of it.
+ *
+ * @throws {Error} a name or word slot is declared with a bare site for the digest's sample value, named by slot
  */
 export function slotIdentity(plugin: SlotDeclaration): SlotIdentity {
   const { declared, spell } = declarationOf(plugin);
 
   return {
-    rules: SLOT_NAMES.map((name) => ({ name, note: SLOT_RULES[name].note })),
+    rules: SLOT_NAMES.map((name) => ({
+      name,
+      kind: SLOT_RULES[name].kind,
+      note: SLOT_RULES[name].note,
+    })),
     declared: SLOT_NAMES.filter((name) => declared.has(name)).map((name) => ({
       name,
       sites: spell(name, DIGEST_VALUES[name]),
@@ -242,16 +360,26 @@ function slotEntries(values: SlotValues): [SlotName, string][] {
   );
 }
 
-// An occurrence at the slot's site: the spelling right after the text the harness prints before it, and bounded,
-// since a word character on either side means the value is part of a longer word or path. A word that spells the
-// same elsewhere (`no` in prose, for a git state printed as `no`) stays a word.
-function siteMatches(text: string, name: SlotName, site: SlotSite): SlotMatch[] {
-  const matches: SlotMatch[] = [];
+// Whether the text at [at, end) stands as a whole word: where the value's own edge is a word character, the
+// character beside it is not, or the value is part of a longer word or path; an edge that is no word character (a
+// `#`, a `]`) is a boundary itself.
+function bounded(text: string, at: number, end: number): boolean {
+  const word = (index: number): boolean => WORD.test(text[index] ?? "");
 
+  return (!word(at) || !word(at - 1)) && (!word(end - 1) || !word(end));
+}
+
+// An occurrence at the slot's site: in the wire leaf the site names, where it names one; the spelling right after
+// the text the harness prints before it, and bounded. A word that spells the same elsewhere (`no` in prose, for a
+// git state printed as `no`) stays a word.
+function siteMatches(text: string, placed: PlacedSite, leaf: string | undefined): SlotMatch[] {
+  const { name, site, inLeaf } = placed;
+  if (inLeaf !== undefined && (leaf === undefined || !inLeaf(leaf))) return [];
+
+  const matches: SlotMatch[] = [];
   for (const at of occurrences(text, site.text)) {
     const end = at + site.text.length;
-    const placed = text.endsWith(site.before, at);
-    if (placed && !WORD.test(text[at - 1] ?? "") && !WORD.test(text[end] ?? ""))
+    if (text.endsWith(site.before, at) && bounded(text, at, end))
       matches.push({
         name,
         ...(site.form === undefined ? {} : { form: site.form }),
@@ -312,29 +440,72 @@ export function slotValues(inputs: SlotInputs): SlotValues {
   return Object.fromEntries(entries);
 }
 
-// The sites of the slots a request has values for, every spelling, the empty and the never-printed ones left out.
-function sitesOf(values: SlotValues, render: SlotRenderer): [SlotName, SlotSite][] {
-  return slotEntries(values).flatMap(([name, value]): [SlotName, SlotSite][] =>
+// The sites of the slots a request has values for, every spelling, the empty and the never-printed ones left out,
+// each wire-leaf test compiled once for the texts searched with it.
+function sitesOf(values: SlotValues, render: SlotRenderer): PlacedSite[] {
+  return slotEntries(values).flatMap(([name, value]): PlacedSite[] =>
     render(name, value).map((site) => {
       if (value === "" || site.text === "") throw new Error(`the ${name} slot has an empty value`);
 
-      return [name, site];
+      return { name, site, inLeaf: site.at === undefined ? undefined : leafMatcher([site.at]) };
     }),
   );
+}
+
+// The wire path of a leaf under a live body, which a site's `at` names: the keys past `request` and the body's
+// name; a leaf of the prompt, the tools, or the wrapping has none.
+function wirePathOf(keys: JsonKeys): string | undefined {
+  return keys[0] === "request" && keys.length > 2 ? pathOf(keys.slice(2)) : undefined;
+}
+
+// The matches of prepared sites in one text, disjoint.
+function matchesOf(
+  text: string,
+  sites: readonly PlacedSite[],
+  leaf: string | undefined,
+): SlotMatch[] {
+  return disjoint(sites.flatMap((placed) => siteMatches(text, placed, leaf)));
 }
 
 /**
  * Every slot value a text carries where the harness prints it, in text order and disjoint: earlier first, the
  * longer value at one start, so a home that prefixes the workspace loses to it.
  *
+ * @param leaf - the wire path of the text's leaf, which a site at a wire leaf is held to; absent for a text that is
+ *   no leaf of a live body, or whose path the caller does not have, where such a site is not matched
  * @throws {Error} a value is empty
  */
 export function slotMatches(
   text: string,
   values: SlotValues,
   render: SlotRenderer = sameText,
+  leaf?: string,
 ): SlotMatch[] {
-  return disjoint(sitesOf(values, render).flatMap(([name, site]) => siteMatches(text, name, site)));
+  return matchesOf(text, sitesOf(values, render), leaf);
+}
+
+// The marked text and the slots found, for sites prepared once per walk.
+function markWith(
+  text: string,
+  sites: readonly PlacedSite[],
+  where: string,
+  leaf: string | undefined,
+): MarkedPrompt {
+  const present = literalMarker(text);
+  if (present !== undefined) throw new Error(`${where} contains the literal marker ${present}`);
+
+  const matches = matchesOf(text, sites, leaf);
+  let marked = "";
+  let from = 0;
+  for (const match of matches) {
+    marked += text.slice(from, match.start) + marker(match.name, match.form);
+    from = match.end;
+  }
+  marked += text.slice(from);
+
+  const found = new Set(matches.map((match) => match.name));
+
+  return { text: marked, slots: SLOT_NAMES.filter((name) => found.has(name)) };
 }
 
 /**
@@ -352,21 +523,7 @@ export function findSlots(
   render: SlotRenderer = sameText,
   where = "the prompt",
 ): MarkedPrompt {
-  const present = literalMarker(text);
-  if (present !== undefined) throw new Error(`${where} contains the literal marker ${present}`);
-
-  const matches = slotMatches(text, values, render);
-  let marked = "";
-  let from = 0;
-  for (const match of matches) {
-    marked += text.slice(from, match.start) + marker(match.name, match.form);
-    from = match.end;
-  }
-  marked += text.slice(from);
-
-  const found = new Set(matches.map((match) => match.name));
-
-  return { text: marked, slots: SLOT_NAMES.filter((name) => found.has(name)) };
+  return markWith(text, sitesOf(values, render), where, undefined);
 }
 
 /**
@@ -431,18 +588,26 @@ function straddled(prompt: Prompt): string | undefined {
   return undefined;
 }
 
-// Every string leaf marked, a refusal naming the leaf's path under the keys the caller's root names.
-function markStrings(
-  value: JsonValue,
+/**
+ * Every string leaf of a JSON-shaped value marked where the harness prints a slot value, in one pass; a site at a
+ * wire leaf is held to the leaf's path under a live request. The walk keeps the value's shape, each string leaf
+ * rewritten, which the one cast here says of its result.
+ *
+ * @throws {Error} a string already spells a marker, named by its path under the keys the caller's root names
+ */
+export function markStrings<T extends JsonValue>(
+  value: T,
   values: SlotValues,
   render: SlotRenderer,
   root: JsonKeys,
-): JsonValue {
+): T {
+  const sites = sitesOf(values, render);
+
   return mapStrings(
     value,
-    (text, keys) => findSlots(text, values, render, pathOf(keys)).text,
+    (text, keys) => markWith(text, sites, pathOf(keys), wirePathOf(keys)).text,
     root,
-  );
+  ) as T;
 }
 
 /**
@@ -484,12 +649,35 @@ export function slotsMarkedIn(text: string): SlotName[] {
   return SLOT_NAMES.filter((name) => found.has(name));
 }
 
-// The measured fields of a profile as one JSON-shaped record, by the classification; the records are JSON-shaped by
-// the profile schema, which is what the cast says.
-function measured(profile: MeasuredFields): JsonObject {
-  return Object.fromEntries(
-    MEASURED_KEYS.map((key) => [key, profile[key]]),
-  ) as unknown as JsonObject;
+// The measured fields a build marks and a request fills, one record by the classification, the prompt's own slot
+// list and spans left out: a slot's name there is the build's, not a spelling. The records are JSON-shaped by the
+// profile schema, which is what the cast says.
+function measuredText(profile: MeasuredFields): JsonObject {
+  const fields = Object.fromEntries(MEASURED_KEYS.map((key) => [key, profile[key]]));
+
+  return { ...fields, prompt: { text: profile.prompt.text } } as unknown as JsonObject;
+}
+
+// The measured fields as the harness sent them: the text above less the `type` of the neutral tool and text-part
+// records (src/request/records.ts), the parser's own discriminator whatever the wire spelled there; a body's `type`
+// leaves are the wire's and stay.
+function sentText(profile: MeasuredFields): JsonObject {
+  const untyped = ({ type: _type, ...rest }: { readonly type: string }): object => rest;
+  const { wrapping } = profile;
+  const { first_turn: firstTurn } = wrapping;
+
+  return {
+    ...measuredText(profile),
+    tools: profile.tools.map(untyped),
+    wrapping: {
+      ...wrapping,
+      first_turn: {
+        ...firstTurn,
+        blocks_before: firstTurn.blocks_before.map(untyped),
+        blocks_after: firstTurn.blocks_after.map(untyped),
+      },
+    },
+  } as unknown as JsonObject;
 }
 
 /**
@@ -497,7 +685,7 @@ function measured(profile: MeasuredFields): JsonObject {
  * filled for.
  */
 export function profileSlots(profile: MeasuredFields): SlotName[] {
-  return slotsMarkedIn(stringLeaves(measured(profile)).join("\n"));
+  return slotsMarkedIn(stringLeaves(measuredText(profile)).join("\n"));
 }
 
 /**
@@ -510,22 +698,148 @@ export function markMeasured<T extends MeasuredFields>(
   values: SlotValues,
   render: SlotRenderer = sameText,
 ): T {
-  return { ...fields, ...(markStrings(measured(fields), values, render, []) as object) };
+  const marked = markStrings(measuredText(fields), values, render, []) as unknown as MeasuredText;
+
+  return { ...fields, ...marked, prompt: { ...fields.prompt, text: marked.prompt.text } };
 }
 
 /**
- * One live request body marked with the slot values of the placement it was captured in; `where` names it in a
- * refusal.
+ * One live request, head and body, marked with the slot values of the placement it was captured in; `name` is the
+ * request's place in the profile, which a refusal names and a site at a wire leaf is read under.
  *
- * @throws {Error} a string of the body already spells a marker
+ * @throws {Error} a string of the request already spells a marker
  */
-export function markBody(
-  body: JsonObject,
+export function markLive(
+  live: LiveRequest,
   values: SlotValues,
   render: SlotRenderer,
-  where: string,
-): JsonObject {
-  return markStrings(body, values, render, [where]) as JsonObject;
+  name: keyof LiveRequests,
+): LiveRequest {
+  return markStrings(live, values, render, ["request", name]);
+}
+
+// A leaf's text around a spelling, cut where the excerpt's reach ends.
+function around(text: string, start: number, end: number): string {
+  const from = Math.max(0, start - EXCERPT_AROUND);
+  const to = Math.min(text.length, end + EXCERPT_AROUND);
+
+  return `${from > 0 ? "..." : ""}${text.slice(from, to)}${to < text.length ? "..." : ""}`;
+}
+
+// The spans of a marked text's markers, which spell no value: a model string equal to a slot's name stands inside
+// its own marker.
+function markerSpans(text: string): Span[] {
+  return [...text.matchAll(MARKER)].map((match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}
+
+// Where a spelling stands in a marked text as a whole word outside every taken span (a marker, the text the
+// build measured as varying): the first such place, or none.
+function undeclaredAt(text: string, spelling: string, taken: readonly Span[]): Span | undefined {
+  for (const at of occurrences(text, spelling)) {
+    const end = at + spelling.length;
+    const inTaken = taken.some((span) => at < span.end && span.start < end);
+    if (bounded(text, at, end) && !inTaken) return { start: at, end };
+  }
+
+  return undefined;
+}
+
+// The spans of a leaf's text the census does not read: the prompt's unstable spans, and in a body the session the
+// body continued, wherever it stands.
+function varyingIn(text: string, keys: JsonKeys, varying: Varying): Span[] {
+  if (keys[0] === "prompt") return [...varying.prompt];
+  if (keys[0] !== "request") return [];
+
+  const session = keys[1] === "compact" ? varying.sessions.compact : varying.sessions.turn;
+
+  return sessionPlacements(text, session ?? "");
+}
+
+// Which values marked a leaf: a live body's own, else the first call's, which the prompt, tools, and wrapping share.
+function markedBy(keys: JsonKeys): keyof MarkingValues {
+  if (keys[0] !== "request") return "prompt";
+
+  return keys[1] === "compact" ? "compact" : "turn";
+}
+
+// Each name slot's value as itself and as each spelling the harness's sites give it, in rule order.
+function nameSpellings(
+  values: SlotValues,
+  render: SlotRenderer,
+): Pick<UndeclaredSite, "name" | "spelling">[] {
+  return slotEntries(values).flatMap(([name, value]) => {
+    if (SLOT_RULES[name].kind !== "name") return [];
+
+    const spellings = new Set([value, ...render(name, value).map((site) => site.text)]);
+
+    return [...spellings].map((spelling) => ({ name, spelling }));
+  });
+}
+
+/**
+ * Where a name slot's value stands in the marked fields outside every declared site, once per slot, spelling, and
+ * leaf pattern, in rule order then by spelling and leaf: a site the plug-in has not declared, or a literal the value
+ * equals, which the build leaves as text and lists rather than marks. Each body is read against the values that
+ * marked it; the value is searched as itself and as each spelling the harness's sites give it, the slot declared or
+ * not, and never inside the text the build measured as the harness's own variation. A word slot's spelling in prose
+ * and a path, marked wherever it stands, are no finding.
+ */
+export function undeclaredSites(
+  marked: MeasuredFields,
+  values: MarkingValues,
+  render: SlotRenderer = sameText,
+  varying: Varying = { prompt: [], leaves: [], sessions: { turn: "", compact: null } },
+): UndeclaredSite[] {
+  const spellings = {
+    prompt: nameSpellings(values.prompt, render),
+    turn: nameSpellings(values.turn, render),
+    compact: nameSpellings(values.compact, render),
+  };
+  const varied = leafMatcher(varying.leaves);
+  const found: UndeclaredSite[] = [];
+  mapStrings(sentText(marked), (text, keys) => {
+    const wire = wirePathOf(keys);
+    if (wire !== undefined && varied(wire)) return text;
+
+    const leaf = leafPattern(pathOf(keys));
+    const taken = [...markerSpans(text), ...varyingIn(text, keys, varying)];
+    for (const { name, spelling } of spellings[markedBy(keys)]) {
+      const at = undeclaredAt(text, spelling, taken);
+      if (at !== undefined) {
+        found.push({ name, spelling, leaf, excerpt: around(text, at.start, at.end) });
+      }
+    }
+
+    return text;
+  });
+
+  // The first leaf of a pattern keeps the row; then rule order, spelling, and leaf as strings, so two profiles
+  // store the same rows whatever order their bodies' keys were walked in.
+  const first = uniqBy(found, (row) => `${row.name}\n${row.spelling}\n${row.leaf}`);
+
+  return sortBy(first, [(row) => SLOT_NAMES.indexOf(row.name), "spelling", "leaf"]);
+}
+
+/**
+ * The unverified row an undeclared site is stored as: the slot, its spelling, and the leaf. The excerpt stays out,
+ * since the text around a spelling may carry the harness's own variation (a minted id), which would read as drift
+ * between a stored profile and its rebuild.
+ */
+export function undeclaredSiteGap(site: UndeclaredSite): Gap {
+  return {
+    kind: UNDECLARED_SITE_KIND,
+    note: `${site.name} ${JSON.stringify(site.spelling)} at ${site.leaf}`,
+  };
+}
+
+/** The leaf pattern an undeclared-site row names, read back from the row; nothing for a row of another kind. */
+export function undeclaredSiteLeaf(gap: Gap): string | undefined {
+  if (gap.kind !== UNDECLARED_SITE_KIND) return undefined;
+
+  return UNDECLARED_LEAF.exec(gap.note)?.groups?.leaf;
 }
 
 /**
@@ -542,7 +856,7 @@ export function fillProfile<T extends MeasuredFields>(
 ): T {
   const slots = profileSlots(profile);
   const fill = (text: string): string => fillSlots({ text, slots }, values, render);
-  const filled = mapStrings(measured(profile), fill) as object;
+  const filled = mapStrings(measuredText(profile), fill) as unknown as MeasuredText;
   const prompt = fillPrompt({ ...profile.prompt, slots }, values, render);
 
   return { ...profile, ...filled, prompt: { ...prompt, slots: [] } };

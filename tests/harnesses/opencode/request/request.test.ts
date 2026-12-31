@@ -5,11 +5,17 @@
 // `request --check` report a diff that no unit test had seen first.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { omit } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import {
+  modelOf,
+  rootTrajectory,
+  UnwritableDocumentError,
+} from "../../../../src/atif/document/model.ts";
 import {
   type ContentPart,
   type Sha256Urn,
@@ -18,7 +24,11 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { RECORD_KEYS, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import {
+  type Placement,
+  RECORD_KEYS,
+  type SessionDocument,
+} from "../../../../src/harnesses/contract/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   compactionOutcome,
@@ -31,6 +41,7 @@ import {
 } from "../../../../src/harnesses/opencode/request/request.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import {
   fillProfile,
   findSlots,
@@ -38,13 +49,13 @@ import {
   rendererOf,
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
-import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import type { LiveRequest, Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
-import { PIXEL } from "../harness/foreign.ts";
+import { FRESH, PIXEL } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
 import {
   buildStore,
@@ -53,6 +64,7 @@ import {
   type RowsFixture,
   type SchemaFixture,
   SECOND_PIXEL,
+  tableRows,
 } from "../harness/store.ts";
 
 const MEMORY = "# Example memory\n\nKeep answers short.\n";
@@ -95,6 +107,16 @@ async function scratch(): Promise<Scratch> {
 /** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile filled with them. */
 /** The three roots a derivation is placed in. */
 type Roots = Pick<Scratch, "home" | "osHome" | "workspace"> & { readonly tree?: string };
+
+/** The scratch as a placement: the workspace is its own tree. */
+function placementOf(place: Roots): Placement {
+  return {
+    home: place.home,
+    osHome: place.osHome,
+    workspace: place.workspace,
+    tree: place.tree ?? place.workspace,
+  };
+}
 
 function derive(
   document: SessionDocument,
@@ -212,6 +234,148 @@ test("the slots take the placement's values in the harness's own spelling, and t
   ]);
   expect(body.stream).toBe(true);
   expect(body.max_tokens).toBe(4000);
+});
+
+// The head is the probe's with the writer's own ids where the harness names the session and the project, and a
+// trace context minted here where it sends one (measured on 2.6.7); two derivations mint two.
+test("the head names the written session in four headers and the project in one, and mints a trace context of its own per request", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "And now?" } as const;
+  const root = rootTrajectory(place.document.trajectory);
+  const sessionId = sessionIdOf(root);
+  const { b3, traceparent, ...fixed } = derive(place.document, turn, place).headers;
+  const again = derive(place.document, turn, place).headers;
+
+  expect(derive(place.document, turn, place).query).toBe("beta=true");
+  expect(fixed).toEqual({
+    ...omit(PROFILE.request.turn.headers, ["b3", "traceparent"]),
+    "x-opencode-session": sessionId,
+    "x-opencode-session-id": sessionId,
+    "x-session-affinity": sessionId,
+    "x-session-id": sessionId,
+    // The harness's own scheme for a directory under no repository (measured on 2.6.7).
+    "x-opencode-project": createHash("sha1").update(`directory:${place.workspace}`).digest("hex"),
+  });
+  expect(b3).toMatch(/^[0-9a-f]{32}-[0-9a-f]{16}-1-[0-9a-f]{16}$/);
+  expect(traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  expect(traceparent).toBe(`00-${b3?.slice(0, 49)}-01`);
+  expect(again.b3).not.toBe(b3);
+});
+
+// A fork names itself in one header and its source in the three the provider's cache follows
+// (session/affinity.ts); the boundary column is JSON text decoded as session/info.ts decodes it: a JSON null is no
+// fork, and text that is no boundary refuses the record by path.
+test("a fork with a boundary names itself in x-opencode-session-id and its source in the three affinity headers; a null boundary or an empty source is no fork, a column outside its grammar refuses", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "And now?" } as const;
+  const own = sessionIdOf(rootTrajectory(place.document.trajectory));
+  const source = "ses_0000000000000000000000000a";
+  const boundary = JSON.stringify({ type: "before", messageID: "msg_0000000000000000000000000b" });
+  const affinity = (document: SessionDocument): string[] => {
+    const { headers } = derive(document, turn, place);
+
+    return AFFINITY_HEADERS.map((name) => headers[name] ?? "");
+  };
+  const forked = withFork(place.document, source, boundary);
+  expect(derive(forked, turn, place).headers["x-opencode-session-id"]).toBe(own);
+  expect(affinity(forked)).toEqual([source, source, source]);
+  expect(affinity(withFork(place.document, source, "null"))).toEqual([own, own, own]);
+  expect(affinity(withFork(place.document, source, null))).toEqual([own, own, own]);
+  expect(affinity(place.document)).toEqual([own, own, own]);
+  expect(() => derive(withFork(place.document, source, '{"type":"after"}'), turn, place)).toThrow(
+    `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_boundary: the column is no fork boundary: JSON null, or {type: before | through, messageID}`,
+  );
+  expect(() => derive(withFork(place.document, "foreign", boundary), turn, place)).toThrow(
+    `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_session_id: the column is no session id: one opening with ses`,
+  );
+  expect(affinity(withFork(place.document, "", boundary))).toEqual([own, own, own]);
+});
+
+// The project header names the project as the harness resolves it (session/project.ts): git looks at the host
+// tree holding the workspace's files, a digest spells the claimed workspace, and git runs under the OS home. A
+// repository at the tree with an origin names the remote's digest whatever the claim, in the header and in the
+// written row alike; a plain tree under a claimed cwd absent on this host names the claim's digest.
+test("a repository at the tree with an origin names the remote's digest under a claimed cwd absent on this host, in the header and the written row; a plain tree names the claim's digest", async () => {
+  using place = await scratch();
+  const claimed = "/home/example/claimed";
+  const roots = { ...placementOf(place), workspace: claimed, tree: place.workspace };
+  const turn = { type: "user", text: "x" } as const;
+  const plain = derive(place.document, turn, roots).headers["x-opencode-project"];
+  expect(plain).toBe(createHash("sha1").update(`directory:${claimed}`).digest("hex"));
+
+  const env = { PATH: process.env.PATH ?? "", HOME: place.osHome, GIT_CONFIG_NOSYSTEM: "1" };
+  execFileSync("git", ["init", "-q", place.workspace], { env });
+  execFileSync("git", ["remote", "add", "origin", "https://Example.com/octocat/Example.git"], {
+    cwd: place.workspace,
+    env,
+  });
+  const expected = createHash("sha1")
+    .update("git-remote:example.com/octocat/Example")
+    .digest("hex");
+  const files = await write(FRESH, PROFILE, roots);
+  const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
+
+  expect(derive(place.document, turn, roots).headers["x-opencode-project"]).toBe(expected);
+  expect(row?.project_id).toBe(expected);
+});
+
+// git runs under the OS home on both sides, as the harness's launch has it: a `url.<base>.insteadOf` in the OS
+// home's .gitconfig rewrites the origin before the harness reads it, where the harness's own home, apart from the
+// OS home, holds no such configuration.
+test("the OS home's git configuration shapes the project id in the derived header and the written row alike, the harness home apart", async () => {
+  using place = await scratch();
+  const env = { PATH: process.env.PATH ?? "", HOME: place.osHome, GIT_CONFIG_NOSYSTEM: "1" };
+  writeFileSync(
+    join(place.osHome, ".gitconfig"),
+    '[url "https://example.com/"]\n\tinsteadOf = example:\n',
+  );
+  execFileSync("git", ["init", "-q", place.workspace], { env });
+  execFileSync("git", ["remote", "add", "origin", "example:octocat/Example.git"], {
+    cwd: place.workspace,
+    env,
+  });
+  const rewritten = createHash("sha1")
+    .update("git-remote:example.com/octocat/Example")
+    .digest("hex");
+  const files = await write(FRESH, PROFILE, placementOf(place));
+  const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
+
+  expect(
+    derive(place.document, { type: "user", text: "x" }, place).headers["x-opencode-project"],
+  ).toBe(rewritten);
+  expect(row?.project_id).toBe(rewritten);
+});
+
+// The writer spells an untimed trajectory's session id from the trajectory alone, and the derive names that
+// session in its headers: one id on both sides, no clock on either.
+test("an untimed trajectory under a foreign id gets one session id, in the writer's row and in the derived session header", async () => {
+  using place = await scratch();
+  const [fresh] = FRESH.trajectory.trajectories;
+  if (fresh === undefined) throw new Error("the fresh fixture has no trajectory");
+  const untimed: SessionDocument = {
+    ...FRESH,
+    trajectory: {
+      ...FRESH.trajectory,
+      sessions: FRESH.trajectory.sessions.map((entry) => ({
+        ...entry,
+        session: omit(entry.session, ["start_time"]),
+      })),
+      trajectories: [
+        {
+          ...fresh,
+          trajectory_id: "foreign-untimed",
+          trajectory: omit(fresh.trajectory, ["start_time"]),
+          steps: fresh.steps.map((step) => omit(step, ["start_time"])),
+        },
+      ],
+    },
+  };
+  const files = await write(untimed, PROFILE, placementOf(place));
+  const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
+  const { headers } = derive(untimed, { type: "user", text: "x" }, place);
+
+  expect(String(row?.id)).toStartWith("ses_");
+  expect(headers["x-opencode-session-id"]).toBe(String(row?.id));
 });
 
 test("the skill listing and the instruction sections come from the placement, the probe's own skill dropped", async () => {
@@ -717,7 +881,7 @@ test.each([
 
 test("a profile whose live body lists a tool that is no object is refused by the dialect before the session's rules narrow the list", async () => {
   using place = await scratch();
-  const turn = { ...(PROFILE.request.turn as JsonObject), tools: [null] };
+  const turn = { ...PROFILE.request.turn, body: { ...PROFILE.request.turn.body, tools: [null] } };
   const profile: Profile = { ...PROFILE, request: { ...PROFILE.request, turn } };
   const denied = withPermission(
     place.document,
@@ -876,6 +1040,19 @@ function withPermission(document: SessionDocument, permission: string | null): S
   return planted(document, keysTo(RECORD_KEYS).header("permission"), permission);
 }
 
+// The three headers that carry the session the provider's cache follows (session/model-request.ts).
+const AFFINITY_HEADERS = ["x-session-affinity", "x-session-id", "x-opencode-session"];
+
+function withFork(
+  document: SessionDocument,
+  source: string,
+  boundary: string | null,
+): SessionDocument {
+  const forked = planted(document, keysTo(RECORD_KEYS).header("fork_session_id"), source);
+
+  return planted(forked, keysTo(RECORD_KEYS).header("fork_boundary"), boundary);
+}
+
 const BROWSER_SKILL_ENTRY = [
   "  <skill>",
   "    <id>browser</id>",
@@ -1026,19 +1203,23 @@ test("rules denying every skill against a prompt whose guidance lacks its openin
   using place = await scratch();
   const headless = (text: string): string =>
     text.replace("Skills provide specialized instructions and workflows for specific tasks.\n", "");
-  const system = (body: JsonObject): JsonObject => ({
-    ...body,
-    system: (body.system as JsonObject[]).map((block) => ({
-      ...block,
-      text: headless(String(block.text)),
-    })),
+  const system = (live: LiveRequest): LiveRequest => ({
+    ...live,
+    body: {
+      ...live.body,
+      system: (live.body.system as JsonObject[]).map((block) => ({
+        ...block,
+        text: headless(String(block.text)),
+      })),
+    },
   });
+  if (PROFILE.request.compact === null) throw new Error("the fixture measured no compaction");
   const profile: Profile = {
     ...PROFILE,
     request: {
       ...PROFILE.request,
-      turn: system(PROFILE.request.turn as JsonObject),
-      compact: system(PROFILE.request.compact as JsonObject),
+      turn: system(PROFILE.request.turn),
+      compact: system(PROFILE.request.compact),
     },
   };
   const denied = withPermission(
@@ -1239,7 +1420,7 @@ test("a response with no finish word or with an error is replayed cut: a call th
     "assistant:text+text",
     "user:text",
   ]);
-  expect(shape(reply("stop", failed(enoent)))).toEqual([
+  expect(shape(reply("tools", failed(enoent)))).toEqual([
     "user:text",
     "assistant:text+tool_use+text",
     "user:tool_result",
@@ -1257,7 +1438,7 @@ test("a response with no finish word or with an error is replayed cut: a call th
     "user:tool_result",
     "user:text",
   ]);
-  const cutOff = reply("stop", failed(enoent, "2026-01-02T10:00:01.000Z"), {
+  const cutOff = reply("tools", failed(enoent, "2026-01-02T10:00:01.000Z"), {
     code: "provider.overloaded",
     message: "busy",
   });
@@ -1267,7 +1448,7 @@ test("a response with no finish word or with an error is replayed cut: a call th
     "user:tool_result",
     "user:text",
   ]);
-  const aborted = reply("stop", failed(enoent, "2026-01-02T10:00:01.000Z"), {
+  const aborted = reply("tools", failed(enoent, "2026-01-02T10:00:01.000Z"), {
     code: "aborted",
     message: "stopped",
   });

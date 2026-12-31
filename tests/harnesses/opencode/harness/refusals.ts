@@ -78,18 +78,6 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
     writer: ["actions[0].output"],
   },
   {
-    name: "an action the content never names",
-    edit: (step) => ({
-      ...step,
-      actions: [
-        ...(step.actions ?? []),
-        { action_id: "call_unnamed", name: "glob", arguments: { pattern: "*" } },
-      ],
-    }),
-    path: "actions[1]",
-    why: "it has no part in the step's content; the store places a call by its part, so an unnamed call has no position",
-  },
-  {
     name: "a content part naming an action the step lacks",
     edit: (step) => ({
       ...step,
@@ -146,7 +134,7 @@ export function reasonedDocument(before: readonly ContentPart[]): AtifTrajectory
             source: "agent",
             start_time: "2026-01-02T10:00:01.000Z",
             content: [...before, row, { type: "text", text: "Two." }],
-            stop_reason: "stop",
+            stop_reason: "completed",
             metrics: { input_tokens: 100, output_tokens: 10 },
           },
         ],
@@ -158,7 +146,12 @@ export function reasonedDocument(before: readonly ContentPart[]): AtifTrajectory
 
 // The error a write throws, or nothing.
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
-  return write(document, PROFILE, { home, workspace: WORKSPACE }).then(
+  return write(document, PROFILE, {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  }).then(
     () => undefined,
     (thrown: unknown) => thrown,
   );

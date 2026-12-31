@@ -3,8 +3,8 @@
 // there or missing its subagent files, or a pick of the wrong session would each break the probe before its first
 // turn.
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { validate, version } from "uuid";
 import {
   files,
@@ -13,8 +13,14 @@ import {
   sessionPath,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
-import { FULL_SESSION, profile, SESSION_ID, WORKSPACE, withScratch } from "./fixtures.ts";
+import {
+  FULL_SESSION,
+  profile,
+  SESSION_ID,
+  WORKSPACE,
+  withScratch,
+  writeUnder,
+} from "./fixtures.ts";
 
 const OTHER = "22222222-2222-4222-8222-222222222222";
 
@@ -31,9 +37,11 @@ test("an unwritten session reads as none yet with no files; the fixture session 
     expect(await readById(home, SESSION_ID)).toBeUndefined();
     expect(files(home, SESSION_ID)).toEqual([]);
 
-    const written = await writeSession(await readSession(FULL_SESSION), profile(), {
+    const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
 
     expect(await readById(home, OTHER)).toBeUndefined();
@@ -54,9 +62,11 @@ test("a .jsonl under a project folder whose name is no UUID is no session: alone
 
     expect(() => pick(home)).toThrow(`no session under ${home}`);
 
-    const written = await writeSession(await readSession(FULL_SESSION), profile(), {
+    const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
 
     expect(pick(home)).toBe(written.sessionId);
@@ -83,3 +93,19 @@ test.each(["../other", "a/b", "", "not-a-uuid", "11111111-1111-4111-8111-1111111
     });
   },
 );
+
+// The task store's place taken by a regular file is no store: the session's files are its own, and nothing is raised.
+test("a regular file where the task store directory would be leaves files() with the session's own, not a raised lookup", async () => {
+  await withScratch(async (home) => {
+    const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    expect(existsSync(join(home, "tasks"))).toBe(false);
+    writeFileSync(join(home, "tasks"), "not a folder");
+
+    expect(files(home, written.sessionId)).toEqual([...written.paths].sort());
+  });
+});

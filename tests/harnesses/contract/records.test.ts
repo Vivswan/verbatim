@@ -5,8 +5,9 @@
 // CLI's --drop-unsupported, which must agree on every key kind. The refusal walk names each unsupported field once,
 // drops exactly the named paths, folds a container's reasons over its children's, and judges a derived field on the
 // document the other drops leave.
-import { expect, mock, test } from "bun:test";
+import { expect, type Mock, mock, test } from "bun:test";
 import { join } from "node:path";
+import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
   ExtensionRecord,
@@ -32,22 +33,28 @@ import {
   EMPTY_EXTENSIONS,
   EMPTY_NAMESPACE,
   foldEmptied,
+  type Harness,
   isDefaultLayout,
+  laidPath,
   NON_RECORD_NAMESPACE,
   parseHarnessRef,
   pastLimit,
   printHarnessRef,
+  reduceSession,
   refusalOf,
   refuseDerived,
   refuseDocumentRecords,
   refuseEncoding,
   refuseLeaves,
   refuseUnwrittenNamespace,
+  type SessionDocument,
+  UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   UnsupportedFieldsError,
   underLimit,
   unlimited,
+  unspelledIds,
   versionNotice,
   WriteAfterDropError,
   withDropped,
@@ -705,6 +712,37 @@ test("refuseEncoding names a negative zero, an unsafe integer, a non-finite numb
     "steps[1].metrics.output_tokens",
     "steps[1].metrics.cache_read_tokens",
   ]);
+});
+
+// A store that hashes the root's id (uuid v5 to a session or thread id when it is no UUID), keys a child by it,
+// or spells it into a file name loses a lone surrogate: v5 throws a URIError the walk never named, and a file so
+// named comes back from the disk as U+FFFD. No drop removes an id, so the root's is the writer's own error; a
+// carried child is named for the store to refuse whole. A paired surrogate hashes and spells.
+test("unspelledIds throws the writer's error at the root's id and names the carried children whose id holds a lone surrogate, a paired surrogate passing", () => {
+  const document = twoTrajectories();
+  const [child, root] = document.trajectories as [TrajectoryWithSteps, TrajectoryWithSteps];
+  const renamed = (suffix: string): AtifTrajectory => ({
+    ...document,
+    trajectories: [
+      {
+        ...child,
+        trajectory_id: `${child.trajectory_id}${suffix}`,
+        trajectory: { ...child.trajectory, parent_trajectory_id: `${root.trajectory_id}${suffix}` },
+      },
+      { ...root, trajectory_id: `${root.trajectory_id}${suffix}` },
+    ],
+  });
+  expect(unspelledIds(document, "stub", [0, 1])).toEqual(new Set());
+  expect(unspelledIds(renamed("\u{1F600}"), "stub", [0, 1])).toEqual(new Set());
+  const childLone = {
+    ...document,
+    trajectories: [{ ...child, trajectory_id: "child\ud800" }, root],
+  };
+  expect(unspelledIds(childLone, "stub", [0, 1])).toEqual(new Set([0]));
+  expect(unspelledIds(childLone, "stub")).toEqual(new Set());
+  const rootLone = (): unknown => unspelledIds(renamed("\ud800"), "stub", [0, 1]);
+  expect(rootLone).toThrow(UnwritableDocumentError);
+  expect(rootLone).toThrow(`stub cannot write trajectory_id: ${UNSPELLED_ID}`);
 });
 
 // A time field is held to what the store keeps of one, found by the ATIF schema's positions: as text every
@@ -1596,70 +1634,99 @@ test("withoutFields takes an emptied extensions map by its position, and leaves 
   });
 });
 
-// The one drop every command and the build share: a writer that refuses a path the document does not hold has a
-// defect, which the helper names before any drop or second write; otherwise a false drop would be listed and the
-// document written unchanged.
-test("writeLessRefused refuses a refusal naming a path the document does not hold, by writer and path, and asks the writer once", async () => {
-  const asked: number[] = [];
-  const stub = {
-    name: "stub",
-    session: {
-      ...example.session,
-      write: async () => {
-        asked.push(asked.length);
-        if (asked.length === 1) {
-          throw new UnsupportedFieldsError("stub", [
-            { path: "steps[99].a", why: "a field no member has" },
-          ]);
-        }
+// The one drop runs under two attempts, the store's write (`writeLessRefused`) and its admission (`reduceSession`),
+// through one rule. A writer that refuses a path the document does not hold has a defect, named before any drop or
+// second attempt; otherwise a false drop would be listed and the document written, or derived on, unchanged.
+const TARGET = {
+  home: "/home/user/h",
+  osHome: "/home/user/h",
+  workspace: "/home/user/w",
+  tree: "/home/user/w",
+};
+const WHOLE = { trajectory: FRESH.trajectory, blobs: new Map() };
 
-        return { sessionId: "stub", paths: [] };
-      },
-    },
-  };
-  const document = { trajectory: FRESH.trajectory, blobs: new Map() };
+/** The attempt a drop runs under: the store member that answers it, and the shared function that drives it. */
+type Attempt = readonly [
+  name: string,
+  member: "write" | "admit",
+  run: (stub: Pick<Harness, "name" | "session">, document: SessionDocument) => Promise<unknown>,
+];
 
-  await expect(
-    writeLessRefused(stub, document, exampleProfile(), {
-      home: "/home/user/h",
-      workspace: "/home/user/w",
-    }),
-  ).rejects.toThrow(
-    "the stub writer refused steps[99].a, which the document does not hold, a defect of that writer",
-  );
-  expect(asked).toEqual([0]);
-});
+const ATTEMPTS: readonly Attempt[] = [
+  [
+    "writeLessRefused",
+    "write",
+    (stub, document) =>
+      writeLessRefused(stub, document, exampleProfile(), TARGET, async () => new Map()),
+  ],
+  [
+    "reduceSession",
+    "admit",
+    (stub, document) => reduceSession(stub, document, exampleProfile(), TARGET, true),
+  ],
+];
 
-// A write that fails once the named fields are dropped names what was dropped beside the failure, so a caller lists
-// the drop before the error as `to` does: the failure is the cause, kept whole, and the message is its own, or for a
-// writer that refuses again (its own defect) the defect spelled out; the second refusal names another path than the
-// first, so the fields reported are the drop's.
+/** A stub store whose `member` fails each attempt with the next of `failures`; the mock counts the attempts. */
+function failing(
+  member: Attempt[1],
+  failures: readonly Error[],
+): { stub: Pick<Harness, "name" | "session">; attempts: Mock<(...args: never[]) => unknown> } {
+  if (member === "write") {
+    const write = mock<typeof example.session.write>();
+    for (const failure of failures) write.mockRejectedValueOnce(failure);
+
+    return { stub: { name: "stub", session: { ...example.session, write } }, attempts: write };
+  }
+
+  const admit = mock<typeof example.session.admit>();
+  for (const failure of failures) admit.mockThrowOnce(failure);
+
+  return { stub: { name: "stub", session: { ...example.session, admit } }, attempts: admit };
+}
+
+test.each(ATTEMPTS)(
+  "%s refuses a refusal naming a path the document does not hold, by writer and path, and asks the store once",
+  async (_name, member, run) => {
+    const { stub, attempts } = failing(member, [
+      new UnsupportedFieldsError("stub", [{ path: "steps[99].a", why: "a field no member has" }]),
+    ]);
+
+    await expect(run(stub, WHOLE)).rejects.toThrow(
+      "the stub writer refused steps[99].a, which the document does not hold, a defect of that writer",
+    );
+    expect(attempts).toHaveBeenCalledTimes(1);
+  },
+);
+
+// A failure after the drop carries the dropped fields, so a caller lists the drop before the error as `to` does: the
+// failure is the cause, kept whole, and the message its own, or for a writer that refuses again (its own defect) the
+// defect spelled out; the second refusal names another path, so the fields reported are the first drop's.
+const REFUSED = [{ path: "agent.model", why: "planted" }];
 const AGAIN = new UnsupportedFieldsError("stub", [{ path: "agent.version", why: "planted again" }]);
 const FULL = new Error("the home is full");
-
-test.each([
+const FAILURES: readonly (readonly [name: string, failure: Error, message: string])[] = [
   [
     "a second refusal",
     AGAIN,
     "the stub writer refused again after dropping what it named, which is a defect of that writer: agent.version",
   ],
   ["a failure that is no refusal", FULL, "the home is full"],
-])(
-  "writeLessRefused wraps %s after the drop in WriteAfterDropError with the dropped fields, the failure its cause",
-  async (_name, failure, message) => {
-    const refused = [{ path: "agent.model", why: "planted" }];
-    const write = mock<typeof example.session.write>()
-      .mockRejectedValueOnce(new UnsupportedFieldsError("stub", refused))
-      .mockRejectedValue(failure);
-    const stub = { name: "stub", session: { ...example.session, write } };
-    const document = { trajectory: FRESH.trajectory, blobs: new Map() };
+];
 
-    const failing = writeLessRefused(stub, document, exampleProfile(), {
-      home: "/home/user/h",
-      workspace: "/home/user/w",
-    });
-    await expect(failing).rejects.toBeInstanceOf(WriteAfterDropError);
-    await expect(failing).rejects.toMatchObject({ dropped: refused, cause: failure, message });
+test.each(
+  ATTEMPTS.flatMap(([name, member, run]) =>
+    FAILURES.map(
+      ([failing, failure, message]) => [name, failing, member, run, failure, message] as const,
+    ),
+  ),
+)(
+  "%s wraps %s after the drop in WriteAfterDropError with the dropped fields, the failure its cause",
+  async (_name, _failing, member, run, failure, message) => {
+    const { stub } = failing(member, [new UnsupportedFieldsError("stub", REFUSED), failure]);
+
+    const thrown = run(stub, WHOLE);
+    await expect(thrown).rejects.toBeInstanceOf(WriteAfterDropError);
+    await expect(thrown).rejects.toMatchObject({ dropped: REFUSED, cause: failure, message });
   },
 );
 
@@ -1926,6 +1993,34 @@ test("claimedPath names a tree file under the workspace, a home's file inside th
   expect(claimedPath(spelled, "/usr")).toBe("/bin/..");
   const slashed = { ...spelled, workspace: "/from/atif/" };
   expect(claimedPath(slashed, "/usr/CLAUDE.md")).toBe("/from/atif/CLAUDE.md");
+});
+
+// The inverse of claimedPath: a path spelled under the workspace's recorded spelling is read under the tree,
+// whatever separator the workspace ends in and with a `..` kept as spelled, since two harnesses map settings
+// entries and git metadata through it.
+test("laidPath reads a workspace path under the tree by its components, the workspace itself as the tree, and any other path as it is", () => {
+  const placement = { home: "/h", osHome: "/h", workspace: "/home/example/project", tree: "/t" };
+
+  expect(laidPath(placement, "/home/example/project/docs")).toBe("/t/docs");
+  expect(laidPath(placement, "/home/example/project")).toBe("/t");
+  expect(laidPath(placement, "/home/example/projects/docs")).toBe("/home/example/projects/docs");
+  expect(laidPath(placement, "/elsewhere/docs")).toBe("/elsewhere/docs");
+  expect(
+    laidPath({ ...placement, workspace: "/home/example/project/" }, "/home/example/project/docs"),
+  ).toBe("/t/docs");
+  const spelled = { ...placement, workspace: "/repo/link/.." };
+  expect(laidPath(spelled, "/repo/link/../docs")).toBe("/t/docs");
+  expect(laidPath(spelled, "/repo/docs")).toBe("/repo/docs");
+  expect(laidPath({ ...placement, workspace: "/" }, "/docs")).toBe("/t/docs");
+  // A session whose cwd is the OS home: the harness home's files are the home's, the rest of the home the tree's.
+  const atHome = {
+    home: "/home/example/.claude",
+    osHome: "/home/example",
+    workspace: "/home/example",
+    tree: "/t",
+  };
+  expect(laidPath(atHome, "/home/example/.claude/skills")).toBe("/home/example/.claude/skills");
+  expect(laidPath(atHome, "/home/example/docs")).toBe("/t/docs");
 });
 
 // The line `from` prints is built here from what the store said: each version but the verified one, once, in the

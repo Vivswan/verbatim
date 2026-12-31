@@ -1,10 +1,13 @@
 // The differential's expectation of the codex walk, stated apart from the writer: the paths an edited document is
 // refused by, rule by rule, from the ATIF shapes and the store's tables alone (GAPS `atif-fields`). differential.test.ts
 // edits every fixture every way the schema allows and holds the writer's refusal to this list.
+import { isDeepStrictEqual } from "node:util";
+import { frequencies } from "@thi.ng/transducers";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
+import { omit, pick } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf, isMediaType } from "../../../../src/atif/document/data-url.ts";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -15,16 +18,20 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { parseTimestamp, utcMs } from "../../../../src/atif/document/util.ts";
+import { instantOf, parseTimestamp, utcMs } from "../../../../src/atif/document/util.ts";
+import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
 import type {
   ActionExtension,
   CompactionExtension,
   KeptItem,
   LineEnvelope,
   PartExtension,
+  SessionMetaLine,
   StepExtension,
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import extension from "../../../../src/harnesses/codex/store/extension.schema.json" with {
   type: "json",
 };
@@ -41,11 +48,7 @@ import {
 import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" with {
   type: "json",
 };
-import {
-  isBareItemKind,
-  threadIdOf,
-  uuidSpelled,
-} from "../../../../src/harnesses/codex/store/util.ts";
+import { threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   type FieldKey,
   fieldKeys,
@@ -53,7 +56,13 @@ import {
   schemaAt,
   withoutFields,
 } from "../../../../src/harnesses/contract/paths.ts";
-import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import {
+  DERIVED_HEADER,
+  foldEmptied,
+  SESSION_DERIVED,
+  type SessionDocument,
+} from "../../../../src/harnesses/contract/records.ts";
+import { compact } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import {
   derivedMismatches,
@@ -63,7 +72,13 @@ import {
   sessionFieldPaths,
   sessionMismatches,
 } from "../../contract/derived.ts";
-import { keptRecordIndex, outputFailed } from "../harness/fixtures.ts";
+import {
+  keptRecordIndex,
+  outputFailed,
+  PROFILE,
+  WORKSPACE,
+  withHome,
+} from "../harness/fixtures.ts";
 
 export type AtifClass = "carried" | "refused" | "own" | "derived";
 
@@ -82,7 +97,7 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "step.actions": "carried",
   "step.citations": "refused",
   "step.error": "refused",
-  "step.stop_reason": "refused",
+  "step.stop_reason": "carried",
   "step.modified_fields": "refused",
   "step.extensions": "refused",
   "step.metrics.input_tokens": "carried",
@@ -155,7 +170,7 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "trajectory.title": "refused",
   "trajectory.principal": "refused",
   "trajectory.status": "derived",
-  "trajectory.error": "refused",
+  "trajectory.error": "carried",
   "trajectory.start_time": "carried",
   "trajectory.end_time": "own",
   "trajectory.environments": "refused",
@@ -272,8 +287,8 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "action.metrics.extensions": "refused",
   "trajectory.principal.identifier": "refused",
   "trajectory.principal.extensions": "refused",
-  "trajectory.error.code": "refused",
-  "trajectory.error.message": "refused",
+  "trajectory.error.code": "carried",
+  "trajectory.error.message": "carried",
   "trajectory.error.extensions": "refused",
   "trajectory.environments.name": "refused",
   "trajectory.environments.os": "refused",
@@ -381,18 +396,57 @@ const IMAGE_SOURCE_KEPT = ["digest", "uri", "media_type", "size_bytes"];
 const REASONING_KEPT = ["text", "summarized", "signature"];
 const MODEL_KEPT = ["name", "extensions"];
 const AGENT_MODEL_KEPT = ["name", "provider", "extensions"];
-// Codex finds a thread's rollout by the thread id in its file name and lists it by the name's stamp, read as a
-// calendar time: a retained name off that form, with a stamp that is no calendar time (a 60th second, an
-// impossible day), or naming a thread that is neither the trajectory's nor the recorded one goes, and the writer
-// names the file afresh.
+// Codex finds a thread's rollout by the thread id in its file name, a reverted thread's `_<rollout id>` suffix
+// behind it, and lists it by the name's stamp, read as a calendar time: a retained name off that form, with a
+// stamp that is no calendar time (a 60th second, an impossible day), or naming a thread that is neither the
+// trajectory's nor the recorded one goes, and the writer names the file afresh. Codex resumes the thread at its
+// newest name (the stamp, then the rollout id), so a name not after the file its history continues from goes too.
 const ROLLOUT_NAME =
-  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[^_./]+)(?:_(?<rollout>[^_./]+))?\.jsonl(?<zst>\.zst)?$/;
 const RESPONSE_ITEM_KINDS: readonly unknown[] = [
   "message",
   "reasoning",
   "function_call",
   "custom_tool_call",
+  "local_shell_call",
+  "web_search_call",
+  "tool_search_call",
+  "tool_search_output",
+  "image_generation_call",
+  "compaction",
+  "context_compaction",
 ];
+// The harness-side item kinds the reader gives a bare step of the harness's, kept whole with no content.
+const BARE_KINDS: readonly unknown[] = [
+  "additional_tools",
+  "configuration_update",
+  "agent_message",
+];
+// The action name a call kind without a tool name reads as: the Responses tool type the item spells.
+const CALL_NAME_BY_KIND: Readonly<Record<string, string>> = {
+  local_shell_call: "local_shell",
+  web_search_call: "web_search",
+};
+// How each call pairs with an output and each output with a call, as Codex's `PairKey` keys them (the records'
+// ITEM_KINDS `pairs`, stated apart).
+const PAIR_BY_KIND: Readonly<Record<string, "function" | "custom" | "search">> = {
+  function_call: "function",
+  local_shell_call: "function",
+  custom_tool_call: "custom",
+  tool_search_call: "search",
+  function_call_output: "function",
+  custom_tool_call_output: "custom",
+  tool_search_output: "search",
+};
+
+// What answers a call item, or what an output answers: the pairing and a string call id, none otherwise.
+function pairKeyOf(item: JsonObject): { kind: string; id: string } | undefined {
+  const kind = PAIR_BY_KIND[String(item.type)];
+
+  return kind !== undefined && typeof item.call_id === "string"
+    ? { kind, id: item.call_id }
+    : undefined;
+}
 
 type Owner = { readonly extensions?: Record<string, unknown> } | undefined;
 
@@ -400,10 +454,12 @@ type Owner = { readonly extensions?: Record<string, unknown> } | undefined;
 // rollout's own line and item shapes) and to what JSON gives back as given, since a record is read whole:
 // another shape, or a leaf spelled otherwise anywhere in it, goes whole, and the holder is read as keeping none.
 type RecordKind = "step" | "action" | "part" | "trajectory";
-let compiled: Readonly<Record<RecordKind, ValidateFunction>> | undefined;
+// The action definitions a rendered local shell or web search action is held to, beside the record kinds.
+type ValidatedKind = RecordKind | "local_shell_call" | "web_search_call";
+let compiled: Readonly<Record<ValidatedKind, ValidateFunction>> | undefined;
 
 // The validators compile on the first record checked, as the writer's do.
-function validators(): Readonly<Record<RecordKind, ValidateFunction>> {
+function validators(): Readonly<Record<ValidatedKind, ValidateFunction>> {
   if (compiled !== undefined) return compiled;
 
   const ajv = new Ajv2020({
@@ -419,6 +475,8 @@ function validators(): Readonly<Record<RecordKind, ValidateFunction>> {
     action: ajv.compile({ $ref: "extension#/$defs/action" }),
     part: ajv.compile({ $ref: "extension#/$defs/part" }),
     trajectory: ajv.compile({ $ref: "extension#/$defs/trajectory" }),
+    local_shell_call: ajv.compile({ $ref: "rollout#/$defs/localShellAction" }),
+    web_search_call: ajv.compile({ $ref: "rollout#/$defs/webSearchAction" }),
   };
 
   return compiled;
@@ -515,30 +573,79 @@ function keptItemsOf(step: Step): readonly KeptItem[] {
   return record === undefined || "compacted" in record ? [] : record.items;
 }
 
+// A timestamp Codex could have stamped on a rollout line: an RFC 3339 date-time (the repository's parser, a leap
+// second included) whose UTC year the file name's four digits spell, at or after the instant its resume reads
+// back (1969-09-26T12:49:58.772Z; a count before 2020 is taken as seconds).
+function stamped(text: string): boolean {
+  const parsed = parseTimestamp(text);
+  const instant = instantOf(text);
+  if (parsed === undefined || instant === undefined) return false;
+
+  const year = new Date(parsed.seconds * 1000).getUTCFullYear();
+
+  return year >= 0 && year <= 9999 && instant >= -8334601228;
+}
+
 // A step's record fits its kind: a compaction keeps its compacted line and nothing else; a usage record rides on
-// a response's record alone; a person's or the harness's step keeps one message, or one bare item (the tools
-// declaration, the reasoning effort update) on the harness's step with no content (the reader gives that item a
-// bare step of the harness's); the model's its messages, reasoning, and calls.
+// a response's record alone; a person's or the harness's step keeps one message, or one harness item (BARE_KINDS)
+// on the harness's step with no content (the reader gives that item a bare step of the harness's); the model's
+// its messages, reasoning, calls, and the kinds carried with no part.
+// Every line it keeps is one Codex stamped (the reader read it from Codex's own file).
 function stepRecordFits(step: Step, record: StepExtension | CompactionExtension): boolean {
   const compaction = step.compaction !== undefined && step.source === "system";
   if (compaction !== "compacted" in record) return false;
-  if ("compacted" in record) return true;
+  if ("compacted" in record) return stamped(record.compacted.line.timestamp);
   if (step.source !== "agent" && record.usage !== undefined) return false;
+  const lines = [
+    ...record.items.map((kept) => kept.line),
+    ...(record.usage ? [record.usage.line] : []),
+  ];
+  if (lines.some((line) => !stamped(line.timestamp))) return false;
 
   const kinds = record.items.map((kept) => kept.item.type);
-  if (step.source === "agent") return kinds.every((kind) => RESPONSE_ITEM_KINDS.includes(kind));
+  if (step.source === "agent") {
+    return (
+      kinds.every((kind) => RESPONSE_ITEM_KINDS.includes(kind)) &&
+      !record.items.some(({ item }, k) => unpairedSearchOutput(record.items, item, k))
+    );
+  }
   if (kinds.length !== 1) return false;
   if (kinds[0] === "message") return true;
 
-  return isBareItemKind(kinds[0]) && step.source === "system";
+  return BARE_KINDS.includes(kinds[0]) && step.source === "system";
 }
 
-// A kept bare item beside content the drops leave would be written beside a developer message and read back as
-// a step of its own, so the record goes, judged on the surviving parts.
+// A tool search output the harness ran (not the provider's server execution) is paired with its call by a call
+// id an earlier tool search call of the step carries, as Codex pairs them; one with a call id and no such call
+// the reader refuses, so a record holding one is not the reader's.
+function pairedSearchOutput(items: readonly KeptItem[], k: number): boolean {
+  const item = items[k]?.item;
+  if (item?.type !== "tool_search_output" || item.execution === "server") return false;
+
+  const key = pairKeyOf(item);
+
+  return (
+    key !== undefined &&
+    items.slice(0, k).some((own) => {
+      const call = pairKeyOf(own.item);
+
+      return own.item.type === "tool_search_call" && call?.id === key.id;
+    })
+  );
+}
+
+function unpairedSearchOutput(items: readonly KeptItem[], item: JsonObject, k: number): boolean {
+  if (item.type !== "tool_search_output" || item.execution === "server") return false;
+
+  return pairKeyOf(item) !== undefined && !pairedSearchOutput(items, k);
+}
+
+// A kept harness item (BARE_KINDS) beside content the drops leave would be written beside a developer message and
+// read back as a step of its own, so the record goes, judged on the surviving parts.
 function bareBesideContent(step: Step, survivors: readonly ContentPart[]): boolean {
   const items = keptItemsOf(step);
 
-  return items.length === 1 && isBareItemKind(items[0]?.item.type) && survivors.length > 0;
+  return items.length === 1 && BARE_KINDS.includes(items[0]?.item.type) && survivors.length > 0;
 }
 
 // A step without its verbatim record, as the rules read it once the record is refused whole.
@@ -662,22 +769,35 @@ function partRecordPaths(part: ContentPart, at: string, inOutput: boolean): stri
     : [];
 }
 
-// A call's record names the kept call item it renders from; one naming another kind of item, or none, is not the
-// reader's, and one naming an item an earlier call's record named would write the item twice; the record
-// requires the index, so either goes whole.
+// A call's record stands where it names the kept call item it renders from, its retained output is what Codex
+// pairs with the call (of its pairing, under its call id; a call Codex pairs nothing with pairs with no output,
+// which the arguments rules name by path), and its output line is one Codex stamped; a record not the reader's
+// goes whole, as does one naming an item an earlier standing record named, which would write the item twice.
 function callRecordPaths(action: Action, step: Step, at: string): string[] {
   const index = recordOf<ActionExtension>(action, "action")?.item;
   if (index === undefined) return [];
 
   const kept = keptItemsOf(step);
   const actions = step.actions ?? [];
-  const repeated = actions.slice(0, actions.indexOf(action)).some((own) => {
-    const named = recordOf<ActionExtension>(own, "action")?.item;
+  const stands = (own: Action): number | undefined => {
+    const record = recordOf<ActionExtension>(own, "action");
+    const call = record === undefined ? undefined : kept[record.item]?.item;
+    if (record === undefined || call === undefined || !isCallKind(call.type)) return undefined;
 
-    return named === index && isCallKind(kept[named]?.item.type);
-  });
+    const output = record.output;
+    const key = pairKeyOf(call);
+    const answer = output === undefined ? undefined : pairKeyOf(output.item);
+    const pairs =
+      output === undefined ||
+      key === undefined ||
+      (answer !== undefined && answer.kind === key.kind && answer.id === key.id);
+    if (!pairs || (output !== undefined && !stamped(output.line.timestamp))) return undefined;
 
-  return isCallKind(kept[index]?.item.type) && !repeated
+    return record.item;
+  };
+  const repeated = actions.slice(0, actions.indexOf(action)).some((own) => stands(own) === index);
+
+  return stands(action) !== undefined && !repeated
     ? []
     : [spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE)];
 }
@@ -835,10 +955,10 @@ function misplacedIn(plan: ReturnType<typeof planItems>, kept: number): ContentP
   });
 }
 
-// The kept items a plan's slots express.
+// The kept items a plan's slots express, a carried output among the outputs included.
 function expressedIn(plan: ReturnType<typeof planItems>): Set<number> {
   return new Set(
-    plan.items.flatMap((slot) =>
+    [...plan.items, ...plan.outputs].flatMap((slot) =>
       slot.kind !== "output" && slot.kept !== undefined ? [slot.kept] : [],
     ),
   );
@@ -900,12 +1020,95 @@ function erroredPaths(action: Action, step: Step, at: string, blobs: Blobs): str
   return contradicts ? [`${at}.errored`] : [];
 }
 
+// The flag on a call whose output is none: a true has no failure to say it, a false is no mark either.
+function erroredFlagPaths(action: Action, at: string): string[] {
+  return action.errored === undefined ? [] : [`${at}.errored`];
+}
+
+// The kept call item an action renders from, when it names one.
+function retainedItem(action: Action, step: Step): KeptItem | undefined {
+  const index = recordOf<ActionExtension>(action, "action")?.item;
+
+  return index === undefined ? undefined : keptItemsOf(step)[index];
+}
+
+// The kind of the kept call item an action renders from, when it names one.
+function retainedKind(action: Action, step: Step): unknown {
+  return retainedItem(action, step)?.item.type;
+}
+
+// Whether every key and leaf of a value is spelled as JSON gives it back.
+function spelledThroughout(value: unknown): boolean {
+  if (isJsonObject(value)) {
+    return Object.entries(value).every(
+      ([key, inner]) => spelledLeaf(key) && spelledThroughout(inner),
+    );
+  }
+  if (Array.isArray(value)) return value.every(spelledThroughout);
+
+  return spelledLeaf(value);
+}
+
+// Whether a rendered action object is one Codex reads by the item kind's own definition, and every leaf is
+// spelled as JSON gives it back (the writer's actionFault).
+function actionFits(kind: "local_shell_call" | "web_search_call", action: unknown): boolean {
+  return validators()[kind](action) === true && spelledThroughout(action);
+}
+
+// Why a retained call's output has no line of its own kind: a web search has no output item, and a local shell
+// call Codex wrote with a null call_id pairs with none.
+function outputUnwritable(action: Action, step: Step): boolean {
+  const kept = retainedItem(action, step)?.item;
+
+  return (
+    kept?.type === "web_search_call" || (kept?.type === "local_shell_call" && kept.call_id === null)
+  );
+}
+
 // A call retained from a custom_tool_call item carries its input alone.
 function retainedCustom(action: Action, step: Step): boolean {
-  const index = recordOf<ActionExtension>(action, "action")?.item;
-  const kept = index === undefined ? undefined : keptItemsOf(step)[index];
+  return retainedKind(action, step) === "custom_tool_call";
+}
 
-  return kept?.item.type === "custom_tool_call";
+// A call retained from a web_search_call item: no output item, an action naming its type or none.
+function retainedWebSearch(action: Action, step: Step): boolean {
+  return retainedKind(action, step) === "web_search_call";
+}
+
+// Whether a retained call's written item id is another holder's (IdCensus): an edited id any retained holder or
+// a second edited action carries, or an unedited one another retained holder carries first in document order.
+function writtenIdTaken(action: Action, kept: JsonObject, holder: string, ids: IdCensus): boolean {
+  if (!idFromAction(kept)) return false;
+
+  const id = action.action_id;
+  if (id !== kept.id) return (ids.retained.get(id) ?? 0) > 0 || (ids.edited.get(id) ?? 0) > 1;
+
+  return (ids.retained.get(id) ?? 0) > 1 && ids.first.get(id) !== holder;
+}
+
+// A retained local shell or web search call goes whole under another name than its kind's (no field holds a
+// name), under an action id another holder of the document carries where the id is written from the action (a
+// retained id, or a second edited action's), and a local shell call under arguments that are no exec action
+// Codex reads, since the item cannot stand without one.
+function kindCallGone(
+  action: Action,
+  step: Step,
+  position: number,
+  ids: IdCensus,
+): string | undefined {
+  const kind = retainedKind(action, step);
+  const kept = retainedItem(action, step)?.item;
+  if (kept === undefined || (kind !== "local_shell_call" && kind !== "web_search_call")) {
+    return undefined;
+  }
+  if (action.name !== CALL_NAME_BY_KIND[kind]) return "fixed name";
+
+  const index = recordOf<ActionExtension>(action, "action")?.item;
+  if (writtenIdTaken(action, kept, `${position}:${index}`, ids)) return "duplicate id";
+
+  return kind === "local_shell_call" && !actionFits(kind, action.arguments)
+    ? "exec action"
+    : undefined;
 }
 
 /** The calls of a response that go whole, by index, and the markers that go with them, by content position. */
@@ -933,28 +1136,28 @@ function firstMarkers(step: Step): { readonly position: number; readonly call: n
 }
 
 // A call goes whole with every marker naming it when its id or name JSON would spell otherwise (the item cannot
-// stand without them), when its input is no string (a retained custom call), when no marker names it (the reader
-// gives every call a marker), or when its first marker sits before an earlier call's (the reader places the calls
-// in their markers' order).
-function callFates(step: Step, custom = true): CallFates {
+// stand without them), when a retained-call rule takes it (a retained custom call with no string input, a
+// retained local shell or web search call under another name, a taken id or no exec action; `retainedRules`
+// turns these off for the shift's reading), or when it sits out of the order the reader gives the calls back in:
+// the markers' calls in content order, then the calls no part names, which the writer lays after the content.
+function callFates(step: Step, position: number, ids: IdCensus, retainedRules = true): CallFates {
   const actions = step.actions ?? [];
   const calls = new Map<number, string>();
   const whole = (action: Action): string | undefined => {
     if (![action.action_id, action.name].every(spelledLeaf)) return "spelling";
+    if (retainedRules && customInputGone(action, step)) return "custom input";
 
-    return custom && customInputGone(action, step) ? "custom input" : undefined;
+    return retainedRules ? kindCallGone(action, step, position, ids) : undefined;
   };
-  const named = firstMarkers(step);
+  const named = firstMarkers(step).map((entry) => entry.call);
+  const marked = new Set(named);
+  const unmarked = actions.flatMap((_action, call) => (marked.has(call) ? [] : [call]));
   let last = -1;
-  for (const { call } of named) {
+  for (const call of [...named, ...unmarked]) {
     const reason = whole(actions[call] as Action);
     if (reason !== undefined) calls.set(call, reason);
     else if (call < last) calls.set(call, "order");
     else last = call;
-  }
-  const marked = new Set(named.map((entry) => entry.call));
-  for (const [call, action] of actions.entries()) {
-    if (!marked.has(call)) calls.set(call, whole(action) ?? "unmarked");
   }
   const markers = new Set(
     (step.content ?? []).flatMap((part, position) => {
@@ -987,8 +1190,11 @@ function responsesApart(entry: Walked, next: Walked | undefined): boolean {
   if (step.source !== "agent" || next?.step.source !== "agent") return false;
 
   const counted = step.metrics !== undefined && metricsSurvive(step.metrics);
+  // The output of a tool search the harness ran, paired with its call, ends the response as a call's output does.
+  const items = keptItemsOf(step);
+  const searched = items.some((_kept, k) => pairedSearchOutput(items, k));
 
-  return !counted && entry.answered.length === 0;
+  return !counted && entry.answered.length === 0 && !searched;
 }
 
 // A compaction with no summary, or one JSON would spell otherwise, goes whole: the compacted line holds its
@@ -1190,12 +1396,46 @@ function mirrorPaths(root: TrajectoryWithSteps, survivors: readonly ContentPart[
     : [];
 }
 
-function customArgumentPaths(action: Action, step: Step, at: string): string[] {
-  if (!retainedCustom(action, step)) return [];
+// The keys of a local shell call's action the reader reads into the arguments, and a web search's by its type
+// (the records' LOCAL_SHELL_ACTION_KEYS and WEB_SEARCH_KEYS_BY_TYPE).
+const LOCAL_SHELL_KEYS = ["type", "command", "timeout_ms", "working_directory", "env", "user"];
+const WEB_SEARCH_KEYS: Readonly<Record<string, readonly string[]>> = {
+  search: ["type", "query", "queries"],
+  open_page: ["type", "url"],
+  find_in_page: ["type", "url", "pattern"],
+};
 
-  return Object.keys(action.arguments ?? {})
-    .filter((key) => key !== "input")
+// The argument keys a retained call kind carries: a custom call its input, a local shell call its exec keys, a
+// web search the keys of its action's variant (its type alone past the three); none for another kind.
+function declaredArgumentKeys(action: Action, step: Step): readonly string[] | undefined {
+  const kind = retainedKind(action, step);
+  if (kind === "custom_tool_call") return ["input"];
+  if (kind === "local_shell_call") return LOCAL_SHELL_KEYS;
+  if (kind !== "web_search_call") return undefined;
+
+  return WEB_SEARCH_KEYS[String(action.arguments?.type)] ?? ["type"];
+}
+
+// The arguments a kept call kind can carry: the keys it declares, each other key going by its path; a web
+// search's as the action Codex reads, or none; and an output where the kind writes one (outputUnwritable).
+function kindArgumentPaths(action: Action, step: Step, at: string): string[] {
+  const declared = declaredArgumentKeys(action, step);
+  if (declared === undefined) return [];
+
+  const undeclared = Object.keys(action.arguments ?? {})
+    .filter((key) => !declared.includes(key))
     .map((key) => spell(at, "arguments", key));
+  const unfit =
+    retainedWebSearch(action, step) &&
+    action.arguments !== undefined &&
+    !actionFits("web_search_call", action.arguments);
+  const output = outputUnwritable(action, step) && action.output !== undefined;
+
+  return [
+    ...undeclared,
+    ...(unfit ? [`${at}.arguments`] : []),
+    ...(output ? [`${at}.output`] : []),
+  ];
 }
 
 // An action's paths: its refused keys and namespaces, its record not of the shape, an empty arguments object
@@ -1206,7 +1446,10 @@ function expectedActionPaths(action: Action, step: Step, at: string, blobs: Blob
     action.arguments !== undefined && Object.keys(action.arguments).length === 0
       ? [`${at}.arguments`]
       : [];
-  const answered = answersCall(action, survivingOutput(action, step, at, blobs));
+  // An output the kind cannot write goes whole (kindArgumentPaths), its parts not judged, and nothing answers
+  // the call.
+  const outputStands = !outputUnwritable(action, step);
+  const answered = outputStands && answersCall(action, survivingOutput(action, step, at, blobs));
   const end = !answered && action.end_time !== undefined ? [`${at}.end_time`] : [];
   // The retained output item rides on the output line; with none to write it goes by its path.
   const recordOutput =
@@ -1219,12 +1462,12 @@ function expectedActionPaths(action: Action, step: Step, at: string, blobs: Blob
     ...otherNamespaces(action, at),
     ...recordPaths(action, "action", at),
     ...callRecordPaths(action, step, at),
-    ...customArgumentPaths(action, step, at),
+    ...kindArgumentPaths(action, step, at),
     ...empty,
     ...end,
     ...recordOutput,
-    ...erroredPaths(action, step, at, blobs),
-    ...(action.output ?? []).flatMap((part, m) =>
+    ...(outputStands ? erroredPaths(action, step, at, blobs) : erroredFlagPaths(action, at)),
+    ...(outputStands ? (action.output ?? []) : []).flatMap((part, m) =>
       expectedPartPaths(part, step, `${at}.output[${m}]`, true, blobs),
     ),
   ];
@@ -1262,7 +1505,7 @@ function expectedResponsePaths(step: Step, at: string): string[] {
   return out;
 }
 
-// A person's or the harness's step: its actions with their markers, its model and metrics, refused whole.
+// A person's or the harness's step: its actions with their markers, its model, metrics, and stop reason, refused whole.
 function expectedTurnPaths(step: Step, at: string): string[] {
   const markers = (step.content ?? []).flatMap((part, j) =>
     part.type === "action" ? [`${at}.content[${j}]`] : [],
@@ -1270,10 +1513,90 @@ function expectedTurnPaths(step: Step, at: string): string[] {
 
   return [
     ...(step.actions === undefined ? [] : [`${at}.actions`, ...markers]),
-    ...(["model", "metrics"] as const)
+    ...(["model", "metrics", "stop_reason"] as const)
       .filter((key) => step[key] !== undefined)
       .map((key) => `${at}.${key}`),
   ];
+}
+
+// The words the writer spells on a response's last item, the model's own statement of the boundary: ATIF's words
+// the table pairs with a Responses item status (completed on a message, completed on a call as `tools`, incomplete
+// with its reason as `max_tokens` or `refused`), and an item status given as the word (in_progress, incomplete)
+// where it reads back as itself; `completed` on a call reads back as `tools`, and no status spells `tools` on a
+// message.
+const SPELLED_ON_MESSAGE: readonly string[] = [
+  "completed",
+  "max_tokens",
+  "refused",
+  "in_progress",
+  "incomplete",
+];
+const SPELLED_ON_CALL: readonly string[] = [
+  "tools",
+  "max_tokens",
+  "refused",
+  "in_progress",
+  "incomplete",
+];
+
+// A response's stop reason, judged like its times on the document the other paths leave: the last item the plan
+// writes carries no status (a reasoning item), or the word is none the writer spells on that item.
+function stopReasonPaths(left: AtifTrajectory, kept: readonly number[]): string[] {
+  const steps = rootTrajectory(left).steps;
+
+  return kept.flatMap((position, index) => {
+    const step = steps[index];
+    if (step?.source !== "agent" || step.stop_reason === undefined) return [];
+
+    const last = planItems(step).items.at(-1);
+    let spelled: readonly string[] = [];
+    if (last?.kind === "call") spelled = SPELLED_ON_CALL;
+    else if (last?.kind === "message") spelled = SPELLED_ON_MESSAGE;
+
+    return spelled.includes(step.stop_reason) ? [] : [`steps[${position}].stop_reason`];
+  });
+}
+
+// The written file read back, the way `to` writes the document the other paths leave and `from` reads it: the
+// headers the next file would say, the status and error from the kept end event or the derivation, the rollups
+// counted over the steps as the file gives them back. A measurement, never a prediction, so the walk's own
+// reading is held to the real file. A document the writer cannot take at all (no model to name) measures nothing.
+async function readBackDocument(
+  left: AtifTrajectory,
+  blobs: Blobs,
+): Promise<AtifTrajectory | undefined> {
+  const root = rootTrajectory(left);
+  // The header's and the session records' derived fields go before the write: the writer judges them, and the
+  // model judges them apart (derivedMismatches, sessionMismatches) once it knows what the file gives back.
+  const bare = {
+    ...left,
+    sessions: left.sessions.map((record) => ({
+      ...record,
+      session: omit(record.session, SESSION_DERIVED),
+    })),
+    trajectories: left.trajectories.map((entry) =>
+      entry === root
+        ? { ...entry, trajectory: omit(entry.trajectory, [...DERIVED_HEADER, "error"]) }
+        : entry,
+    ),
+  };
+
+  return withHome(async (home) => {
+    try {
+      const files = await write({ trajectory: bare, blobs }, PROFILE, {
+        home,
+        osHome: home,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      });
+      const back = await read(files.paths[0] as string);
+
+      return hydrate(back.trajectory);
+    } catch (error) {
+      if (error instanceof UnwritableDocumentError) return undefined;
+      throw error;
+    }
+  });
 }
 
 /** A step's paths and the parts the drops leave, which the mirror rule is judged on. */
@@ -1401,7 +1724,7 @@ function expectedCheckpointPaths(step: Step, own: readonly string[], at: string)
   return {
     paths: [
       ...own,
-      ...(["content", "actions", "metrics", "model"] as const)
+      ...(["content", "actions", "metrics", "stop_reason", "model"] as const)
         .filter((key) => step[key] !== undefined)
         .map((key) => `${at}.${key}`),
       ...refusedKeys(step.compaction ?? {}, "step.compaction", `${at}.compaction`),
@@ -1462,14 +1785,22 @@ function answersCall(action: Action, surviving: readonly ContentPart[]): boolean
 // person's markers and calls are named whole by expectedTurnPaths, with nothing under them. A list none of whose
 // elements survive goes whole, as the empty list left would read back as none. The step's times are held to the
 // lines the drops leave.
-function expectedStepPaths(step: Step, at: string, blobs: Blobs): StepExpectation {
+function expectedStepPaths(
+  step: Step,
+  position: number,
+  blobs: Blobs,
+  ids: IdCensus,
+): StepExpectation {
+  const at = `steps[${position}]`;
   const own = [...refusedKeys(step, "step", at), ...otherNamespaces(step, at)];
   if (step.compaction !== undefined && step.source === "system") {
     return expectedCheckpointPaths(step, own, at);
   }
 
   const callsGo = step.source !== "agent" && step.actions !== undefined;
-  const fates: CallFates = callsGo ? { calls: new Map(), markers: new Set() } : callFates(step);
+  const fates: CallFates = callsGo
+    ? { calls: new Map(), markers: new Set() }
+    : callFates(step, position, ids);
   const content = expectedContentPaths(step, at, fates, callsGo, blobs);
   const parts = step.content ?? [];
   const contentPaths =
@@ -1524,34 +1855,162 @@ function expectedAgentModelPaths(model: object | undefined, modelLine: boolean):
   ];
 }
 
-// The thread's start is the trajectory's, else the first step's on the document the drops leave (`first`, the
-// first surviving step): the file is named by its UTC day with a four-digit year, and Codex reads it back on
-// resume, which fails before 1969-09-26T12:49:58.772Z (a count before 2020 read as seconds); a start that fails
-// either, a text that is no date-time included, goes by its path.
-function unnameableStart(root: TrajectoryWithSteps, first: number | undefined): string[] {
-  const named = (text: string): boolean => {
-    const parsed = parseTimestamp(text);
-    if (parsed === undefined) return false;
+// The candidates for a step's first line's time in the writer's order, each with where it comes from: the first
+// item's own time (a call's action start, the action by id), the step's start, an end alone (a one-line step's);
+// a kept line's own stands (the walk refused a record with a line Codex could not have stamped), and the write
+// instant always names the file, so the list ends there.
+function startCandidates(
+  step: Step,
+): { readonly time: string; readonly field: string; readonly action?: string }[] {
+  const checkpoint = step.compaction !== undefined && step.source === "system";
+  const first = checkpoint ? undefined : planItems(step).items[0];
+  const out: { time: string; field: string; action?: string }[] = [];
+  if (first?.kind === "call" && first.action.start_time !== undefined) {
+    out.push({
+      time: first.action.start_time,
+      field: "start_time",
+      action: first.action.action_id,
+    });
+  }
+  if (step.start_time !== undefined) out.push({ time: step.start_time, field: "start_time" });
+  const count = checkpoint ? 1 : lineEnds(step).count;
+  if (count === 1 && step.end_time !== undefined) {
+    out.push({ time: step.end_time, field: "end_time" });
+  }
 
-    const year = new Date(parsed.seconds * 1000).getUTCFullYear();
-
-    return year >= 0 && year <= 9999 && Date.parse(text) >= -8334601228;
-  };
-  const own = root.trajectory.start_time;
-  const ownGoes = own !== undefined && !named(own);
-  const start = first === undefined ? undefined : root.steps[first]?.start_time;
-  const firstGoes = (own === undefined || ownGoes) && start !== undefined && !named(start);
-
-  return [...(ownGoes ? ["start_time"] : []), ...(firstGoes ? [`steps[${first}].start_time`] : [])];
+  return out;
 }
 
-// The kept rollout record, as the writer reads it: one of the reader's shape (the schema), else whole; a name
-// whose stamp Codex cannot parse goes by its path.
+// The thread's start is the trajectory's, else the first surviving step's first line's time, the first of its
+// candidates that stands (`left`, the document the drops leave, whose first step sits at `first` on the document
+// given, `root`): the file is named by its UTC day with a four-digit year, and Codex reads it back on resume,
+// which fails before 1969-09-26T12:49:58.772Z (a count before 2020 read as seconds); a start that fails either, a
+// text that is no date-time included, goes by its path, and every candidate before the one that stands by its
+// own field, an action's at its place on the document given.
+function unnameableStart(
+  root: TrajectoryWithSteps,
+  left: TrajectoryWithSteps,
+  first: number | undefined,
+): string[] {
+  const own = root.trajectory.start_time;
+  const ownGoes = own !== undefined && !stamped(own);
+  const paths = ownGoes ? ["start_time"] : [];
+  const step = left.steps[0];
+  const given = first === undefined ? undefined : root.steps[first];
+  if ((own === undefined || ownGoes) && step !== undefined && first !== undefined) {
+    for (const candidate of startCandidates(step)) {
+      if (stamped(candidate.time)) break;
+
+      const at =
+        candidate.action === undefined
+          ? candidate.field
+          : `actions[${(given?.actions ?? []).findIndex((action) => action.action_id === candidate.action)}].${candidate.field}`;
+      paths.push(`steps[${first}].${at}`);
+    }
+  }
+
+  return paths;
+}
+
+// A name's two ids as Codex parses them (any UUID spelling, either case), the rollout's the thread's where the
+// name carries one id; nothing for a name off the grammar.
+function namedIds(
+  name: string,
+): { readonly threadId: string; readonly rolloutId: string } | undefined {
+  const groups = ROLLOUT_NAME.exec(name)?.groups;
+  const threadId = groups?.id === undefined ? undefined : uuidSpelled(groups.id);
+  const rolloutId = groups?.rollout === undefined ? threadId : uuidSpelled(groups.rollout);
+  if (threadId === undefined || rolloutId === undefined) return undefined;
+
+  return { threadId, rolloutId };
+}
+
+// The rollout id a kept name carries once under the trajectory's thread id as the segment at `position`: its own
+// under the thread it was recorded for, the thread's where the name carries one id, and under a renamed thread the
+// thread's id counted up by the position, as the writer derives it so a copy shares no rollout id with its original
+// and keeps its files' order under one second.
+function renamedRolloutId(
+  document: AtifTrajectory,
+  file: string,
+  position: number,
+): string | undefined {
+  const ids = namedIds(file);
+  if (ids === undefined) return undefined;
+
+  const thread = threadIdOf(rootTrajectory(document).trajectory_id);
+  if (ids.rolloutId === ids.threadId) return thread;
+
+  return ids.threadId === thread ? ids.rolloutId : countedUp(thread, position);
+}
+
+// A UUID counted up by `position` as a 128-bit number, spelled back in the hyphenated form: the model's own count,
+// so the writer's successor id is checked and not restated.
+function countedUp(uuid: string, position: number): string {
+  const hex = (BigInt(`0x${uuid.replaceAll("-", "")}`) + BigInt(position))
+    .toString(16)
+    .padStart(32, "0")
+    .slice(-32);
+
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+// Whether a lineage's headers are as the reader gives them: every one the leaf's thread (a fork's base is not
+// followed), every one paginated (the one mode Codex follows a base under), and each ordinal past the one before
+// it, as a successor takes the first ordinal not retained.
+function headersAgree(headers: readonly SessionMetaLine[]): boolean {
+  const thread = uuidSpelled(headers.at(-1)?.payload.id ?? "");
+
+  return headers.every(
+    (header, k) =>
+      uuidSpelled(header.payload.id) === thread &&
+      header.payload.history_mode === "paginated" &&
+      (k === 0 || header.ordinal > (headers[k - 1]?.ordinal ?? 0)),
+  );
+}
+
+// Why the kept lineage is none the reader wrote: a history_base with no ancestors or ancestors under none, a
+// header of the lineage not paginated (the one mode Codex follows a base under), an ancestor's name the writer
+// does not keep (keptNameFaulty), not after the file before it, or carrying a rollout id already named.
+function lineageWhole(document: AtifTrajectory, data: TrajectoryExtension): boolean {
+  const { ancestors, meta } = data.rollout;
+  const headers = [...(ancestors ?? []).map((ancestor) => ancestor.meta), meta];
+  // The oldest header names no base and every later one names one, as the reader gives them.
+  if (headers.some((header, k) => (header.payload.history_base === undefined) !== (k === 0))) {
+    return true;
+  }
+  if (ancestors === undefined) return false;
+  if (!headersAgree(headers)) return true;
+
+  const seen: string[] = [];
+  let previous: string | undefined;
+  for (const [k, ancestor] of ancestors.entries()) {
+    if (keptNameFaulty(document, data, ancestor.file)) return true;
+    if (previous !== undefined && !namedAfter(document, previous, k - 1, ancestor.file, k)) {
+      return true;
+    }
+
+    const id = renamedRolloutId(document, ancestor.file, k);
+    if (id !== undefined && seen.includes(id)) return true;
+    if (id !== undefined) seen.push(id);
+    previous = ancestor.file;
+  }
+
+  return false;
+}
+
+// The kept rollout record, as the writer reads it: one of the reader's shape (the schema, the lineage as the
+// reader gives it), else whole; a name whose stamp Codex cannot parse goes by its path.
 function keptRecordPaths(document: AtifTrajectory, index: number): string[] {
   if (index === -1) return [];
 
   const data = keptRecordOf(document, index);
-  if (data === undefined) return [`extensions[${index}]`];
+  if (data === undefined || lineageWhole(document, data)) return [`extensions[${index}]`];
 
   // The session_meta line is built anew, so metadata on the kept meta line has nowhere to go.
   const meta =
@@ -1571,15 +2030,37 @@ function keptBasePaths(
   survivors: readonly ContentPart[],
 ): string[] {
   const data = index === -1 ? undefined : keptRecordOf(document, index);
-  if (data?.rollout.meta.payload.base_instructions === undefined) return [];
+  if (data === undefined) return [];
 
   const part = basePartOf(survivors);
   const mirror = root.trajectory.agent.system_instructions;
   if (part?.type === "text" || (mirror !== undefined && spelledLeaf(mirror))) return [];
 
-  const meta = ["extensions", index, "extension", "data", "rollout", "meta", "payload"] as const;
+  return headerFieldPaths(data, index, "base_instructions");
+}
 
-  return [fieldPath(...meta, "base_instructions")];
+// The path of `field` on each header of the kept lineage that carries it, the leaf's then each ancestor's: the
+// writer settles every header's provider and base instructions from the trajectory alike.
+function headerFieldPaths(data: TrajectoryExtension, index: number, field: string): string[] {
+  const rollout: readonly (string | number)[] = [
+    "extensions",
+    index,
+    "extension",
+    "data",
+    "rollout",
+  ];
+  const headers: (readonly [SessionMetaLine, readonly (string | number)[]])[] = [
+    [data.rollout.meta, [...rollout, "meta"]],
+    ...(data.rollout.ancestors ?? []).map(
+      (ancestor, k) => [ancestor.meta, [...rollout, "ancestors", k, "meta"]] as const,
+    ),
+  ];
+
+  return headers.flatMap(([header, keys]) =>
+    (header.payload as unknown as Record<string, unknown>)[field] === undefined
+      ? []
+      : [fieldPath(...keys, "payload", field)],
+  );
 }
 
 // The provider the file carries is the agent's model's: with none there once the paths so far are dropped, the
@@ -1591,14 +2072,12 @@ function keptProviderPaths(
   paths: readonly string[],
 ): string[] {
   const data = index === -1 ? undefined : keptRecordOf(document, index);
-  if (data?.rollout.meta.payload.model_provider === undefined) return [];
+  if (data === undefined) return [];
 
   const gone = underAny("agent.model.provider", paths) || paths.includes("agent.model.provider");
   if (!gone && root.trajectory.agent.model?.provider !== undefined) return [];
 
-  const meta = ["extensions", index, "extension", "data", "rollout", "meta", "payload"] as const;
-
-  return [fieldPath(...meta, "model_provider")];
+  return headerFieldPaths(data, index, "model_provider");
 }
 
 // A kept usage record no turn context precedes in the plan has no turn to carry its ids: it goes by its path.
@@ -1664,20 +2143,22 @@ function keptRecordOf(document: AtifTrajectory, index: number): TrajectoryExtens
     : undefined;
 }
 
-function keptNamePaths(document: AtifTrajectory, index: number): string[] {
-  const kept = keptRecordOf(document, index);
-  const file = kept?.rollout.file;
-  if (kept === undefined || file === undefined) return [];
-
-  const path = fieldPath("extensions", index, "extension", "data", "rollout", "file");
+// Whether a retained name is one the writer does not keep: off the grammar, a compressed file's, naming a thread
+// that is neither the trajectory's nor the recorded one, or stamped with no calendar time.
+function keptNameFaulty(
+  document: AtifTrajectory,
+  kept: TrajectoryExtension,
+  file: string,
+): boolean {
   const groups = ROLLOUT_NAME.exec(file)?.groups;
-  if (groups?.stamp === undefined) return [path];
+  const ids = namedIds(file);
+  if (groups?.stamp === undefined || groups.zst !== undefined || ids === undefined) return true;
 
   const threads = [
     threadIdOf(rootTrajectory(document).trajectory_id),
     uuidSpelled(kept.rollout.meta.payload.id),
   ];
-  if (!threads.includes(groups.id ?? "")) return [path];
+  if (!threads.includes(ids.threadId)) return true;
 
   const parts = groups.stamp.split(/[-T]/).map(Number);
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts;
@@ -1691,7 +2172,46 @@ function keptNamePaths(document: AtifTrajectory, index: number): string[] {
     at.getUTCSeconds(),
   ].every((part, position) => part === parts[position]);
 
-  return same ? [] : [path];
+  return !same;
+}
+
+// Whether `file`, the segment at `at`, sorts after `before`, the segment at `beforeAt`, as Codex orders a thread's
+// rollouts once written: the stamp, then the rollout id each carries under the trajectory's thread (renamedRolloutId).
+function namedAfter(
+  document: AtifTrajectory,
+  before: string,
+  beforeAt: number,
+  file: string,
+  at: number,
+): boolean {
+  const key = (name: string, position: number): string => {
+    const groups = ROLLOUT_NAME.exec(name)?.groups ?? {};
+
+    return `${groups.stamp ?? ""} ${renamedRolloutId(document, name, position) ?? ""}`;
+  };
+
+  return key(before, beforeAt) < key(file, at);
+}
+
+function keptNamePaths(document: AtifTrajectory, index: number): string[] {
+  const kept = keptRecordOf(document, index);
+  const file = kept?.rollout.file;
+  if (kept === undefined || file === undefined) return [];
+
+  const path = fieldPath("extensions", index, "extension", "data", "rollout", "file");
+  if (keptNameFaulty(document, kept, file)) return [path];
+
+  const ancestors = kept.rollout.ancestors ?? [];
+  const before = ancestors.at(-1)?.file;
+  const at = ancestors.length;
+  if (before !== undefined && !namedAfter(document, before, at - 1, file, at)) return [path];
+
+  const id = renamedRolloutId(document, file, at);
+  const taken = ancestors.some(
+    (ancestor, k) => renamedRolloutId(document, ancestor.file, k) === id,
+  );
+
+  return taken ? [path] : [];
 }
 
 // The keys the rollout indexes, each written once: a kept item's id (a response_item line's) and a response's id
@@ -1717,58 +2237,96 @@ function keptSummaryIdOf(step: Step, compacted: CompactionExtension): string | u
   return typeof id === "string" ? id : undefined;
 }
 
+// The kept call items whose collision the census settled (one an edited action writes, one another retained
+// holder carries first): the step rules take their calls whole, so the id check passes them over.
+function settledByCensus(step: Step, position: number, ids: IdCensus): ReadonlySet<number> {
+  const items = rawKeptItems(step);
+  const settled = new Set(editedIds(step, items).keys());
+  for (const [k, item] of items.entries()) {
+    if (item === undefined || !idFromAction(item) || typeof item.id !== "string") continue;
+    if ((ids.retained.get(item.id) ?? 0) > 1 && ids.first.get(item.id) !== `${position}:${k}`) {
+      settled.add(k);
+    }
+  }
+
+  return settled;
+}
+
+/** The ids a document's holders claim while the duplicate check runs, and the paths named before it ran. */
+interface Claims {
+  readonly out: string[];
+  readonly items: Set<string>;
+  readonly responses: Set<string>;
+  readonly named: readonly string[];
+  readonly ids: IdCensus;
+}
+
+// A holder claims its ids together: the first taken names the holder, which then claims none of them.
+function claim(
+  claims: Claims,
+  path: string,
+  ids: readonly (readonly [unknown, Set<string>])[],
+): void {
+  if (underAny(path, claims.named)) return;
+  const spelled = ids.filter(
+    (entry): entry is readonly [string, Set<string>] =>
+      typeof entry[0] === "string" && entry[0] !== "",
+  );
+  if (spelled.some(([id, seen]) => seen.has(id))) {
+    claims.out.push(path);
+    return;
+  }
+  for (const [id, seen] of spelled) seen.add(id);
+}
+
+// One step's claims: each kept item's written id (its markers going with a call taken), each output's, the
+// response's, and a compaction's two.
+function claimStepIds(claims: Claims, step: Step, position: number): void {
+  const { items, responses } = claims;
+  const at = `steps[${position}]`;
+  const once = (id: unknown, path: string, seen: Set<string>) => claim(claims, path, [[id, seen]]);
+  const own = spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE);
+  const settled = settledByCensus(step, position, claims.ids);
+  for (const [k, { item }] of keptItemsOf(step).entries()) {
+    if (!settled.has(k)) once(item.id, `${own}.items[${k}].item.id`, items);
+  }
+  for (const [j, action] of (step.actions ?? []).entries()) {
+    const output = recordOf<ActionExtension>(action, "action")?.output;
+    const record = spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE);
+    once(output?.item.id, `${record}.output.item.id`, items);
+  }
+  once(step.metrics?.response_id, `${at}.metrics.response_id`, responses);
+  const compacted = recordOf<CompactionExtension>(step, "step");
+  if (compacted !== undefined && "compacted" in compacted) {
+    claim(claims, own, [
+      [compacted.compacted.payload.compaction_response_id, responses],
+      [keptSummaryIdOf(step, compacted), items],
+    ]);
+  }
+}
+
 function duplicateIdPaths(
   steps: readonly Step[],
   kept: readonly number[],
   record: { readonly index: number; readonly data: TrajectoryExtension } | undefined,
   named: string[],
 ): string[] {
-  const out: string[] = [];
-  const items = new Set<string>();
-  const responses = new Set<string>();
-  // A holder claims its ids together: the first taken names the holder, which then claims none of them.
-  const claim = (path: string, claims: readonly (readonly [unknown, Set<string>])[]) => {
-    if (underAny(path, named)) return;
-    const spelled = claims.filter(
-      (entry): entry is readonly [string, Set<string>] =>
-        typeof entry[0] === "string" && entry[0] !== "",
-    );
-    if (spelled.some(([id, seen]) => seen.has(id))) {
-      out.push(path);
-      return;
-    }
-    for (const [id, seen] of spelled) seen.add(id);
+  const claims: Claims = {
+    out: [],
+    items: new Set(),
+    responses: new Set(),
+    named,
+    ids: idCensusOf({ steps } as TrajectoryWithSteps),
   };
-  const once = (id: unknown, path: string, seen: Set<string>) => claim(path, [[id, seen]]);
-  for (const index of kept) {
-    const step = steps[index] as Step;
-    const at = `steps[${index}]`;
-    const own = spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE);
-    for (const [k, item] of keptItemsOf(step).entries()) {
-      once(item.item.id, `${own}.items[${k}].item.id`, items);
-    }
-    for (const [j, action] of (step.actions ?? []).entries()) {
-      const output = recordOf<ActionExtension>(action, "action")?.output;
-      const record = spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE);
-      once(output?.item.id, `${record}.output.item.id`, items);
-    }
-    once(step.metrics?.response_id, `${at}.metrics.response_id`, responses);
-    const compacted = recordOf<CompactionExtension>(step, "step");
-    if (compacted !== undefined && "compacted" in compacted) {
-      claim(own, [
-        [compacted.compacted.payload.compaction_response_id, responses],
-        [keptSummaryIdOf(step, compacted), items],
-      ]);
-    }
-  }
+  for (const index of kept) claimStepIds(claims, steps[index] as Step, index);
   for (const [j, line] of (record?.data.rollout.lines ?? []).entries()) {
     if (line.type !== "token_usage_record") continue;
 
     const path = `extensions[${record?.index}].extension.data.rollout.lines[${j}]`;
-    once(line.payload.response_id, path, responses);
+    claim(claims, path, [[line.payload.response_id, claims.responses]]);
   }
 
-  return out;
+  return claims.out;
 }
 
 // What the file's JSON would give back changed, anywhere it is written and outside what is named already: a
@@ -1800,8 +2358,105 @@ function encodingPaths(
  * A step as walked: as the rules read it, its paths, the parts the drops leave, the paths of those that would read
  * back as the base part, and whether it goes whole.
  */
+/** The item ids the document writes (the walk's IdCensus): the retained ids as read, and how many actions write each id the reader did not read. */
+interface IdCensus {
+  readonly retained: ReadonlyMap<string, number>;
+  readonly first: ReadonlyMap<string, string>;
+  readonly edited: ReadonlyMap<string, number>;
+}
+
+// Whether a kept call item writes its id from the action's: a web search, or a local shell call written with a
+// null call_id.
+function idFromAction(item: JsonObject): boolean {
+  return (
+    item.type === "web_search_call" || (item.type === "local_shell_call" && item.call_id === null)
+  );
+}
+
+// The kept items of a step's record as given, before any record is held to its shape: an entry that is no kept
+// item reads as none at its place.
+function rawKeptItems(step: Step): readonly (JsonObject | undefined)[] {
+  const record = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as { items?: unknown } | undefined;
+  const items = Array.isArray(record?.items) ? record.items : [];
+
+  return items.map((kept: unknown) =>
+    isJsonObject(kept) && isJsonObject(kept.item) ? kept.item : undefined,
+  );
+}
+
+// The id a kept compaction's summary entry carries, read as given.
+function rawSummaryId(step: Step): unknown {
+  const record = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as
+    | { compacted?: { payload?: unknown } }
+    | undefined;
+  const payload = record?.compacted?.payload;
+  const history = isJsonObject(payload) ? payload.replacement_history : undefined;
+  const last = Array.isArray(history) ? history.at(-1) : undefined;
+
+  return isJsonObject(last) ? last.id : undefined;
+}
+
+// The kept call items of a step whose written id is an action's the reader did not read, by item index, with the
+// id each writes.
+function editedIds(step: Step, items: readonly (JsonObject | undefined)[]): Map<number, string> {
+  const edited = new Map<number, string>();
+  for (const action of step.actions ?? []) {
+    const record = action.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as
+      | { item?: unknown }
+      | undefined;
+    const item = typeof record?.item === "number" ? items[record.item] : undefined;
+    if (item !== undefined && idFromAction(item) && action.action_id !== item.id) {
+      edited.set(record?.item as number, action.action_id);
+    }
+  }
+
+  return edited;
+}
+
+// The ids the holders carry as given, each with its holder key, in document order: a kept item's (less one an
+// edited action writes over), a compaction summary's, an output's.
+function retainedIds(root: TrajectoryWithSteps): { id: string; holder: string }[] {
+  return root.steps.flatMap((step, position) => {
+    const items = rawKeptItems(step);
+    const edited = editedIds(step, items);
+    const own = items.map((item, k) => ({
+      id: edited.has(k) ? undefined : item?.id,
+      holder: `${position}:${k}`,
+    }));
+    const outputs = (step.actions ?? []).map((action, j) => {
+      const record = action.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as
+        | { output?: unknown }
+        | undefined;
+      const output = isJsonObject(record?.output) ? record.output.item : undefined;
+
+      return {
+        id: isJsonObject(output) ? output.id : undefined,
+        holder: `${position}:output:${j}`,
+      };
+    });
+    const summary = { id: rawSummaryId(step), holder: `${position}:summary` };
+
+    return [...own, summary, ...outputs].flatMap(({ id, holder }) =>
+      typeof id === "string" && id !== "" ? [{ id, holder }] : [],
+    );
+  });
+}
+
+// How many holders carry each id as given and which carries it first, and the ids the edited actions write.
+function idCensusOf(root: TrajectoryWithSteps): IdCensus {
+  const held = retainedIds(root);
+  const first = new Map<string, string>();
+  for (const { id, holder } of held) {
+    if (!first.has(id)) first.set(id, holder);
+  }
+  const edited = root.steps.flatMap((step) => [...editedIds(step, rawKeptItems(step)).values()]);
+
+  return { retained: frequencies(held.map(({ id }) => id)), first, edited: frequencies(edited) };
+}
+
 interface Walked {
   readonly index: number;
+  readonly ids: IdCensus;
   step: Step;
   readonly held: string[];
   paths: string[];
@@ -1815,11 +2470,14 @@ interface Walked {
 // The steps by their own rules: a compaction with no summary it can write goes whole; the rest are read with
 // their records when the reader wrote them, then held to their kind's rules.
 function walkSteps(root: TrajectoryWithSteps, blobs: Blobs): Walked[] {
+  const ids = idCensusOf(root);
+
   return root.steps.map((given, index) => {
     const at = `steps[${index}]`;
     if (summaryless(given)) {
       return {
         index,
+        ids,
         step: given,
         held: [],
         paths: [],
@@ -1832,10 +2490,11 @@ function walkSteps(root: TrajectoryWithSteps, blobs: Blobs): Walked[] {
     }
 
     const { step, paths } = heldStep(given, at);
-    const own = expectedStepPaths(step, at, blobs);
+    const own = expectedStepPaths(step, index, blobs, ids);
 
     return {
       index,
+      ids,
       step,
       held: paths,
       paths: own.paths,
@@ -1946,7 +2605,7 @@ function dropBareRecord(entry: Walked, blobs: Blobs): boolean {
 
   entry.held.push(spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE));
   entry.step = withoutRecord(entry.step);
-  const own = expectedStepPaths(entry.step, at, blobs);
+  const own = expectedStepPaths(entry.step, entry.index, blobs, entry.ids);
   entry.paths = own.paths;
   entry.survivors = own.survivors;
   entry.answered = own.answered;
@@ -1956,17 +2615,19 @@ function dropBareRecord(entry: Walked, blobs: Blobs): boolean {
 
 // A kept call the assignments shift (its index names an item past one left unexpressed) loses its record: the
 // call is read as fresh, a function_call carrying its arguments whole, and the step's paths are read again. The
-// shift is a fixed point over the custom rules: the calls they alone took are settled in order, each read with
+// shift is a fixed point over the retained-call rules: the calls they alone took are settled in order, each read with
 // the earlier ones gone and itself and the later ones standing, so it shifts or is gone; with every one settled,
 // the calls past their items shift.
 function dropShiftedRecords(entry: Walked, blobs: Blobs): boolean {
   const at = `steps[${entry.index}]`;
-  const custom =
-    entry.step.source === "agent" ? [...customOnlyCalls(entry.step)].toSorted((a, b) => a - b) : [];
-  const shifted = custom
+  const retained =
+    entry.step.source === "agent"
+      ? [...retainedRuleCalls(entry.step, entry.index, entry.ids)].toSorted((a, b) => a - b)
+      : [];
+  const shifted = retained
     .map((_call, k) => k)
-    .concat(custom.length)
-    .map((k) => entryAssignments(entry, new Set(custom.slice(k))).shifted)
+    .concat(retained.length)
+    .map((k) => entryAssignments(entry, new Set(retained.slice(k))).shifted)
     .find((own) => own.length > 0);
   if (shifted === undefined) return false;
 
@@ -1979,7 +2640,7 @@ function dropShiftedRecords(entry: Walked, blobs: Blobs): boolean {
       shifted.includes(j) ? unrecordedCall(action) : action,
     ),
   };
-  const own = expectedStepPaths(entry.step, at, blobs);
+  const own = expectedStepPaths(entry.step, entry.index, blobs, entry.ids);
   entry.paths = own.paths;
   entry.survivors = own.survivors;
   entry.answered = own.answered;
@@ -2146,7 +2807,17 @@ function plannedBody(
             : [j],
         );
 
-  return { plan: planLines(rootTrajectory(left).steps, context?.rollout.lines ?? []), lines };
+  const headers = [
+    ...(context?.rollout.ancestors ?? []).map((ancestor) => ancestor.meta),
+    context?.rollout.meta,
+  ]
+    .slice(1)
+    .flatMap((header) => (header === undefined ? [] : [header.ordinal]));
+
+  return {
+    plan: planLines(rootTrajectory(left).steps, context?.rollout.lines ?? [], headers),
+    lines,
+  };
 }
 
 // The kept context usage lines the reader would give to a response (the plan says which), by their given path.
@@ -2162,25 +2833,24 @@ function usageLinePaths(
   );
 }
 
-// The calls the custom rules alone take whole: gone with them judged, standing without.
-function customOnlyCalls(step: Step): Set<number> {
-  const without = callFates(step, false).calls;
-
-  return new Set([...callFates(step).calls.keys()].filter((call) => !without.has(call)));
+// The calls the retained-call rules alone take whole: gone with them judged, standing without.
+function retainedRuleCalls(step: Step, position: number, ids: IdCensus): Set<number> {
+  return new Set(callFates(step, position, ids).calls.keys()).difference(
+    callFates(step, position, ids, false).calls,
+  );
 }
 
 // A standing step's assignments (assignmentPaths), judged on the parts the paths leave (the survivors less those
 // that go by text, a part without the reader's record without it, the mismarked as their marks' drop leaves
 // them) and the calls that stand (the plan reads a call whose record went, or is not the reader's, as fresh).
-// A call the custom rules alone took stands with its marker while it is in `unsettled` (the shift reads it before
-// those rules, since a shifted call renders as a fresh function_call that carries its arguments whole), and is
-// gone otherwise.
+// A call the retained-call rules alone took stands with its marker while it is in `unsettled` (the shift reads it
+// before those rules, since a shifted call renders as a fresh function_call that carries its arguments whole),
+// and is gone otherwise.
 function entryAssignments(entry: Walked, unsettled: ReadonlySet<number>): Assigned {
   const at = `steps[${entry.index}]`;
   const { byText, mismarked } = entry;
   const content = entry.step.content ?? [];
   const actions = entry.step.actions ?? [];
-  const custom = unsettled;
   const callOf = (part: ContentPart) =>
     part.type === "action"
       ? actions.findIndex((action) => action.action_id === part.action_id)
@@ -2191,7 +2861,7 @@ function entryAssignments(entry: Walked, unsettled: ReadonlySet<number>): Assign
   const judged = content.flatMap((part, index): [ContentPart, number][] => {
     const pathOf = `${at}.content[${index}]`;
     if (entry.survivors[next] !== part) {
-      return custom.has(callOf(part)) ? [[{ ...part }, index]] : [];
+      return unsettled.has(callOf(part)) ? [[{ ...part }, index]] : [];
     }
 
     next += 1;
@@ -2218,7 +2888,7 @@ function entryAssignments(entry: Walked, unsettled: ReadonlySet<number>): Assign
   };
   const byRules = (j: number) =>
     entry.paths.includes(`${at}.actions`) || entry.paths.includes(`${at}.actions[${j}]`);
-  const standing = actions.flatMap((_action, j) => (custom.has(j) || !byRules(j) ? [j] : []));
+  const standing = actions.flatMap((_action, j) => (unsettled.has(j) || !byRules(j) ? [j] : []));
 
   return assignmentPaths(held, judged, standing, at);
 }
@@ -2237,7 +2907,7 @@ function foldUnder(paths: readonly string[]): string[] {
 }
 
 /** Every path the writer must refuse for the document, by the rules above, as the refusal folds them. */
-export function expectedUnsupported(document: SessionDocument): string[] {
+export async function expectedUnsupported(document: SessionDocument): Promise<string[]> {
   const root = rootTrajectory(document.trajectory);
   const header = root.trajectory;
   const others = document.trajectory.trajectories.flatMap((entry, k) =>
@@ -2271,7 +2941,8 @@ export function expectedUnsupported(document: SessionDocument): string[] {
   const before = [
     ...refusedKeys(header, "trajectory", ""),
     ...otherNamespaces(header, ""),
-    ...unnameableStart(root, kept[0]),
+    ...refusedKeys(header.error, "trajectory.error", "error"),
+    ...otherNamespaces(header.error, "error"),
     ...refusedKeys(header.agent, "agent", "agent"),
     ...otherNamespaces(header.agent, "agent"),
     ...(spelledLeaf(header.agent.system_instructions) ? [] : ["agent.system_instructions"]),
@@ -2305,17 +2976,34 @@ export function expectedUnsupported(document: SessionDocument): string[] {
     ),
   );
   paths.push(...unwrittenNamespacePaths(document.trajectory, paths));
-  // A step's times are judged last, on the start and end the other paths leave it.
-  paths.push(...timePaths(reduced(document.trajectory, paths), kept));
-  // The file's derivation is judged on the document the drops leave, since a dropped stop reason moves it.
-  const left = withoutFields(document.trajectory, paths);
+  // A step's times and stop reason are judged last, on the step the other paths leave it.
+  const settled = reduced(document.trajectory, paths);
+  // The thread's start is judged before the times, on the first step those drops leave, as the writer lays it, so
+  // the times judged against a refused start stand.
+  paths.push(...unnameableStart(root, rootTrajectory(settled), kept[0]));
+  const timed = reduced(document.trajectory, paths);
+  paths.push(...timePaths(timed, kept), ...stopReasonPaths(timed, kept));
+  // The run's status and error are what the written file gives back, measured on the document the drops leave;
+  // the rollup is the file's derivation on it, since a dropped stop reason moves it.
+  const left = reduced(document.trajectory, paths);
+  const back = await readBackDocument(left, document.blobs);
+  const backRoot = back?.trajectories[0]?.trajectory;
+  const error =
+    header.error === undefined
+      ? undefined
+      : compact({ code: header.error.code, message: header.error.message });
+  if (error !== undefined && !isDeepStrictEqual(error, backRoot?.error)) paths.push("error");
+  const derived =
+    backRoot === undefined
+      ? derivedOf(left, root.trajectory_id)
+      : { ...derivedOf(left, root.trajectory_id), ...pick(backRoot, DERIVED_HEADER) };
   const all = [
-    ...paths,
-    ...derivedMismatches(header, derivedOf(left, root.trajectory_id), ""),
+    ...foldUnder(paths),
+    ...derivedMismatches(header, derived, ""),
     ...left.sessions.flatMap((record, index) =>
       sessionMismatches(
         record,
-        derivedSessionOf(left, index),
+        back?.sessions[0]?.session ?? derivedSessionOf(left, index),
         givenSessionIndex(document.trajectory, record),
       ),
     ),

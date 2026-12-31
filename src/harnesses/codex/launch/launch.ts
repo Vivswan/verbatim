@@ -26,8 +26,6 @@ import { basename, dirname, join } from "node:path";
 import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
-import { isJsonObject, parsedObject } from "../../../shared/json.ts";
-import { fileLines } from "../../../shared/lines.ts";
 import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type { CompactInput, EnvInput, Launch, ResumeInput, Roots } from "../../contract/records.ts";
 import { pastLimit } from "../../contract/records.ts";
@@ -40,6 +38,8 @@ import {
 import { CONFIG_FILE, forwardedConfig, homeConfig } from "../request/settings.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
+import { readRollout } from "../store/rollout.ts";
+import { providerOf } from "../store/util.ts";
 
 const BINARY_NAME = "codex";
 const VERSION_LINE = /codex-cli (\S+)/;
@@ -68,7 +68,6 @@ const RESERVED_PROVIDERS = [
   "ollama",
   "lmstudio",
 ];
-const THREAD_SETTINGS_APPLIED = "thread_settings_applied";
 
 /** What codex publishes for a host: the tarball's platform suffix, and the target triple its vendor directory is named by. */
 interface Published {
@@ -94,39 +93,26 @@ function homesOf(placement: Roots): Record<string, string> {
   return { HOME: placement.osHome, [HOME_VARIABLE]: placement.home };
 }
 
-// The provider the config names is the thread's own: Codex resumes a rollout under the `model_provider_id` of
-// its last settings event, else the `model_provider` its first line records (`resumed_thread_settings` in the
-// history crate), and refuses one the config has no table for (`modelProviderNotConfigured`), so the recorder goes
-// under that id; a thread not yet written takes the provider the run asks for, else the launcher's name, and the
-// seed then records it; a thread recording none takes the launcher's name. A built-in other than `openai` takes
-// overrides the launcher does not write, so it is refused.
+// The provider the config names is the thread's own: Codex resumes a rollout under the provider its newest file
+// records, the header's `model_provider` displaced by each later settings event's `model_provider_id`, any
+// thread's (`providerOf`, the reading the reader shares, measured in the fence; `extract.rs` in the state crate),
+// and refuses one the config has no table for (`modelProviderNotConfigured`), so the recorder goes under that id;
+// a thread not yet written takes the provider the run asks for, else the launcher's name, and the seed then
+// records it; a thread recording none takes the launcher's name. A built-in other than `openai` takes overrides
+// the launcher does not write, so it is refused.
 async function recordedProvider(path: string): Promise<string | undefined> {
-  let provider: string | undefined;
-  for await (const text of fileLines(path)) {
-    const line = parsedObject(text);
-    const payload = isJsonObject(line?.payload) ? line.payload : undefined;
-    if (line?.type === "session_meta" && typeof payload?.model_provider === "string") {
-      provider = payload.model_provider;
-    }
-    const settings =
-      payload?.type === THREAD_SETTINGS_APPLIED && isJsonObject(payload.thread_settings)
-        ? payload.thread_settings.model_provider_id
-        : undefined;
-    if (typeof settings === "string") provider = settings;
-  }
+  const leaf = await readRollout(path);
 
-  return provider;
+  return providerOf(leaf.meta.payload, leaf.lines);
 }
 
-async function providerOf(
-  home: string,
-  sessionId: string,
-  asked: string | undefined,
-): Promise<string> {
-  const path = locate(home, sessionId);
-  if (!existsSync(path)) return asked ?? MODEL_PROVIDER;
-
-  const provider = await recordedProvider(path);
+/**
+ * The provider the launcher lays for a thread recording `provider`: the launcher's own name where the thread
+ * records none; a built-in other than `openai` is refused, since its overrides are ones the launcher never writes.
+ *
+ * @throws {Error} naming the built-in
+ */
+export function launchedProvider(provider: string | undefined): string {
   if (provider !== undefined && RESERVED_PROVIDERS.includes(provider)) {
     throw new Error(
       `the thread records the model provider ${provider}, a Codex built-in the launcher does not point at the recorder`,
@@ -136,22 +122,32 @@ async function providerOf(
   return provider ?? MODEL_PROVIDER;
 }
 
-// The home's forwarded keys (`forwardedConfig`: the ones the derivation reads or refuses by name, never the inert
-// rest) under the launcher's. The recorder's endpoint under the provider: `openai_base_url` for the built-in
-// `openai`, whose `model_providers` entry takes a catalog URL alone, no endpoint
-// (`merge_configured_model_providers`), a table under the id for any other, its display name the launcher's own
-// since Codex tells its built-in by the display name (`is_openai` compares it with "OpenAI", `client.rs`). The
-// auto-compact limit is the launcher's for a home with no config.toml alone: one with a config.toml settles the
-// thresholds itself, as the derivation reads them (`compactionLimits`). The home's integers come as bigint and its
-// floats as numbers, and the writer keeps each its kind (`numbersAsFloat`), so `10000.0` stays the float Codex's
-// integer keys refuse; the TOML writer escapes what a basic string cannot carry raw, a DEL among them, which
-// JSON's escaping leaves as is.
-function configText(
-  input: EnvInput,
+// The provider the config names for the thread under `home`: the recorded one under the launcher's rule, the one
+// the run asks for while the thread is not yet written.
+async function configuredProvider(
+  home: string,
+  sessionId: string,
+  asked: string | undefined,
+): Promise<string> {
+  const path = locate(home, sessionId);
+  if (!existsSync(path)) return launchedProvider(asked);
+
+  return launchedProvider(await recordedProvider(path));
+}
+
+/**
+ * The launcher's own keys of the fence's config.toml: the model, the provider, web search off, the recorder as
+ * the provider's endpoint (`openai_base_url` for the built-in provider, whose `model_providers` entry takes a
+ * catalog URL alone, no endpoint, `merge_configured_model_providers`; a table under the id for any other, its
+ * display name the launcher's own since Codex tells its built-in by the display name, `is_openai` compares it
+ * with "OpenAI", `client.rs`), and analytics off; the derivation holds a resumed home's config.toml to them.
+ */
+export function laidConfig(
+  model: string,
   provider: string,
-  laid: Record<string, unknown> | undefined,
-): string {
-  const endpoint = `${input.recorderUrl}/v1`;
+  recorderUrl: string,
+): Record<string, unknown> {
+  const endpoint = `${recorderUrl}/v1`;
   const recorder =
     provider === OPENAI_PROVIDER
       ? { openai_base_url: endpoint }
@@ -165,18 +161,35 @@ function configText(
             },
           },
         };
+
+  return {
+    model,
+    model_provider: provider,
+    web_search: "disabled",
+    ...recorder,
+    analytics: { enabled: false },
+  };
+}
+
+// The home's forwarded keys (`forwardedConfig`: the ones the derivation reads or refuses by name, never the inert
+// rest) under the launcher's own (`laidConfig`). The auto-compact limit is the launcher's for a home with no
+// config.toml alone: one with a config.toml settles the thresholds itself, as the derivation reads them
+// (`compactionLimits`). The home's integers come as bigint and its floats as numbers, and the writer keeps each
+// its kind (`numbersAsFloat`), so `10000.0` stays the float Codex's integer keys refuse; the TOML writer escapes
+// what a basic string cannot carry raw, a DEL among them, which JSON's escaping leaves as is.
+function configText(
+  input: EnvInput,
+  provider: string,
+  laid: Record<string, unknown> | undefined,
+): string {
   const limit =
     laid === undefined ? { model_auto_compact_token_limit: BigInt(AUTO_COMPACT_TOKEN_LIMIT) } : {};
 
   return stringifyToml(
     {
       ...(laid === undefined ? {} : forwardedConfig(laid)),
-      model: input.model,
-      model_provider: provider,
+      ...laidConfig(input.model, provider, input.recorderUrl),
       ...limit,
-      web_search: "disabled",
-      ...recorder,
-      analytics: { enabled: false },
     },
     { numbersAsFloat: true },
   );
@@ -245,7 +258,7 @@ function configuredString(
 // A thread the home holds none of starts from a seed under the config's provider, so Codex resumes it under the
 // table `env` wrote.
 async function turn(input: ResumeInput): Promise<void> {
-  const laid = homeConfig(input.home).table;
+  const laid = homeConfig(input).table;
   const model = configuredString(laid, "model");
   const provider = configuredString(laid, "model_provider");
   if (!existsSync(locate(input.home, input.sessionId))) {
@@ -292,10 +305,10 @@ export const launch: Launch = {
     await mkdir(input.home, { recursive: true });
     // The home's config.toml as the placement laid it, read as the derivation reads it (`homeConfig`), so a file
     // Codex could not load is refused by its path and position alone, no line of it quoted.
-    const provider = await providerOf(input.home, input.sessionId, input.provider);
+    const provider = await configuredProvider(input.home, input.sessionId, input.provider);
     await writeFile(
       join(input.home, CONFIG_FILE),
-      configText(input, provider, homeConfig(input.home).table),
+      configText(input, provider, homeConfig(input).table),
     );
 
     return { ...homesOf(input), [API_KEY_VARIABLE]: API_KEY };

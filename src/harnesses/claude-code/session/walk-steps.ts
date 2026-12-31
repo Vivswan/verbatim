@@ -4,10 +4,12 @@
 // unsupported.ts. Every path named is one the CLI can drop, and none under a record refused whole.
 
 import { isDeepStrictEqual } from "node:util";
-import { difference, intersection, isEmptyObject, omit, pick, takeWhile } from "es-toolkit";
+import { difference, isEmptyObject, omit, pick, takeWhile } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
+import { appendedMarkers } from "../../../atif/document/model.ts";
 import type {
   Action,
+  ActionPart,
   ContentPart,
   MediaPart,
   Step,
@@ -31,6 +33,7 @@ import {
   refuseWhole,
   type UnsupportedField,
 } from "../../contract/records.ts";
+import { readsBackAs } from "../harness/end-state.ts";
 import {
   type Attachment,
   type Block,
@@ -42,6 +45,8 @@ import {
   type RowRecord,
   type RowTail,
   type StoreRow,
+  SYNTHETIC_KIND,
+  SYNTHETIC_MODEL,
   type TrajectoryRecord,
 } from "../harness/records.ts";
 import {
@@ -55,6 +60,7 @@ import {
 } from "../store/parts.ts";
 import {
   type AnsweredCall,
+  callIdsOf,
   isNoticeStep,
   noticePlace,
   partRecordFault,
@@ -110,7 +116,6 @@ import {
   NO_BLOCK_LEFT,
   NO_DIGEST,
   NO_FIELD,
-  NO_NAMED_ACTION,
   NOT_HARNESS,
   NOTICE_BEHIND,
   NOTICE_ONLY,
@@ -135,11 +140,14 @@ import {
   RESULT_SHARED_END,
   RESULT_STRAY,
   RESULT_UNHELD,
+  readsBackReason,
   SECOND_MARKER,
   SOURCE_EXTRAS,
   STRING_FRAGMENT,
   SUMMARY_ROW_UNWRITTEN,
   type Surviving,
+  SYNTHETIC_EMPTY,
+  SYNTHETIC_RESPONSE,
   TAIL_BEHIND,
   TAIL_EMPTY,
   TAIL_NOT_TURN,
@@ -153,7 +161,6 @@ import {
   TEXT_EXTRAS_TYPE,
   TYPELESS_DATA,
   UNANSWERED_RESULT,
-  UNNAMED_ACTION,
   UNRENDERED,
   UNWRITTEN_RECORD,
   USAGE_COUNTS,
@@ -184,6 +191,8 @@ export interface Walk {
   readonly agentId: string | undefined;
   /** The plan of each response's results (resultPlan) by the step's path, kept for the header check after the steps. */
   readonly plans: Map<string, ResultPlan>;
+  /** The records decided gone before the walk, by path, with why (the carried-answers rule, unsupported.ts): each is refused where the walk first reads it, so every rule after sees it gone. */
+  readonly verdicts: ReadonlyMap<string, string>;
 }
 
 // Whether the reader writes verbatim's namespace at a holder (its keys from `trajectories` down), so a payload
@@ -222,7 +231,8 @@ function recordRefusal(
 }
 
 // A step's or a call's retained record as the writer may trust it: the record as read, or nothing once it was
-// refused whole (out of shape, or failing the rule `also` holds it to), the step then written fresh from the ATIF.
+// refused whole (decided gone before the walk, out of shape, or failing the rule `also` holds it to), the step
+// then written fresh from the ATIF.
 function retained(
   out: Out,
   record: unknown,
@@ -234,8 +244,10 @@ function retained(
   if (record === undefined) return undefined;
 
   const { faults, agentId } = walk;
-  const shape = recordRefusal(recordFault(kind, record, agentId), recordKeys(at), faults);
-  const why = shape ?? also?.(record as RowRecord);
+  const why =
+    walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+    recordRefusal(recordFault(kind, record, agentId), recordKeys(at), faults) ??
+    also?.(record as RowRecord);
   if (why === undefined) return record as RowRecord;
 
   refuseField(out, recordKeys(at), why);
@@ -283,12 +295,14 @@ export function retainedOfTrajectory(
   header: Trajectory,
   at: readonly FieldKey[],
   sidechain: boolean,
-  faults: Faults,
+  walk: Pick<Walk, "faults" | "verdicts">,
 ): TrajectoryRecord | undefined {
   const record = verbatimExtension("trajectory", header)?.record;
   if (record === undefined) return undefined;
 
-  const why = recordRefusal(trajectoryRecordFault(record, sidechain), recordKeys(at), faults);
+  const why =
+    walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+    recordRefusal(trajectoryRecordFault(record, sidechain), recordKeys(at), walk.faults);
   if (why === undefined) return record as unknown as TrajectoryRecord;
 
   refuseField(out, recordKeys(at), why);
@@ -675,27 +689,18 @@ function checkAction(
   return { action, entries: record?.entries ?? [] };
 }
 
-// The calls a recorded response row holds, by the ids of its tool_use blocks: one in the measured store, any of
-// several under GAPS several-block-row.
-function callIdsOf(row: StoreRow): string[] {
-  const message = isJsonObject(row.message) ? row.message : {};
-  const blocks = Array.isArray(message.content) ? message.content : [];
-
-  return blocks.flatMap((block) =>
-    isJsonObject(block) && block.type === "tool_use" && typeof block.id === "string"
-      ? [block.id]
-      : [],
-  );
-}
-
-// A model is written by its name: a record with nothing carried, or with no name (verbatim's namespace alone
-// included), goes whole, else its keys outside the table.
+// A model is written by its name: one naming the synthetic model goes whole (the harness's own row, which the
+// reader gives back as a system step), as does a record with nothing carried or with no name (verbatim's
+// namespace alone included); else its keys outside the table go. A response's and the trajectory's agent's model
+// are judged here alike, the trajectory's standing in for a response naming none.
 export function checkModel(
   out: Out,
   model: NonNullable<Step["model"]>,
   at: readonly FieldKey[],
 ): void {
-  if (allRefused(model, KEPT.model)) {
+  if (model.name === SYNTHETIC_MODEL) {
+    refuseField(out, at, SYNTHETIC_RESPONSE);
+  } else if (allRefused(model, KEPT.model)) {
     refuseField(out, at, ALL_REFUSED);
   } else if (model.name === undefined) {
     refuseField(out, at, NAMELESS_MODEL);
@@ -839,6 +844,17 @@ function checkTurnCalls(
   if (step.actions !== undefined) refuseField(out, [...at, "actions"], RESPONSE_ONLY);
 }
 
+// A response's stop reason as the row will spell it: an API word given as the ATIF word, or `completed` on a
+// response whose calls stand (a marker among the surviving parts for each; a response with calls stopped to call
+// tools), reads back as the table's word, so it goes by its path naming that word.
+function checkStopReason(out: Out, step: Step, at: readonly FieldKey[], left: Surviving): void {
+  if (step.stop_reason === undefined) return;
+
+  const call = left.parts.some((part) => part.type === "action");
+  const back = readsBackAs(step.stop_reason, call);
+  if (back !== undefined) refuseField(out, [...at, "stop_reason"], readsBackReason(back));
+}
+
 // A person's or the harness's step: a response row alone holds a model, a stop reason, usage, and calls; its one
 // row carries one time, the step's start; a compaction is the harness's boundary row, which a person's step never
 // is, and the boundary row with its summary row hold the summary alone.
@@ -868,12 +884,15 @@ export function injectedLeft(step: Step): string | undefined {
   return injectedOf({ ...step, content: texts });
 }
 
-// The mark a step's row gives its text parts back where the row is no attachment (whose kind is the mark): a
-// compact summary row its own, the meta row its own; a person's or the model's row none.
-function carriedMark(step: Step): string | undefined {
+// The mark a step's row gives its text parts back where the row is no attachment (whose kind is the mark): the
+// kind of the row the step maps to (turnRowOf) where the reader writes that kind as a mark (a compact summary's,
+// the harness's own response's), else meta for any other row of the harness's; a person's or the model's row none.
+function carriedMark(step: Step, record: RowRecord | undefined): string | undefined {
   if (step.source !== "system") return undefined;
 
-  return injectedLeft(step) === COMPACT_SUMMARY_KIND ? COMPACT_SUMMARY_KIND : META_KIND;
+  const { kind } = turnRowOf(step, record?.entries[0], injectedLeft(step));
+
+  return kind === COMPACT_SUMMARY_KIND || kind === SYNTHETIC_KIND ? kind : META_KIND;
 }
 
 // The row a system step restores, decided as the writer decides it (turnRowOf): a compaction writes its boundary
@@ -1033,7 +1052,8 @@ function noticeTextStands(
 // row holds none (its content went whole with its calls), an attachment row's fill its fragments
 // (checkAttachmentContent), a notice row's one text is its bare string, a person's row every part with the markers
 // of its calls going as the calls do. An empty content is a list the row cannot tell from none, and a person's row
-// opening with a result block is read as a result; a tail's parts go back after its row's results (`tailed`),
+// opening with a result block is read as a result (the harness's own response row never is); a tail's parts go
+// back after its row's results (`tailed`),
 // where any result block would read as one past the row's others. What comes back is how many parts stand, since
 // a tail left with none would vanish from its row.
 function checkTurnContent(
@@ -1060,14 +1080,23 @@ function checkTurnContent(
     return 0;
   }
 
-  const { judged, openers } = judgedParts(step, [...parts.keys()], at, walk.blobs, !tailed, notice);
+  // The harness's own response row is never read as a result row, so no block of it opens one.
+  const synthetic = turnRowOf(step, record?.entries[0], injectedLeft(step)).kind === SYNTHETIC_KIND;
+  const { judged, openers } = judgedParts(
+    step,
+    [...parts.keys()],
+    at,
+    walk.blobs,
+    !tailed && !synthetic,
+    notice,
+  );
   const standing = judged.filter(({ index, stands }) => stands && !openers.includes(index));
   refuseUncarriedMarks(
     out,
     parts,
     standing.map(({ index }) => index),
     [...at, "content"],
-    tail === undefined ? carriedMark(step) : markOfRow(tail),
+    tail === undefined ? carriedMark(step, record) : markOfRow(tail),
   );
 
   return pushJudged(out, judged, openers, parts, [...at, "content"], tailed);
@@ -1209,29 +1238,28 @@ function checkEnd(out: Out, step: Step, at: readonly FieldKey[], left: Surviving
   }
 }
 
-// The calls the markers name, in marker order, against the list as given: equal, the list stands; else the calls
-// go with their markers, since the reader gives them back in block order.
-function markersInOrder(
+// The calls as the reader gives them back, the markers' in content order and then the ones ATIF appends for the
+// calls no part names (appendedMarkers), against the list as given: equal, the list stands; else the calls go
+// with their markers, since the reader gives them back in block order.
+function callsInOrder(
   parts: readonly ContentPart[],
   markers: readonly number[],
+  appended: readonly ActionPart[],
   actions: readonly Action[],
 ): boolean {
-  const named = markers.map((index) => (parts[index] as { action_id: string }).action_id);
-  const listed = intersection(
+  const named = [
+    ...markers.map((index) => (parts[index] as ActionPart).action_id),
+    ...appended.map((part) => part.action_id),
+  ];
+
+  return isDeepStrictEqual(
     actions.map((action) => action.action_id),
     named,
   );
-
-  return isDeepStrictEqual(listed, named);
 }
 
-// The parts of a response that survive their own rules, and the calls the surviving markers name.
-function survivingParts(
-  out: Out,
-  step: Step,
-  at: readonly FieldKey[],
-  blobs: Blobs,
-): { readonly survivors: number[]; readonly named: Set<string> } {
+// The parts of a response that survive their own rules, by index.
+function survivingParts(out: Out, step: Step, at: readonly FieldKey[], blobs: Blobs): number[] {
   const parts = step.content ?? [];
   const named = new Set<string>();
   const survivors: number[] = [];
@@ -1244,27 +1272,12 @@ function survivingParts(
     }
   }
 
-  return { survivors, named };
+  return survivors;
 }
 
-// A call no surviving marker names goes whole; the list goes whole when none is named, since dropping each
-// would leave an empty list.
-function refuseUnnamed(
-  out: Out,
-  actions: readonly Action[],
-  named: ReadonlySet<string>,
-  at: readonly FieldKey[],
-): void {
-  const unnamed = actions.flatMap((action, index) => (named.has(action.action_id) ? [] : [index]));
-  if (actions.length > 0 && unnamed.length === actions.length) {
-    refuseField(out, [...at, "actions"], NO_NAMED_ACTION);
-    return;
-  }
-  for (const index of unnamed) refuseField(out, [...at, "actions", index], UNNAMED_ACTION);
-}
-
-// A response's parts and calls as the rows will hold them: every part by its block's rule, each call named by one
-// marker and listed in the markers' order, a call no marker names whole, and an empty list of calls as none.
+// A response's parts and calls as the rows will hold them: every part by its block's rule, each call where its
+// marker stands or after the content where no part names it (the markers ATIF appends, which read back there),
+// listed in that order, and an empty list of parts or of calls as none.
 function checkResponseContent(
   out: Out,
   step: Step,
@@ -1278,11 +1291,15 @@ function checkResponseContent(
   if (step.actions !== undefined && actions.length === 0) {
     refuseField(own, [...at, "actions"], EMPTY_LIST);
   }
+  if (step.content !== undefined && parts.length === 0) {
+    refuseField(own, [...at, "content"], EMPTY_LIST);
+  }
 
-  const { survivors, named } = survivingParts(own, step, at, walk.blobs);
+  const survivors = survivingParts(own, step, at, walk.blobs);
   refuseUncarriedMarks(own, parts, survivors, [...at, "content"], undefined);
   const markers = survivors.filter((index) => parts[index]?.type === "action");
-  if (!markersInOrder(parts, markers, actions)) {
+  const appended = appendedMarkers(step);
+  if (!callsInOrder(parts, markers, appended, actions)) {
     // The calls go whole with their markers, so nothing named under either stands.
     const whole = [[...at, "actions"], ...markers.map((index) => [...at, "content", index])];
     out.push(...own.filter((field) => !whole.some((keys) => pathUnder(field.path, keys))));
@@ -1291,28 +1308,22 @@ function checkResponseContent(
 
     const left = difference(survivors, markers).map((index) => parts[index] as ContentPart);
 
-    return { parts: left, calls: [], plan: planned(walk, step, at, left, record, []) };
+    return { parts: left, plan: planned(walk, step, at, left, record, []) };
   }
 
   out.push(...own);
-  refuseUnnamed(out, actions, named, at);
   const answered = new Set(
-    actions.flatMap((action) =>
-      named.has(action.action_id) && action.output !== undefined ? [action.action_id] : [],
-    ),
+    actions.flatMap((action) => (action.output === undefined ? [] : [action.action_id])),
   );
-  const calls: AnsweredCall[] = [];
-  for (const [index, action] of actions.entries()) {
-    if (!named.has(action.action_id)) continue;
-
-    calls.push(checkAction(out, action, [...at, "actions", index], walk, record, answered));
-  }
-  const left = survivors.map((index) => parts[index] as ContentPart);
+  const calls = actions.map((action, index) =>
+    checkAction(out, action, [...at, "actions", index], walk, record, answered),
+  );
+  const left = [...survivors.map((index) => parts[index] as ContentPart), ...appended];
   const answeredCalls = calls.filter(({ action }) => action.output !== undefined);
   const plan = planned(walk, step, at, left, record, answeredCalls);
   refuseSharedRows(out, actions, answeredCalls, plan, at, walk);
 
-  return { parts: left, calls: calls.map(({ action }) => action), plan };
+  return { parts: left, plan };
 }
 
 // The plan of a response's results over what stands, kept by the step's path for the header check after the steps.
@@ -1429,7 +1440,8 @@ interface TurnPlacement {
 }
 
 // A turn's or a compaction's own fields and content, then its judgment: a standing tail, a notice placed back, or
-// the rows it writes.
+// the rows it writes. The harness's own response row holds a block or none at all, so a step mapping to one with
+// no part standing goes whole, its claim given back.
 function checkTurn(
   out: Out,
   own: Out,
@@ -1444,6 +1456,16 @@ function checkTurn(
     refuseNamespaces(own, step.compaction, [...at, "compaction"]);
   }
   const left = checkTurnContent(own, step, at, walk, record, tail?.row);
+  if (
+    left === 0 &&
+    turnRowOf(step, record?.entries[0], injectedLeft(step)).kind === SYNTHETIC_KIND
+  ) {
+    refuseField(out, at, SYNTHETIC_EMPTY);
+    if (record !== undefined) walk.uuids.release(record);
+
+    return REFUSED_STEP;
+  }
+
   const emptied = tail !== undefined && left === 0;
   if (emptied) refuseField(own, [...at, "extensions", NAMESPACE, "tail"], TAIL_EMPTY);
   out.push(...own);
@@ -1493,7 +1515,7 @@ function checkResponseStep(
   if (step.model !== undefined) checkModel(own, step.model, [...at, "model"]);
   if (step.metrics !== undefined) checkMetrics(own, step.metrics, [...at, "metrics"], walk.faults);
   const left = checkResponseContent(own, step, at, walk, record);
-  if (left.parts.length + left.calls.length === 0) {
+  if (left.parts.length === 0) {
     refuseField(out, at, NO_BLOCK_LEFT);
     return undefined;
   }
@@ -1502,6 +1524,7 @@ function checkResponseStep(
   // the order the tails must come in.
   walk.uuids.place(left.plan);
   checkEnd(own, step, at, left);
+  checkStopReason(own, step, at, left);
   out.push(...own);
 
   return left.plan;

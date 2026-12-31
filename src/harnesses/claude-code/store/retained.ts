@@ -7,6 +7,7 @@
 import { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { sortBy } from "es-toolkit";
+import { markedContent } from "../../../atif/document/model.ts";
 import type {
   Action,
   ContentPart,
@@ -22,6 +23,8 @@ import {
   type Block,
   COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
+  isChainKind,
+  isSyntheticRow,
   META_KIND,
   NOTICE_KIND,
   type RowEntry,
@@ -32,9 +35,10 @@ import {
   type StoreRow,
   SUBAGENT_FILE_PREFIX,
   SUBAGENTS_DIR,
+  SYNTHETIC_KIND,
   type TrajectoryRecord,
 } from "../harness/records.ts";
-import { blockIdentities, identityBlocksOf } from "./parts.ts";
+import { blockIdentities, headResultsOf, identityBlocksOf } from "./parts.ts";
 import { faultOf } from "./schema.ts";
 
 /** The record kinds a step or an action carries, by the rows the writer restores from them. */
@@ -57,17 +61,22 @@ export const TAIL_RECORD = "rowTail";
 const ROOT = "/session";
 
 /** The row kinds a step that is not a response or a compaction writes as. */
-export type TurnRowKind = "user" | "meta" | "compact_summary" | "attachment" | "notice";
+export type TurnRowKind =
+  "user" | "meta" | "compact_summary" | "attachment" | "notice" | "synthetic";
 
-/** The row a turn step maps to: a turn row of a kind, or the recorded attachment or notice row it was read from. */
+/** The turn row kinds a step restores from the row it was read from alone, never from an exemplar: an attachment, a notice, the harness's own response. */
+export type RestoredKind = "attachment" | "notice" | "synthetic";
+
+/** The row a turn step maps to: a turn row of a kind, or the recorded row of a kind restored as read. */
 export type TurnRow =
-  | { readonly kind: Exclude<TurnRowKind, "attachment" | "notice"> }
-  | { readonly kind: "attachment" | "notice"; readonly entry: RowEntry };
+  | { readonly kind: Exclude<TurnRowKind, RestoredKind> }
+  | { readonly kind: RestoredKind; readonly entry: RowEntry };
 
 /** The kind a retained row is as a turn row, or nothing for a row no turn step writes (a response's, a boundary). */
 export function rowKindOf(row: StoreRow): TurnRowKind | undefined {
   if (row.type === "attachment") return "attachment";
   if (row.type === "system") return row.subtype === COMPACT_BOUNDARY ? undefined : NOTICE_KIND;
+  if (row.type === "assistant") return isSyntheticRow(row) ? SYNTHETIC_KIND : undefined;
   if (row.type !== "user") return undefined;
   if (row.isCompactSummary === true) return COMPACT_SUMMARY_KIND;
 
@@ -239,6 +248,38 @@ export function recordedBlocksOf(row: StoreRow): Block[] {
   return Array.isArray(message.content) ? (message.content as Block[]) : [];
 }
 
+/** The calls a response row makes, by the ids of its `tool_use` blocks (one in the measured store, several under GAPS `several-block-row`); none for a row of another kind. */
+export function callIdsOf(row: StoreRow): string[] {
+  if (row.type !== "assistant") return [];
+
+  return recordedBlocksOf(row).flatMap((block) =>
+    block.type === "tool_use" && typeof block.id === "string" ? [block.id] : [],
+  );
+}
+
+/** The results a result row holds, its head run of `tool_result` blocks (headResultsOf); none for a row of another kind. */
+export function resultBlocksOf(row: StoreRow): Block[] {
+  if (row.type !== "user") return [];
+
+  const message = isJsonObject(row.message) ? row.message : {};
+
+  return headResultsOf(Array.isArray(message.content) ? (message.content as Block[]) : []);
+}
+
+/** The calls a result row answers, by the `tool_use_id` of each of its results (resultBlocksOf); none for a row of another kind. */
+export function resultIdsOf(row: StoreRow): string[] {
+  return resultBlocksOf(row).flatMap((block) =>
+    typeof block.tool_use_id === "string" ? [block.tool_use_id] : [],
+  );
+}
+
+/** The uuids of the chain rows among `rows`, the ones the store indexes a file by. */
+export function chainUuidsOf(rows: readonly StoreRow[]): string[] {
+  return rows.flatMap((row) =>
+    isChainKind(row.type) && typeof row.uuid === "string" ? [row.uuid] : [],
+  );
+}
+
 /**
  * The plan of a response's results (ResultPlan) over `answered`, the step's answered calls in their order with the
  * result row entries each one's record holds, `parts` and `record` what the response's own rows will hold, and
@@ -265,7 +306,7 @@ export function resultPlanOf(step: Step): ResultPlan {
     .filter((action) => action.output !== undefined)
     .map((action) => ({ action, entries: recordOfAction(action)?.entries ?? [] }));
 
-  return resultPlan(step.content ?? [], recordOf(step), answered, step.start_time);
+  return resultPlan(markedContent(step), recordOf(step), answered, step.start_time);
 }
 
 // Each call's place among the recorded rows, the calls each standing row holds in its order, and the records the
@@ -485,10 +526,36 @@ export function emittedGroups<T extends { readonly line?: number }>(
 }
 
 /**
+ * Every row the trajectory's records carry beside the steps' own, in the order the writer emits them: the steps'
+ * groups as the writer lays them out (stepGroups, a notice's back among the step before's, emittedGroups), each
+ * group's carried rows ahead of it; then the rows that trailed the file. `planAt` is the plan a walk kept for the
+ * step at an index, where one holds them; the composer, holding none, builds each.
+ */
+export function sideRowsOf(
+  trajectory: TrajectoryWithSteps,
+  planAt: (index: number) => ResultPlan | undefined = () => undefined,
+): StoreRow[] {
+  const emitted = emittedGroups(
+    trajectory.steps,
+    (step, index) => {
+      const plan = planAt(index);
+
+      return stepGroups(step, plan === undefined ? undefined : { plan });
+    },
+    (_step, groups) => groups,
+  );
+
+  return [
+    ...emitted.flatMap((group) => group.entries.flatMap((entry) => entry.before)),
+    ...(recordOfTrajectory(trajectory.trajectory)?.after ?? []),
+  ];
+}
+
+/**
  * The row a turn step maps to, as the writer restores it: a person's step a user row; the harness's its summary
- * row where `injected` (the mark its texts carry) says compact summary, else the notice row `entry` holds, else
- * the attachment row `entry` holds unless the mark says meta, else a user row marked meta, as for a step from
- * elsewhere this store has no row for.
+ * row where `injected` (the mark its texts carry) says compact summary, else the notice row or the harness's own
+ * response row `entry` holds, else the attachment row `entry` holds unless the mark says meta, else a user row
+ * marked meta, as for a step from elsewhere this store has no row for.
  */
 export function turnRowOf(
   step: Step,
@@ -497,10 +564,12 @@ export function turnRowOf(
 ): TurnRow {
   if (step.source !== "system") return { kind: "user" };
   if (injected === COMPACT_SUMMARY_KIND) return { kind: COMPACT_SUMMARY_KIND };
-  if (entry !== undefined && rowKindOf(entry.row) === NOTICE_KIND) {
-    return { kind: NOTICE_KIND, entry };
+
+  const kind = entry === undefined ? undefined : rowKindOf(entry.row);
+  if (entry !== undefined && (kind === NOTICE_KIND || kind === SYNTHETIC_KIND)) {
+    return { kind, entry };
   }
-  if (entry !== undefined && entry.row.type === "attachment" && injected !== META_KIND) {
+  if (entry !== undefined && kind === "attachment" && injected !== META_KIND) {
     return { kind: "attachment", entry };
   }
 
@@ -513,6 +582,14 @@ export type Fault = string | undefined;
 /** The rows a step was read from, as its extension record holds them. */
 export function recordOf(step: Step): RowRecord | undefined {
   return inLineOrder(verbatimExtension("step", step)?.record as RowRecord | undefined);
+}
+
+/** A step's or a call's record with its entries as the document lists them, by which a path names an entry; every reader of the rows takes `recordOf` or `recordOfAction`, in file order. */
+export function recordAsListed(
+  kind: "step" | "action",
+  owner: Step | Action,
+): RowRecord | undefined {
+  return verbatimExtension(kind, owner)?.record as RowRecord | undefined;
 }
 
 /** The result row a turn was read from, after its results, by its uuid, as its `tail` names it in the shape the schema holds it to; none for a turn with rows of its own. */
@@ -581,9 +658,12 @@ export function partRecordFault(payload: unknown): Fault {
   return faultOf(PART_RECORD, payload);
 }
 
-// A transcript path under the session folder, as the reader finds one: inside subagents/, with a transcript
-// suffix, and not leaving the folder; nothing otherwise.
+// A transcript path under the session folder, as the reader finds one: well formed (the disk spells a lone
+// surrogate as U+FFFD, so two names apart only there would be one file), inside subagents/, with a transcript
+// suffix, and not leaving the folder; nothing otherwise. The name is judged as given, before a resolver spells it.
 function transcriptUnder(relative: string): string | undefined {
+  if (!relative.isWellFormed()) return undefined;
+
   const resolved = posix.resolve(ROOT, relative);
   const inside =
     resolved.startsWith(`${ROOT}/${SUBAGENTS_DIR}/`) && SESSION_FILE_SUFFIX.test(resolved);
@@ -591,19 +671,29 @@ function transcriptUnder(relative: string): string | undefined {
   return inside ? resolved.slice(ROOT.length + 1) : undefined;
 }
 
+/** Why a fresh sidechain's id, which names its file, names no transcript: a path separator, or a lone surrogate. */
+export type FreshNameFault = "separator" | "unspelled";
+
+/** The fault in `id` as a fresh sidechain's file name (`subagents/agent-<id>.jsonl`), or nothing when it names one. */
+export function freshNameFault(id: string): FreshNameFault | undefined {
+  if (id.includes("/")) return "separator";
+
+  return id.isWellFormed() ? undefined : "unspelled";
+}
+
 /**
  * Where a sidechain's transcript goes under the session's folder: its record's file past the first segment (the
  * folder's old name), else `subagents/agent-<trajectory id>.jsonl`; nothing when that path leaves the folder,
- * sits outside subagents/, or lacks a transcript suffix, which the reader would never find or the meta file
- * would overwrite, and nothing for a fresh sidechain whose id carries a path separator, since its file is named
- * by the id. The walk judges uniqueness by this and the writer writes to it.
+ * sits outside subagents/, lacks a transcript suffix, or is not well formed, which the reader would never find or
+ * the meta file would overwrite, and nothing for a fresh sidechain whose id has a fault as a name
+ * (freshNameFault). The walk judges uniqueness by this and the writer writes to it.
  */
 export function sidechainDestination(
   trajectory: TrajectoryWithSteps,
   record: TrajectoryRecord | undefined,
 ): string | undefined {
   if (record !== undefined) return transcriptUnder(record.file.split("/").slice(1).join("/"));
-  if (trajectory.trajectory_id.includes("/")) return undefined;
+  if (freshNameFault(trajectory.trajectory_id) !== undefined) return undefined;
 
   return transcriptUnder(
     posix.join(
@@ -623,7 +713,7 @@ export function trajectoryRecordFault(record: unknown, sidechain: boolean): Faul
 
   const { file } = record as TrajectoryRecord;
   if (sidechain && transcriptUnder(file.split("/").slice(1).join("/")) === undefined) {
-    return `file: a transcript under the session folder's ${SUBAGENTS_DIR}/, with a transcript suffix`;
+    return `file: a transcript under the session folder's ${SUBAGENTS_DIR}/, with a transcript suffix and a well-formed name`;
   }
 
   return undefined;

@@ -131,7 +131,12 @@ test.skipIf(installed() === undefined)(
         sessionId: first.trajectory_id,
       });
       bootstrap(binaryPath, workspace, env);
-      const files = await write(trimmed, PROFILE, { home, workspace });
+      const files = await write(trimmed, PROFILE, {
+        home,
+        osHome: home,
+        workspace,
+        tree: workspace,
+      });
       await launch.resume({
         binary,
         home,

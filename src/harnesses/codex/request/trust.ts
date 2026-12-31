@@ -3,9 +3,9 @@
 // worktree's root is its main repository's. The repository is discovered from the supplied tree, whose files the
 // harness has at the workspace, and every path git metadata names is read in the harness's coordinates.
 import { existsSync, lstatSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { repositoryDirectories, within } from "../../../shared/fs.ts";
-import { claimedPath, type Placement } from "../../contract/records.ts";
+import { claimedPath, laidPath, type Placement } from "../../contract/records.ts";
 
 // The most a `.git` file, a worktree's `gitdir` or `commondir` may hold for the trust root walk to read it
 // (`MAX_GIT_METADATA_FILE_BYTES` in `git-utils/src/trust.rs`).
@@ -31,14 +31,6 @@ function entryOf(path: string): Stats | undefined {
   } catch {
     return undefined;
   }
-}
-
-// A path as the harness names it, laid on this host: one under the workspace is under the tree, any other as it is
-// (the homes are laid apart from the tree and named by their own paths).
-function laidPath(placement: Placement, named: string): string {
-  const { tree, workspace } = placement;
-
-  return within(workspace, named) ? join(tree, relative(workspace, named)) : named;
 }
 
 // A git metadata file read as the walk reads it (`read_metadata_file`): a regular file, no link, under the size cap.

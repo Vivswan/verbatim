@@ -53,7 +53,14 @@ async function attempt(document: SessionDocument, home: string): Promise<Outcome
   try {
     return {
       kind: "written",
-      paths: (await writeChecked(document, profile(), { home, workspace: WORKSPACE })).paths,
+      paths: (
+        await writeChecked(document, profile(), {
+          home,
+          osHome: home,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        })
+      ).paths,
     };
   } catch (error) {
     if (error instanceof UnsupportedFieldsError) return { kind: "unsupported", error };

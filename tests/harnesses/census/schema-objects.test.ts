@@ -298,7 +298,7 @@ const CENSUSES: readonly Census[] = [
       `${CLAUDE_CODE}#/$defs/apiRequestBlobRow`,
       `${CLAUDE_CODE}#/$defs/compactionRecord/properties/entries/prefixItems/0/allOf/1`,
     ],
-    omits: [`${CLAUDE_CODE}#/$defs/userRow/allOf/1`, `${CLAUDE_CODE}#/$defs/sideRow/allOf/1/if`],
+    omits: [`${CLAUDE_CODE}#/$defs/sideRow/allOf/1/if`],
     reaches: [
       `${CLAUDE_CODE}#/$defs/responseRecord`,
       `${CLAUDE_CODE}#/$defs/compactionRecord`,

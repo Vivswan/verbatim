@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderProfile } from "../../../src/cli/commands/profile-show.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
+import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
-import { exampleProfile } from "../../helpers/profile/example.ts";
+import { scaled } from "../../helpers/host/constants.ts";
+import { EXAMPLE_FIELDS, exampleProfile } from "../../helpers/profile/example.ts";
 import { verbatimWith } from "../app/run.ts";
 
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
@@ -40,23 +42,29 @@ test("every section carries its data: header, prompt with slots, the two leaf li
   const settled = { kind: "atif-fields", note: "writer fresh: steps[1].stop_reason" };
   const row = { kind: "uuid", where: "prompt", span: { start: 8, end: 44 }, excerpt: "an id" };
   const leaves = {
-    unstable_leaves: ["metadata.user_id", "input[*].id"],
-    owned_leaves: ["metadata.user_id"],
+    unstable_leaves: ["body.metadata.user_id", "body.input[*].id"],
+    owned_leaves: ["body.metadata.user_id"],
   };
-  const text = renderProfile(exampleProfile(leaves, ["system"], [settled], [row]));
+  // A turn request with a query, two headers, and a body of four keys: the line counts the body's keys apart from
+  // the head.
+  const turn = {
+    query: "beta=true",
+    headers: EXAMPLE_HEAD.headers,
+    body: { ...EXAMPLE_FIELDS.request.turn.body, max_tokens: 1024 },
+  };
+  const request = { turn, compact: null };
+  const text = renderProfile(exampleProfile({ ...leaves, request }, ["system"], [settled], [row]));
   const section = (name: string): string => text.split(`\n${name}`)[1]?.split("\n\n")[0] ?? "";
 
   expect(text).toStartWith("example@1.0.0\n");
   expect(text).toMatch(/derived_exact\s+false/);
-  expect(section("prompt")).toContain("slots: cwd, model, date");
-  expect(section("prompt")).toContain(
-    "You are example, working in {cwd} on {date}.\nModel: {model}.",
-  );
-  expect(section("unstable_leaves")).toBe(" (2)\n  metadata.user_id\n  input[*].id");
-  expect(section("owned_leaves")).toBe(" (1)\n  metadata.user_id");
+  expect(section("prompt")).toContain("slots: cwd, model");
+  expect(section("prompt")).toContain("You are example, working in {cwd}.\nModel: {model}.");
+  expect(section("unstable_leaves")).toBe(" (2)\n  body.metadata.user_id\n  body.input[*].id");
+  expect(section("owned_leaves")).toBe(" (1)\n  body.metadata.user_id");
   expect(section("tools")).toMatch(/read_file\s+Read a file\./);
   expect(section("wrapping")).toContain('"Summarize the conversation so far."');
-  expect(section("request")).toMatch(/turn\s+3 wire keys/);
+  expect(section("request")).toMatch(/turn\s+4 body keys, 2 headers, query beta=true/);
   expect(section("request")).toMatch(/compact\s+none/);
   expect(section("exemplars")).toMatch(/kinds\s+user/);
   expect(section("gaps")).toMatch(/open\s+system: system differs/);
@@ -99,9 +107,10 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
     );
 
     expect(shown.code).toBe(0);
-    expect(shown.stdout).toStartWith(`${name}@9.9.9\n  model             probe-model\n`);
+    // The label column is as wide as the longest wrapping label, `first_turn.blocks_before`.
+    expect(shown.stdout).toStartWith(`${name}@9.9.9\n  model                     probe-model\n`);
     expect(named.code).toBe(0);
-    expect(named.stdout).toStartWith(`${name}@9.9.9\n  model             a-model\n`);
+    expect(named.stdout).toStartWith(`${name}@9.9.9\n  model                     a-model\n`);
     expect(missing.code).toBe(2);
     expect(missing.stderr).toMatch(
       new RegExp(
@@ -109,5 +118,5 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
       ),
     );
   },
-  20_000,
+  scaled(20_000),
 );

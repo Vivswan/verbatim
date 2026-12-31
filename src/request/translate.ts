@@ -5,6 +5,7 @@
 // record, a part kind the target cannot take, and a neutral field the target has no place for. A field the target
 // shape requires is refused, never invented.
 // jsonc-parser's main is its UMD build, whose factory requires its modules at run time, so the ESM entry.
+import { partition } from "es-toolkit";
 import { visit as scanJson } from "jsonc-parser/lib/esm/main.js";
 import { compareNumber } from "lossless-json";
 import { visit } from "tree-visit";
@@ -137,6 +138,14 @@ const SYSTEM_PART_SPELLED: readonly string[] = ["type", "text"];
 
 const OPENAI: readonly DialectName[] = ["openai-responses", "openai-chat"];
 
+// The prefix a provider names its own headers by (`anthropic-version`, `openai-beta`): a header under the source's
+// prefix has no place in another provider's shape, and the two OpenAI shapes share theirs.
+const HEADER_PREFIX: { readonly [D in DialectName]: string } = {
+  anthropic: "anthropic-",
+  "openai-responses": "openai-",
+  "openai-chat": "openai-",
+};
+
 // The params keys a dialect keeps in its extras that are the neutral field under another name: Anthropic's
 // temperature, which its Messages API no longer takes, and chat's legacy token limit; a translation reads each into
 // the neutral field where the request names none.
@@ -213,6 +222,10 @@ const CHOICE_WORDS: { readonly [W in Exclude<Choice["kind"], "named">]: string }
 
 function foreignKey({ from, to }: RuleContext): string {
   return `a key of the ${from} shape, which no rule carries into the ${to} shape`;
+}
+
+function foreignHeader(from: DialectName, to: DialectName): string {
+  return `a header of the ${from} shape, which no rule carries into the ${to} shape`;
 }
 
 function isWord(value: JsonValue): value is Exclude<Choice["kind"], "named"> {
@@ -700,6 +713,7 @@ class Translation {
       request: compact({
         ...request,
         dialect: this.#to,
+        headers: this.#headers(request.headers),
         system: system.length === 0 ? undefined : system,
         tools: tools?.length === 0 ? undefined : tools,
         messages: request.messages === undefined ? undefined : messages,
@@ -713,6 +727,20 @@ class Translation {
   #drop(keys: Keys, why: string): void {
     refuseField(this.#dropped, keys, why);
     this.#droppedPaths.add(fieldPath(...keys));
+  }
+
+  // The headers: every one but the source provider's own, named by its prefix, which no rule carries into another
+  // provider's shape; the query is the harness's and rides as given. The two OpenAI shapes share one provider.
+  #headers(headers: Request["headers"]): Request["headers"] {
+    const own = HEADER_PREFIX[this.#from];
+    if (own === HEADER_PREFIX[this.#to]) return headers;
+
+    const [foreign, kept] = partition(Object.entries(headers), ([name]) => name.startsWith(own));
+    for (const [name] of foreign) {
+      this.#drop(["headers", name], foreignHeader(this.#from, this.#to));
+    }
+
+    return Object.fromEntries(kept);
   }
 
   #respell(keys: Keys, why: string): void {

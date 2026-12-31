@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateIn, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { appendedMarkers, markedContent, markedStep } from "../../../../src/atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -637,7 +638,13 @@ function structuralMutations(step: Step, at: number, index: number): Mutation[] 
           : [],
       );
 
-      return { ...target, content: swapped, actions: byMarker.filter((a) => a !== undefined) };
+      return {
+        ...target,
+        content: swapped,
+        actions: byMarker.filter((a) => a !== undefined),
+        // A response with calls stopped to call tools (the end-state table), so its word follows the swap.
+        ...(target.stop_reason === "completed" ? { stop_reason: "tools" } : {}),
+      };
     });
   }
 
@@ -854,21 +861,14 @@ function recordBehind(item: Step | Action): RecordLike | undefined {
   return item.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record as RecordLike | undefined;
 }
 
-// The identities of a step's blocks as the writer sees them: its parts in order, then a tool_use for every action no
-// part names.
+// The identities of a step's blocks as the writer sees them: its parts in order, a tool_use for every call no part
+// names after them (markedContent).
 function liveIdentities(step: Step): string[] {
-  const parts = step.content ?? [];
-  const named = new Set(parts.flatMap((part) => (part.type === "action" ? [part.action_id] : [])));
-  const blocks = [
-    ...parts.map((part) =>
-      part.type === "action"
-        ? { type: "tool_use", id: part.action_id }
-        : { type: part.type === "reasoning" ? "thinking" : part.type },
-    ),
-    ...(step.actions ?? [])
-      .filter((action) => !named.has(action.action_id))
-      .map((action) => ({ type: "tool_use", id: action.action_id })),
-  ];
+  const blocks = markedContent(step).map((part) =>
+    part.type === "action"
+      ? { type: "tool_use", id: part.action_id }
+      : { type: part.type === "reasoning" ? "thinking" : part.type },
+  );
   const ranks = new Map<string, number>();
 
   return blocks.map((block) => identityOf(block, ranks));
@@ -914,11 +914,11 @@ function resultLine(step: Step, action: Action): number {
 }
 
 // Whether a response row of the step's own stands last in the file and carries the step's end: with no result,
-// when the response has more than one block; with results, when the record restores in place and its last row
-// sits past every result's.
+// when the response has more than one block (a call no part names is one, markedContent); with results, when the
+// record restores in place and its last row sits past every result's.
 function endCarried(step: Step): boolean {
   const answered = (step.actions ?? []).filter((action) => action.output !== undefined);
-  if (answered.length === 0) return (step.content ?? []).length > 1;
+  if (answered.length === 0) return markedContent(step).length > 1;
 
   const record = recordBehind(step);
   if (record === undefined || !restoredAsRecorded(step, record)) return false;
@@ -945,10 +945,10 @@ function readBackEnd(step: Step): string | undefined {
   return timed.toSorted((a, b) => a.line - b.line || a.sequence - b.sequence).at(-1)?.time;
 }
 
-// The paths the walk refuses on a response by what its rows would give back: a call no marker names, whole, or
-// the list when none is named; the named calls listed in another order than their markers (the calls with their
-// markers, or the step whole when nothing else is left); a false error flag on an answered call; an end no row of
-// its own carries, where it differs from the end the rows give.
+// The paths the walk refuses on a response by what its rows would give back: the calls listed in another order
+// than their markers, a call no part names standing after the content (the calls with their markers, or the step
+// whole when nothing else is left); a false error flag on an answered call; an end no row of its own carries,
+// where it differs from the end the rows give.
 function responseRefusals(step: Step, own: string): string[] {
   const parts = step.content ?? [];
   const actions = step.actions ?? [];
@@ -957,21 +957,13 @@ function responseRefusals(step: Step, own: string): string[] {
       ? [{ index, id: part.action_id }]
       : [],
   );
-  const named = new Set(markers.map((marker) => marker.id));
-  const unnamedCalls = actions.flatMap((action, k) =>
-    named.has(action.action_id) ? [] : [`${own}.actions[${k}]`],
-  );
-  const unnamed =
-    actions.length > 0 && unnamedCalls.length === actions.length
-      ? [`${own}.actions`]
-      : unnamedCalls;
-  const listed = actions
-    .filter((action) => named.has(action.action_id))
-    .map((own) => own.action_id);
   if (
     !isDeepStrictEqual(
-      listed,
-      markers.map((marker) => marker.id),
+      actions.map((action) => action.action_id),
+      [
+        ...markers.map((marker) => marker.id),
+        ...appendedMarkers(step).map((part) => part.action_id),
+      ],
     )
   ) {
     const left = parts.filter((part) => part.type !== "action").length;
@@ -989,7 +981,7 @@ function responseRefusals(step: Step, own: string): string[] {
       ? [`${own}.end_time`]
       : [];
 
-  return [...unnamed, ...flags, ...end];
+  return [...flags, ...end];
 }
 
 export function isUnderAny(path: string, roots: readonly string[]): boolean {
@@ -1130,10 +1122,10 @@ function linkRefusals(
     ...(header.parent_step_id !== undefined && held !== header.parent_step_id
       ? [`${at}parent_step_id`]
       : []),
-    // With no call standing the sidechain writes no meta file, so a retained meta goes; with one, a meta naming
-    // another call goes whole.
-    ...(held === undefined && record?.meta !== undefined ? [meta] : []),
-    ...(held !== undefined && metaCall !== undefined && metaCall !== call ? [meta] : []),
+    // With no call standing the sidechain writes no meta file, so a retained meta naming a call goes, while an
+    // unlinked one (naming none) stands; with a call standing, a meta naming another call, or none, goes whole.
+    ...(held === undefined && metaCall !== undefined ? [meta] : []),
+    ...(held !== undefined && metaCall !== call ? [meta] : []),
   ];
 }
 
@@ -1175,8 +1167,9 @@ export function exposedOf(document: SessionDocument): Step[][] {
 }
 
 // The store's own additions a reading makes where the given names none, by the record they sit in (GAPS "the
-// store's own on read back"): a step's start, end, model, and metrics, a usage's response id, and an answered
-// call's end. The expectation is the given with those taken from the reading, and nothing else.
+// store's own where the document names none"): a step's start, end, model, and metrics, a usage's response id, an
+// answered call's end, and a marker after the content for each call no part names (markedStep, the rule).
+// The expectation is the given with those taken from the reading, and nothing else.
 export function withOwn(given: Step, back: Step | undefined): Step {
   if (back === undefined) return given;
 
@@ -1201,7 +1194,12 @@ export function withOwn(given: Step, back: Step | undefined): Step {
       : action;
   });
 
-  return { ...given, ...filled, ...metrics, ...(actions === undefined ? {} : { actions }) } as Step;
+  return {
+    ...markedStep(given),
+    ...filled,
+    ...metrics,
+    ...(actions === undefined ? {} : { actions }),
+  } as Step;
 }
 
 function withLiveRecords(step: Step): Step {
@@ -1237,7 +1235,7 @@ export function conversationOf(document: SessionDocument, live = false): unknown
 
   const steps = live ? main.steps.map(withLiveRecords) : main.steps;
 
-  return composeMessages({ ...main, steps }, document.blobs, "system-turns").messages;
+  return composeMessages({ ...main, steps }, document.blobs, "system-turns", "all").messages;
 }
 
 // The positions of the trajectories `document` differs from `base` in.
@@ -1642,7 +1640,7 @@ function kindMutations(document: SessionDocument): Mutation[] {
     },
     ...[user, system].flatMap((index) => [
       added(index, "model", { name: "example-model" }),
-      added(index, "stop_reason", "end_turn"),
+      added(index, "stop_reason", "completed"),
       added(index, "metrics", { input_tokens: 1, output_tokens: 1 }),
       added(index, "actions", [{ action_id: "toolu_added", name: "Bash", arguments: {} }]),
       added(index, "end_time", "2026-03-04T09:59:59.000Z"),

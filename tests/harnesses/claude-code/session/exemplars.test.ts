@@ -2,12 +2,10 @@
 // and enough kinds that a document from another harness writes under them. An identity left in would leak the
 // probe's own ids into every written session; a kind missing would make the writer refuse a foreign document.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
-import { catalogGaps, exemplars } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
+import { exemplars } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type { Exemplars } from "../../../../src/profile/store/records.ts";
@@ -124,53 +122,42 @@ test("the system exemplar is the compaction boundary, not a notice that came bef
   });
 });
 
-test("the extracted exemplars are enough to write a document from another harness, which reads back whole", async () => {
-  const got = await exemplars(files);
+// The harness writes a response of its own when a request fails (GAPS synthetic-row), and a probe's session can
+// open with one: cloned as the assistant exemplar, its `isApiErrorMessage` flag would ride on every fresh response,
+// which then reads back as the harness's step, not the model's.
+function syntheticFirst(rows: StoreRow[]): StoreRow[] {
+  const first = rows.findIndex((row) => row.type === "assistant");
+  const response = rows[first] as StoreRow & { message: Record<string, unknown> };
+  const own: StoreRow = {
+    ...response,
+    uuid: "00000000-0000-4000-8000-0000000000e1",
+    message: {
+      ...response.message,
+      id: "00000000-0000-4000-8000-0000000000e2",
+      model: "<synthetic>",
+      content: [{ type: "text", text: "API Error: 500" }],
+    },
+    isApiErrorMessage: true,
+  };
+
+  return rows.toSpliced(first, 0, own);
+}
+
+test("the extracted exemplars are enough to write a document from another harness, which reads back whole, from the fixture and from a session opening with a response the harness made up", async () => {
   const document = foreignDocument();
   await withScratch(async (home) => {
-    const written = await writeChecked(
-      document,
-      { ...profile(), exemplars: got },
-      { home, workspace: WORKSPACE },
-    );
-    const back = (await readSession(written.paths[0] ?? "")).trajectory;
-    expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(
-      document.trajectory.trajectories[0]?.steps.map((step) => step.source),
-    );
+    const sets = [await exemplars(files), await exemplarsOf(home, syntheticFirst)];
+    for (const [index, got] of sets.entries()) {
+      const under = join(home, `written-${index}`);
+      const written = await writeChecked(
+        document,
+        { ...profile(), exemplars: got },
+        { home: under, osHome: under, workspace: WORKSPACE, tree: WORKSPACE },
+      );
+      const back = (await readSession(written.paths[0] ?? "")).trajectory;
+      expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(
+        document.trajectory.trajectories[0]?.steps.map((step) => step.source),
+      );
+    }
   });
-});
-
-// The fixture session ran under a model the binary knows no row for (its model attachment names no marketing name);
-// a copy whose row names one is the control.
-test("the catalog gap: a session whose model row names no marketing name yields the published-catalog gap naming the model, one that names it yields none", async () => {
-  expect(await catalogGaps(files)).toEqual([
-    {
-      kind: "published-catalog",
-      note: expect.stringContaining("no row for the model example-model"),
-    },
-  ]);
-
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-catalog-"));
-  const known = join(scratch.path, `${SESSION_ID}.jsonl`);
-  writeFileSync(
-    known,
-    readFileSync(FULL_SESSION, "utf8").replace(
-      '"marketingName":null',
-      '"marketingName":"Example 1"',
-    ),
-  );
-  expect(await catalogGaps({ sessionId: SESSION_ID, paths: [known] })).toEqual([]);
-
-  // No model row at all: nothing observed, said so rather than passed as a match.
-  const rowless = join(scratch.path, "rowless.jsonl");
-  writeFileSync(
-    rowless,
-    readFileSync(FULL_SESSION, "utf8")
-      .split("\n")
-      .filter((line) => !line.includes('"attachment":{"type":"model"'))
-      .join("\n"),
-  );
-  expect(await catalogGaps({ sessionId: SESSION_ID, paths: [rowless] })).toEqual([
-    { kind: "published-catalog", note: expect.stringContaining("unmeasured") },
-  ]);
 });

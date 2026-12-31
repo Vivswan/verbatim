@@ -3,7 +3,9 @@
 // and exits. It renders the same assembly the derivation uses, so the two agree by construction.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 import { dirname, resolve } from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import writeFileAtomic from "write-file-atomic";
@@ -15,13 +17,14 @@ import {
   type Step,
 } from "../../../atif/document/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
-import { realInside } from "../../../sandbox/process/util.ts";
+import { realInside } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { Turn } from "../../contract/records.ts";
 import {
   ENDPOINT_VAR,
   EXAMPLE_COMPACTION_PROMPT,
+  EXAMPLE_HEAD,
   EXAMPLE_NAME,
   EXAMPLE_PROMPT,
   EXAMPLE_SCRIPT,
@@ -38,7 +41,6 @@ import { placedAs } from "../session/locate.ts";
 import { parseSessionFile } from "../session/read.ts";
 import { renderSessionFile } from "../session/write.ts";
 
-const API_VERSION_HEADER = "2023-06-01";
 const PLACEHOLDER_KEY = "example";
 const TOOL_USE_STOP = "tool_use";
 const COMPACTION_TRIGGER = "manual";
@@ -65,6 +67,19 @@ export interface ScriptRun {
   readonly workspace: string;
   readonly version: string;
 }
+
+/** What one post came back with: the status, and the text of the reply. */
+export interface Answer {
+  readonly status: number;
+  readonly text: string;
+}
+
+/** What carries one request to the endpoint: its URL, the headers (the key among them), and the body's text. */
+export type Send = (
+  url: URL,
+  headers: Readonly<Record<string, string>>,
+  body: string,
+) => Promise<Answer>;
 
 interface ToolUse {
   readonly id: string;
@@ -121,21 +136,39 @@ function parseReply(body: unknown): Reply {
   return { text: texts.join(""), calls, stop };
 }
 
-async function post(endpoint: string, body: JsonObject): Promise<Reply> {
-  const response = await fetch(new URL(anthropic.path, endpoint), {
-    method: "POST",
-    headers: {
-      "content-type": anthropic.contentType,
-      "x-api-key": PLACEHOLDER_KEY,
-      "anthropic-version": API_VERSION_HEADER,
-    },
-    body: JSON.stringify(body),
+function responseOf(
+  url: URL,
+  headers: Readonly<Record<string, string>>,
+  body: string,
+): Promise<IncomingMessage> {
+  return new Promise((settle, reject) => {
+    const client = httpRequest(url, { method: "POST", headers }, settle);
+    client.on("error", reject);
+    client.end(body);
   });
-  if (!response.ok) {
-    throw new Error(`${response.status} from ${response.url}: ${await response.text()}`);
+}
+
+/**
+ * The script's own transport, node's http client: it sends the headers given and the connection's own, where fetch
+ * would add a user agent and an accept of the runtime's, so the head on the wire is EXAMPLE_HEAD and a profile
+ * measures nothing of the runtime. A test double posts through another `Send` to vary what the wire carries.
+ */
+export const sendOverHttp: Send = async (url, headers, body) => {
+  const response = await responseOf(url, headers, body);
+
+  return { status: response.statusCode ?? 0, text: await text(response) };
+};
+
+async function post(endpoint: string, body: JsonObject, send: Send): Promise<Reply> {
+  // The route goes after the endpoint as given, path and all, as a harness appends its own.
+  const url = new URL(`${endpoint.replace(/\/+$/, "")}${anthropic.path}`);
+  const headers = { ...EXAMPLE_HEAD.headers, "x-api-key": PLACEHOLDER_KEY };
+  const answer = await send(url, headers, JSON.stringify(body));
+  if (answer.status < 200 || answer.status >= 300) {
+    throw new Error(`${answer.status} from ${url}: ${answer.text}`);
   }
 
-  return parseReply(await response.json());
+  return parseReply(JSON.parse(answer.text));
 }
 
 function runTool(call: ToolUse, workspace: string): Pick<Action, "output" | "errored"> {
@@ -298,7 +331,7 @@ function parseRun(
  * @throws {Error} the session is unreadable, neither it nor the environment names a model, or the endpoint
  *   refused a request
  */
-export async function runScript(run: ScriptRun): Promise<void> {
+export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Promise<void> {
   if (run.turn.type === "user" && run.turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {
     process.stdout.write(`${run.turn.text}: answered by the example itself, no model call\n`);
     return;
@@ -312,12 +345,14 @@ export async function runScript(run: ScriptRun): Promise<void> {
   let reply = await post(
     run.endpoint,
     anthropic.render(requestOf(document, framing, run.turn, model)),
+    send,
   );
   document = withSteps(document, turnSteps(run.turn, reply, run.workspace));
   while (run.turn.type === "user" && reply.stop === TOOL_USE_STOP) {
     reply = await post(
       run.endpoint,
       anthropic.render(requestOf(document, framing, undefined, model)),
+      send,
     );
     document = withSteps(document, [agentStep(reply, run.workspace)]);
   }
@@ -329,7 +364,8 @@ export async function runScript(run: ScriptRun): Promise<void> {
 
 /**
  * The script's entry: one invocation read off `argv`, `env`, and the working directory; `--version` prints the
- * version this program runs as, the shipped one by default, the fetched one when a launcher says so.
+ * version this program runs as, the shipped one by default, the fetched one when a launcher says so; `send` is
+ * the transport, the script's own unless a test double passes another.
  *
  * @throws {Error} the flags are not one session with either a text or a compaction, or `--version` beside them, or the endpoint is unset
  */
@@ -338,6 +374,7 @@ export async function main(
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
   version: string = EXAMPLE_VERSION,
+  send: Send = sendOverHttp,
 ): Promise<void> {
   const { values } = parseArgs({ args: [...argv], options: FLAGS, strict: true });
   if (values.version === true) {
@@ -349,7 +386,7 @@ export async function main(
     return;
   }
 
-  await runScript(parseRun(values, env, cwd, version));
+  await runScript(parseRun(values, env, cwd, version), send);
 }
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {

@@ -103,6 +103,18 @@ export function openBlobDirectory(path: string): BlobStore {
   };
 }
 
+/** The store over blobs held in memory, each verified against the digest that names it as a stored one is. */
+export function blobStoreOf(blobs: Blobs): BlobStore {
+  return {
+    get(digest) {
+      const bytes = blobs.get(digest);
+      if (bytes === undefined) return undefined;
+
+      return verified(bytes, digest, "the blob given");
+    },
+  };
+}
+
 /**
  * Stores `blobs` in the blobs/ tree beside the .atif.jsonl at `path`, each at its content-addressed path; nothing is
  * written until every digest holds.

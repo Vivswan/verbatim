@@ -3,17 +3,20 @@
 // the request it would send.
 // The reference grammar is here too, because a printed reference names the directory a profile is cached under.
 
-import { relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, omit } from "es-toolkit";
+import { difference, omit, pick, trimEnd } from "es-toolkit";
 import type { Blobs } from "../../atif/document/blobs.ts";
-import { rootTrajectory } from "../../atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import {
   type AtifTrajectory,
   type Extensible,
   type ExtensionRecord,
   type Session,
   type SessionRecord,
+  type Step,
+  type Trajectory,
+  type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../atif/document/records.ts";
 import { compareTimestamps, isTimestamp, parseTimestamp } from "../../atif/document/util.ts";
@@ -22,7 +25,6 @@ import { hydrate } from "../../atif/v2/hydrate.ts";
 import type { ProbeSuite } from "../../profile/probe/runner/records.ts";
 import type {
   Exemplars,
-  Gap,
   Profile,
   SlotName,
   SlotSites,
@@ -48,6 +50,7 @@ import {
   pathOfKeys,
   pathUnder,
   type Removed,
+  rootIndex,
   SESSION,
   SESSION_ID,
   SESSIONS,
@@ -56,6 +59,7 @@ import {
   strictlyUnder,
   stripFields,
   TRAJECTORIES,
+  TRAJECTORY_ID,
   trajectoryKeys,
   valueAt,
 } from "./paths.ts";
@@ -93,8 +97,9 @@ export const OWN_HEADER = [
 
 /**
  * The header fields the ATIF layer fills from the steps on every file that declares none: a declared value equal
- * to that derivation says nothing a store lacks, so every writer passes it, and one that differs is refused, since
- * no store keeps a status or a rollup of its own and the next file would say the derivation instead.
+ * to what the next file would say passes, and one that differs is refused. For most stores that is the derivation,
+ * since they keep no status or rollup of their own; a store whose kept record settles a status (an end event) gives
+ * it to `refuseDerived` through its hook, and the declared value is held to that first.
  */
 export const DERIVED_HEADER = ["status", "final_metrics"] as const;
 
@@ -127,7 +132,7 @@ export const RECORD_KEYS: readonly FieldKey[] = [
 ];
 
 const DERIVED =
-  "the file derives it (a header's from its steps, a session's from the trajectories that name it), and this value differs from that derivation";
+  "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation";
 
 const ENCODED_NUMBER =
   "a number no store's encoding gives back as given: not finite, a negative zero, or an integer past 2^53 - 1";
@@ -152,6 +157,14 @@ export const EMPTY_EXTENSIONS =
 
 const ENCODED_TEXT =
   "a string that is not well formed (a lone surrogate), which no encoding gives back as given";
+
+/**
+ * Why a trajectory id holding a lone surrogate is refused by a store that hashes it (uuid v5 to a session or
+ * thread id when it is no UUID), keys a session by it, or spells it into a file name: none gives such an id back.
+ * A store that mints an id in its place never asks.
+ */
+export const UNSPELLED_ID =
+  "the id is not well formed (a lone surrogate), and the store hashes it or spells it as a name, neither of which gives it back";
 
 // The fraction digits a store's count of a time keeps.
 const COUNT_DIGITS: Readonly<Record<TimeCount, number>> = { milliseconds: 3, nanoseconds: 9 };
@@ -281,6 +294,12 @@ export interface SessionTarget {
   readonly workspace: string;
 }
 
+/** The profiles under the model strings a store's writer names from the document it admitted, by string. */
+export type RecordedProfiles = ReadonlyMap<string, Profile>;
+
+/** The read of `RecordedProfiles` under the model strings a store's writer names, bound by the caller to its store and cache; a store composing no request index never asks. */
+export type ProfilesUnder = (models: readonly string[]) => Promise<RecordedProfiles>;
+
 /**
  * The three roots a run has: the session's home and workspace, and the OS home the harness reads by `HOME` (its
  * `~/...` paths). A harness whose default store hangs from `HOME` has one directory under both names; neither ever
@@ -327,12 +346,38 @@ export function claimedPath(placement: Placement, path: string): string {
   return workspace.endsWith(sep) ? `${workspace}${under}` : `${workspace}${sep}${under}`;
 }
 
+/**
+ * The path on this host holding what the harness names at `named`: one spelled under the workspace's recorded
+ * spelling is the tree's (a trailing separator on the workspace changes nothing; a `..` in it is kept as spelled,
+ * never collapsed ahead of the links the kernel would follow); any other path as it is, a path under a home that
+ * sits inside the workspace included, since the homes are laid apart from the tree and named by their own paths.
+ * The inverse of `claimedPath`.
+ */
+export function laidPath(placement: Placement, named: string): string {
+  const { tree, workspace } = placement;
+  const root = trimEnd(workspace, sep) || sep;
+  if (!within(root, named)) return named;
+
+  const homes = [placement.home, placement.osHome];
+  if (homes.some((home) => home !== root && within(root, home) && within(home, named)))
+    return named;
+
+  const under = relative(root, named);
+
+  return under === "" ? tree : join(tree, under);
+}
+
 /** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which is laid whole. */
 export type HomeRoot = "home" | "osHome";
 
-/** A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists. */
+/**
+ * A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists.
+ * `at` is where the entry sits under its root in another placement, for the one kind of entry that moves with the
+ * placement (a memory file under the workspace's slug); absent, the same path in every placement.
+ */
 export interface HomePath extends PlacementPath {
   readonly root: HomeRoot;
+  at?(placement: Placement): string;
 }
 
 /**
@@ -453,24 +498,44 @@ export interface SessionStore {
   /** The files under `home` that hold the session with `id`, as they are now; none when it is not written yet. */
   files(home: string, id: string): readonly string[];
 
+  /**
+   * Lays a session file the harness itself wrote at `file` into `home`, where `read`, `pick`, and the harness's own
+   * resume find it, with what belongs to the session beside the file (a folder of subagents, a brain mirror, a
+   * database's sidecars and blobs); nothing already under `home` is overwritten.
+   *
+   * @throws {Error} the file is no session file this store lays, by its name or its first lines, or its place is taken
+   */
+  lay(file: string, home: string): Promise<void>;
+
   /** One pass of this store's walk: every field of the document it has no place for, by path, from which `write` builds its refusal. */
   walk: SessionWalk;
 
-  /** Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's exemplars. */
-  write(document: SessionDocument, profile: Profile, target: SessionTarget): Promise<SessionFiles>;
+  /**
+   * Admits the document for `write` under `target` with the profile's exemplars, or throws what `write` throws
+   * before it creates anything: its refusal, every field at once, or the document no drop makes writable. `write`
+   * runs it first, and `reduceSession` runs it alone, so a derived request learns the document as written with
+   * nothing on disk.
+   */
+  admit(document: SessionDocument, profile: Profile, target: SessionTarget): void;
+
+  /**
+   * Writes the document as a session under `placement.home` claiming `placement.workspace`, cloning the profile's
+   * exemplars, a writer that inspects the workspace's files reading them under `placement.tree`; `profilesUnder` reads the profile under each model string the store's records say a request went out
+   * under, asked once the document is admitted, so a store composing the document's request index composes each
+   * request under the string it records.
+   */
+  write(
+    document: SessionDocument,
+    profile: Profile,
+    placement: Placement,
+    profilesUnder: ProfilesUnder,
+  ): Promise<SessionFiles>;
 
   /**
    * Reads the probe's own session files and returns one record of each kind the writer clones, identity fields
    * blanked. The build stores the result under `Profile.exemplars`.
    */
   exemplars(files: SessionFiles): Promise<Exemplars>;
-
-  /**
-   * What the probe's session files show that the build cannot settle: a gap per fact, which the build lists under
-   * the profile's unverified kinds and notices (a model the harness carries no row for, whose shape a catalog it
-   * fetches outside the fence could change). Absent where a store records nothing of the kind.
-   */
-  unverified?(files: SessionFiles): Promise<readonly Gap[]>;
 }
 
 /**
@@ -493,27 +558,34 @@ export interface Harness {
   readonly providers?: readonly HarnessProvider[];
 
   /**
-   * The slots this harness may print in a request: what the finder searches for and a request fills. A slot outside
-   * the list is never searched for, so a word of its prose that spells the value (`false` in a tool's description)
-   * stays a word, and a profile that marks it is refused at fill.
+   * The slots this harness prints in a request: what the finder marks at the sites `slotSite` declares and a request
+   * fills. A slot outside the list is marked nowhere, so a word of its prose that spells the value (`false` in a
+   * tool's description) stays a word, and a profile that marks it is refused at fill; a name slot's value the build
+   * finds outside the declared sites, listed or not, is reported as an `undeclared-site` row.
    */
   readonly slots: readonly SlotName[];
 
   /**
    * The paths under the placement's two homes this harness reads for a request, each a file or a directory read
-   * whole: what a live run lays into the sandbox from a caller's homes and what `deriveRequest` reads, so nothing
-   * else under a home is ever opened. The workspace is the session's cwd and is laid whole.
+   * whole: the names it knows by rule, and the files the home's own configuration names relative to itself, read
+   * from the placement given. What a live run lays into the sandbox from a caller's homes (each entry at `at` of
+   * the sandbox's placement, else at its own path) and what `deriveRequest` reads, so nothing else under a home is
+   * ever opened. The workspace is the session's cwd and is laid whole.
+   *
+   * @throws {Error} the configuration names a relative path that walks out of its home, which the sandbox lays nothing of
    */
   placementPaths(placement: Placement): readonly HomePath[];
 
   /**
    * Where and how this harness prints a declared slot's canonical value: the text as it spells it (a date as
-   * `Sun Dec 27 2026`, a git state as `yes`) and what it prints just before it (`Is directory a git repo: `),
-   * empty for a path it prints in many places; a second spelling (a workspace as its folder slug) is one more site
-   * under a `form`. The finder marks each spelling at its site alone and the derive fills with it; with no
-   * `slotSite`, the value itself is searched for and filled wherever it stands as a whole word.
+   * `Sun Dec 27 2026`, a git state as `yes`), what it prints just before it (`Is directory a git repo: `), or the
+   * wire leaf it fills with it (`model`); a second spelling (a workspace as its folder slug) is one more site under
+   * a `form`. The finder marks each spelling at its sites alone and the derive fills with it. A path slot's site may
+   * be bare (empty `before`, no `at`), since a path is printed wherever it is referred to and the build's paths are
+   * the sandbox's own; a name or word slot's bare site is refused, since a value equal to a literal the request
+   * carries (a model string spelling a tag name or an item type) would mark the literal away.
    */
-  slotSite?(name: SlotName, value: string): SlotSites;
+  slotSite(name: SlotName, value: string): SlotSites;
 
   /**
    * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text
@@ -583,13 +655,34 @@ export function printHarnessRef(ref: HarnessRef): string {
 }
 
 /**
+ * The verified version as every refusal and notice names it, a reference the caller can name next: `the verified
+ * version is <name>@<version>`. A caller who read it never opens GAPS.md for the version.
+ */
+export function verifiedClause(plugin: Pick<Harness, "name" | "verifiedVersion">): string {
+  return `the verified version is ${printHarnessRef({ name: plugin.name, version: plugin.verifiedVersion })}`;
+}
+
+/** `verifiedClause` for a line about `version` when it is another than the verified one; nothing at the verified version, which the line names already. */
+export function verifiedClauseFor(
+  plugin: Pick<Harness, "name" | "verifiedVersion">,
+  version: string,
+): string | undefined {
+  return version === plugin.verifiedVersion ? undefined : verifiedClause(plugin);
+}
+
+/**
  * The version a reference naming none means: the installed binary's.
  *
- * @throws {Error} no binary is installed, naming the `<name>@<version>` form to use instead
+ * @throws {Error} no binary is installed, naming the `<name>@<version>` form to use instead and the verified version
  */
-export function installedVersion(ref: HarnessRef, installed: Binary | undefined): string {
+export function installedVersion(
+  plugin: Pick<Harness, "name" | "verifiedVersion">,
+  installed: Binary | undefined,
+): string {
   if (installed === undefined) {
-    throw new Error(`no installed ${ref.name} binary; name a version as ${ref.name}@<version>`);
+    throw new Error(
+      `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; ${verifiedClause(plugin)}`,
+    );
   }
 
   return installed.version;
@@ -912,46 +1005,48 @@ export function withDropped(error: unknown, dropped: readonly UnsupportedField[]
 }
 
 /**
- * What a write less the writer's refusal came to: the files, the document as written, the fields dropped, and the
- * element each list lost, which `keysBefore` reads a path on the document as written back through.
+ * What the store makes of the document less its writer's refusal: the document as the store writes it, the fields
+ * dropped, and the element each list lost, which `keysBeforeRemoval` reads a path on the document as written back
+ * through.
  */
-export interface DroppedWrite {
-  readonly written: SessionFiles;
+export interface Reduced {
   readonly document: SessionDocument;
   readonly dropped: readonly UnsupportedField[];
   readonly removed: Removed;
 }
 
-// The write as the writer takes it, whole: nothing dropped, nothing removed.
-async function writeWhole(
-  plugin: Pick<Harness, "session">,
-  document: SessionDocument,
-  profile: Profile,
-  target: SessionTarget,
-): Promise<DroppedWrite> {
-  const written = await plugin.session.write(document, profile, target);
+/** What a write less the writer's refusal came to: the reduction, and the files written. */
+export interface DroppedWrite extends Reduced {
+  readonly written: SessionFiles;
+}
 
-  return { written, document, dropped: [], removed: new Map() };
+/** A reduction and what the attempt on its document gave: nothing for an admission, the files for a write. */
+interface Attempted<T> extends Reduced {
+  readonly outcome: T;
+}
+
+// The document as the store takes it whole: nothing dropped, nothing removed.
+function whole(document: SessionDocument): Reduced {
+  return { document, dropped: [], removed: new Map() };
 }
 
 /**
- * Write the document through the store less what its writer refuses: whole when the writer takes it, else less
- * exactly the paths the refusal named, the one drop `to` and `request` take with `--drop-unsupported` and the build
- * shares.
+ * `attempt` on the document whole, else less exactly the paths its refusal named, the one drop `to` and `request`
+ * take with `--drop-unsupported` and the build shares; the store's admission and its write refuse alike, so either
+ * is the attempt.
  *
  * @throws {Error} the writer's defect: a refusal naming a path the document does not hold, before any drop
- * @throws {WriteAfterDropError} the write less the dropped fields failed, a second refusal as the writer's defect
- * @throws whatever else the first write throws, as it throws it
+ * @throws {WriteAfterDropError} the attempt less the dropped fields failed, a second refusal as the writer's defect
+ * @throws whatever else the first attempt throws, as it throws it
  */
-export async function writeLessRefused(
-  plugin: Pick<Harness, "name" | "session">,
+async function lessRefused<T>(
+  plugin: Pick<Harness, "name">,
   document: SessionDocument,
-  profile: Profile,
-  target: SessionTarget,
-): Promise<DroppedWrite> {
+  attempt: (document: SessionDocument) => Promise<T>,
+): Promise<Attempted<T>> {
   let refusal: UnsupportedFieldsError;
   try {
-    return await writeWhole(plugin, document, profile, target);
+    return { ...whole(document), outcome: await attempt(document) };
   } catch (error) {
     if (!(error instanceof UnsupportedFieldsError)) throw error;
     refusal = error;
@@ -969,9 +1064,7 @@ export async function writeLessRefused(
   const { document: trajectory, removed } = stripFields(document.trajectory, refusal.paths);
   const reduced = { ...document, trajectory };
   try {
-    const written = await plugin.session.write(reduced, profile, target);
-
-    return { written, document: reduced, dropped: refusal.fields, removed };
+    return { document: reduced, dropped: refusal.fields, removed, outcome: await attempt(reduced) };
   } catch (error) {
     const message =
       error instanceof UnsupportedFieldsError
@@ -982,22 +1075,73 @@ export async function writeLessRefused(
 }
 
 /**
+ * The document as `to` would write it under the same profile, nothing written: the store's admission, or with `drop`
+ * the fields it refused dropped first through the one drop `writeSession` takes, so a derived `request` reads the
+ * document the written session would hold and refuses, drops, and names an unwritable document as `to` does.
+ *
+ * @throws {UnsupportedFieldsError} the store refused and dropping was not asked for
+ * @throws {UnwritableDocumentError} no drop makes the document writable for the store
+ * @throws as `writeLessRefused` otherwise
+ */
+export async function reduceSession(
+  plugin: Pick<Harness, "name" | "session">,
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+  drop: boolean,
+): Promise<Reduced> {
+  const admit = async (reduced: SessionDocument) => plugin.session.admit(reduced, profile, target);
+  if (!drop) {
+    await admit(document);
+
+    return whole(document);
+  }
+
+  const { outcome: _admitted, ...reduced } = await lessRefused(plugin, document, admit);
+
+  return reduced;
+}
+
+/**
+ * Write the document through the store less what its writer refuses: whole when the writer takes it, else less
+ * exactly the paths the refusal named, through the one drop.
+ *
+ * @throws as `lessRefused`
+ */
+export async function writeLessRefused(
+  plugin: Pick<Harness, "name" | "session">,
+  document: SessionDocument,
+  profile: Profile,
+  placement: Placement,
+  profilesUnder: ProfilesUnder,
+): Promise<DroppedWrite> {
+  const { outcome: written, ...reduced } = await lessRefused(plugin, document, (reduced) =>
+    plugin.session.write(reduced, profile, placement, profilesUnder),
+  );
+
+  return { ...reduced, written };
+}
+
+/**
  * The session written as `to` writes it, the one rule `to` and `request` share: the writer's own refusal, or with
  * `drop` the fields it refused dropped first, through `writeLessRefused`.
  *
  * @throws {UnsupportedFieldsError} the writer refused and dropping was not asked for; nothing is written
  * @throws as `writeLessRefused` otherwise
  */
-export function writeSession(
+export async function writeSession(
   plugin: Pick<Harness, "name" | "session">,
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  placement: Placement,
+  profilesUnder: ProfilesUnder,
   drop: boolean,
 ): Promise<DroppedWrite> {
-  return drop
-    ? writeLessRefused(plugin, document, profile, target)
-    : writeWhole(plugin, document, profile, target);
+  if (drop) return writeLessRefused(plugin, document, profile, placement, profilesUnder);
+
+  const written = await plugin.session.write(document, profile, placement, profilesUnder);
+
+  return { ...whole(document), written };
 }
 
 // The document as the ATIF layer derives it from the steps and the lineage alone: each header less the layer's own
@@ -1059,6 +1203,21 @@ function refuseAbove(
 }
 
 /**
+ * What a store itself gives back of one trajectory's derived fields: `steps`, its steps as the written file reads
+ * them back (a dropped stop reason filled with the store's own, its lines' times), which every derivation then
+ * counts from; `header`, the fields its kept record settles or its writer chooses: a `start_time` the writer puts
+ * on the file, which the derivation counts from, and a status from an end event, which a declared value is held
+ * to before the derivation.
+ */
+export interface StoreView {
+  readonly steps?: readonly Step[];
+  readonly header?: Partial<Pick<Trajectory, (typeof DERIVED_HEADER)[number] | "start_time">>;
+}
+
+/** A store's view of each trajectory the document keeps, read once per trajectory; the default views the document as given. */
+export type StoreViewOf = (entry: TrajectoryWithSteps) => StoreView;
+
+/**
  * Name each derived field a record declares with a value other than the file would derive once the fields `out`
  * already names are dropped: a trajectory header's status and rollup (DERIVED_HEADER), a session record's times
  * and rollup (SESSION_DERIVED, from the trajectories that name the session). A drop that takes a stop reason or a
@@ -1066,33 +1225,62 @@ function refuseAbove(
  * refused whole is not looked at. A field named whole takes with it what the earlier rules named beneath it (a
  * leaf of its extensions, say), so nothing in `out` sits under another path.
  */
-export function refuseDerived(out: UnsupportedField[], document: AtifTrajectory): void {
+export function refuseDerived(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  viewOf: StoreViewOf = () => ({}),
+): void {
   const { document: kept, removed } = stripFields(
     document,
     out.map((field) => field.path),
   );
   // Each kept record's place on the document as given, the records dropped whole counted back in.
   const before = keysBeforeRemoval(removed);
-  const derived = derivedDocument(kept);
+  // The document as the file gives it back: each trajectory's steps and start as the store views them, so the
+  // session's start and every rollup count from what the file will hold.
+  const views = kept.trajectories.map((entry) => viewOf(entry));
+  const readBack = {
+    ...kept,
+    trajectories: kept.trajectories.map((entry, index) => ({
+      ...entry,
+      trajectory: { ...entry.trajectory, ...pick(views[index]?.header ?? {}, ["start_time"]) },
+      steps: views[index]?.steps ?? entry.steps,
+    })),
+  };
+  const derived = derivedDocument(readBack);
   for (const [index, entry] of kept.trajectories.entries()) {
     const [, given] = before([TRAJECTORIES, index]);
-    const at = trajectoryKeys(document, given as number);
-    const header = derived.trajectories[index]?.trajectory;
-    for (const key of DERIVED_HEADER) {
-      const declared = entry.trajectory[key];
-      if (declared !== undefined && !derivedAlike(declared, header?.[key])) {
-        refuseAbove(out, document, [...at, key], DERIVED);
-      }
-    }
+    const expected = { ...derived.trajectories[index]?.trajectory, ...views[index]?.header };
+    refuseDerivedFields(out, document, trajectoryKeys(document, given as number), {
+      declared: entry.trajectory,
+      expected,
+      keys: DERIVED_HEADER,
+    });
   }
   for (const [index, record] of kept.sessions.entries()) {
-    const at = [...before([SESSIONS, index]), SESSION];
-    const session = derived.sessions[index]?.session;
-    for (const key of SESSION_DERIVED) {
-      const declared = record.session[key];
-      if (declared !== undefined && !derivedAlike(declared, session?.[key])) {
-        refuseAbove(out, document, [...at, key], DERIVED);
-      }
+    refuseDerivedFields(out, document, [...before([SESSIONS, index]), SESSION], {
+      declared: record.session,
+      expected: derived.sessions[index]?.session ?? {},
+      keys: SESSION_DERIVED,
+    });
+  }
+}
+
+/** One record's derived fields: each `keys` member `declared` carries with another value than `expected` holds, named whole under `at`. */
+function refuseDerivedFields<K extends string>(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  at: readonly FieldKey[],
+  record: {
+    readonly declared: Partial<Record<K, unknown>>;
+    readonly expected: Partial<Record<K, unknown>>;
+    readonly keys: readonly K[];
+  },
+): void {
+  for (const key of record.keys) {
+    const declared = record.declared[key];
+    if (declared !== undefined && !derivedAlike(declared, record.expected[key])) {
+      refuseAbove(out, document, [...at, key], DERIVED);
     }
   }
 }
@@ -1405,6 +1593,32 @@ export function refuseEncoding(
   }
 }
 
+/**
+ * The positions among `carried` whose trajectory id is not well-formed UTF-16 (`String.prototype.isWellFormed`),
+ * for a store that keys a child by its id to refuse whole with `UNSPELLED_ID` where its order meets them (a store
+ * judging a child at the name it mints passes none); the root's such id, which no drop removes, is the writer's
+ * own error at its path.
+ *
+ * @throws {UnwritableDocumentError} the root trajectory's id is not well formed, or the document holds no trajectory
+ */
+export function unspelledIds(
+  document: AtifTrajectory,
+  harness: string,
+  carried: Iterable<number> = [],
+): ReadonlySet<number> {
+  const root = rootIndex(document);
+  const unspelled = (index: number): boolean =>
+    document.trajectories[index]?.trajectory_id.isWellFormed() === false;
+  if (unspelled(root)) {
+    throw new UnwritableDocumentError(UNSPELLED_ID, {
+      harness,
+      path: pathOfKeys(document, [TRAJECTORIES, root, TRAJECTORY_ID]),
+    });
+  }
+
+  return new Set([...carried].filter(unspelled));
+}
+
 // A container the pass's drops would leave empty: a list or record under a step or a header (never the step, the
 // header, or a record list itself) whose every element or own key the pass names.
 function emptiedBy(
@@ -1620,4 +1834,23 @@ export function refusalOf(
   return named.length === 0
     ? undefined
     : new UnsupportedFieldsError(harness, withoutDescendants(document, named));
+}
+
+/**
+ * Admit the document bound for `target` by the store's walk alone, run to its fixed point on the document with its
+ * blobs: the admission a writer with no rule past its walk opens with.
+ *
+ * @throws {UnsupportedFieldsError} the walk named a field, every one at once by its path
+ * @throws whatever the walk throws, a document no drop makes writable included
+ */
+export function admitByWalk(
+  harness: string,
+  walk: SessionWalk,
+  document: SessionDocument,
+  target: SessionTarget,
+): void {
+  const refusal = refusalOf(harness, document.trajectory, (reduced) =>
+    walk({ ...document, trajectory: reduced }, target),
+  );
+  if (refusal !== undefined) throw refusal;
 }

@@ -6,8 +6,11 @@
 // `request` writes by too.
 import { modelOf, rootTrajectory } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
-import { readAtifFile } from "../atif/v2/read.ts";
-import { type UnsupportedField, writeSession } from "../harnesses/contract/records.ts";
+import {
+  type SessionDocument,
+  type UnsupportedField,
+  writeSession,
+} from "../harnesses/contract/records.ts";
 import { PROBE_MODEL } from "../profile/store/records.ts";
 import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
@@ -17,14 +20,18 @@ import {
   type Notice,
   pluginOf,
   profileFor,
+  profilesUnder,
   type ResolvedHarness,
   SILENT,
 } from "./harnesses.ts";
 
-/** What `to` runs with: the settled harness, the ATIF file, and the home the session lands in. */
+/**
+ * What `to` runs with: the settled harness, the trajectory as an ATIF file's path or as the document `from` gives
+ * (read as a file written from it would be), and the home the session lands in.
+ */
 export interface ToOptions {
   readonly harness: ResolvedHarness;
-  readonly atif: string;
+  readonly atif: string | SessionDocument;
   readonly home: string;
   readonly workspace?: string;
   readonly dropUnsupported?: boolean;
@@ -72,29 +79,35 @@ export function workspaceOf(given: string | undefined, document: AtifTrajectory)
  * @throws {UnwritableDocumentError} no drop would make the document writable for the store; nothing is written
  * @throws {WriteAfterDropError} the fields were dropped and the write still failed
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
- * @throws {Error} the harness names no plug-in, the file does not read, or no binary can build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
+ * @throws {AtifError} the file or the document breaks a rule of ATIF, or a blob does not hash to its digest
+ * @throws {Error} the harness names no plug-in, or no binary can build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
  */
 export async function to(options: ToOptions): Promise<ToResult> {
   const notice = options.notice ?? SILENT;
   const plugin = pluginOf(options.harness);
   // The document and its root come before the profile, so a document with no trajectory is the unwritable error
   // on every path, a missing profile notwithstanding.
-  const session = sessionOf(await readAtifFile(options.atif));
+  const session = await sessionOf(options.atif);
   rootTrajectory(session.trajectory);
-  // The profile of the model the document names, as `request` reads it; the probe name when it names none.
-  const profile = await profileFor(
-    options.harness,
-    modelOf(session.trajectory) ?? PROBE_MODEL,
-    options.isolate ?? "auto",
-    notice,
-  );
+  // The profile of the model the document names, as `request` reads it, the probe name when it names none; the
+  // store reads one under each string its request index records through `under`, once it admits the document.
+  const fence = options.isolate ?? "auto";
+  const model = modelOf(session.trajectory) ?? PROBE_MODEL;
+  const profile = await profileFor(options.harness, model, fence, notice);
+  const under = profilesUnder(options.harness, profile, fence, notice);
   const workspace = workspaceOf(options.workspace, session.trajectory);
-  const placement = { home: options.home, workspace: workspace.path };
+  const placement = {
+    home: options.home,
+    osHome: options.home,
+    workspace: workspace.path,
+    tree: workspace.path,
+  };
   const { written: files, dropped } = await writeSession(
     plugin,
     session,
     profile,
     placement,
+    under,
     options.dropUnsupported === true,
   );
 

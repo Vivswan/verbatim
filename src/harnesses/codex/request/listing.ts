@@ -18,6 +18,12 @@ const ROOTS_HEADING = "### Skill roots";
 
 const LIST_HEADING = "### Available skills";
 
+/** The token budget Codex renders the listing under, and where it came from, as a refusal names it. */
+export interface ListingBudget {
+  readonly tokens: bigint;
+  readonly source: string;
+}
+
 /** One listed skill: its row under the roots table, and its row by the full path. */
 export interface ListedSkill {
   readonly aliased: string;
@@ -53,7 +59,7 @@ export function checkListing(
   intro: string,
   roots: readonly string[],
   skills: readonly ListedSkill[],
-  budget: bigint,
+  { tokens: budget, source }: ListingBudget,
 ): void {
   if (skills.length === 0) return;
 
@@ -66,7 +72,7 @@ export function checkListing(
   const absoluteWhole = absolute <= budget;
   if (aliasedWhole && (!absoluteWhole || overhead + aliased < absolute)) return;
 
-  const costs = `the listing costs ${overhead + aliased} tokens under its roots table and ${absolute} by full paths against the ${budget} Codex gives it (two percent of the context window)`;
+  const costs = `the listing costs ${overhead + aliased} tokens under its roots table and ${absolute} by full paths against the ${budget} Codex gives it (${source})`;
   if (absoluteWhole) {
     throw new Error(
       `${costs}; Codex then lists the skills by their full paths, a layout the derivation does not render, so use --live`,

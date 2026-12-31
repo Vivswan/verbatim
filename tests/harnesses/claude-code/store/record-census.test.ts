@@ -5,7 +5,7 @@
 // (an extra key by its own path too), else it must come back on read as planted, key by key and nothing beside
 // what the pristine object held, since the store's own rows, their usage and meta, and a part's extras are carried
 // as read. Anything else is a silent drop. One pass at every mutation.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
@@ -18,17 +18,25 @@ import schema from "../../../../src/harnesses/claude-code/store/record.schema.js
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
+  FORKED_SESSION,
   FULL_SESSION,
+  OWN_ROWS_SESSION,
   profile,
   SEVERAL_BLOCK_SESSION,
+  UNLINKED_SESSION,
   WORKSPACE,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
+
+// Each census writes a session home for every mutation the walk lets stand and reads it back, so the file runs under
+// the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 const EXTRA_KEY = RECORD_MUTATIONS[0]?.[0];
@@ -204,7 +212,9 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
       const scratch = `${home}/${holder.label.replaceAll(/\W/g, "_")}-${fieldPath(...keys).replaceAll(/\W/g, "_")}-${attempt}`;
       const written = await writeChecked({ ...document, trajectory: reduced }, profile(), {
         home: scratch,
+        osHome: scratch,
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
       const site = ["trajectories", ...holder.keys, ...keys];
@@ -232,7 +242,7 @@ test("every object of every retained record is held: a mutation is named on pass
 
   expect(silent).toEqual([]);
   expect([holders.length, census]).toEqual([46, 370]);
-}, 60_000);
+});
 
 // The several-block home carries the one object the full fixture cannot: the `tail` of the turn read from a result
 // row's trailing blocks, written beside no record (GAPS several-block-result-row). Its other records are outside
@@ -254,10 +264,68 @@ test("the tail of the several-block fixture's turn is held: a mutation is named 
   expect(silent).toEqual([]);
 });
 
-test("every object the schema declares is reached by some retained record of the two fixtures", async () => {
+// The own-rows home carries the records the full fixture cannot: the harness's own assistant rows (GAPS
+// synthetic-row) and attachment rows with the nested flag (attachment-meta), each a person-record shape of its
+// own under the same holders.
+test("every record of the own-rows fixture's harness steps is held: a mutation is named on pass one, or comes back as planted", async () => {
+  const read = await readSession(OWN_ROWS_SESSION);
+  const steps = read.trajectory.trajectories[0]?.steps ?? [];
+  const own = holdersOf(read.trajectory).filter(
+    (holder) =>
+      holder.keys[0] === 0 &&
+      holder.keys[1] === "steps" &&
+      steps[Number(holder.keys[2])]?.source === "system",
+  );
+  expect(own.map((holder) => holder.label)).toEqual([
+    "step 0.3",
+    "part 0.3.0",
+    "step 0.5",
+    "part 0.5.0",
+    "step 0.6",
+    "step 0.7",
+    "step 0.10",
+    "part 0.10.0",
+  ]);
+  const silent = await withScratch(async (home) => {
+    const labels: string[] = [];
+    for (const holder of own) labels.push(...(await silentAt(holder, read, home)));
+
+    return labels;
+  });
+
+  expect(silent).toEqual([]);
+});
+
+// The unlinked-sidechains home carries the sidechain records the full fixture cannot: a meta naming no call, on a
+// sidechain naming no parent action (GAPS unlinked-sidechain), so the walk's and the writer's unlinked branches
+// are inside the sweep: an emptied meta stays unlinked and comes back as planted, a key of another type is named.
+test("every object of the unlinked-sidechains fixture's sidechain headers is held: a mutation is named on pass one, or comes back as planted", async () => {
+  const read = await readSession(UNLINKED_SESSION);
+  const headers = holdersOf(read.trajectory).filter(
+    (holder) => holder.keys[0] !== 0 && holder.keys[1] === "trajectory",
+  );
+  expect(headers.map((holder) => holder.label)).toEqual([
+    "trajectory 1",
+    "harness 1",
+    "trajectory 2",
+    "harness 2",
+  ]);
+  const silent = await withScratch(async (home) => {
+    const labels: string[] = [];
+    for (const holder of headers) labels.push(...(await silentAt(holder, read, home)));
+
+    return labels;
+  });
+
+  expect(silent).toEqual([]);
+});
+
+test("every object the schema declares is reached by some retained record of the four fixtures", async () => {
   const documents = [
     (await readSession(FULL_SESSION)).trajectory,
     (await readSession(SEVERAL_BLOCK_SESSION)).trajectory,
+    (await readSession(OWN_ROWS_SESSION)).trajectory,
+    (await readSession(FORKED_SESSION)).trajectory,
   ];
   const records = documents
     .flatMap(holdersOf)

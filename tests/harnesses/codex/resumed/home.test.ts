@@ -1,0 +1,243 @@
+// What would drift silently without this: which keys of a resumed home's config.toml count as a difference from
+// the launcher's own keys of the configuration it lays (`laidConfig` in launch.ts, read back through the loader's
+// parser): each away from its laid value, the recorder's endpoint by its shape, a forwarded key at any value and
+// the inert rest no difference, each named, the provider by whether the thread records one; and `latest_dynamic_tools`
+// (`history/src/lib.rs`): the thread's newest owned compaction checkpoint decides over the session_meta's list, a
+// fresh compaction's own checkpoint from the writer's exemplar among them, another thread's not, ownership read as
+// a parsed UUID under the written identity or the kept original, each named by its source.
+import { expect, test } from "bun:test";
+import { stringify as stringifyToml } from "smol-toml";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { laidConfig } from "../../../../src/harnesses/codex/launch/launch.ts";
+import { parsedConfig } from "../../../../src/harnesses/codex/request/settings.ts";
+import {
+  homeDifference,
+  laidTable,
+  refuseHomeDifference,
+  refuseRestoredTools,
+  restoredDynamicTools,
+} from "../../../../src/harnesses/codex/resumed/home.ts";
+import type { keptExtension } from "../../../../src/harnesses/codex/store/util.ts";
+import type { JsonValue } from "../../../../src/shared/json.ts";
+import { PROFILE_LITE } from "../request/helpers.ts";
+
+const PATH = "/home/example/.codex/config.toml";
+const OS_HOME = "/home/example";
+const LAID = laidTable("gpt-example", "verbatim");
+
+function difference(table: Record<string, unknown> | undefined, laid = LAID, recorded = true) {
+  return homeDifference({ path: PATH, table, osHome: OS_HOME }, laid, recorded);
+}
+
+// A home's config.toml as the launcher would write it for `provider` with the recorder at `endpoint`, read through
+// the loader's parser as the home's own is.
+function written(provider: string, endpoint: string): Record<string, unknown> {
+  const config = laidConfig("gpt-example", provider, endpoint);
+
+  return parsedConfig(
+    PATH,
+    stringifyToml(config as Parameters<typeof stringifyToml>[0], { numbersAsFloat: true }),
+  );
+}
+
+// The table under comparison is the one the launcher writes, read back through the parser the home's own goes
+// through, so launch.ts, settings.ts and this comparison cannot drift apart.
+test("the laid configuration as its TOML spells it, a forwarded key at any value and an inert key are no difference; each of the launcher's own keys away from its laid value is, named", () => {
+  const spelled = written("verbatim", "http://127.0.0.1:43121");
+  expect(difference(undefined).unmeasured).toEqual([]);
+  expect(difference(LAID).unmeasured).toEqual([]);
+  expect(difference(spelled).unmeasured).toEqual([]);
+  // The recorder's endpoint is minted per run, so it compares by shape, a loopback URL ending in /v1, under either
+  // provider; another host, another path, or a hostname differs, and so does the rest of the block.
+  expect(
+    difference(written("openai", "http://127.0.0.1:2"), laidTable("gpt-example", "openai"))
+      .unmeasured,
+  ).toEqual([]);
+  for (const endpoint of [
+    "https://api.example.com",
+    "http://127.0.0.1:2/proxy",
+    "http://localhost:2",
+  ]) {
+    expect(difference(written("verbatim", endpoint)).unmeasured).toEqual(["model_providers"]);
+    expect(
+      difference(written("openai", endpoint), laidTable("gpt-example", "openai")).unmeasured,
+    ).toEqual(["openai_base_url"]);
+  }
+  // The mark an endpoint of the shape compares as is no string, so a home spelling any text in its place differs.
+  expect(
+    difference(
+      parsedConfig(PATH, 'openai_base_url = "<recorder>"\n'),
+      laidTable("gpt-example", "openai"),
+    ).unmeasured,
+  ).toEqual(["openai_base_url"]);
+  expect(
+    difference(parsedConfig(PATH, '[model_providers.verbatim]\nbase_url = "<recorder>"\n'))
+      .unmeasured,
+  ).toEqual(["model_providers"]);
+  // A TOML date is a scalar (the reader's `TomlDate` extends `Date`): as a laid key's value, or inside its table,
+  // it differs from the laid table.
+  expect(difference(parsedConfig(PATH, "analytics = 2026-01-01\n")).unmeasured).toEqual([
+    "analytics",
+  ]);
+  expect(
+    difference(parsedConfig(PATH, "[model_providers.verbatim]\nname = 2026-01-01T00:00:00Z\n"))
+      .unmeasured,
+  ).toEqual(["model_providers"]);
+  // A forwarded key at any value (settings.ts reads or refuses it), a key that reaches no request, and `model`,
+  // which the thread's persisted turn context overrides, are no difference; each other laid key away from its laid
+  // value is.
+  expect(
+    difference({
+      ...LAID,
+      model_auto_compact_token_limit: 99,
+      model_context_window: 258400,
+      model_reasoning_effort: "high",
+      model_reasoning_summary: "auto",
+      model_verbosity: "low",
+      service_tier: "flex",
+      features: { reasoning_effort_override: true, defer_current_time_tool: true },
+      mcp_servers: { notes: { command: "echo" } },
+      code_mode: { default_exec_yield_time_ms: 1 },
+      hide_agent_reasoning: true,
+      approval_policy: "never",
+      tui: { theme: "dark" },
+      model: "other-model",
+    }).unmeasured,
+  ).toEqual([]);
+  expect(
+    difference({
+      ...LAID,
+      model_provider: "other",
+      web_search: "live",
+      model_providers: {
+        verbatim: {
+          ...(LAID.model_providers as Record<string, object>).verbatim,
+          wire_api: "chat",
+        },
+      },
+      analytics: { enabled: true },
+    }).unmeasured,
+  ).toEqual(["web_search", "model_providers", "analytics"]);
+  expect(() => refuseHomeDifference(difference({ analytics: { enabled: true } }))).toThrow(
+    `${PATH} sets analytics away from the launcher's fenced configuration`,
+  );
+  expect(() => refuseHomeDifference(difference({}))).not.toThrow();
+  // Measured in the fence on 0.179.0: a home naming another provider, with that provider's own table beside the
+  // thread's, derived exact on a thread whose rollout records a provider (Codex resumes under the record, and the
+  // other table reaches no request); on a thread recording none the same home drew no request within the lane's
+  // time (stopped at the timeout) where the control drew one in two minutes, so the key is overridden with a
+  // record and refused without one.
+  const other = {
+    ...LAID,
+    model_provider: "other",
+    model_providers: {
+      ...(LAID.model_providers as Record<string, object>),
+      other: { name: "Other", base_url: "http://127.0.0.1:9/v1", wire_api: "responses" },
+    },
+  };
+  expect(difference(other)).toMatchObject({ unmeasured: [], provider: undefined });
+  // The measured home: another provider's table alone, the thread's entry unset, so nothing is compared there.
+  const alone = {
+    model_provider: "other",
+    model_providers: {
+      other: { name: "Other", base_url: "http://127.0.0.1:9/v1", wire_api: "responses" },
+    },
+  };
+  expect(difference(alone)).toMatchObject({ unmeasured: [], provider: undefined });
+  expect(difference(alone, LAID, false).provider).toBe("other");
+  // A value off the loader's shape is named among the differing keys, never followed or narrowed away: a number
+  // under `model_provider`, a date under `model_providers` (`config_toml.rs` reads a string and a table there).
+  expect(difference(parsedConfig(PATH, "model_provider = 42\n"), LAID, false)).toEqual({
+    path: PATH,
+    unmeasured: ["model_provider"],
+    provider: undefined,
+  });
+  expect(difference(parsedConfig(PATH, "model_providers = 2026-01-01\n")).unmeasured).toEqual([
+    "model_providers",
+  ]);
+  expect(difference(other, LAID, false)).toMatchObject({ unmeasured: [], provider: "other" });
+  expect(difference(LAID, LAID, false).provider).toBeUndefined();
+  expect(() => refuseHomeDifference(difference(other, LAID, false))).toThrow(
+    `${PATH} sets model_provider = "other" and the thread records no provider; Codex then resumes under it and calls the endpoint its table names`,
+  );
+});
+
+test("the newest owned checkpoint decides the restored dynamic tools over the session_meta's list, a fresh compaction clears them, another thread's leaves them, ownership read as a UUID under either identity", () => {
+  const thread = "00000000-0000-4000-8000-000000000010";
+  const renamed = "00000000-0000-4000-8000-000000000020";
+  const spec = {
+    type: "function",
+    name: "x",
+    description: "d",
+    inputSchema: {},
+    deferLoading: true,
+  };
+  const kept = (tools: unknown) =>
+    ({
+      rollout: {
+        meta: { payload: { id: thread, ...(tools === undefined ? {} : { dynamic_tools: tools }) } },
+      },
+    }) as unknown as ReturnType<typeof keptExtension>;
+  const checkpoint = (owner: string, tools: JsonValue[]) => ({
+    source: "system" as const,
+    compaction: { summary: "s" },
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        compacted: { payload: { resume_metadata: { dynamic_tools: { thread_id: owner, tools } } } },
+      },
+    },
+  });
+  const fresh = { source: "system" as const, compaction: { summary: "s" } };
+  const other = "00000000-0000-4000-8000-0000000000ff";
+
+  const restored = (steps: Parameters<typeof restoredDynamicTools>[0], meta: unknown) =>
+    restoredDynamicTools(steps, meta as ReturnType<typeof keptExtension>, PROFILE_LITE, thread);
+
+  expect(restored([], undefined)).toBeUndefined();
+  expect(restored([], kept(undefined))).toBeUndefined();
+  expect(restored([], kept([spec]))).toEqual({
+    source: "session_meta.dynamic_tools",
+    tools: [spec],
+  });
+  expect(restored([checkpoint(thread, [])], kept([spec]))).toBeUndefined();
+  expect(restored([checkpoint(thread, [spec])], kept([]))).toEqual({
+    source: "the kept compaction checkpoint's resume_metadata.dynamic_tools",
+    tools: [spec],
+  });
+  expect(restored([checkpoint(other, [spec])], kept([]))).toBeUndefined();
+  expect(
+    restored([checkpoint(thread, [spec]), checkpoint(thread, [])], kept([spec])),
+  ).toBeUndefined();
+  // The owner is read as a UUID: the thread's id in upper case, the written identity or the kept original; a
+  // snapshot whose owner is no UUID, or a header whose id is none, owns nothing.
+  expect(restored([checkpoint(thread.toUpperCase(), [spec])], kept([]))?.tools).toEqual([spec]);
+  expect(restored([checkpoint("not-a-uuid", [spec])], kept([]))).toBeUndefined();
+  expect(
+    restoredDynamicTools(
+      [checkpoint("not-a-uuid", [spec])],
+      { rollout: { meta: { payload: { id: "not-a-uuid" } } } } as unknown as ReturnType<
+        typeof keptExtension
+      >,
+      PROFILE_LITE,
+      "not-a-uuid-either",
+    ),
+  ).toBeUndefined();
+  expect(
+    restoredDynamicTools([checkpoint(thread, [spec])], kept([]), PROFILE_LITE, renamed)?.tools,
+  ).toEqual([spec]);
+  expect(
+    restoredDynamicTools([checkpoint(renamed, [spec])], kept([]), PROFILE_LITE, renamed)?.tools,
+  ).toEqual([spec]);
+  // A fresh compaction takes the profile's compacted exemplar, whose snapshot lists no tools, under the written
+  // thread's id: an owned clear after the session_meta's list, after an owned checkpoint's, and with no kept rollout.
+  expect(restored([fresh], kept([spec]))).toBeUndefined();
+  expect(restored([checkpoint(thread, [spec]), fresh], kept([]))).toBeUndefined();
+  expect(restored([fresh], undefined)).toBeUndefined();
+  expect(restored([fresh, checkpoint(thread, [spec])], kept([]))?.source).toBe(
+    "the kept compaction checkpoint's resume_metadata.dynamic_tools",
+  );
+  expect(() =>
+    refuseRestoredTools({ source: "session_meta.dynamic_tools", tools: [spec] }),
+  ).toThrow("restores 1 dynamic tool(s) from session_meta.dynamic_tools");
+  expect(() => refuseRestoredTools(undefined)).not.toThrow();
+});

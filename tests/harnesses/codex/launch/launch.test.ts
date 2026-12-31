@@ -56,42 +56,69 @@ type ProviderConfig = {
   readonly model_providers?: Record<string, { readonly base_url: string; readonly name: string }>;
 };
 
-// A header naming one provider and a settings event naming another: the two fields the launcher's provider read
-// takes, in the lines that carry them, written as the rollout file holds them; `developerInstructions` is the
-// event's free text.
+// The header fields the reader requires of a rollout the launcher reads the provider from (rollout.schema.json).
+const HEADER = {
+  id: SESSION,
+  timestamp: "2026-03-04T16:00:00.000Z",
+  cwd: "/home/example/project",
+  cli_version: "0.179.0",
+  history_mode: "paginated",
+};
+// A settings snapshot whole, as Codex's `ThreadSettingsSnapshot` writes one; `developerInstructions` is its free
+// text.
+function settingsOf(provider: string, developerInstructions: string | null) {
+  return {
+    model: "example-model",
+    model_provider_id: provider,
+    approval_policy: "never",
+    approvals_reviewer: "user",
+    requested_approvals_reviewer: "user",
+    permission_profile: { type: "disabled" },
+    cwd: "/home/example/project",
+    runtime_workspace_roots: ["/home/example/project"],
+    collaboration_mode: {
+      mode: "default",
+      settings: {
+        model: "example-model",
+        reasoning_effort: null,
+        developer_instructions: developerInstructions,
+      },
+    },
+    disabled_plugin_ids: [],
+    guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
+  };
+}
+
+// A header naming one provider, a settings event of the thread naming another, and a later settings event of
+// another thread (a sub-agent's, say) naming a third: the lines the launcher's provider read takes, written as the
+// rollout file holds them; Codex resumes under the last event's, whatever thread it names (measured, GAPS
+// `model-provider`).
 function settledRollout(developerInstructions: string | null): string {
   return `${jsonl.stringify([
     {
-      timestamp: "2026-03-04T16:00:00.000Z",
+      timestamp: HEADER.timestamp,
+      ordinal: 0,
       type: "session_meta",
-      payload: { id: SESSION, model_provider: "example-provider" },
+      payload: { ...HEADER, model_provider: "example-provider" },
     },
     {
       timestamp: "2026-03-04T16:00:01.000Z",
+      ordinal: 1,
       type: "event_msg",
       payload: {
         type: "thread_settings_applied",
         thread_id: SESSION,
-        thread_settings: {
-          model: "example-model",
-          model_provider_id: "later-provider",
-          approval_policy: "never",
-          approvals_reviewer: "user",
-          requested_approvals_reviewer: "user",
-          permission_profile: { type: "disabled" },
-          cwd: "/home/example/project",
-          runtime_workspace_roots: ["/home/example/project"],
-          collaboration_mode: {
-            mode: "default",
-            settings: {
-              model: "example-model",
-              reasoning_effort: null,
-              developer_instructions: developerInstructions,
-            },
-          },
-          disabled_plugin_ids: [],
-          guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
-        },
+        thread_settings: settingsOf("later-provider", developerInstructions),
+      },
+    },
+    {
+      timestamp: "2026-03-04T16:00:02.000Z",
+      ordinal: 2,
+      type: "event_msg",
+      payload: {
+        type: "thread_settings_applied",
+        thread_id: "00000000-0000-4000-8000-00000000eeee",
+        thread_settings: settingsOf("other-thread-provider", null),
       },
     },
   ])}\n`;
@@ -128,9 +155,9 @@ async function configOf(home: string, rollout: string): Promise<ProviderConfig> 
 
 /** A header line naming `provider`, or naming none. */
 function headerOf(provider: string | undefined): string {
-  const payload = { id: SESSION, ...(provider === undefined ? {} : { model_provider: provider }) };
+  const payload = { ...HEADER, ...(provider === undefined ? {} : { model_provider: provider }) };
 
-  return `${jsonl.stringify([{ timestamp: "2026-03-04T16:00:00.000Z", type: "session_meta", payload }])}\n`;
+  return `${jsonl.stringify([{ timestamp: HEADER.timestamp, ordinal: 0, type: "session_meta", payload }])}\n`;
 }
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, and names both homes", async () => {
@@ -177,11 +204,19 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
       'model_reasoning_effort = "high"',
       "model_context_window = 10000.0",
       'personality = "friendly"',
+      "daybreak = true",
+      'developer_instructions = "Be brief."',
+      "project_root_markers = []",
       'web_search = "live"',
       "hide_agent_reasoning = true",
       "",
       "[features]",
       "reasoning_effort_override = false",
+      "",
+      "[agents]",
+      "max_depth = 2",
+      "",
+      "[tools.update_plan]",
       "",
       "[analytics]",
       "enabled = true",
@@ -206,9 +241,11 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
   });
 
   // Read as Codex's integer keys read it: the home's float stays a float, which the loader then refuses, as the
-  // derivation does; no limit is written over a home that holds a config.toml. The unmeasured `personality` is
-  // forwarded (the derivation refuses it by name, a live run meets it); the inert `hide_agent_reasoning`, the
-  // home's provider table and its analytics sink stay behind.
+  // derivation does; no limit is written over a home that holds a config.toml. The keys measured inert
+  // (`personality`, `daybreak`, the `agents` table, an empty `tools.update_plan` table) and the keys the derivation
+  // reads (`developer_instructions`, `project_root_markers`) are forwarded whole, a live run meeting them as the
+  // home has them; `hide_agent_reasoning`, which reaches no request, the home's provider table and its analytics
+  // sink stay behind.
   const written = readFileSync(join(home, "config.toml"), "utf8");
   expect(written).toContain("model_context_window = 10000.0");
   expect(parseToml(written, { integersAsBigInt: true })).toEqual({
@@ -217,8 +254,13 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
     model_reasoning_effort: "high",
     model_context_window: 10000,
     personality: "friendly",
+    daybreak: true,
+    developer_instructions: "Be brief.",
+    project_root_markers: [],
     web_search: "disabled",
     features: { reasoning_effort_override: false },
+    agents: { max_depth: 2n },
+    tools: { update_plan: {} },
     projects: { "/home/example/project": { trust_level: "untrusted" } },
     analytics: { enabled: false },
     model_providers: {
@@ -312,9 +354,11 @@ test("env names the recorded provider: a foreign id is the table and the key, po
   await expect(under("bedrock", "amazon-bedrock")).rejects.toThrow(
     "the thread records the model provider amazon-bedrock",
   );
-  // Codex resumes under the last settings event's provider before the header's (`resumed_thread_settings`).
+  // Codex resumes under the last settings event's provider before the header's, another thread's event included
+  // (measured on 0.179.0: the turn ran with that provider's table alone, `modelProviderNotConfigured` named it
+  // with the owned event's table alone).
   expect((await configOf(join(scratch.path, "settled"), settledRollout(null))).model_provider).toBe(
-    "later-provider",
+    "other-thread-provider",
   );
 });
 
@@ -323,7 +367,8 @@ test("env names the recorded provider: a foreign id is the table and the key, po
 // lost to the header's, under which Codex refuses the resume. The control is the same event with the character escaped.
 test("env reads the provider from a settings event whose text holds a Unicode line separator, as from the escaped spelling", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
-  const separated = settledRollout("one\u2028two");
+  // The header and the event carrying the separator alone, so the provider read is that event's own.
+  const separated = `${settledRollout("one\u2028two").trimEnd().split("\n").slice(0, 2).join("\n")}\n`;
   const escaped = separated.replace("\u2028", "\\u2028");
 
   const providerOf = async (name: string, rollout: string) =>
@@ -454,6 +499,11 @@ test("env on a home without the thread names the asked provider, and resume seed
   await envUnder("openai");
   expect(configured().model_provider).toBe("openai");
   expect(configured().openai_base_url).toBe("http://127.0.0.1:4242/v1");
+  // An asked built-in other than openai is refused on the fresh home as a recorded one is, never written as a
+  // custom table Codex rejects.
+  await expect(envUnder("ollama")).rejects.toThrow(
+    "a Codex built-in the launcher does not point at the recorder",
+  );
 
   await launch.resume({ home, osHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary });
   const [meta] = readFileSync(locate(home, SESSION), "utf8").trimEnd().split("\n");

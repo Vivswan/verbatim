@@ -12,6 +12,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { harness } from "../../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,
+  EXAMPLE_HEAD,
   EXAMPLE_NAME,
   EXAMPLE_PROMPT,
   EXAMPLE_TOOLS,
@@ -58,21 +59,27 @@ const LIVE_TOOLS: readonly JsonObject[] = [
   },
 ];
 
-/** The live bodies a probe of the bare suite would keep: a user turn and a compaction, the model as its marker. */
+/** The live requests a probe of the bare suite would keep: a user turn and a compaction under the script's head, the model as its marker. */
 export const LIVE_REQUESTS: LiveRequests = {
   turn: {
-    model: "{model}",
-    max_tokens: 1024,
-    system: EXAMPLE_PROMPT,
-    tools: LIVE_TOOLS,
-    messages: [{ role: "user", content: "Say hello." }],
+    ...EXAMPLE_HEAD,
+    body: {
+      model: "{model}",
+      max_tokens: 1024,
+      system: EXAMPLE_PROMPT,
+      tools: LIVE_TOOLS,
+      messages: [{ role: "user", content: "Say hello." }],
+    },
   },
   compact: {
-    model: "{model}",
-    max_tokens: 1024,
-    system: EXAMPLE_PROMPT,
-    tools: LIVE_TOOLS,
-    messages: [{ role: "user", content: EXAMPLE_COMPACTION_PROMPT }],
+    ...EXAMPLE_HEAD,
+    body: {
+      model: "{model}",
+      max_tokens: 1024,
+      system: EXAMPLE_PROMPT,
+      tools: LIVE_TOOLS,
+      messages: [{ role: "user", content: EXAMPLE_COMPACTION_PROMPT }],
+    },
   },
 };
 
@@ -105,8 +112,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       prompt: { text: EXAMPLE_PROMPT, slots: [], unstable: [] },
       tools: EXAMPLE_TOOLS,
       wrapping: {
-        first_turn_prefix: [],
-        first_turn_suffix: [],
+        first_turn: { blocks_before: [], text: { prefix: "", suffix: "" }, blocks_after: [] },
         tool_result: { prefix: "", suffix: "" },
         compaction_prompt: EXAMPLE_COMPACTION_PROMPT,
       },

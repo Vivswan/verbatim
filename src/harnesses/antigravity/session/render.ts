@@ -10,6 +10,7 @@ import type { Action, Step } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { textOf } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { enumNameOf } from "../harness/end-state.ts";
 import type {
   Conversation,
   GeneratorMetadata,
@@ -24,6 +25,9 @@ import type {
   StoredToolCall,
 } from "../harness/records.ts";
 import {
+  type CapturedRequest,
+  capturedEntryOf,
+  capturedRequests,
   KIND_OF_TYPE,
   MODEL_ENUM,
   STEP_SOURCE,
@@ -32,11 +36,8 @@ import {
 } from "../harness/records.ts";
 import { GENERATOR_METADATA, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { modelNameOf, stepNamesOf } from "./read.ts";
-import { readRowsOf, unchangedSinceRead } from "./retained.ts";
+import { capturedOf, readRowsOf, storedRecord, unchangedSinceRead } from "./retained.ts";
 import { blobToBase64, isoToTimestamp, ran, reasoningOf, tokensOf } from "./util.ts";
-
-// agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
-const CAPTURED_REQUESTS = 10;
 
 /** What a rendering read for its places alone (the walk's read-back, the derive) stamps: any identity, since the comparison sets it aside. */
 export const RENDERING_IDENTITY = {
@@ -219,7 +220,8 @@ function plannerBuilt(step: Step): Built {
   if (calls.length > 0) body.tool_calls = calls;
   // agy stamps the provider's response id on the step's message id as well.
   if (step.metrics?.response_id !== undefined) body.message_id = step.metrics.response_id;
-  if (step.stop_reason !== undefined) body.stop_reason = step.stop_reason;
+  if (step.stop_reason !== undefined)
+    body.stop_reason = enumNameOf(step.stop_reason, calls.length > 0);
 
   return {
     type: STEP_TYPE.plannerResponse,
@@ -256,12 +258,16 @@ interface CheckpointPlace {
   readonly previousRow: number;
 }
 
-// A compaction step is agy's checkpoint: the summary, the last ten user requests it stood for, and its place as
-// agy 1.6.5 stamps it (the ordinal and the previous checkpoint's row, a zero dropped as the wire drops it).
-function checkpointBuilt(step: Step, requests: readonly string[], place: CheckpointPlace): Built {
+// A compaction step is agy's checkpoint: the summary, the user requests it captured, and its place as agy 1.6.5
+// stamps it (the ordinal and the previous checkpoint's row, a zero dropped as the wire drops it).
+function checkpointBuilt(
+  step: Step,
+  captured: readonly CapturedRequest[],
+  place: CheckpointPlace,
+): Built {
   const body: Fields = {
     session_summary: step.compaction?.summary ?? "",
-    captured_user_requests: requests.slice(-CAPTURED_REQUESTS).map((text) => ({ text })),
+    captured_user_requests: captured,
     included_step_index_end: place.row,
     render_latest_checkpoint: true,
   };
@@ -298,13 +304,13 @@ function systemBuilt(step: Step): Built {
 
 function builtOf(
   step: Step,
-  requests: readonly string[],
+  captured: readonly CapturedRequest[],
   place: CheckpointPlace,
   lastConfig: JsonObject | undefined,
 ): Built {
   if (step.source === "user") return userBuilt(step, lastConfig);
   if (step.source === "agent") return plannerBuilt(step);
-  if (step.compaction !== undefined) return checkpointBuilt(step, requests, place);
+  if (step.compaction !== undefined) return checkpointBuilt(step, captured, place);
 
   return systemBuilt(step);
 }
@@ -314,14 +320,14 @@ function builtOf(
 // kind the reader never renders was refused by the walk.
 function renderedBuilt(
   step: Step,
-  requests: readonly string[],
+  captured: readonly CapturedRequest[],
   place: CheckpointPlace,
   lastConfig: JsonObject | undefined,
 ): Built[] {
   const actions = step.source === "agent" ? (step.actions ?? []) : [];
   const results = actions.flatMap((action) => (ran(action) ? [resultBuilt(action)] : []));
 
-  return [builtOf(step, requests, place, lastConfig), ...results];
+  return [builtOf(step, captured, place, lastConfig), ...results];
 }
 
 // The exemplar of the kind supplies what the step does not say, one level deep in each of the three sections;
@@ -436,6 +442,37 @@ function withModelName(record: StoredStep, name: string | undefined, names: Step
   return { ...record, payload: payload as unknown as StepPayload };
 }
 
+// A step a model call stands behind: one the writer renders anew (every rendered model step is a planner
+// response), or a planner response kept as read. A tool step read as a step of its own, or a step of a kind the
+// reader never renders, kept as read, is written back as agy's own record.
+function behindModelCall(step: Step, names: StepNames): boolean {
+  const record = storedRecord(step);
+  if (record === undefined || unchangedSinceRead(step, names) === undefined) return true;
+
+  return record.payload.type === STEP_TYPE.plannerResponse;
+}
+
+/**
+ * The model steps as the writer names them: each of the model's steps naming no model given the agent's name, the
+ * one a document from elsewhere carries on the agent alone; a step naming its own keeps it, and a kept step no
+ * model call stands behind stays agy's own. The reader lifts the last named back to the agent (read.ts
+ * `agentModelOf`).
+ */
+export function withAgentModel(
+  steps: readonly Step[],
+  model: string | undefined,
+  names: StepNames,
+): Step[] {
+  return steps.map((step) =>
+    model !== undefined &&
+    step.source === "agent" &&
+    step.model === undefined &&
+    behindModelCall(step, names)
+      ? { ...step, model: { name: model } }
+      : step,
+  );
+}
+
 // A step's records on their way to the store, from `row`: its read rows move to its written rows position for
 // position, into `rows`; the step's name is its own record's, and the records after it are its results, which
 // carry none.
@@ -459,14 +496,15 @@ function placed(
  * The stored steps a trajectory's steps become, the one placement the writer and the derive share: a step
  * unchanged since read (under the names the generator rows gave at read, `kept.names`) as its retained records,
  * any other rendered from the ATIF with the exemplar of its kind, each stamped with its place and the identity;
- * `kept.tables` with the generator rows renumbered to the written rows; and each step's own name stamped into its
- * record where those rows would not give it.
+ * `kept.tables` with the generator rows renumbered to the written rows; and each step's own name, or the agent's
+ * (`agentModel`) on a model step naming none, stamped into its record where those rows would not give it.
  */
 export function storedStepsOf(
   steps: readonly Step[],
   exemplarOf: ExemplarOf,
   identity: Identity,
   kept: KeptHeader,
+  agentModel: string | undefined,
 ): StoredSteps {
   const outgoing: Outgoing[] = [];
   const placed_: {
@@ -475,21 +513,35 @@ export function storedStepsOf(
     readonly retained: StoredStep[] | undefined;
   }[] = [];
   const rows = new Map<number, number[]>();
-  const requests: string[] = [];
+  // The last checkpoint's captured requests (as its record lists them where it is kept) and the user requests
+  // since, each its text and a kept record's media (a rendered user step carries none).
+  let captured: readonly CapturedRequest[] = [];
+  const since: CapturedRequest[] = [];
+  let seenUser = false;
   const userConfig = exemplarOf(KIND_OF_TYPE[STEP_TYPE.userInput])?.payload.user_input?.user_config;
   let checkpoints = 0;
   let lastCheckpointRow = 0;
-  for (const step of steps) {
+  const named = withAgentModel(steps, agentModel, kept.names);
+  for (const [index, step] of steps.entries()) {
     const place = { row: outgoing.length, ordinal: checkpoints, previousRow: lastCheckpointRow };
-    const lastConfig = step.source === "user" && requests.length > 0 ? userConfig : undefined;
+    const lastConfig = step.source === "user" && seenUser ? userConfig : undefined;
+    const listed = step.compaction === undefined ? [] : capturedRequests(captured, since);
+    // Unchanged since read is judged on the step as given; its records then take the agent's name by the stamp.
     const retained = unchangedSinceRead(step, kept.names);
+    const own = named[index] as Step;
     const records =
       retained ??
-      renderedBuilt(step, requests, place, lastConfig).map((built) => rendered(built, exemplarOf));
-    outgoing.push(...placed(step, records, place.row, rows));
+      renderedBuilt(own, listed, place, lastConfig).map((built) => rendered(built, exemplarOf));
+    outgoing.push(...placed(own, records, place.row, rows));
     placed_.push({ first: place.row, count: records.length, retained });
-    if (step.source === "user") requests.push(textOf(step.content));
+    if (step.source === "user") {
+      const entry = capturedEntryOf(textOf(step.content), retained?.[0]);
+      if (entry !== undefined) since.push(entry);
+      seenUser = true;
+    }
     if (step.compaction !== undefined) {
+      captured = capturedOf(records) ?? [];
+      since.length = 0;
       checkpoints += 1;
       lastCheckpointRow = place.row;
     }

@@ -2,21 +2,28 @@
 // manifest rebuilt from the body, and every line read back through the reader before any byte leaves, so the whole
 // text passed the record schema and every cross-line rule. The text is given line by line, spelled once to check it
 // and again as it is written, so no string ever holds a document whole. Same document, same bytes.
+import { Record } from "effect";
+import { pick } from "es-toolkit";
 import { hasLastComponent, isDirectory } from "../../shared/fs.ts";
-import type { JsonObject, JsonValue } from "../../shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { framed, writeStaged } from "../../shared/lines.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "../document/blobs.ts";
+import { stepIdAt } from "../document/model.ts";
 import {
   AtifError,
+  type AtifReadResult,
   type AtifText,
   type AtifTrajectory,
+  MANIFEST_TRAJECTORY_FIELDS,
   type ManifestTrajectory,
   type SessionRecord,
+  type Step,
+  type TrajectoryRecord,
   type TrajectoryWithSteps,
 } from "../document/records.ts";
 import type { Mutable } from "../document/util.ts";
 import { hydrate } from "./hydrate.ts";
-import { lineReader } from "./read.ts";
+import { lineReader, validateLines, writeCheck } from "./read.ts";
 
 const ARCHIVE_SUFFIX = ".atif.tar.zst";
 // Key orders from the schema's property lists; a key outside its list follows in insertion order.
@@ -88,111 +95,132 @@ const STEP_ORDER = [
   "extensions",
 ];
 
-/** A copy of `value` with the listed keys first, in that order, and no undefined values. */
-function ordered(value: object, order: readonly string[]): JsonObject {
-  const entries = new Map(Object.entries(value).filter(([, item]) => item !== undefined));
-  const listed = order.filter((key) => entries.has(key)).map((key) => [key, entries.get(key)]);
-  const rest = [...entries].filter(([key]) => !order.includes(key));
+/** A record of a document as spelled: an object, or a hole of a sparse list, which the reader refuses as an empty line. */
+type Spelled = JsonObject | undefined;
 
-  return Object.fromEntries([...listed, ...rest]);
+/** A copy of `value` with the listed keys first, in that order, and no undefined values. */
+function ordered(value: Record<string, unknown>, order: readonly string[]): JsonObject {
+  const defined = Record.filter(value, (item): item is JsonValue => item !== undefined);
+
+  return { ...pick(defined, order), ...defined };
+}
+
+// Each item of `list` spelled, a hole of a sparse list (which Array.prototype.map would skip) as the hole it is.
+function eachOf<T, R>(list: readonly T[], spell: (item: T, index: number) => R): (R | undefined)[] {
+  return Array.from(list, (item, index) => (item === undefined ? undefined : spell(item, index)));
+}
+
+// `value` with the listed keys first when it is an object; anything else as given, so the reader names it.
+function spelled(value: unknown, order: readonly string[]): JsonValue {
+  return isJsonObject(value) ? ordered(value, order) : (value as JsonValue);
 }
 
 function sessionRecord(record: SessionRecord): JsonObject {
-  return ordered({ ...record, session: ordered(record.session, SESSION_ORDER) }, ENVELOPE_ORDER);
+  return ordered({ ...record, session: spelled(record.session, SESSION_ORDER) }, ENVELOPE_ORDER);
 }
 
-function trajectoryRecord(entry: TrajectoryWithSteps): JsonObject {
-  const stepCount = entry.steps.length;
-  const trajectory = {
-    ...entry.trajectory,
-    step_count: stepCount,
-    first_step_id: stepCount === 0 ? undefined : (entry.trajectory.first_step_id ?? 1),
-  };
+function stepRecord(entry: TrajectoryWithSteps, step: Step, index: number): JsonObject {
+  const numbered = isJsonObject(step) ? { ...step, step_id: stepIdAt(entry, index) } : step;
 
   return ordered(
     {
-      type: "trajectory",
+      type: "step",
       session_id: entry.session_id,
       trajectory_id: entry.trajectory_id,
-      trajectory: ordered(trajectory, TRAJECTORY_ORDER),
+      step: spelled(numbered, STEP_ORDER),
     },
     ENVELOPE_ORDER,
   );
 }
 
-function stepRecords(entry: TrajectoryWithSteps): JsonObject[] {
-  const firstStepId = entry.trajectory.first_step_id ?? 1;
+// A trajectory's record and its steps', each step numbered by the document's rule.
+function trajectoryRecords(entry: TrajectoryWithSteps): Spelled[] {
+  const { steps, ...record } = entry;
 
-  return entry.steps.map((step, index) =>
-    ordered(
-      {
-        type: "step",
-        session_id: entry.session_id,
-        trajectory_id: entry.trajectory_id,
-        step: ordered({ ...step, step_id: firstStepId + index }, STEP_ORDER),
-      },
-      ENVELOPE_ORDER,
-    ),
-  );
+  return [
+    ordered({ ...record, trajectory: spelled(entry.trajectory, TRAJECTORY_ORDER) }, ENVELOPE_ORDER),
+    ...eachOf(steps, (step, index) => stepRecord(entry, step, index)),
+  ];
+}
+
+// The body as given, key for key: each session, each trajectory with its steps numbered, each extension record.
+// Nothing is derived or healed, so a reader judges the document the caller holds; a hole in a sparse list is a
+// record of its own, the empty line.
+function bodyRecords(document: AtifTrajectory): Spelled[] {
+  return [
+    ...eachOf(document.sessions, sessionRecord),
+    ...eachOf(document.trajectories, trajectoryRecords).flat(),
+    ...eachOf(document.extensions, (record) => ordered({ ...record }, ENVELOPE_ORDER)),
+  ];
+}
+
+/** The document's records as given: the meta line as given, then the body. */
+function givenRecords(document: AtifTrajectory): Spelled[] {
+  return [{ type: "meta", meta: spelled(document.meta, META_ORDER) }, ...bodyRecords(document)];
 }
 
 // The preview the spec asks for on batch writes: lineage, agent name and model, status, counts, and times.
 function manifestTrajectory(entry: TrajectoryWithSteps): JsonObject {
-  const { trajectory } = entry;
-  const stepCount = entry.steps.length;
+  const trajectory: TrajectoryRecord["trajectory"] = {
+    ...entry.trajectory,
+    step_count: entry.steps.length,
+  };
   const agent: Mutable<ManifestTrajectory["agent"]> = { name: trajectory.agent.name };
   if (trajectory.agent.model?.name !== undefined)
     agent.model = { name: trajectory.agent.model.name };
-  const preview: ManifestTrajectory = {
-    parent_trajectory_id: trajectory.parent_trajectory_id,
-    parent_reason: trajectory.parent_reason,
-    parent_step_id: trajectory.parent_step_id,
-    parent_steps_excluded: trajectory.parent_steps_excluded,
-    status: trajectory.status,
-    start_time: trajectory.start_time,
-    end_time: trajectory.end_time,
-    agent,
-    step_count: stepCount,
-    first_step_id: stepCount === 0 ? undefined : (trajectory.first_step_id ?? 1),
-  };
+  const preview: ManifestTrajectory = { ...pick(trajectory, MANIFEST_TRAJECTORY_FIELDS), agent };
 
   return ordered(
     {
       type: "trajectory",
       session_id: entry.session_id,
       trajectory_id: entry.trajectory_id,
-      trajectory: ordered(preview, TRAJECTORY_ORDER),
+      trajectory: ordered({ ...preview }, TRAJECTORY_ORDER),
     },
     ENVELOPE_ORDER,
   );
 }
 
-function metaRecord(document: AtifTrajectory): JsonObject {
+// The manifest the spec asks for on batch writes: every session, and a preview of every trajectory.
+function manifestOf(document: AtifTrajectory): JsonObject | undefined {
   const manifest: Record<string, JsonValue> = {};
-  if (document.sessions.length > 0) manifest.sessions = document.sessions.map(sessionRecord);
+  if (document.sessions.length > 0) {
+    manifest.sessions = document.sessions.map(sessionRecord);
+  }
   if (document.trajectories.length > 0) {
     manifest.trajectories = document.trajectories.map(manifestTrajectory);
   }
-  const meta = {
-    ...document.meta,
-    manifest: Object.keys(manifest).length === 0 ? undefined : manifest,
-  };
 
-  return { type: "meta", meta: ordered(meta, META_ORDER) };
+  return Object.keys(manifest).length === 0 ? undefined : manifest;
 }
 
-function recordsOf(document: AtifTrajectory): JsonObject[] {
-  return [
-    metaRecord(document),
-    ...document.sessions.map(sessionRecord),
-    ...document.trajectories.flatMap((entry) => [trajectoryRecord(entry), ...stepRecords(entry)]),
-    ...document.extensions.map((record) => ordered(record, ENVELOPE_ORDER)),
-  ];
+// The trajectory as a file declares it: its step count, and its first step id where it has steps, none where not.
+function counted(entry: TrajectoryWithSteps): TrajectoryWithSteps {
+  const stepCount = entry.steps.length;
+  const trajectory: Mutable<TrajectoryRecord["trajectory"]> = {
+    ...entry.trajectory,
+    step_count: stepCount,
+  };
+  if (stepCount === 0) delete trajectory.first_step_id;
+  else trajectory.first_step_id = entry.trajectory.first_step_id ?? 1;
+
+  return { ...entry, trajectory };
+}
+
+// The records a file holds: the meta line with the writer's own manifest of the body, a given one replaced, then
+// the body with its counts declared.
+function recordsOf(document: AtifTrajectory): Spelled[] {
+  const declared = { ...document, trajectories: document.trajectories.map(counted) };
+  const meta = ordered({ ...document.meta, manifest: manifestOf(declared) }, META_ORDER);
+
+  return [{ type: "meta", meta }, ...bodyRecords(declared)];
 }
 
 // JSON.stringify spells an integer-valued float below 1e21 in digits (1e20 as 100000000000000000000), an integer
-// literal the reader refuses as past 2^53 - 1; such a float goes out in exponent notation.
-function stringifyRecord(record: JsonObject): string {
+// literal the reader refuses as past 2^53 - 1; such a float goes out in exponent notation. A hole is the empty line.
+function stringifyRecord(record: Spelled): string {
+  if (record === undefined) return "";
+
   return JSON.stringify(record, (_key, value: unknown) =>
     typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)
       ? JSON.rawJSON(value.toExponential())
@@ -200,18 +228,45 @@ function stringifyRecord(record: JsonObject): string {
   );
 }
 
-// Pass one takes every line through the reader, the read-back a file gets, before any byte leaves; its byte count
-// sizes tar's document entry, so pass two runs the same framing over the same records.
-function checked(records: readonly JsonObject[]): number {
-  const reader = lineReader();
+// Every line through `take`, the read-back a file gets, before any byte leaves; the byte count given sizes tar's
+// document entry, so the writer's second pass runs the same framing over the same records.
+function taken(records: readonly Spelled[], take: (line: string) => void): number {
   let byteLength = 0;
 
+  for (const line of framed(records, stringifyRecord)) {
+    byteLength += Buffer.byteLength(line);
+    take(line.slice(0, -1));
+  }
+
+  return byteLength;
+}
+
+/**
+ * The document as a file written from it reads back: hydrated, spelled record by record, and every line read
+ * through the reader, so a document in memory meets the record schema and every cross-line rule a file meets. The
+ * records are spelled as given, so a field the writer would leave off a file is judged, not healed.
+ *
+ * @throws {AtifError} the first rule the document breaks, at the line of its spelling where one record is at fault
+ */
+export function readBack(document: AtifTrajectory): AtifReadResult {
+  // The records as given are held to the record rules first, so the reader names a fault at its own record as it
+  // does in a file: the derivation reads into the records (a step's lists, an agent's name) and would fail on a
+  // malformed one before the reader saw it. The rules over the whole document wait for the derived lineage.
+  validateLines(givenRecords(document).values().map(stringifyRecord));
+  const reader = lineReader();
+  taken(givenRecords(hydrate(document)), (line) => reader.take(line));
+
+  return reader.finish();
+}
+
+// The check's refusal in the writer's words: the document is not written.
+function checkedForWrite(records: readonly Spelled[]): number {
   try {
-    for (const line of framed(records, stringifyRecord)) {
-      byteLength += Buffer.byteLength(line);
-      reader.take(line.slice(0, -1));
-    }
-    reader.finish();
+    const check = writeCheck();
+    const byteLength = taken(records, (line) => check.take(line));
+    check.finish();
+
+    return byteLength;
   } catch (error) {
     if (!(error instanceof AtifError)) throw error;
     throw new AtifError(
@@ -220,8 +275,6 @@ function checked(records: readonly JsonObject[]): number {
       error.line,
     );
   }
-
-  return byteLength;
 }
 
 /**
@@ -233,7 +286,7 @@ function checked(records: readonly JsonObject[]): number {
  */
 export function writeAtifV2(document: AtifTrajectory): AtifText {
   const records = recordsOf(hydrate(document));
-  const byteLength = checked(records);
+  const byteLength = checkedForWrite(records);
 
   return {
     byteLength,

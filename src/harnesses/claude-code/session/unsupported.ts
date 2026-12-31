@@ -15,6 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type {
+  Action,
   AgentMetadata,
   AtifTrajectory,
   ContentPart,
@@ -23,15 +24,14 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import {
+  documentKeys,
   type FieldKey,
   fieldPath,
   rootIndex,
   trajectoryKeys,
-  withoutFields,
 } from "../../contract/paths.ts";
 import {
   checkHarnessMark,
-  foldEmptied,
   refuseDerived,
   refuseDocumentRecords,
   refuseEncoding,
@@ -42,7 +42,11 @@ import {
   refuseUnwrittenNamespace,
   refuseWhole,
   type SessionWalk,
+  type Skip,
+  skipNamed,
+  UNSPELLED_ID,
   type UnsupportedField,
+  unspelledIds,
 } from "../../contract/records.ts";
 import {
   type ApiRequestShapeRow,
@@ -53,13 +57,15 @@ import {
   type StoreRow,
 } from "../harness/records.ts";
 import {
-  emittedGroups,
+  callIdsOf,
+  freshNameFault,
   type ResultPlan,
+  recordAsListed,
   recordKeys,
   recordOf,
   recordOfTrajectory,
-  sidechainDestination,
-  stepGroups,
+  resultIdsOf,
+  sideRowsOf,
 } from "../store/retained.ts";
 import {
   checkIdentities,
@@ -67,11 +73,15 @@ import {
   isSidechainOf,
   REFUSED_STEP,
   type Refused,
+  reducedOf,
   refusedOf,
   type StepJudgment,
 } from "./identities.ts";
 import { environmentOf, systemInstructionsOf, toolDefinitionOf } from "./read.ts";
 import {
+  CARRIED_ANSWER,
+  CARRIED_ANSWERS,
+  type CarryingRecord,
   DERIVED_STEP,
   EMPTY_LIST,
   ENVIRONMENT_ATTACHMENT,
@@ -99,6 +109,7 @@ import {
   SIDECHAIN_REASON,
   SUBAGENT_REASON,
   SUMMARY_FOLDED,
+  TRAILING_DUPLICATE,
   UNDERIVED_STEP,
 } from "./walk-reasons.ts";
 import {
@@ -115,30 +126,6 @@ import {
   type Walk,
   writesNamespace,
 } from "./walk-steps.ts";
-
-// Every side row the trajectory's records carry, in the order the writer emits them: the steps' groups as the
-// writer lays them out (stepGroups, a notice's back among the step before's, emittedGroups), each group's side rows
-// ahead of it; then the rows that trailed the file. `planAt` is the plan a walk kept for the step at an index,
-// where one holds them; the composer, holding none, builds each.
-export function sideRowsOf(
-  trajectory: TrajectoryWithSteps,
-  planAt: (index: number) => ResultPlan | undefined = () => undefined,
-): StoreRow[] {
-  const emitted = emittedGroups(
-    trajectory.steps,
-    (step, index) => {
-      const plan = planAt(index);
-
-      return stepGroups(step, plan === undefined ? undefined : { plan });
-    },
-    (_step, groups) => groups,
-  );
-
-  return [
-    ...emitted.flatMap((group) => group.entries.flatMap((entry) => entry.before)),
-    ...(recordOfTrajectory(trajectory.trajectory)?.after ?? []),
-  ];
-}
 
 function checkEnvironment(
   out: Out,
@@ -296,16 +283,21 @@ function checkTrajectory(
   refuseNamespaces(own, header, at);
   refuseNamespaceKeys(own, header, at, NAMESPACE_KEYS.trajectory, NAMESPACE_WORDS);
   checkHarnessMark(own, header, at, HARNESS_NAME, HARNESS_WORDS);
-  const record = retainedOfTrajectory(own, header, at, sidechain, walk.faults);
+  const record = retainedOfTrajectory(own, header, at, sidechain, walk);
+  // The rows trailing the file are written last under the record, so their uuids are the file's before any step's;
+  // one repeating a uuid goes by its path (the first never does, so the list is never emptied).
+  for (const index of record === undefined ? [] : walk.uuids.take(record.after)) {
+    refuseField(own, [...recordKeys(at), "after", index], TRAILING_DUPLICATE);
+  }
   if (!sidechain && record?.meta !== undefined) {
     refuseField(own, [...recordKeys(at), "meta"], MAIN_META);
   }
-  if (
-    sidechain &&
-    record === undefined &&
-    sidechainDestination(trajectory, undefined) === undefined
-  ) {
-    refuseField(out, at, NO_DESTINATION);
+  // A fresh sidechain's transcript is named by its id, so an id with a fault as a name leaves it no file; a
+  // recorded one keeps its recorded name, its rows carrying the id.
+  const nameFault =
+    sidechain && record === undefined ? freshNameFault(trajectory.trajectory_id) : undefined;
+  if (nameFault !== undefined) {
+    refuseField(out, at, nameFault === "separator" ? NO_DESTINATION : UNSPELLED_ID);
     return;
   }
 
@@ -348,26 +340,41 @@ function walkSteps(
   return stepsGone;
 }
 
-// The meta file is written from the sidechain's parent action, which the reader takes back from the file, so a
-// retained meta naming another call cannot be restored as read: it goes whole, and the writer names the link's.
+// The meta file is written from the sidechain's parent action, which the reader takes the link back from, so a
+// retained meta is judged against the action the sidechain names (GAPS forked-chain, `unlinked-sidechain`).
+//   an action named, the meta names it                      -> stands
+//   an action named, the meta names another call or none    -> goes whole; the writer names the link's
+//   no action, the meta names a call on a branch off the chain -> stands; the meta alone keeps the call
+//   no action, the meta names no call                        -> stands as read; the meta is unlinked
+//   no action, the meta names a call the file does not hold  -> goes whole; the sidechain writes no meta file
 function checkMetaLink(
   out: Out,
   trajectory: TrajectoryWithSteps,
   at: readonly FieldKey[],
   held: number | undefined,
+  carried: ReadonlySet<string>,
   gone: Refused["gone"],
 ): void {
   const recordAt = recordKeys(at);
   const record = gone(recordAt) ? undefined : recordOfTrajectory(trajectory.trajectory);
   if (record?.meta === undefined) return;
+
+  const named = record.meta.toolUseId;
   if (held === undefined) {
-    refuseField(out, [...recordAt, "meta"], META_UNLINKED);
+    if (named !== undefined && !carried.has(named)) {
+      refuseField(out, [...recordAt, "meta"], META_UNLINKED);
+    }
     return;
   }
 
-  if (record.meta.toolUseId !== trajectory.trajectory.parent_action_id) {
+  if (named !== trajectory.trajectory.parent_action_id) {
     refuseField(out, [...recordAt, "meta"], META_LINK);
   }
+}
+
+// The calls made on the branches off the chain, which ride on the main trajectory's records as the drops leave them.
+function carriedCalls(leftMain: TrajectoryWithSteps | undefined): Set<string> {
+  return new Set(leftMain === undefined ? [] : sideRowsOf(leftMain).flatMap(callIdsOf));
 }
 
 // A sidechain's meta file names the call that spawned it, and the reader derives the parent step from the step
@@ -379,9 +386,11 @@ function checkLinks(
   out: Out,
   document: AtifTrajectory,
   main: TrajectoryWithSteps,
+  leftMain: TrajectoryWithSteps | undefined,
   holders: ReadonlyMap<string, number>,
   gone: Refused["gone"],
 ): void {
+  const carried = carriedCalls(leftMain);
   for (const [index, trajectory] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
     if (!isSidechainOf(main, trajectory) || gone(at)) continue;
@@ -391,7 +400,7 @@ function checkLinks(
     if (parent_action_id !== undefined && held === undefined) {
       refuseField(out, [...at, "parent_action_id"], NO_SUCH_CALL);
     }
-    checkMetaLink(out, trajectory, at, held, gone);
+    checkMetaLink(out, trajectory, at, held, carried, gone);
     checkParentStep(out, at, parent_step_id, held);
   }
 }
@@ -413,6 +422,145 @@ function checkParentStep(
   }
 }
 
+/** A row a standing record carries off the chain, with the keys of its place in the document. */
+interface CarriedRow {
+  readonly row: StoreRow;
+  readonly keys: readonly FieldKey[];
+}
+
+/** One place a record carries rows at (the rows before an entry, the rows trailing the file): the record's kind and keys, the keys of the step it is under (none for the trajectory's), and the rows there the drops leave. */
+interface CarriedPlace {
+  readonly kind: CarryingRecord;
+  readonly recordAt: readonly FieldKey[];
+  readonly stepAt: readonly FieldKey[] | undefined;
+  readonly rows: readonly CarriedRow[];
+}
+
+// The rows the trajectory's standing records carry, by place, as the drops leave the records (one refused whole,
+// or under a list refused whole, is not read, since nothing validated it): the rows before each entry of a step's
+// or a call's record, the entries in the order the document lists them (the order a path names, where every
+// reader of the rows takes file order), then the rows trailing the file. `named` says whether keys are at or
+// under a path the walk already named.
+function carriedPlacesOf(
+  trajectory: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  named: (keys: readonly FieldKey[]) => boolean,
+): CarriedPlace[] {
+  const places: CarriedPlace[] = [];
+  const take = (
+    place: Omit<CarriedPlace, "rows">,
+    rows: readonly StoreRow[],
+    under: readonly FieldKey[],
+  ): void => {
+    const left = rows.flatMap((row, index) => {
+      const keys = [...under, index];
+
+      return named(keys) ? [] : [{ row, keys }];
+    });
+    if (left.length > 0) places.push({ ...place, rows: left });
+  };
+  const ofRecord = (
+    kind: "step" | "action",
+    owner: Step | Action,
+    stepAt: readonly FieldKey[],
+    recordAt: readonly FieldKey[],
+  ): void => {
+    const record = named(recordAt) ? undefined : recordAsListed(kind, owner);
+    if (record === undefined) return;
+
+    for (const [index, entry] of record.entries.entries()) {
+      take({ kind, recordAt, stepAt }, entry.before, [...recordAt, "entries", index, "before"]);
+    }
+  };
+  for (const [index, step] of trajectory.steps.entries()) {
+    const stepAt = [...at, "steps", index];
+    if (named(stepAt)) continue;
+
+    ofRecord("step", step, stepAt, recordKeys(stepAt));
+    for (const [position, action] of (step.actions ?? []).entries()) {
+      const actionAt = [...stepAt, "actions", position];
+      if (!named(actionAt)) ofRecord("action", action, stepAt, recordKeys(actionAt));
+    }
+  }
+  const trajectoryAt = recordKeys(at);
+  const record = named(trajectoryAt) ? undefined : recordOfTrajectory(trajectory.trajectory);
+  if (record !== undefined) {
+    take({ kind: "trajectory", recordAt: trajectoryAt, stepAt: undefined }, record.after, [
+      ...trajectoryAt,
+      "after",
+    ]);
+  }
+
+  return places;
+}
+
+// A carried result row answering a call a step makes and, as the drops leave it, leaves unanswered (no output, so
+// the step writes no result row for it): the reader reads such a row as the call's result (store/chain.ts pulls
+// the first off the chain in), and the harness answers the call with it on resume, so the written file would
+// give back a conversation the document does not hold; the row goes by its path, and the call stays unanswered.
+// A record is judged over every place it carries rows at: where every row left at one place answers so, the
+// record goes whole and nothing is named beneath it, since the record lists the place and the shared fold would
+// take the emptied list with the record's shape. A record going whole is a verdict the walk is run again with
+// (judged), so every rule that read the record sees it gone on the one pass; the rows by path need no second run,
+// since no rule reads a carried row.
+function checkCarriedAnswers(
+  out: Out,
+  verdicts: Map<string, string>,
+  trajectory: TrajectoryWithSteps,
+  reduced: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  named: (keys: readonly FieldKey[]) => boolean,
+): void {
+  const unanswered = new Set(
+    reduced.steps.flatMap((step) =>
+      (step.actions ?? []).flatMap((action) =>
+        action.output === undefined ? [action.action_id] : [],
+      ),
+    ),
+  );
+  const answering = ({ row }: CarriedRow): boolean =>
+    resultIdsOf(row).some((id) => unanswered.has(id));
+  const byRecord = Map.groupBy(carriedPlacesOf(trajectory, at, named), (place) =>
+    fieldPath(...place.recordAt),
+  );
+  for (const places of byRecord.values()) {
+    const [first] = places;
+    if (first === undefined) continue;
+
+    if (places.some((place) => place.rows.every(answering))) {
+      refuseWhole(out, first.recordAt, CARRIED_ANSWERS[first.kind]);
+      verdicts.set(fieldPath(...first.recordAt), CARRIED_ANSWERS[first.kind]);
+      continue;
+    }
+
+    for (const { keys } of places.flatMap((place) => place.rows.filter(answering))) {
+      refuseField(out, keys, CARRIED_ANSWER);
+    }
+  }
+}
+
+// The rows carried off the chain against the calls the steps leave unanswered, judged on the document the step
+// walk's drops leave; the records it takes whole come back as verdicts for the walk to run again with (judged).
+function checkCarriedAnswersOf(
+  out: Out,
+  document: AtifTrajectory,
+  main: TrajectoryWithSteps,
+): Map<string, string> {
+  const verdicts = new Map<string, string>();
+  const skip: Skip = skipNamed(out, document);
+  const named = (keys: readonly FieldKey[]): boolean =>
+    skip(documentKeys(document, fieldPath(...keys)));
+  const reduced = reducedOf(document, out);
+  for (const [index, trajectory] of document.trajectories.entries()) {
+    const entry = reduced.get(trajectory);
+    if (entry === undefined || (trajectory !== main && !isSidechainOf(main, trajectory))) continue;
+
+    checkCarriedAnswers(out, verdicts, trajectory, entry, trajectoryKeys(document, index), named);
+  }
+
+  return verdicts;
+}
+
 // What is judged on the document the drops leave, the shared fold applied (an output every part of which went is
 // no output): a sidechain's links against the calls the session still makes, and the header fields a row answers
 // for against the shape row, the environment attachment, the last response, and the first step still there.
@@ -423,23 +571,16 @@ function checkOnWhatIsLeft(
   workspace: string,
   plans: ReadonlyMap<string, ResultPlan>,
 ): void {
-  const { gone, recordGone } = refusedOf(out);
-  const left = withoutFields(
-    document,
-    foldEmptied(document, out).map((field) => field.path),
-  );
-  // The drops keep the surviving trajectories in order, so the k-th survivor here is the k-th record left there.
-  const survivors = document.trajectories.flatMap((trajectory, index) =>
-    recordGone(index, trajectoryKeys(document, index)) ? [] : [{ trajectory, index }],
-  );
-  const leftMain = left.trajectories[survivors.findIndex(({ trajectory }) => trajectory === main)];
+  const { gone } = refusedOf(out);
+  const reduced = reducedOf(document, out);
+  const leftMain = reduced.get(main);
   const holders = new Map<string, number>();
   for (const [index, step] of (leftMain?.steps ?? []).entries()) {
     for (const action of step.actions ?? []) holders.set(action.action_id, index + 1);
   }
-  checkLinks(out, document, main, holders, gone);
-  for (const [position, { trajectory, index }] of survivors.entries()) {
-    const entry = left.trajectories[position];
+  checkLinks(out, document, main, leftMain, holders, gone);
+  for (const [index, trajectory] of document.trajectories.entries()) {
+    const entry = reduced.get(trajectory);
     if (entry === undefined || (trajectory !== main && !isSidechainOf(main, trajectory))) continue;
 
     // The reduced trajectory's k-th step is the k-th step the drops left, whose plan the walk kept by its path.
@@ -509,17 +650,35 @@ function requireModels(out: Out, document: AtifTrajectory, main: TrajectoryWithS
  *
  * @param workspace - the cwd the session claims, which the environment the reader derives stands on
  * @param blobs - the bytes the document's media parts name by digest
- * @throws {UnwritableDocumentError} a response left with no model to write, its own or its trajectory's, or a
- *   session left with no step
+ * @throws {UnwritableDocumentError} the root's id is not well formed (the session file is named by its hash), a
+ *   response left with no model to write, its own or its trajectory's, or a session left with no step
  */
 export function unsupportedFields(
   document: AtifTrajectory,
   workspace: string,
   blobs: Blobs,
 ): UnsupportedField[] {
+  // The session file is named by the root's id hashed (sessionIdOf), so an unspelled one goes before any rule
+  // reads it; a sidechain's id is judged at the name it would mint (checkTrajectory).
+  unspelledIds(document, HARNESS_NAME);
+
+  return judged(document, workspace, blobs, encodingFaultsOf(document), new Map());
+}
+
+// One run of the rules with `verdicts`, the records the carried-answers rule took whole on an earlier run: the
+// step walk refuses each where it first reads it, so the rules that read records (a tail's row, an attachment's
+// mark, a response's end, the identities, the links, the header) see it gone on the one pass. A run whose
+// carried-answers rule finds a record not yet decided starts over with it decided; the verdicts only grow, and a
+// record's going never answers a call, so the runs end.
+function judged(
+  document: AtifTrajectory,
+  workspace: string,
+  blobs: Blobs,
+  faults: Faults,
+  verdicts: ReadonlyMap<string, string>,
+): UnsupportedField[] {
   const out: Out = [];
   const main = rootTrajectory(document);
-  const faults = encodingFaultsOf(document);
   const plans = new Map<string, ResultPlan>();
   for (const [index, trajectory] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
@@ -529,6 +688,7 @@ export function unsupportedFields(
       uuids: new FileUuids(),
       agentId: trajectory === main ? undefined : trajectory.trajectory_id,
       plans,
+      verdicts,
     };
     if (trajectory === main) {
       checkTrajectory(out, trajectory, at, false, walk);
@@ -539,6 +699,10 @@ export function unsupportedFields(
     }
   }
   refuseDocumentRecords(out, document);
+  const found = checkCarriedAnswersOf(out, document, main);
+  if ([...found.keys()].some((path) => !verdicts.has(path))) {
+    return judged(document, workspace, blobs, faults, new Map([...verdicts, ...found]));
+  }
   checkIdentities(out, document, main);
   checkOnWhatIsLeft(out, document, main, workspace, plans);
   refuseUnwrittenNamespace(out, document, writesNamespace);

@@ -2,7 +2,7 @@
 // reader never exposes, a value a field cannot hold (a zero or unsafe count, a cache count no input covers, an error code outside 32 bits, a stop
 // reason outside agy's enum or at its zero, a second, empty, or non-base64 signature, an empty string the wire
 // drops, a time the wire does not keep to the nanosecond), a part with no home or out of the place the reader gives
-// it, a call no marker names, an empty list, an extension under a namespace verbatim does not write, a compaction
+// it, a call out of the calls' order, an empty list, an extension under a namespace verbatim does not write, a compaction
 // on a person's or the model's step, content on a checkpoint or an error step, calls or a stop reason off the
 // model's step, a second workspace, a retained record that is not the shape the reader wrote (record-schema.ts),
 // whose generator rows the reader cannot decode, or that the wire would not give back, a value no encoding gives
@@ -16,13 +16,14 @@
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";
-import { rootTrajectory } from "../../../atif/document/model.ts";
+import { markedStep, rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
   ContentPart,
   ErrorInfo,
   Extensible,
+  ModelMetadata,
   Step,
   StepMetrics,
   Trajectory,
@@ -65,6 +66,7 @@ import {
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
 } from "../../contract/records.ts";
+import { enumNameOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ConversationHeader,
   HARNESS_NAME,
@@ -86,8 +88,15 @@ import {
 import { differences } from "../store/difference.ts";
 import { recordFault } from "../store/record-schema.ts";
 import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
-import { generationsOf, modelNameOf, stepNamesOf, stepsOf, unresolvedWords } from "./read.ts";
-import { RENDERING_IDENTITY, storedStepsOf, wiredSteps } from "./render.ts";
+import {
+  agentModelOf,
+  generationsOf,
+  modelNameOf,
+  stepNamesOf,
+  stepsOf,
+  unresolvedWords,
+} from "./read.ts";
+import { RENDERING_IDENTITY, storedStepsOf, wiredSteps, withAgentModel } from "./render.ts";
 import {
   keptHeaderOf,
   storedRecord,
@@ -141,6 +150,10 @@ const PERSON_PART = "a person's step holds text alone; agy renders nothing else 
 const FALSE_FLAG = "agy's wire drops a false errored flag, so it does not come back";
 const NO_MODEL_NAME =
   "agy names a model by its name alone, and this one would have none the wire keeps";
+const OTHER_MODEL_STEP =
+  "agy's reader gives the agent the last model step's name, and that step names another";
+const NO_MODEL_STEP =
+  "agy's reader gives the agent the last model step's name, and no model step stands";
 const EMPTY_TEXT = "agy drops an empty reasoning text on the wire";
 const EMPTY_STRING = "agy's wire drops an empty string, so it would not come back";
 const PAST_MARKS = "agy's reader writes only its own keys here, so this one would not come back";
@@ -162,9 +175,7 @@ const ONE_MESSAGE = "agy's system message is one text; a second would not come b
 const NO_ACTION = "names no action of its step";
 const SECOND_MARKER = "a second marker for one call; agy's reader gives each call one";
 const MARKER_ORDER =
-  "agy's reader places the calls' markers in the calls' order; this call and its marker sit out of it";
-const NO_MARKER =
-  "no marker in the content names it; agy's reader gives every call a marker after the text, so the content would not come back as given";
+  "agy's reader places the calls' markers in the calls' order, a call no part names after the content; this call and its marker sit out of it";
 const FOREIGN_KIND_CHANGED =
   "a step of a kind agy's reader never renders is kept as read or not at all; this one changed";
 const OUTPUT_WHOLE =
@@ -196,11 +207,11 @@ const COUNTS = ["input_tokens", "output_tokens", ...CACHE_COUNTS, "reasoning_tok
 
 /**
  * The fields the writer takes from the document, per record kind: each has a home in agy's tables, and comes back
- * as given.
+ * as given; the agent's model on every model step naming none, the last of which the reader lifts back.
  */
 export const CARRIED = {
   trajectory: ["start_time"],
-  agent: [],
+  agent: ["model"],
   environment: [],
   step: [
     "source",
@@ -704,10 +715,9 @@ function knownKind(out: Out, step: Step, at: readonly FieldKey[], checkpoint: bo
   return contentGoes;
 }
 
-// A model is named by its name alone: one with no name, an empty one, or the enum's zero, or a record with
-// nothing else carried, goes whole.
-function knownModel(out: Out, step: Step, at: readonly FieldKey[]): void {
-  const { model } = step;
+// A model, a step's or the agent's, is named by its name alone: one with no name, an empty one, or the enum's
+// zero, or a record with nothing else carried, goes whole.
+function knownModel(out: Out, model: ModelMetadata | undefined, at: readonly FieldKey[]): void {
   if (model === undefined) return;
 
   const { name } = model;
@@ -727,18 +737,27 @@ function knownModel(out: Out, step: Step, at: readonly FieldKey[]): void {
   refuseVerbatim(out, model, at, READER_MARKS.none);
 }
 
-// A stop reason agy's enum names, and not at its zero, which the wire drops.
-function knownStopReason(out: Out, step: Step, at: readonly FieldKey[]): void {
+// A stop reason the end-state table spells as a name of agy's enum (harness/end-state.ts), not at its zero, which
+// the wire drops, and not a word that reads back as another: an enum name given as the word, or `tools` on a step
+// whose calls all go (`call`, whether any call the content's rule left stands).
+function knownStopReason(out: Out, step: Step, at: readonly FieldKey[], call: boolean): void {
   if (step.source !== "agent" || step.stop_reason === undefined) return;
 
-  if (!hasEnumValue(STOP_REASON_ENUM, step.stop_reason)) {
+  const name = enumNameOf(step.stop_reason, call);
+  if (!hasEnumValue(STOP_REASON_ENUM, name)) {
     refuseField(
       out,
       [...at, "stop_reason"],
-      `${JSON.stringify(step.stop_reason)} is not one of agy's stop reasons`,
+      `${JSON.stringify(step.stop_reason)} is not one of agy's stop reasons, nor a word the end-state table spells with one`,
     );
-  } else if (enumNumber(STOP_REASON_ENUM, step.stop_reason) === 0) {
+  } else if (enumNumber(STOP_REASON_ENUM, name) === 0) {
     refuseField(out, [...at, "stop_reason"], ZERO_ENUM);
+  } else if (stopReasonOf(name, call) !== step.stop_reason) {
+    refuseField(
+      out,
+      [...at, "stop_reason"],
+      `would read back as ${JSON.stringify(stopReasonOf(name, call))}: agy's ${name} on a step ${call ? "with" : "without"} calls reads as that`,
+    );
   }
 }
 
@@ -812,18 +831,27 @@ function emptyCalls(actions: readonly Action[]): Set<number> {
   );
 }
 
-// Every call no marker took goes: one the wire would drop for what it is, the rest for the marker they lack.
-function takeUnmarked(rendering: Rendering, actions: readonly Action[]): void {
+// Every call no marker took takes its place after the content, in the calls' order, where agy's reader gives its
+// marker back: one the wire would drop for what it is goes, and one listed before a call a marker named goes as
+// out of order.
+function placeUnmarked(rendering: Rendering, actions: readonly Action[]): void {
   for (const index of actions.keys()) {
     if (rendering.named.has(index) || rendering.gone.has(index)) continue;
 
-    rendering.gone.set(index, rendering.empty.has(index) ? EMPTY_CALL : NO_MARKER);
+    if (rendering.empty.has(index)) {
+      rendering.gone.set(index, EMPTY_CALL);
+    } else if (index < Math.max(-1, ...rendering.named)) {
+      rendering.gone.set(index, MARKER_ORDER);
+    } else {
+      rendering.named.add(index);
+    }
   }
 }
 
 // The model's step as the reader renders it: its thinking, then its one response text, then one marker per call
 // in the calls' order. A part out of that place is refused where it stands, the first in document order taking
-// the place; a call no marker names, or with no id or name for the wire to keep, goes.
+// the place; a call no marker names stands after the content, and one with no id or name for the wire to keep
+// goes.
 function knownResponse(
   out: Out,
   step: Step,
@@ -839,7 +867,7 @@ function knownResponse(
     else if (part.type === "action") renderedMarker(out, part, here, actions, rendering);
     else refuseField(out, here, `agy's store has no home for a ${part.type} part here`);
   }
-  takeUnmarked(rendering, actions);
+  placeUnmarked(rendering, actions);
 
   return { kept: rendering.kept, gone: rendering.gone };
 }
@@ -980,10 +1008,11 @@ function stepRules(out: Out, step: Step, at: readonly FieldKey[], document: Atif
   const callsGo = step.source !== "agent" && step.actions !== undefined;
   const gone = contentGoes ? new Map<number, string>() : knownContent(out, step, at);
   if (!callsGo && step.actions !== undefined) knownActions(out, step.actions, gone, at);
-  knownModel(out, step, [...at, "model"]);
+  knownModel(out, step.model, [...at, "model"]);
   knownMetrics(out, step, [...at, "metrics"]);
   if (step.error !== undefined) knownError(out, step.error, [...at, "error"]);
-  knownStopReason(out, step, at);
+  // The calls the step writes once the content's rule took its callers: what the planner's stop reason reads by.
+  knownStopReason(out, step, at, (step.actions?.length ?? 0) > gone.size);
   out.push(...compaction);
 }
 
@@ -1020,6 +1049,15 @@ function keptOf(
   const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
 
   return keptHeaderOf(left ?? root.trajectory);
+}
+
+// The agent's model name as the drops `out` names leave it: what the writer puts on the model steps naming none.
+// The root is found on the reduced document, since a child listed before it goes whole and shifts the array.
+function agentModelLeft(
+  document: AtifTrajectory,
+  out: readonly UnsupportedField[],
+): string | undefined {
+  return rootTrajectory(droppedFrom(document, out)).trajectory.agent.model?.name;
 }
 
 // The root's steps as the drops `own` names leave them, each at its place on the document given: the fields named
@@ -1150,7 +1188,8 @@ function emptiedRecords(
 // names the written generator rows give: a field the reader would not give back is refused by its path, spelled in
 // the step's own keys (keysBefore); nothing is named under a drop of the step's own, and a container that would
 // not come back subsumes whatever is named beneath it. A whole step the reader folds away, or a field it adds, is
-// the step whole. No edit that passes the rules reaches here today.
+// the step whole, the agent's model on a model step naming none aside, which the writer puts there. No edit that
+// passes the rules reaches here today.
 function readBackRefusals(
   out: Out,
   document: AtifTrajectory,
@@ -1159,13 +1198,15 @@ function readBackRefusals(
   own: readonly Out[],
   kept: KeptHeader,
 ): void {
+  const agentModel = agentModelLeft(document, out);
   const folded = foldEmptied(document, own.flat());
   const surviving = survivingSteps(document, root, at, own);
   const steps = surviving.map((entry) => entry.step);
-  const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept);
+  const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept, agentModel);
   const produced = stepsOf(wiredSteps(stored.steps), stepNamesOf(stored.generations));
   const extra: Out = [];
-  for (const difference of differences(steps, produced, ["steps"])) {
+  const given = withAgentModel(steps.map(markedStep), agentModel, kept.names);
+  for (const difference of differences(given, produced, ["steps"])) {
     const index = difference[1];
     const entry = typeof index === "number" ? surviving[index] : undefined;
     if (entry === undefined) continue;
@@ -1189,6 +1230,33 @@ function readBackRefusals(
   );
 }
 
+// The reader gives the agent the name of the last model step naming one (read.ts `agentModelOf`), and the writer
+// puts the agent's name on every model step naming none, so the agent's model comes back as given unless the last
+// model step the drops leave names another model of its own, or no model step stands: whole then, since no field
+// of agy's holds a conversation's own model. Judged last, on the steps every other drop leaves.
+function agentModelRefusal(
+  out: Out,
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  names: StepNames,
+): void {
+  const model = root.trajectory.agent.model?.name;
+  const path = fieldPath(...at, "agent", "model");
+  if (model === undefined) return;
+  if (out.some((field) => pathUnder(path, field.path))) return;
+
+  const left = rootTrajectory(droppedFrom(document, out));
+  const back = agentModelOf(withAgentModel(left.steps, model, names))?.name;
+  if (back === model) return;
+
+  refuseWhole(
+    out,
+    [...at, "agent", "model"],
+    back === undefined ? NO_MODEL_STEP : OTHER_MODEL_STEP,
+  );
+}
+
 function knownHeader(out: Out, header: Trajectory, at: readonly FieldKey[]): void {
   refuseKeys(out, header, KNOWN.trajectory, at, NO_HOME);
   refuseNamespaces(out, header, at);
@@ -1196,6 +1264,7 @@ function knownHeader(out: Out, header: Trajectory, at: readonly FieldKey[]): voi
   refuseKeys(out, header.agent, KNOWN.agent, [...at, "agent"], NO_HOME);
   refuseNamespaces(out, header.agent, [...at, "agent"]);
   refuseVerbatim(out, header.agent, [...at, "agent"], READER_MARKS.none);
+  knownModel(out, header.agent.model, [...at, "agent", "model"]);
   for (const [index, environment] of (header.environments ?? []).entries()) {
     if (index > 0) {
       refuseField(out, [...at, "environments", index], ONE_ENVIRONMENT);
@@ -1337,6 +1406,7 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   const { own, leaves } = stepRefusals(out, others, document, root, at, kept.names);
   out.push(...own.flat(), ...others, ...leaves);
   readBackRefusals(out, document, root, at, own, kept);
+  agentModelRefusal(out, document, root, at, kept.names);
   refuseDerived(out, document);
 
   return out;

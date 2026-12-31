@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { mapValues, omit } from "es-toolkit";
-import type { Exemplars, Gap } from "../../../profile/store/records.ts";
+import type { Exemplars } from "../../../profile/store/records.ts";
 import { messageOf } from "../../../shared/error.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
@@ -18,12 +18,14 @@ import {
   type Block,
   COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
+  isSyntheticRow,
   META_KIND,
   ROW_REFERENCES,
   type Row,
   SESSION_SUFFIX,
   SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
+  SYNTHETIC_KIND,
   type UserRow,
 } from "../harness/records.ts";
 import { readRows, StoreError } from "../store/rows.ts";
@@ -31,12 +33,6 @@ import { readRows, StoreError } from "../store/rows.ts";
 const ATTACHMENT_PREFIX = "attachment:";
 const USER_KIND = "user";
 const TOOL_RESULT_KIND = "tool_result";
-// The attachment row the harness writes for the model it runs under, whose identity names the catalog row it found:
-// a marketing name for a row it carries, none for a model it does not know.
-const MODEL_ATTACHMENT = "model";
-
-/** The gap kind a build reports when the probe's session shows no catalog row for the model it ran under, or none at all. */
-export const CATALOG_KIND = "published-catalog";
 // What the writer clones, plus the prompt snapshot (the version's own system prompt) and the request shape (its
 // tool list; the shape's system texts are blanked, the run's cwd inside them).
 const CLONED_KINDS = new Set([
@@ -99,11 +95,14 @@ function kindOfUser(row: UserRow): string {
     : USER_KIND;
 }
 
-// A notice is no boundary: cloned for a fresh compaction, its subtype would read back as a notice.
+// A notice is no boundary: cloned for a fresh compaction, its subtype would read back as a notice. A response the
+// harness made up itself is no response: cloned, every fresh response would carry its error flag and its shape.
 function kindOf(row: Row): string {
   switch (row.type) {
     case "user":
       return kindOfUser(row);
+    case "assistant":
+      return isSyntheticRow(row) ? SYNTHETIC_KIND : row.type;
     case "attachment":
       return `${ATTACHMENT_PREFIX}${(row as AttachmentRow).attachment.type}`;
     case "system":
@@ -175,7 +174,7 @@ function blanked(row: Record<string, unknown>): Record<string, unknown> {
 async function sessionRows(files: SessionFiles): Promise<Row[]> {
   const rows: Row[] = [];
   for (const path of files.paths.filter((path) => path.endsWith(SESSION_SUFFIX))) {
-    rows.push(...(await readRows(path)).map((line) => line.row));
+    rows.push(...(await Array.fromAsync(readRows(path))).map((line) => line.row));
   }
 
   return rows;
@@ -214,35 +213,4 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   if (meta !== undefined) exemplars.set(SUBAGENT_META_KIND, meta);
 
   return Object.fromEntries(exemplars);
-}
-
-/**
- * What the probe's session shows of the model row the harness found, which the fence cannot settle: the harness
- * lays a catalog it fetches from the network over the rows its binary carries, so a model the binary has no row
- * for (its model attachment naming no marketing name) got the no-row shape here and may get another live.
- *
- * @throws {StoreError} a row of a file is out of its kind's shape
- */
-export async function catalogGaps(files: SessionFiles): Promise<readonly Gap[]> {
-  const row = (await sessionRows(files)).find(
-    (candidate) =>
-      candidate.type === "attachment" && candidate.attachment.type === MODEL_ATTACHMENT,
-  );
-  const identity = row?.type === "attachment" ? row.attachment.identity : undefined;
-  if (!isJsonObject(identity)) {
-    return [
-      {
-        kind: CATALOG_KIND,
-        note: "the probe's session shows no model row the harness found, so whether the binary carries one for the model is unmeasured",
-      },
-    ];
-  }
-  if (typeof identity.marketingName === "string") return [];
-
-  return [
-    {
-      kind: CATALOG_KIND,
-      note: `the binary carries no row for the model ${String(identity.modelId ?? "it ran under")}: the request is the no-row shape, which a row the published catalog adds would change unmeasured`,
-    },
-  ];
 }

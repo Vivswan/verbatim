@@ -1,0 +1,3 @@
+# Example project
+
+Answer tersely.

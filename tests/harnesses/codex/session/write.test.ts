@@ -6,26 +6,43 @@
 // identities or per-response totals as cumulative, a fresh compaction restarting the window chain, or a profile
 // exemplar missing without a name in the refusal.
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
-import type { Action, Step } from "../../../../src/atif/document/records.ts";
+import { jsonl } from "js-jsonl";
+import { validate, version } from "uuid";
+import {
+  markedStep,
+  rootTrajectory,
+  UnwritableDocumentError,
+} from "../../../../src/atif/document/model.ts";
+import {
+  type Action,
+  type ContentPart,
+  type FinalMetrics,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
+import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   ActionExtension,
   StepExtension,
+  TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { extensionOf, threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   type SessionDocument,
+  UNSPELLED_ID,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
+import { compact } from "../../../../src/request/util.ts";
 import {
   expectReadsBackAs,
   FIXTURES,
@@ -33,12 +50,15 @@ import {
   foreign,
   inserting,
   items,
+  keptRecordIndex,
   type Line,
   linesOf,
   NEXT_TURN,
+  ordinalOf,
   PLACEMENT,
   PROFILE,
   RECORDED,
+  REVERTED,
   ROLLOUTS,
   readFixtureDocument,
   refusalOf,
@@ -51,7 +71,9 @@ import {
   without,
   withRoot,
   withSteps,
+  withThreadId,
   writeInto,
+  writeRollout,
 } from "../harness/fixtures.ts";
 import { runCase } from "./differential.ts";
 
@@ -67,6 +89,32 @@ test.each(ROLLOUTS)(
     });
   },
 );
+
+// Codex resumes a legacy-mode thread writing no ordinal (`RolloutOrdinalState::Legacy`, ordinal.rs), so a step
+// appended to one lands in its file order with none, kept lines and fresh alike.
+test("a step appended to a legacy-mode rollout writes every line without an ordinal, the fresh lines in their place", async () => {
+  const document = withSteps(await readFixtureDocument("legacy.jsonl"), (steps) => [
+    ...steps,
+    { source: "user", content: [{ type: "text", text: "Again." }] },
+  ]);
+  await withHome(async (home) => {
+    const written = await writeInto(home, document);
+
+    expect(written.lines.some((row) => "ordinal" in row)).toBe(false);
+    expect(written.lines.map((row) => row.type)).toEqual([
+      "session_meta",
+      "event_msg",
+      "turn_context",
+      "response_item",
+      "response_item",
+      "token_usage_record",
+      "event_msg",
+      "event_msg",
+      "turn_context",
+      "response_item",
+    ]);
+  });
+});
 
 test("a rollout read back goes under sessions/YYYY/MM/DD by its start time, named by its stamp and id", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
@@ -295,7 +343,8 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
       guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
     });
   });
-  // A trajectory naming no provider leaves the launcher's own, the provider the launcher then configures.
+  // A trajectory naming no provider leaves the launcher's own on the event, whose snapshot requires one, the
+  // provider the launcher then configures.
   await withHome(async (home) => {
     const named = withoutFields(document.trajectory, ["agent.model.provider"]);
     const unnamed = {
@@ -311,6 +360,130 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
     );
 
     expect(settings?.payload.thread_settings).toMatchObject({ model_provider_id: "verbatim" });
+  });
+});
+
+// Codex resumes a thread under the provider its newest file records: the header's, displaced by each later settings
+// event's, whatever thread the event names, an event whose snapshot does not decode skipped (measured on 0.179.0
+// for another thread's later event, GAPS `model-provider`; the skip from `decode_rollout_line`). A reader taking the
+// thread's own newest event gave a provider the resume does not use.
+test("a thread's provider is its newest file's last decodable settings event's, another thread's included, else the header's; a write puts the trajectory's on the header and every event", async () => {
+  const lines = jsonl.parse<Line>(
+    readFileSync(join(FIXTURES, "second-turn.jsonl"), "utf8"),
+  ) as Line[];
+  const [meta] = lines;
+  if (meta === undefined) throw new Error("the fixture has a session_meta line");
+  const thread = String(meta.payload.id);
+  const last = lines.at(-1);
+  if (last === undefined) throw new Error("the fixture has lines");
+  const settingsLine = (
+    ordinal: number,
+    threadId: string,
+    provider: string,
+    approval: "never" | null | "absent" = "never",
+  ): Line =>
+    ({
+      timestamp: last.timestamp,
+      ordinal,
+      type: "event_msg",
+      payload: {
+        type: "thread_settings_applied",
+        thread_id: threadId,
+        thread_settings: {
+          model: "example-model",
+          model_provider_id: provider,
+          ...(approval === "absent" ? {} : { approval_policy: approval }),
+          approvals_reviewer: "user",
+          requested_approvals_reviewer: "user",
+          permission_profile: { type: "disabled" },
+          cwd: "/home/example/project",
+          runtime_workspace_roots: ["/home/example/project"],
+          collaboration_mode: {
+            mode: "default",
+            settings: {
+              model: "example-model",
+              reasoning_effort: null,
+              developer_instructions: null,
+            },
+          },
+          disabled_plugin_ids: [],
+          guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
+        },
+      },
+    }) as Line;
+  const header = {
+    ...meta,
+    payload: { ...meta.payload, model_provider: "example-provider" },
+  } as Line;
+  const owned = settingsLine(ordinalOf(last) + 1, thread, "later-provider");
+  const other = settingsLine(
+    ordinalOf(last) + 2,
+    "00000000-0000-4000-8000-00000000eeee",
+    "other-thread-provider",
+  );
+  const undecodable = settingsLine(ordinalOf(last) + 3, thread, "skipped-provider", "absent");
+  const nulled = settingsLine(ordinalOf(last) + 3, thread, "skipped-provider", null);
+  const unnamedThread = settingsLine(ordinalOf(last) + 3, "not-a-uuid", "skipped-provider");
+  const emptied = settingsLine(ordinalOf(last) + 3, thread, "");
+  const unprovided = { ...meta, payload: { ...meta.payload, model_provider: "" } } as Line;
+  const providerOfLaid = async (
+    home: string,
+    laid: readonly Line[],
+  ): Promise<string | undefined> => {
+    const document = await read(writeRollout(home, laid));
+
+    return document.trajectory.trajectories[0]?.trajectory.agent.model?.provider;
+  };
+  await withHome(async (home) => {
+    expect(await providerOfLaid(join(home, "owned"), [header, ...lines.slice(1), owned])).toBe(
+      "later-provider",
+    );
+    expect(
+      await providerOfLaid(join(home, "other"), [header, ...lines.slice(1), owned, other]),
+    ).toBe("other-thread-provider");
+    // A snapshot serde would refuse is one Codex skips, the record before it standing: a required field absent or
+    // null, or a thread_id present and no UUID; an empty provider is one the backfill replaces with the default.
+    for (const [name, line] of [
+      ["skipped", undecodable],
+      ["nulled", nulled],
+      ["unnamed-thread", unnamedThread],
+    ] as const) {
+      expect(await providerOfLaid(join(home, name), [header, ...lines.slice(1), owned, line])).toBe(
+        "later-provider",
+      );
+    }
+    expect(
+      await providerOfLaid(join(home, "emptied"), [header, ...lines.slice(1), owned, emptied]),
+    ).toBeUndefined();
+    expect(
+      await providerOfLaid(join(home, "unprovided"), [unprovided, ...lines.slice(1)]),
+    ).toBeUndefined();
+
+    // The trajectory's provider, the newest event's once read, goes on the header and on every event, so the
+    // written thread resumes under it (`writtenProvider`).
+    const document = await read(
+      writeRollout(join(home, "source"), [header, ...lines.slice(1), owned]),
+    );
+    const target = join(home, "target");
+    const written = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const back = linesOf(written.paths[0] ?? "");
+    const settings = back.find(
+      (line) => line.type === "event_msg" && line.payload.type === "thread_settings_applied",
+    );
+
+    expect(back[0]?.payload.model_provider).toBe("later-provider");
+    expect(settings?.payload.thread_settings).toMatchObject({
+      model_provider_id: "later-provider",
+    });
+    const again = await harness.session.read(target, thread);
+    expect(again?.trajectory.trajectories[0]?.trajectory.agent.model?.provider).toBe(
+      "later-provider",
+    );
   });
 });
 
@@ -362,7 +535,7 @@ test("a fresh file has the lines resume reads, in the order the harness writes t
       id: sessionId,
       session_id: sessionId,
       cwd: WORKSPACE,
-      cli_version: "0.179.0",
+      cli_version: PROFILE.harness.version,
       timestamp: "2026-01-02T11:00:00Z",
     });
     expect(lines[0]?.payload.base_instructions).toBeUndefined();
@@ -609,9 +782,10 @@ test("a fresh turn context and usage record name the trajectory's model, as the 
   });
 });
 
-// The reader gives every call a marker at its item's place, so a call no marker names would come back with a
-// marker the step never had: it is refused by its path, and the step less the call writes and reads back.
-test("an agent step whose call has no marker in its content is refused by the call's path, and writes without it", async () => {
+// A caller writing ATIF from the spec alone may name no call's place: ATIF appends such a call's marker to the
+// content, the writer lays its item there, and the reader gives the marker back there (GAPS atif-fields, the filled
+// bullet); a call listed before one a marker names would come back reordered, so it goes with its marker.
+test("a call no part names is laid after the content and reads back with its marker there; listed before a call a marker names, it goes", async () => {
   const base = foreign("text-turn.atif.jsonl");
   const call = (id: string): Action => ({
     action_id: id,
@@ -619,34 +793,45 @@ test("an agent step whose call has no marker in its content is refused by the ca
     arguments: { command: "pwd" },
     output: [{ type: "text", text: "/tmp\n" }],
   });
-  const document = withSteps(base, (steps) => [
-    ...steps,
-    {
-      source: "agent",
-      content: [
-        { type: "text", text: "Checking." },
-        { type: "action", action_id: "call-8" },
-      ],
-      actions: [call("call-8"), call("call-9")],
-      metrics: { input_tokens: 3, output_tokens: 1 },
-    },
-  ]);
-  const last = stepsOf(document).length - 1;
-  // The appended response moves the session record's rollup, which the fixture declares, so it goes too.
-  const refused = [`steps[${last}].actions[1]`, "sessions[0].session.final_metrics"];
+  const appended = (content: ContentPart[], actions: Action[]): SessionDocument =>
+    withSteps(base, (steps) => [
+      ...steps,
+      {
+        source: "agent",
+        content,
+        actions,
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+    ]);
+  const text: ContentPart = { type: "text", text: "Checking." };
+  const marker = (id: string): ContentPart => ({ type: "action", action_id: id });
+  const calls = [call("call-8"), call("call-9")];
+  const last = stepsOf(appended([text], calls)).length - 1;
+  // The appended response, timeless, takes the write's instant on its lines, so the session record's end and
+  // rollup the fixture declares would read back moved, and go.
+  const moved = ["sessions[0].session.end_time", "sessions[0].session.final_metrics"];
   await withHome(async (home) => {
-    const error = await refusalOf(document, home);
-    expect(error).toBeInstanceOf(UnsupportedFieldsError);
-    expect((error as UnsupportedFieldsError).paths).toEqual(refused);
+    for (const content of [[text], [text, marker("call-8")]]) {
+      const document = appended(content, calls);
+      const error = await refusalOf(document, home);
+      expect((error as UnsupportedFieldsError).paths).toEqual(moved);
 
-    const reduced = {
-      ...document,
-      trajectory: withoutFields(document.trajectory, refused),
-    };
-    const written = await writeInto(home, reduced);
-    const calls = items(written.lines).filter((item) => item.type === "function_call");
-    expect(calls.map((item) => item.call_id)).toEqual(["call-8"]);
-    expectReadsBackAs(await read(written.path), reduced);
+      const reduced = { ...document, trajectory: withoutFields(document.trajectory, moved) };
+      const written = await writeInto(home, reduced);
+      const items_ = items(written.lines).filter((item) => item.type === "function_call");
+      expect(items_.map((item) => item.call_id)).toEqual(["call-8", "call-9"]);
+      expectReadsBackAs(
+        await read(written.path),
+        withSteps(reduced, (steps) => steps.map(markedStep)),
+      );
+    }
+
+    const reversed = appended([text, marker("call-9")], calls);
+    const error = await refusalOf(reversed, home);
+    expect((error as UnsupportedFieldsError).fields).toContainEqual({
+      path: `steps[${last}].actions[0]`,
+      why: "the reader places the calls in their markers' order, a call no part names after them; this call and its marker sit out of the calls' order",
+    });
   });
 });
 
@@ -759,7 +944,12 @@ test("a trajectory naming no model anywhere is refused before anything is writte
   await withHome(async (home) => {
     // No drop makes such a document writable, so the writer raises the shared unwritable error, not a refusal.
     for (const unwritable of [document, modelless]) {
-      const error = await write(unwritable, PROFILE, { home, workspace: WORKSPACE }).then(
+      const error = await write(unwritable, PROFILE, {
+        home,
+        osHome: home,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }).then(
         () => undefined,
         (thrown: unknown) => thrown,
       );
@@ -804,10 +994,15 @@ test("an action output part the store has no form for is refused by its path, no
         path: "steps[2].actions[0].output",
         why: "none of it would stand, so it goes whole; [0]: a tool output holds text and images alone",
       },
-      // The appended step moves the session record's rollup, which the fixture declares.
+      // The appended step, timeless, takes the write's instant on its lines, so the session record's end and
+      // rollup the fixture declares would read back moved.
+      {
+        path: "sessions[0].session.end_time",
+        why: "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation",
+      },
       {
         path: "sessions[0].session.final_metrics",
-        why: "the file derives it (a header's from its steps, a session's from the trajectories that name it), and this value differs from that derivation",
+        why: "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation",
       },
     ]);
   });
@@ -953,5 +1148,520 @@ test("a time finer than a millisecond reads back as the text written", async () 
   await withHome(async (home) => {
     const { path } = await writeInto(home, edited);
     expect(stepsOf(await read(path))[index]?.start_time).toBe(given);
+  });
+});
+
+// A reverted thread is two files, the child's header naming the base's retained prefix by ordinal and byte: `to`
+// writes the lineage back as it was, the base as its retained prefix (the reverted tail is not the thread's), the
+// child byte for byte, so Codex resumes the child and reads the same history; one file would lose the lineage, and
+// a child written alone would name a base the home does not hold.
+test("to(from(a reverted pair)) keeps the lineage: the child byte for byte under its two-id name, the base as its retained prefix, both listed as the session's files", async () => {
+  const document = await read(join(REVERTED.dir, REVERTED.child));
+  await withHome(async (home) => {
+    const files = await write(document, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const [base = "", child = ""] = files.paths;
+
+    expect(files.sessionId).toBe(REVERTED.thread);
+    expect(files.paths.map((path) => relative(home, path))).toEqual([
+      `sessions/2026/03/04/${REVERTED.base}`,
+      `sessions/2026/03/04/${REVERTED.child}`,
+    ]);
+    expect(readFileSync(child, "utf8")).toBe(
+      readFileSync(join(REVERTED.dir, REVERTED.child), "utf8"),
+    );
+    expect(readFileSync(base)).toEqual(
+      readFileSync(join(REVERTED.dir, REVERTED.base)).subarray(0, REVERTED.offset),
+    );
+    expect(harness.session.files(home, REVERTED.thread)).toEqual([base, child]);
+
+    const back = await harness.session.read(home, REVERTED.thread);
+    expectReadsBackAs(back as SessionDocument, document);
+  });
+});
+
+// A step appended to the thread lands in the child, after the leaf's header, so the base comes back as read and the
+// child's history base still names the same prefix; the thread's identity reaches both files and the base's name.
+test("a step appended to a reverted pair lands in the child and leaves the base's prefix as read; a changed trajectory id renames both files and the history base", async () => {
+  const document = await read(join(REVERTED.dir, REVERTED.child));
+  const appended = withSteps(document, (steps) => [
+    ...steps,
+    { source: "user", content: [{ type: "text", text: "Fourth question." }] },
+  ]);
+  await withHome(async (home) => {
+    const files = await write(appended, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const [base, child] = files.paths;
+
+    expect(readFileSync(base ?? "")).toEqual(
+      readFileSync(join(REVERTED.dir, REVERTED.base)).subarray(0, REVERTED.offset),
+    );
+    const lines = linesOf(child ?? "");
+    expect(lines.map((line) => line.ordinal)).toEqual([9, 10, 11, 12, 13, 14, 15]);
+    expect(lines[0]?.payload.history_base).toEqual({
+      thread_id: REVERTED.thread,
+      end_ordinal_exclusive: REVERTED.cut,
+      end_byte_offset: REVERTED.offset,
+    });
+    expect(firstText(items(lines).at(-1))).toBe("Fourth question.");
+  });
+
+  const other = "00000000-0000-4000-8000-000000000077";
+  const renamed = withThreadId(document, other);
+  await withHome(async (home) => {
+    const files = await write(renamed, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const [base, child] = files.paths;
+
+    // The copy's successor takes a rollout id of its own under the new thread, the thread's id plus its position
+    // in the lineage, so the two threads' files never share a rollout id in one home and a same-second lineage
+    // keeps its filename order (GAPS `lineage`).
+    expect(files.paths.map((path) => basename(path))).toEqual([
+      REVERTED.base.replace(REVERTED.thread, other),
+      `rollout-2026-03-04T12-10-00-${other}_00000000-0000-4000-8000-000000000078.jsonl`,
+    ]);
+    expect(linesOf(child ?? "")[0]?.payload.history_base).toEqual({
+      thread_id: other,
+      end_ordinal_exclusive: REVERTED.cut,
+      end_byte_offset: statSync(base ?? "").size,
+    });
+    expect(linesOf(base ?? "")[0]?.payload.id).toBe(other);
+  });
+});
+
+// The end-state table both ways through a real write: an edited stop reason renders on the step's last item and
+// reads back as itself, a step naming none reads back the item's own status, the kept end event keeps the
+// trajectory's status, and a word no item status spells, or one the kept event contradicts, is refused by its path.
+test("the end state round-trips: a mapped stop reason spells on the last item, a missing one takes the item's own, the kept end event keeps the status, and an unspelled word is refused by path", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const answer = stepsOf(document).findIndex((step) => step.source === "agent");
+  const edited = replacing(document, answer, (step) => ({ ...step, stop_reason: "max_tokens" }));
+  await withHome(async (home) => {
+    const { path, lines } = await writeInto(home, edited);
+    const item = lines.filter((line) => line.type === "response_item").at(-1)?.payload;
+
+    expect(item).toMatchObject({
+      role: "assistant",
+      status: "incomplete",
+      incomplete_details: { reason: "max_output_tokens" },
+    });
+    const back = await read(path);
+    expect(stepsOf(back)[answer]?.stop_reason).toBe("max_tokens");
+    expect(back.trajectory.trajectories[0]?.trajectory.status).toBe("completed");
+  });
+  const nameless = replacing(document, answer, (step) => without(step, "stop_reason"));
+  await withHome(async (home) => {
+    const { path } = await writeInto(home, nameless);
+
+    expect(stepsOf(await read(path))[answer]?.stop_reason).toBe("completed");
+  });
+
+  const fields = (edit: Parameters<typeof replacing>[2]) =>
+    unsupportedFields(replacing(document, answer, edit).trajectory, document.blobs).map((field) => [
+      field.path,
+      field.why,
+    ]);
+  expect(fields((step) => ({ ...step, stop_reason: "errored" }))).toEqual([
+    [`steps[${answer}].stop_reason`, expect.stringMatching(/^no item status spells it/)],
+  ]);
+  expect(fields((step) => ({ ...step, stop_reason: "tools" }))).toEqual([
+    [`steps[${answer}].stop_reason`, expect.stringMatching(/^would read back as "completed"/)],
+  ]);
+  // The kept task_complete settles the status, so another word goes by its path with the derivation's reason.
+  const cancelled = withRoot(document, (root) => ({
+    ...root,
+    trajectory: { ...root.trajectory, status: "cancelled" },
+  }));
+  expect(
+    unsupportedFields(cancelled.trajectory, document.blobs).map((field) => field.path),
+  ).toEqual(["status"]);
+});
+
+test("a stop reason on a call-ending response spells completed on the call item and reads back as tools; completed there is refused naming tools", async () => {
+  const document = await readFixtureDocument("tool-calls.jsonl");
+  const steps = stepsOf(document);
+  const call = steps.findIndex((step) => (step.actions ?? []).length > 0);
+  const completed = replacing(document, call, (step) => ({ ...step, stop_reason: "completed" }));
+
+  expect(steps[call]?.stop_reason).toBe("tools");
+  expect(
+    unsupportedFields(completed.trajectory, document.blobs).map((field) => [field.path, field.why]),
+  ).toEqual([
+    [
+      `steps[${call}].stop_reason`,
+      'would read back as "tools": the last item is a call, whose status "completed" reads as that',
+    ],
+  ]);
+  await withHome(async (home) => {
+    const { path, lines } = await writeInto(home, document);
+    const calls = lines.filter((line) => line.payload.type === "function_call");
+
+    expect(calls.map((line) => line.payload.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(stepsOf(await read(path)).map((step) => step.stop_reason)).toEqual(
+      steps.map((step) => step.stop_reason),
+    );
+  });
+});
+
+// An item whose status reads as the step's word stands as read, its own reason with it: an incomplete item under a
+// reason the table does not map keeps that reason through a write, where a respelling would have dropped it.
+test("an unchanged incomplete item keeps the reason the table does not map, and the writer orders the end events by ordinal before reading the status", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const answer = stepsOf(document).findIndex((step) => step.source === "agent");
+  const steered = replacing(document, answer, (step) => {
+    const record = extensionOf<StepExtension>(step);
+    const [item] = record?.items ?? [];
+    if (record === undefined || item === undefined) throw new Error("the answer keeps no item");
+
+    const items = [
+      {
+        ...item,
+        item: {
+          ...item.item,
+          status: "incomplete",
+          incomplete_details: { reason: "max_messages" },
+        },
+      },
+    ];
+
+    return {
+      ...step,
+      stop_reason: "incomplete",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...record, items } },
+    } as unknown as Step;
+  });
+  await withHome(async (home) => {
+    const { path, lines } = await writeInto(home, steered);
+    const item = lines.filter((line) => line.type === "response_item").at(-1)?.payload;
+
+    expect(item).toMatchObject({
+      status: "incomplete",
+      incomplete_details: { reason: "max_messages" },
+    });
+    expect(stepsOf(await read(path))[answer]?.stop_reason).toBe("incomplete");
+  });
+
+  // The kept record lists a turn_aborted after the task_complete by ordinal, placed before it in the array: the
+  // written file sorts the lines, so the run ends aborted, and a declared completed status goes by its path.
+  const aborted = withRoot(document, (root) => ({
+    ...root,
+    trajectory: { ...root.trajectory, status: "completed" },
+  }));
+  const index = keptRecordIndex(aborted.trajectory);
+  const data = aborted.trajectory.extensions[index]?.extension
+    .data as unknown as TrajectoryExtension;
+  const last = data.rollout.lines.at(-1);
+  if (last === undefined) throw new Error("the fixture keeps no context line");
+  const abort = {
+    timestamp: last.timestamp,
+    ordinal: last.ordinal + 1,
+    type: "event_msg" as const,
+    payload: { type: "turn_aborted", turn_id: "t1", reason: "interrupted" },
+  };
+  const disordered = {
+    ...aborted,
+    trajectory: {
+      ...aborted.trajectory,
+      extensions: aborted.trajectory.extensions.map((record, position) =>
+        position === index
+          ? {
+              ...record,
+              extension: {
+                ...record.extension,
+                data: {
+                  ...data,
+                  rollout: { ...data.rollout, lines: [abort, ...data.rollout.lines] },
+                } as unknown as typeof record.extension.data,
+              },
+            }
+          : record,
+      ),
+    },
+  };
+  expect(
+    unsupportedFields(disordered.trajectory, document.blobs).map((field) => field.path),
+  ).toEqual(["status"]);
+});
+
+// A step the file fills a stop reason for on read back counts as an inference the given document did not count,
+// so the rollups derive from the steps as they read back: a declared rollup counting the given steps goes by its
+// path on the trajectory and the session alike, and the reread headers agree with each other. The control names
+// `tools` itself and keeps its count.
+test("the rollups are held to the steps as they read back: an action-only step without a stop reason counts once written, on the trajectory and the session alike", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const call = (stop: string | undefined): Step => ({
+    source: "agent",
+    start_time: "2026-03-04T09:00:02.000Z",
+    end_time: "2026-03-04T09:00:02.500Z",
+    content: [{ type: "action", action_id: "call-rollup" }],
+    actions: [
+      {
+        action_id: "call-rollup",
+        name: "shell",
+        arguments: { command: "ls" },
+        output: [{ type: "text", text: "ok" }],
+        start_time: "2026-03-04T09:00:02.000Z",
+        end_time: "2026-03-04T09:00:02.500Z",
+      },
+    ],
+    ...(stop === undefined ? {} : { stop_reason: stop }),
+  });
+  const declaring = (stop: string | undefined): SessionDocument => {
+    const appended = withSteps(document, (steps) => [...steps, call(stop)]);
+
+    return { ...appended, trajectory: hydrate(appended.trajectory) };
+  };
+  const totals = (trajectory: ReturnType<typeof hydrate>) => [
+    trajectory.trajectories[0]?.trajectory.final_metrics?.total_llm_calls,
+    trajectory.sessions[0]?.session.final_metrics?.total_llm_calls,
+  ];
+
+  const uncounted = declaring(undefined);
+  expect(totals(uncounted.trajectory)).toEqual([1, 1]);
+  const refused = unsupportedFields(uncounted.trajectory, uncounted.blobs).map(
+    (field) => field.path,
+  );
+  expect(refused).toEqual(["final_metrics", "sessions[0].session.final_metrics"]);
+  await withHome(async (home) => {
+    const reduced = { ...uncounted, trajectory: withoutFields(uncounted.trajectory, refused) };
+    const { path } = await writeInto(home, reduced);
+
+    expect(totals(hydrate((await read(path)).trajectory))).toEqual([2, 2]);
+  });
+
+  const counted = declaring("tools");
+  expect(totals(counted.trajectory)).toEqual([2, 2]);
+  expect(unsupportedFields(counted.trajectory, counted.blobs)).toEqual([]);
+});
+
+// A response whose end the document leaves out reads back ending at its last line, the usage record's, so a rollup
+// and a session end counting the given steps go by their paths on both headers; the admission derives them from the
+// writer's own projection of each step, never from the given fields alone. The control keeps the end the line
+// carries and names nothing.
+test("the rollups and the session's end are held to the times the lines give back: a response without its end reads back ending at its usage line", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const answer = stepsOf(document).findIndex((step) => step.source === "agent");
+  const endless = replacing(document, answer, (step) =>
+    without(without(step, "end_time"), "stop_reason"),
+  );
+  const declared = { ...endless, trajectory: hydrate(endless.trajectory) };
+  const ends = (trajectory: ReturnType<typeof hydrate>) => [
+    trajectory.trajectories[0]?.trajectory.final_metrics?.total_duration_ms,
+    trajectory.sessions[0]?.session.final_metrics?.total_duration_ms,
+    trajectory.sessions[0]?.session.end_time,
+  ];
+
+  expect(ends(declared.trajectory)).toEqual([1000, 1000, "2026-03-04T09:00:01.000Z"]);
+  const refused = unsupportedFields(declared.trajectory, declared.blobs).map((field) => field.path);
+  expect(refused.toSorted()).toEqual([
+    "final_metrics",
+    "sessions[0].session.end_time",
+    "sessions[0].session.final_metrics",
+  ]);
+  await withHome(async (home) => {
+    const reduced = { ...declared, trajectory: withoutFields(declared.trajectory, refused) };
+    const { path } = await writeInto(home, reduced);
+
+    expect(ends(hydrate((await read(path)).trajectory))).toEqual([
+      1100,
+      1100,
+      "2026-03-04T09:00:01.100Z",
+    ]);
+  });
+
+  const kept = replacing(document, answer, (step) => without(step, "stop_reason"));
+  const control = { ...kept, trajectory: hydrate(kept.trajectory) };
+  expect(ends(control.trajectory)).toEqual([1100, 1100, "2026-03-04T09:00:01.100Z"]);
+  expect(unsupportedFields(control.trajectory, control.blobs)).toEqual([]);
+});
+
+// Every time the writer chooses comes from the one projection the admission reads: a kept compaction's line keeps
+// its own timestamp when the step names none, and the thread's start the writer puts in session_meta is the
+// projected first step's where the trajectory names none. A declared rollup or session start that the file gives
+// back unchanged passes; the controls name the times outright.
+test("a kept compaction without its step's times keeps its line's time in the rollups, and a declared session start stands when the first step carries only an end", async () => {
+  const document = await readFixtureDocument("compaction.jsonl");
+  const compaction = stepsOf(document).findIndex((step) => step.compaction !== undefined);
+  const timeless = replacing(document, compaction, (step) =>
+    without(without(step, "start_time"), "end_time"),
+  );
+  const declared = { ...timeless, trajectory: hydrate(timeless.trajectory) };
+  const ends = (trajectory: ReturnType<typeof hydrate>) => [
+    trajectory.trajectories[0]?.trajectory.final_metrics?.total_duration_ms,
+    trajectory.sessions[0]?.session.final_metrics?.total_duration_ms,
+    trajectory.sessions[0]?.session.end_time,
+  ];
+  const control = { ...document, trajectory: hydrate(document.trajectory) };
+
+  expect(ends(declared.trajectory)).toEqual(ends(control.trajectory));
+  expect(unsupportedFields(declared.trajectory, declared.blobs)).toEqual([]);
+  expect(unsupportedFields(control.trajectory, control.blobs)).toEqual([]);
+  await withHome(async (home) => {
+    const { path } = await writeInto(home, declared);
+
+    expect(ends(hydrate((await read(path)).trajectory))).toEqual(ends(declared.trajectory));
+  });
+
+  const started = "2026-03-04T10:00:00.000Z";
+  const endOnly = (step: Step): SessionDocument => ({
+    blobs: new Map(),
+    trajectory: {
+      meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+      sessions: [{ type: "session", session_id: "s", session: { start_time: started } }],
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: "00000000-0000-4000-8000-00000000000e",
+          session_id: "s",
+          trajectory: {
+            agent: { name: "codex", model: { name: "example-model", provider: "verbatim" } },
+          },
+          steps: [step],
+        },
+      ],
+      extensions: [],
+    },
+  });
+  const text = { source: "user" as const, content: [{ type: "text" as const, text: "Hi." }] };
+  for (const given of [
+    endOnly({ ...text, end_time: started }),
+    endOnly({ ...text, start_time: started }),
+  ]) {
+    expect(unsupportedFields(given.trajectory, given.blobs)).toEqual([]);
+    await withHome(async (home) => {
+      const { path } = await writeInto(home, given);
+      const back = hydrate((await read(path)).trajectory);
+
+      expect(back.trajectories[0]?.trajectory.start_time).toBe(started);
+      expect(back.sessions[0]?.session.start_time).toBe(started);
+    });
+  }
+});
+
+// A first step carrying only an end names the file by that end, the writer promoting it to the step's one line:
+// the projected start is judged as a declared one is, by the field it came from, before the writer names the file.
+test("a first step carrying only an end names the file by that end, and one the name cannot spell is refused by its path", async () => {
+  const endOnly = (end: string): SessionDocument =>
+    withRoot(foreign("text-turn.atif.jsonl"), (root) => {
+      const { start_time: _start, ...header } = root.trajectory;
+      const [first, ...rest] = root.steps;
+      if (first === undefined) throw new Error("the fixture has no step");
+      const { start_time: _first, ...step } = first;
+
+      return { ...root, trajectory: header, steps: [{ ...step, end_time: end }, ...rest] };
+    });
+  await withHome(async (home) => {
+    const control = endOnly("2026-01-02T10:00:00Z");
+    expect(unsupportedFields(control.trajectory, control.blobs)).toEqual([]);
+    const written = await writeInto(join(home, "end-only"), control);
+
+    expect(relative(join(home, "end-only"), written.path)).toMatch(
+      /^sessions\/2026\/01\/02\/rollout-2026-01-02T10-00-00-[0-9a-f-]{36}\.jsonl$/,
+    );
+    expect(written.lines[0]?.timestamp).toBe("2026-01-02T10:00:00Z");
+    // With the end gone, the first line takes the instant of the write, so the session record's start, end, and
+    // rollup no longer derive from the steps as given and go beside it.
+    await runCase(join(home, "far"), endOnly("9999-12-31T23:59:59-02:00"), [
+      "steps[0].end_time",
+      "sessions[0].session.start_time",
+      "sessions[0].session.end_time",
+      "sessions[0].session.final_metrics",
+    ]);
+  });
+});
+
+// One instant serves the admission and the rendering: a timeless document's rollup, held by the walk to the
+// admission's projection, reads back from the file as the same number, a zero duration included.
+test("a timeless document's zero duration passes the walk and reads back zero", async () => {
+  const zero = (metrics: FinalMetrics | undefined): FinalMetrics | undefined =>
+    metrics === undefined ? undefined : { ...metrics, total_duration_ms: 0 };
+  const timeless = withRoot(foreign("text-turn.atif.jsonl"), (root) => {
+    const { start_time: _start, end_time: _end, ...header } = root.trajectory;
+
+    return {
+      ...root,
+      trajectory: { ...header, final_metrics: zero(header.final_metrics) },
+      steps: root.steps.map(({ start_time: _s, end_time: _e, ...step }) => step),
+    };
+  });
+  const document: SessionDocument = {
+    ...timeless,
+    trajectory: {
+      ...timeless.trajectory,
+      sessions: timeless.trajectory.sessions.map((record) => ({
+        ...record,
+        session: compact({ final_metrics: zero(record.session.final_metrics) }),
+      })),
+    },
+  };
+
+  expect(unsupportedFields(document.trajectory, document.blobs)).toEqual([]);
+  await withHome(async (home) => {
+    const { path } = await writeInto(home, document);
+    const back = hydrate((await read(path)).trajectory);
+
+    expect(back.trajectories[0]?.trajectory.final_metrics?.total_duration_ms).toBe(0);
+    expect(back.sessions[0]?.session.final_metrics?.total_duration_ms).toBe(0);
+  });
+});
+
+// The thread id is the trajectory id when that is a UUID, else its v5 UUID, and uuid v5 throws a URIError on a
+// lone surrogate: the walk admitted such a root and the writer let the error escape before any file, and with a
+// kept rollout record naming its file the walk itself threw while checking the name. A paired surrogate hashes,
+// so an emoji id is written under its v5 thread id.
+test("a lone surrogate in the trajectory id is refused before anything is written, with or without a kept rollout record, and a paired one is written under its v5 thread id", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const renamed = (suffix: string): SessionDocument => {
+    const id = `${rootTrajectory(document.trajectory).trajectory_id}${suffix}`;
+
+    return {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: document.trajectory.trajectories.map((entry) => ({
+          ...entry,
+          trajectory_id: id,
+        })),
+        extensions: document.trajectory.extensions.map((record) => ({
+          ...record,
+          trajectory_id: id,
+        })),
+      },
+    };
+  };
+  const lone = renamed("\ud800");
+  const unkept = { ...lone, trajectory: { ...lone.trajectory, extensions: [] } };
+  for (const given of [lone, unkept]) {
+    const walk = (): unknown => unsupportedFields(given.trajectory, given.blobs);
+    expect(walk).toThrow(UnwritableDocumentError);
+    expect(walk).toThrow(`codex cannot write trajectory_id: ${UNSPELLED_ID}`);
+  }
+  await withHome(async (home) => {
+    const thrown = await refusalOf(lone, home);
+    expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+    expect(readdirSync(home)).toEqual([]);
+
+    const paired = renamed("\u{1F600}");
+    const written = await writeInto(home, paired);
+    expect(written.sessionId).toBe(threadIdOf(rootTrajectory(paired.trajectory).trajectory_id));
+    expect([validate(written.sessionId), version(written.sessionId)]).toEqual([true, 5]);
+    expect(written.sessionId).not.toBe(rootTrajectory(document.trajectory).trajectory_id);
   });
 });

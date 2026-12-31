@@ -7,7 +7,8 @@
 // The status and the rollups the ATIF layer fills are derived on both sides and compared; a data URL image is
 // compared in its digest spelling. What is left must come back whole: every field of the given present in the
 // reading with its value, and a field the reading adds only where the harness's GAPS row names it as its own, by
-// the field itself or by every field of a record added whole.
+// the field itself or by every field of a record added whole; a store naming the marker fields its own is compared
+// against the given with every call marked, as its reader gives it back (withExpectedMarkers).
 //
 // The walk reads the schema by position (`schemaAt`): a payload the schema types as free JSON stays as it is, a
 // record's extensions are a map by namespace, a map's keys are names and never fields, and every other record is
@@ -19,7 +20,7 @@ import { isEmptyObject, omit, pick, without } from "es-toolkit";
 import { documentBlobs } from "../../../src/api/atif.ts";
 import { type Blobs, sha256Urn } from "../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../src/atif/document/data-url.ts";
-import { stepIdAt } from "../../../src/atif/document/model.ts";
+import { markedStep, stepIdAt } from "../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
   type ExtensionRecord,
@@ -104,6 +105,9 @@ const ENVELOPE = "trajectories";
 
 /** A field's keys on the document, from its root down. */
 type Keys = readonly (string | number)[];
+
+// The two fields of the marker a store appends for a call no part names, as the own bullets spell them.
+const MARKER_FIELDS = [ownNameOf("step.content.type"), ownNameOf("step.content.action_id")];
 
 // A record's extensions without verbatim's namespace, the other namespaces' payloads as they are; nothing when none
 // is left.
@@ -215,6 +219,21 @@ function isOwnValue(
   );
 }
 
+// The given as a store whose rows name both marker fields gives it back: every step with its calls marked
+// (markedStep), so the markers' identities, count and order are compared part by part like any other value, and
+// the other fills (a blob's size beside one) are judged by the rules below; a store naming neither leaves it as given.
+function withExpectedMarkers(document: AtifTrajectory, own: ReadonlySet<string>): AtifTrajectory {
+  if (!MARKER_FIELDS.every((name) => own.has(name))) return document;
+
+  return {
+    ...document,
+    trajectories: document.trajectories.map((entry) => ({
+      ...entry,
+      steps: entry.steps.map(markedStep),
+    })),
+  };
+}
+
 function isOwnAddition(entry: DiffEntry, own: ReadonlySet<string>): boolean {
   return (
     entry.before === undefined &&
@@ -303,14 +322,15 @@ export function readBackDefects(
   back: AtifTrajectory,
   own: ReadonlySet<string>,
 ): DiffEntry[] {
-  const additions = contentDiff(given, back).filter((entry) => isOwnAddition(entry, own));
+  const marked = withExpectedMarkers(given, own);
+  const additions = contentDiff(marked, back).filter((entry) => isOwnAddition(entry, own));
   const withOwn = additions.reduce(
     (document, entry) => setInUnsafe(document, entry.keys, entry.after) as AtifTrajectory,
-    given,
+    marked,
   );
 
   return [
-    ...contentDiff(expectedOf(given, withOwn), hydrate(back)),
+    ...contentDiff(expectedOf(marked, withOwn), hydrate(back)),
     ...lineageDefects(given, back, own),
   ];
 }

@@ -1,8 +1,8 @@
-// A temp root: a directory under the OS temp directory that goes on every path, and a staged file a write renames
-// into place, which goes the same way until it is. Dispose removes it on the normal and thrown paths; a signal's
-// default disposition unwinds nothing, so handlers for SIGINT, SIGTERM, SIGHUP, and exit are on while a root or a
-// staged file is live or a writer registered, and the signal handler stops the writers, removes every live path,
-// and re-raises the signal. SIGKILL cannot be caught, so a path is left behind under it.
+// A temp root: a directory under the OS temp directory that goes on every path, and a staged path (a file or a
+// directory) a write renames into place, which goes the same way until it is. Dispose removes it on the normal and
+// thrown paths; a signal's default disposition unwinds nothing, so handlers for SIGINT, SIGTERM, SIGHUP, and exit
+// are on while a root or a staged path is live or a writer registered, and the signal handler stops the writers,
+// removes every live path, and re-raises the signal. SIGKILL cannot be caught, so a path is left behind under it.
 import { isUtf8 } from "node:buffer";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -24,7 +24,7 @@ const REMOVAL_ATTEMPTS = 5;
 const REMOVAL_PAUSE_MS = 20;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
-// The roots and staged files on disk right now, each by the path it was made under, and the processes writing under
+// The roots and staged paths on disk right now, each by the path it was made under, and the processes writing under
 // the roots.
 const live = new Set<string>();
 const writers = new Set<Writer>();
@@ -205,19 +205,19 @@ export function rootWriter(writer: Writer): Disposable {
 }
 
 /**
- * Own `path`, the file a write stages beside its destination before renaming it into place, until dispose, which
- * removes whatever is still there: the destination, under its own name by then, is not. The path stays as given,
- * for the kernel to resolve: a canonical form is a string, and an ancestor's name with a byte outside UTF-8 does
- * not survive one.
+ * Own `path`, the file or directory a write stages beside its destination before renaming it into place, until
+ * dispose, which removes whatever is still there: the destination, under its own name by then, is not. The path
+ * stays as given, for the kernel to resolve: a canonical form is a string, and an ancestor's name with a byte
+ * outside UTF-8 does not survive one.
  */
-export function stagedFile(path: string): Disposable {
+export function stagedPath(path: string): Disposable {
   live.add(path);
   watch();
 
   return {
     [Symbol.dispose]() {
       try {
-        rmSync(path, { force: true });
+        rmSync(path, { recursive: true, force: true });
       } finally {
         live.delete(path);
         settle();

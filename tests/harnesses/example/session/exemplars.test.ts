@@ -26,7 +26,12 @@ const STEPS = [
 
 test("one record per kind, the first of each, with every id and timestamp blanked", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-exemplars-test-"));
-  const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+  const target = {
+    home: join(scratch.path, "home"),
+    osHome: join(scratch.path, "home"),
+    workspace: join(scratch.path, "workspace"),
+    tree: join(scratch.path, "workspace"),
+  };
   const written = await write(sessionWith(STEPS), exampleProfile(), target);
 
   const found = await exemplars(written);

@@ -4,17 +4,25 @@
 // A name over 200 characters is cut there and given a dash and a hash of the whole path, as the probe showed: the
 // Java-style 32-bit string hash of the path, its absolute value in base 36. The store's identity is here too: the
 // id it mints, the session a home means with none named, and the files that hold one, the session file, the
-// subagent files under the folder of its name, and its task store under tasks/.
+// subagent files under the folder of its name, and its task store under tasks/. `lay` is locate's inverse: a
+// session file the harness wrote, put where locate finds it, with that folder.
 
 import { randomUUID } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
+import { constants, readdirSync } from "node:fs";
+import { copyFile, cp, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { Schema } from "effect";
 import { v5 } from "uuid";
-import { isMissing, isPresent } from "../../../shared/fs.ts";
-import { PROJECTS_DIR, SESSION_ID_GRAMMAR, SESSION_SUFFIX } from "../harness/records.ts";
+import { isDirectorySync, isPresent } from "../../../shared/fs.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import { fileLines } from "../../../shared/lines.ts";
+import { isChainKind, PROJECTS_DIR, SESSION_SUFFIX } from "../harness/records.ts";
 import { taskDirectory } from "../store/tasks.ts";
 
 const NOT_ALPHANUMERIC = /[^A-Za-z0-9]/g;
+// A session id is a UUID's shape (hex in either case, any version), the one name the harness gives a session
+// file, so an id names a file and nothing beyond it.
+const isSessionId = Schema.is(Schema.String.check(Schema.isGUID()));
 const SLUG_LIMIT = 200;
 const HASH_RADIX = 36;
 const HASH_MULTIPLIER = 31;
@@ -50,13 +58,10 @@ function sessionFiles(home: string): string[] {
   const files: string[] = [];
   for (const project of readdirSync(projects).sort()) {
     const dir = join(projects, project);
-    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
+    if (!isDirectorySync(dir)) continue;
 
     for (const name of readdirSync(dir).sort()) {
-      if (
-        name.endsWith(SESSION_SUFFIX) &&
-        SESSION_ID_GRAMMAR.test(basename(name, SESSION_SUFFIX))
-      ) {
+      if (name.endsWith(SESSION_SUFFIX) && isSessionId(basename(name, SESSION_SUFFIX))) {
         files.push(join(dir, name));
       }
     }
@@ -75,7 +80,7 @@ function sessionFiles(home: string): string[] {
 export function locate(home: string): string;
 export function locate(home: string, id: string): string | undefined;
 export function locate(home: string, id?: string): string | undefined {
-  if (id !== undefined && !SESSION_ID_GRAMMAR.test(id)) {
+  if (id !== undefined && !isSessionId(id)) {
     throw new Error(
       `session id ${JSON.stringify(id)} is not a UUID, the one name the harness gives a session`,
     );
@@ -104,7 +109,7 @@ export function mint(): string {
 
 /** The session id a trajectory is written under: its own id when that is a UUID, else the v5 UUID of it, the same on every write. */
 export function sessionIdOf(trajectoryId: string): string {
-  return SESSION_ID_GRAMMAR.test(trajectoryId) ? trajectoryId : v5(trajectoryId, SESSION_NAMESPACE);
+  return isSessionId(trajectoryId) ? trajectoryId : v5(trajectoryId, SESSION_NAMESPACE);
 }
 
 /**
@@ -117,20 +122,9 @@ export function pick(home: string): string {
   return basename(locate(home), SESSION_SUFFIX);
 }
 
-// Whether a directory is there; absence alone is false.
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch (error) {
-    if (isMissing(error)) return false;
-
-    throw error;
-  }
-}
-
-// Every file under `dir`, sorted; none where there is no such directory.
+// Every file under `dir`, sorted; none where no directory is there, a file in its place included.
 function filesUnder(dir: string): string[] {
-  if (!isDirectory(dir)) return [];
+  if (!isDirectorySync(dir)) return [];
 
   return readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -151,4 +145,64 @@ export function files(home: string, id: string): readonly string[] {
   if (path === undefined) return [];
 
   return [path, ...filesUnder(join(dirname(path), id)), ...filesUnder(taskDirectory(home, id))];
+}
+
+// The first chain row's identity, the two fields that place a session file, read no further than that row; a
+// line that is no JSON refuses the whole file, since the reader would read nothing after it either.
+async function identityOf(
+  file: string,
+): Promise<{ readonly sessionId: string; readonly cwd: string }> {
+  let index = 0;
+  for await (const text of fileLines(file)) {
+    index += 1;
+    if (text.trim() === "") continue;
+
+    let row: unknown;
+    try {
+      row = JSON.parse(text);
+    } catch {
+      throw new Error(`${file}:${index}: not JSON, so the file is no session file`);
+    }
+    if (!isJsonObject(row) || typeof row.type !== "string" || !isChainKind(row.type)) continue;
+    if (typeof row.sessionId !== "string" || typeof row.cwd !== "string") {
+      throw new Error(
+        `${file}:${index}: the first chain row names no sessionId and cwd, which place a session file`,
+      );
+    }
+
+    return { sessionId: row.sessionId, cwd: row.cwd };
+  }
+
+  throw new Error(
+    `${file}: no chain row names a session id and a cwd, so the file is no session file`,
+  );
+}
+
+/**
+ * Lay a session file the harness wrote where `locate` finds it: under the projects folder of the cwd its first
+ * chain row records, named by that row's session id, with the folder of its subagents beside the file when there
+ * is one; nothing under `home` is overwritten.
+ *
+ * @throws {Error} no chain row names a session id and a cwd, the id is not a UUID, or the place is taken
+ */
+export async function lay(file: string, home: string): Promise<void> {
+  const { sessionId, cwd } = await identityOf(file);
+  if (!isSessionId(sessionId)) {
+    throw new Error(
+      `${file}: session id ${JSON.stringify(sessionId)} is not a UUID, the one name the harness gives a session`,
+    );
+  }
+
+  const target = sessionPath(home, cwd, sessionId);
+  await mkdir(dirname(target), { recursive: true });
+  await copyFile(file, target, constants.COPYFILE_EXCL);
+
+  const beside = join(dirname(file), sessionId);
+  if (isDirectorySync(beside)) {
+    await cp(beside, join(dirname(target), sessionId), {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+    });
+  }
 }

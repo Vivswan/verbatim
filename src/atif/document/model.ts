@@ -1,8 +1,16 @@
-// Which trajectory a document is about, which model it names, and what a step is numbered, by one rule for every
-// reader: the root is the first trajectory whose parent is absent or not in the document, the model is the one its
-// agent names, else the one its last step that names a model does, and a step's id is the trajectory's first step
-// id plus the step's index.
-import type { AtifTrajectory, TrajectoryWithSteps } from "./records.ts";
+// Which trajectory a document is about, which model it names, what a step is numbered, and where a call no part
+// names sits, by one rule for every reader: the root is the first trajectory whose parent is absent or not in the
+// document, the model is the one its agent names, else the one its last step that names a model does, a step's id
+// is the trajectory's first step id plus the step's index, and a call no part of its step's content names has its
+// marker after the content, in the calls' order.
+import { differenceBy } from "es-toolkit";
+import type {
+  ActionPart,
+  AtifTrajectory,
+  ContentPart,
+  Step,
+  TrajectoryWithSteps,
+} from "./records.ts";
 
 /**
  * A document no drop would make writable, or gives no request for: no trajectory, a root without steps or with an
@@ -74,4 +82,32 @@ export function modelOf(document: AtifTrajectory): string | undefined {
 /** The wire step id of the step at `index`: `first_step_id`, 1 where none is declared, plus the index. */
 export function stepIdAt(entry: TrajectoryWithSteps, index: number): number {
   return (entry.trajectory.first_step_id ?? 1) + index;
+}
+
+/**
+ * The markers ATIF appends to a step's content for the calls no part of it names, one per such call in the calls'
+ * order (the v2.0 spec's rule for a standalone action declaration: its marker is appended to `Step.content`). Every
+ * writer lays such a call out there, and every reader gives its marker back there.
+ */
+export function appendedMarkers(step: Step): ActionPart[] {
+  const markers = (step.content ?? []).filter((part) => part.type === "action");
+
+  return differenceBy(step.actions ?? [], markers, (item) => item.action_id).map((action) => ({
+    type: "action" as const,
+    action_id: action.action_id,
+  }));
+}
+
+/** A step's content with every call named: the parts as given, then the markers ATIF appends (appendedMarkers). */
+export function markedContent(step: Step): ContentPart[] {
+  return [...(step.content ?? []), ...appendedMarkers(step)];
+}
+
+/** The step as a reader gives it back: its content with every call named (markedContent); the step itself when every call is. */
+export function markedStep(step: Step): Step {
+  const appended = appendedMarkers(step);
+
+  return appended.length === 0
+    ? step
+    : { ...step, content: [...(step.content ?? []), ...appended] };
 }

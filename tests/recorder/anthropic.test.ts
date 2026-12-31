@@ -6,11 +6,11 @@ import { anthropicVoice } from "../../src/recorder/anthropic.ts";
 import type { ScriptedTurn, Stamp } from "../../src/recorder/records.ts";
 import { anthropic } from "../../src/request/anthropic.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
-import { fixtures, HARNESS } from "../request/fixtures.ts";
+import { fixtures, HARNESS, HEAD } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
 
 const WIRES = new Map(fixtures("anthropic"));
-const REQUEST = anthropic.parse(WIRES.get("tool-call"), HARNESS);
+const REQUEST = anthropic.parse(WIRES.get("tool-call"), HARNESS, HEAD);
 const STAMP: Stamp = { serial: 7, time: new Date("2026-01-02T03:04:05Z") };
 const USAGE = {
   input_tokens: 120_000,

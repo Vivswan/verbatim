@@ -13,13 +13,14 @@
 // too and must pass, read back as the layer or the store has it. Not covered here: the recorded project columns
 // and rawFinish (under the namespace this comparison strips; round-trip.test.ts asserts them on the rows) and structural
 // edits on system steps.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, pick } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { markedStep } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -27,6 +28,7 @@ import {
   type MediaPart,
   type Sha256Urn,
   type Step,
+  type Trajectory,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -48,11 +50,15 @@ import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import { derivedOf } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import { fixtureDocument, PROFILE } from "../harness/store.ts";
+
+// Each case writes through the production writer, durable fsyncs included, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const STORE_OWNED = new Set(["type", "action_id", "source", "extensions", "digest", "size_bytes"]);
 // The session columns the store binds to nothing, named here apart from the writer's own list so a column
@@ -130,7 +136,7 @@ const UNCARRIED: readonly Uncarried[] = [
   { path: "trajectories[0].trajectory.environments[0].os", value: "linux" },
   { path: "trajectories[0].trajectory.environments[1]", value: { cwd: "/elsewhere" } },
   { path: "trajectories[0].steps[0].agent_name", value: "build" },
-  { path: "trajectories[0].steps[0].stop_reason", value: "stop" },
+  { path: "trajectories[0].steps[0].stop_reason", value: "completed" },
   { path: "trajectories[0].steps[0].metrics", value: { input_tokens: 1 } },
   { path: "trajectories[0].steps[0].content[1]", value: { type: "data", data: {} } },
   { path: "trajectories[0].steps[0].extensions", value: { "example.com": {} } },
@@ -216,6 +222,17 @@ interface Owned {
   readonly back?: unknown;
 }
 
+// The version a round trip gives back as the agent's: the trajectory mark's, which the fixture's rows carry and a
+// store write of the foreign document stamped, else the profile's, for a trajectory an edit left without the mark.
+function writtenVersion(trajectory: Trajectory | undefined): string {
+  const marked =
+    trajectory === undefined
+      ? undefined
+      : verbatimExtension("trajectory", trajectory)?.harness?.version;
+
+  return typeof marked === "string" ? marked : PROFILE.harness.version;
+}
+
 const OWNED: readonly Owned[] = [
   { path: "meta.create_time", value: "2026-02-01T08:00:00.000Z" },
   { path: "trajectories[0].trajectory.end_time", value: "2026-02-01T09:00:00.000Z" },
@@ -223,11 +240,6 @@ const OWNED: readonly Owned[] = [
   { path: "trajectories[0].trajectory.trajectory_depth", value: 7 },
   { path: "trajectories[0].trajectory.first_step_id", value: 2 },
   { path: "trajectories[0].trajectory.agent.name", value: "verbatim-probe", back: HARNESS_NAME },
-  {
-    path: "trajectories[0].trajectory.agent.version",
-    value: "9.9.9",
-    back: PROFILE.harness.version,
-  },
 ];
 
 type Path = readonly (string | number)[];
@@ -333,6 +345,11 @@ function ownedCases(document: SessionDocument): Case[] {
   const derived = derivedOf(document.trajectory, root?.trajectory_id ?? "");
   const entries: Owned[] = [
     ...OWNED,
+    {
+      path: "trajectories[0].trajectory.agent.version",
+      value: "9.9.9",
+      back: writtenVersion(root?.trajectory),
+    },
     { path: "trajectories[0].trajectory.status", value: derived.status },
     { path: "trajectories[0].trajectory.final_metrics", value: derived.final_metrics },
   ];
@@ -630,6 +647,35 @@ function userCases(document: SessionDocument, at: number, index: number, step: S
   return cases;
 }
 
+// The first call's marker removed: alone, the call stands after the content, where the reader gives its marker
+// back (markedStep); among `calls`, it is listed before a call a marker names and goes with the list's order, at
+// `firstCall`.
+function markerRemovedCase(edit: {
+  readonly label: string;
+  readonly document: SessionDocument;
+  readonly at: number;
+  readonly index: number;
+  readonly unmarked: Step;
+  readonly firstCall: string;
+  readonly calls: number;
+}): Case {
+  const { label, document, at, index, unmarked, firstCall, calls } = edit;
+  const edited = withStep(document, at, index, unmarked);
+  if (calls > 1) {
+    return {
+      name: `${label}: marker removed, the call listed before marked ones`,
+      document: edited,
+      refused: [firstCall],
+    };
+  }
+
+  return {
+    name: `${label}: marker removed, the action standing after the content`,
+    document: edited,
+    expected: withStep(document, at, index, markedStep(unmarked)).trajectory,
+  };
+}
+
 function structuralCases(document: SessionDocument, at: number, index: number, step: Step): Case[] {
   if (step.source === "user") return userCases(document, at, index, step);
   if (step.source !== "agent") return [];
@@ -661,11 +707,13 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
       }),
     },
     {
+      // A response with calls stopped to call tools (the end-state table), so its word follows the call.
       name: `${label}: action appended`,
       document: withStep(document, at, index, {
         ...step,
         content: [...content, { type: "action", action_id: added.action_id }],
         actions: [...actions, added],
+        ...(step.stop_reason === "completed" ? { stop_reason: "tools" } : {}),
       }),
     },
   ];
@@ -709,16 +757,15 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
   }
 
   if (firstAction !== undefined) {
-    cases.push({
-      name: `${label}: marker removed, the action kept`,
-      document: withStep(document, at, index, {
-        ...step,
-        content: content.filter(
-          (part) => part.type !== "action" || part.action_id !== firstAction.action_id,
-        ),
-      }),
-      refused: [firstCall],
-    });
+    const unmarked = {
+      ...step,
+      content: content.filter(
+        (part) => part.type !== "action" || part.action_id !== firstAction.action_id,
+      ),
+    };
+    cases.push(
+      markerRemovedCase({ label, document, at, index, unmarked, firstCall, calls: actions.length }),
+    );
     const left = actions.filter((action) => action.action_id !== firstAction.action_id);
     const withoutActions = omit(step, ["actions"]);
     cases.push({
@@ -794,13 +841,16 @@ function trajectoryDeleted(
   }
 }
 
-/** An agent field deleted alone: the model column is left empty, the version is the profile's whatever the document says. */
+/** An agent field deleted alone: the model column is left empty, the version is the retained mark's, else the profile's, whatever the agent says. */
 function agentDeleted(entry: TrajectoryWithSteps, key: (typeof AGENT_OPTIONAL)[number]): Deleted {
   const agent = omit(entry.trajectory.agent, [key]);
   const edited = { ...entry.trajectory, agent };
   switch (key) {
     case "version":
-      return { edited, back: { ...edited, agent: { ...agent, version: PROFILE.harness.version } } };
+      return {
+        edited,
+        back: { ...edited, agent: { ...agent, version: writtenVersion(entry.trajectory) } },
+      };
     case "model":
       return { edited, back: edited };
   }
@@ -1603,7 +1653,8 @@ function storeFilledStep(
 
 /**
  * The document less what a refusal named, as the store gives it back: where a drop left a field the store
- * answers for, the store's own stands (GAPS `atif-fields`, the store's own on read back).
+ * answers for, the store's own stands (GAPS `atif-fields`, the store's own on read back), and the agent's version
+ * is the one the row took (`writtenVersion`).
  */
 function storeFilled(document: SessionDocument): AtifTrajectory {
   return {
@@ -1621,6 +1672,7 @@ function storeFilled(document: SessionDocument): AtifTrajectory {
           ...entry.trajectory,
           agent: {
             ...entry.trajectory.agent,
+            version: writtenVersion(entry.trajectory),
             ...(filledAgent === undefined ? {} : { model: filledAgent }),
           },
         },
@@ -1664,7 +1716,12 @@ function expectUnboundColumns(written: AtifTrajectory, back: AtifTrajectory, lab
 async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-edit-"));
   try {
-    const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
 
     return await read(locate(home, files.sessionId));
   } finally {
@@ -1782,10 +1839,8 @@ test("the fixtures still yield the source-dependent classes", () => {
   expect(names.some((name) => name.endsWith("moved earlier"))).toBe(true);
 });
 
-// Each case writes through the production writer, durable fsyncs included, so a loaded machine gets a wider
-// allowance than bun's default before a case counts as hung. A refused case is the one-pass contract: the typed
-// refusal names the stated paths, the walk names them in one pass with none under another, and the document less
-// them writes and reads back as given, the store's own fills aside.
+// A refused case is the one-pass contract: the typed refusal names the stated paths, the walk names them in one pass
+// with none under another, and the document less them writes and reads back as given, the store's own fills aside.
 for (const entry of CASES) {
   test(`edit survives the store: ${entry.name}`, async () => {
     if (entry.refused !== undefined) {
@@ -1816,7 +1871,7 @@ for (const entry of CASES) {
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(expected));
     expect([...back.blobs.keys()].sort()).toEqual(referencedBlobs(entry.document));
     expectUnboundColumns(entry.document.trajectory, back.trajectory, entry.name);
-  }, 30_000);
+  });
 }
 
 test("a foreign document with every optional field present reads back as itself plus the namespace, the session record's derived fields left to the file", async () => {

@@ -1,7 +1,9 @@
 // The profiles of one harness version, one per model string, the only thing the conversions read: made to exist by
 // `prefetch`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
+import { uniq } from "es-toolkit";
 import type { Harness, HarnessRef } from "../harnesses/contract/records.ts";
 import { harnessNamed } from "../harnesses/contract/registry.ts";
+import { concurrencyOf } from "../profile/build/build.ts";
 import { checkProfile, type Drift } from "../profile/build/check.ts";
 import {
   type PrefetchOutcome,
@@ -12,9 +14,9 @@ import { cacheRoot, PROBE_MODEL, type Profile, type ProfileKey } from "../profil
 import { readProfile } from "../profile/store/store.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import {
+  binaryFor,
   declaredProvider,
   harnessId,
-  heldBinary,
   type Notice,
   pluginOf,
   type ResolvedHarness,
@@ -36,8 +38,15 @@ export interface PrefetchOptions {
   readonly isolate?: FenceChoice;
   readonly notice?: Notice;
 
-  /** Hears each model's outcome as it is settled, before the whole list returns. */
+  /** Hears each model's outcome in the models' order, each once it and the ones before it have settled, a later model that built reported after an earlier one failed, before the whole list returns. */
   readonly each?: (outcome: PrefetchOutcome) => void;
+
+  /**
+   * How many sandboxes each build runs at once, a whole number of 1 or more: the fence's pool, one per fence for the
+   * process, is made with this many permits at its first use, and a build asking another size of a pool already made
+   * is refused; absent, the pool as it is, or the fence's cap at its first use.
+   */
+  readonly concurrency?: number;
 }
 
 /** What a check runs with: the settled harness whose stored profile under `model` (the probe name when absent) and `provider` (the launcher's own when absent) is rebuilt and compared. */
@@ -47,6 +56,9 @@ export interface ProfileCheckOptions {
   readonly provider?: string;
   readonly isolate?: FenceChoice;
   readonly notice?: Notice;
+
+  /** How many sandboxes the rebuild runs at once, under `PrefetchOptions.concurrency`'s rule. */
+  readonly concurrency?: number;
 }
 
 /** What a check found for the key it ran for (the version, the model string, the provider half where one applies): the drift entries, and the report that prints them. */
@@ -76,20 +88,22 @@ function keyModel(model: string | undefined): string {
 
 /** The model strings a command builds under, each settled by the same rule (an empty string is the probe name), once each, in the order given; the probe name alone when none is given. */
 export function modelsOf(models: readonly string[] | undefined): readonly [string, ...string[]] {
-  const [first, ...rest] = [...new Set((models ?? []).map(keyModel))];
+  const [first, ...rest] = uniq((models ?? []).map(keyModel));
 
   return first === undefined ? [PROBE_MODEL] : [first, ...rest];
 }
 
 /**
- * Make the profiles of a reference exist, one per model string, each reported through `each` as it is settled.
- * With no version, the installed binary's. Another version is fetched at the first profile that is to be built and
- * the fetched binary removed once every profile exists; with every wanted profile stored and current (built under
- * the plug-in's probe digest as it is now), nothing is fetched unless `rebuild` or `keep` asks for a build.
- * `latest` means the newest release, which always asks the registry.
+ * Make the profiles of a reference exist, one per model string, built at once and reported through `each` in the
+ * models' order as they settle. With no version, the installed binary's. Another version comes from the cache's
+ * binaries folder, fetched there at the first profile that is to be built unless an earlier run fetched it; with
+ * every wanted profile stored and current (built under the plug-in's probe digest as it is now), nothing is fetched
+ * unless `rebuild` or `keep` asks for a build. `latest` means the newest release, which always asks the registry.
  *
+ * @throws {ConcurrencyError} `concurrency` is not a whole number of 1 or more
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or a
- * build failed, the latter naming its model string
+ * build failed, the latter naming its model string; a build fails when another in this process sized the fence's
+ * pool to a count other than `concurrency`
  */
 export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcomes> {
   const plugin = harnessNamed(options.harness.name);
@@ -104,6 +118,7 @@ export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcom
     fence: options.isolate ?? "auto",
     notice: options.notice ?? SILENT,
     env: process.env,
+    concurrency: options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency),
   });
 }
 
@@ -112,10 +127,15 @@ export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcom
  *
  * @throws {MissingProfileError} no profile is stored for the version
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
- * @throws {Error} the harness names no plug-in, or the rebuild failed
+ * @throws {ConcurrencyError} `concurrency` is not a whole number of 1 or more
+ * @throws {Error} the harness names no plug-in, another build in this process sized the fence's pool to a count
+ * other than `concurrency`, or the rebuild failed
  */
 export async function profileCheck(options: ProfileCheckOptions): Promise<ProfileCheckResult> {
   const notice = options.notice ?? SILENT;
+  // Checked before the binary is held, where a fetch would run first for a version not installed.
+  const concurrency =
+    options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency);
   const plugin = pluginOf(options.harness);
   const key: ProfileKey = {
     harness: harnessId(options.harness),
@@ -123,7 +143,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     ...keyProvider(plugin, options.provider),
   };
   const stored = await readProfile(cacheRoot(process.env), key);
-  await using binary = await heldBinary(options.harness, notice);
+  const binary = await binaryFor(options.harness, notice);
   const drift = await checkProfile({
     plugin,
     binary,
@@ -131,6 +151,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     fence: options.isolate ?? "auto",
     notice,
     env: process.env,
+    concurrency,
   });
 
   return { ...key, ...drift };

@@ -2,30 +2,34 @@
 // removed however the test ends.
 
 import { expect } from "bun:test";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   type Block,
+  COMPACT_BOUNDARY,
   isChainKind,
   type Row,
   SESSION_FILE_SUFFIX,
   type StoreRow,
   type UserRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
+  RecordedProfiles,
   SessionDocument,
   SessionFiles,
-  SessionTarget,
 } from "../../../../src/harnesses/contract/records.ts";
 import {
   fillProfile,
@@ -33,9 +37,12 @@ import {
   rendererOf,
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
-import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
-import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
+import type { LiveRequest, Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import type { Message, TextPart } from "../../../../src/request/records.ts";
+import { wire } from "../../../../src/request/util.ts";
+import { isJsonObject, type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
+import { fixtureProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
+import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..", "..", "fixtures", "sessions", "claude-code");
@@ -46,22 +53,58 @@ const PROBE_MODEL = "probe-model";
 /** The example session id the full fixture uses. */
 export const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
+/** The lines the fixture profile's attribution reminder asks for, which a session's `remote_session_change` row records as `commit` and `pr`. */
+export const PROFILE_ATTRIBUTION_LINES = {
+  commit: "Co-Authored-By: Probe Model <noreply@example.com>",
+  pr: "Generated with Example Code",
+} as const;
+
+/**
+ * The attachments of the rows the harness writes when it lists the deferred tools, the agents, and the skills and
+ * sends the attribution reminder, hand-authored for the fixture profile's listings and lines: a session carrying
+ * them announces none of the four on resume.
+ */
+export const LISTING_ATTACHMENTS: readonly JsonObject[] = [
+  { type: "deferred_tools_delta", addedNames: ["WebFetch"], removedNames: [] },
+  { type: "agent_listing_delta", addedTypes: ["general-purpose"], removedTypes: [] },
+  { type: "skill_listing", content: "- greet: Greets the probe" },
+  { type: "remote_session_change", url: null, ...PROFILE_ATTRIBUTION_LINES },
+];
+
+/** The row the harness keeps of the attribution it sent, the last of `LISTING_ATTACHMENTS`, so a resume under the fixture profile announces no attribution. */
+export const ATTRIBUTION_ATTACHMENT = LISTING_ATTACHMENTS[
+  LISTING_ATTACHMENTS.length - 1
+] as JsonObject;
+
 /** The example subagent id the full fixture uses. */
 export const AGENT_ID = "aaaa000000000001";
 
 /** The example workspace the full fixture's rows claim. */
 export const WORKSPACE = "/home/example/project";
 
+/** The model the full fixture's rows name, under which a derive of it announces no model switch. */
+export const SESSION_MODEL = "example-model";
+
+/** The commit line the session's own string would draw in the fixture profile's attribution reminder. */
+export const SESSION_COMMIT_LINE = "Co-Authored-By: Example Model <noreply@example.com>";
+
 /** The hand-authored home holding one session with one sidechain. */
 export const FULL_HOME = join(ROOT, "full", "home");
 
+/** The workspace's files as the full session's rows record them (its CLAUDE.md), so a resume there announces no change. */
+export const FULL_TREE = join(ROOT, "full", "workspace");
+
+/** The day and the environment the full session's rows record, which a derive of it fixes so a resume there announces no change. */
+export const FULL_SLOTS: SlotValues = {
+  date: "2026-03-04",
+  os: "linux",
+  "os-version": "Linux 6.6.0-example",
+  shell: "bash",
+  git: "true",
+};
+
 /** The session file inside the full home. */
-export const FULL_SESSION = join(
-  FULL_HOME,
-  "projects",
-  "-home-example-project",
-  `${SESSION_ID}.jsonl`,
-);
+export const FULL_SESSION = sessionPath(FULL_HOME, WORKSPACE, SESSION_ID);
 
 /** The sidechain transcript and its meta file inside the full home. */
 export const FULL_SIDECHAIN = join(
@@ -101,8 +144,145 @@ export const SEVERAL_BLOCK_SIDECHAIN = join(
   "agent-bbbb000000000001.jsonl",
 );
 
+/** The example session id the own-rows home uses. */
+export const OWN_ROWS_SESSION_ID = "55555555-5555-4555-8555-555555555555";
+
+/**
+ * The hand-authored home whose chain carries the harness's own assistant rows and attachment rows with the nested
+ * flag: an API error row (`isApiErrorMessage`, model `<synthetic>`), an interrupt row (the model alone), a rendered
+ * `queued_command` attachment with `attachment.isMeta` true (its fragment worded apart from its prompt), and
+ * unrendered ones with it false and true, beside two real responses (GAPS `synthetic-row`, `attachment-meta`).
+ */
+export const OWN_ROWS_HOME = join(ROOT, "own-rows", "home");
+
+/** The session file inside the own-rows home; it has no sidechain. */
+export const OWN_ROWS_SESSION = join(
+  OWN_ROWS_HOME,
+  "projects",
+  "-home-example-project",
+  `${OWN_ROWS_SESSION_ID}.jsonl`,
+);
+
+// The example session id the compacted fixture uses.
+const COMPACTED_SESSION_ID = "22222222-2222-4222-8222-222222222222";
+
+/** The hand-authored home holding one session the harness compacted, its rows in the order the harness writes them. */
+export const COMPACTED_HOME = join(ROOT, "compacted", "home");
+
+/** The session file inside the compacted home. */
+export const COMPACTED_SESSION = sessionPath(COMPACTED_HOME, WORKSPACE, COMPACTED_SESSION_ID);
+
 /** A hand-authored ATIF document from another harness. */
 export const FOREIGN_ATIF = join(ROOT, "foreign.atif.jsonl");
+
+/** The example session id the forked home uses. */
+export const FORKED_SESSION_ID = "77777777-7777-4777-8777-777777777777";
+
+/**
+ * The hand-authored home whose session's chain forks as the harness's own files do (GAPS `forked-chain`): a
+ * parallel call whose result rows each hang from their own call's row, then a denied call run again, the denial
+ * with the reply, the prompt, its date attachment, a side row and the notice under it left in the file off the chain.
+ */
+export const FORKED_HOME = join(ROOT, "forked", "home");
+
+/** The session file inside the forked home. */
+export const FORKED_SESSION = join(
+  FORKED_HOME,
+  "projects",
+  "-home-example-project",
+  `${FORKED_SESSION_ID}.jsonl`,
+);
+
+/** The example session id the unlinked-sidechains home uses. */
+export const UNLINKED_SESSION_ID = "99999999-9999-4999-8999-999999999999";
+
+/** The example id of the unlinked-sidechains home's in-process teammate, the harness's form: `a`, the name, a dash, then hex. */
+export const TEAMMATE_AGENT_ID = "ahelper-one-eeee000000000001";
+
+/** The example id of the unlinked-sidechains home's forked-skill sidechain. */
+export const FORKED_SKILL_AGENT_ID = "dddd000000000001";
+
+/**
+ * The hand-authored home whose session has two sidechains with an unlinked meta (GAPS `unlinked-sidechain`): an
+ * in-process teammate under agent teams (an Agent invocation with a name, its meta the teammate's keys) and a
+ * skill with `context: fork` invoked through the Skill tool (the call's result row names the agent, its meta the
+ * linked keys less the toolUseId and the description).
+ */
+export const UNLINKED_HOME = join(ROOT, "unlinked-sidechains", "home");
+
+/** The session file inside the unlinked-sidechains home. */
+export const UNLINKED_SESSION = join(
+  UNLINKED_HOME,
+  "projects",
+  "-home-example-project",
+  `${UNLINKED_SESSION_ID}.jsonl`,
+);
+
+/** The two sidechain transcripts inside the unlinked-sidechains home, in the order the reader lists them; each meta file sits beside its transcript. */
+export const UNLINKED_SIDECHAINS = [TEAMMATE_AGENT_ID, FORKED_SKILL_AGENT_ID].map((id) =>
+  join(
+    UNLINKED_HOME,
+    "projects",
+    "-home-example-project",
+    UNLINKED_SESSION_ID,
+    "subagents",
+    `agent-${id}.jsonl`,
+  ),
+);
+
+/** The example session id the trailing-text home uses. */
+export const TRAILING_TEXT_SESSION_ID = "66666666-6666-4666-8666-666666666666";
+
+/** The hand-authored home whose response is two calls then a text, one row each (GAPS `response-block-order`). */
+export const TRAILING_TEXT_HOME = join(ROOT, "trailing-text", "home");
+
+/** The session file inside the trailing-text home. */
+export const TRAILING_TEXT_SESSION = join(
+  TRAILING_TEXT_HOME,
+  "projects",
+  "-home-example-project",
+  `${TRAILING_TEXT_SESSION_ID}.jsonl`,
+);
+
+/** The example session id the per-turn-control home uses. */
+export const PER_TURN_CONTROL_SESSION_ID = "88888888-8888-4888-8888-888888888888";
+
+/**
+ * The hand-authored home of a session under a string with the per-turn control and the batching reminder (GAPS
+ * `per-turn-control`, `batching-reminder`): a parallel call and a single call, each answered and followed by the
+ * budget row (the opening budget less the response's own token counts) and a `batching_reminder_sent` row in the
+ * harness's fixed wording, then a second turn; every hash in its request index is the hash of the hand-authored
+ * message it names.
+ */
+export const PER_TURN_CONTROL_HOME = join(ROOT, "per-turn-control", "home");
+
+/** The session file inside the per-turn-control home. */
+export const PER_TURN_CONTROL_SESSION = join(
+  PER_TURN_CONTROL_HOME,
+  "projects",
+  "-home-example-project",
+  `${PER_TURN_CONTROL_SESSION_ID}.jsonl`,
+);
+
+/** The example session id the mixed-strings home uses. */
+export const MIXED_STRINGS_SESSION_ID = "99999999-9999-4999-8999-999999999999";
+
+/**
+ * The hand-authored home of a session that switched model strings between its two turns (GAPS `per-turn-control`):
+ * the first turn's request went out under `example-model`, whose body carries no per-turn control, and the second's
+ * under `example-model-next`, whose body does, so the second request's index hashes the opening system turn with
+ * the control and the first's without; every hash in its request index is the hash of the hand-authored message it
+ * names.
+ */
+export const MIXED_STRINGS_HOME = join(ROOT, "mixed-strings", "home");
+
+/** The session file inside the mixed-strings home. */
+export const MIXED_STRINGS_SESSION = join(
+  MIXED_STRINGS_HOME,
+  "projects",
+  "-home-example-project",
+  `${MIXED_STRINGS_SESSION_ID}.jsonl`,
+);
 
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
@@ -112,28 +292,107 @@ export function foreignDocument(): SessionDocument {
 /** A hand-authored ATIF document whose model created, updated, and deleted tasks, then read a file past the reminder's count. */
 export const TASKS_ATIF = join(ROOT, "tasks.atif.jsonl");
 
+/**
+ * The system-side pieces the hand-authored profiles share, one opening each: the reminders layout's, as a model the
+ * harness sends no system turns to draws them (measured on 2.1.353 under claude-sonnet-4-5), and the auto-mode note
+ * of the system-turns layout under claude-opus-5-5.
+ */
+export const PIECES = {
+  environment: "# Environment\nPlatform: linux",
+  model: "You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5.",
+  deferred: "The following deferred tools are now available via ToolSearch.\nWebFetch\nWebSearch",
+  agents: "Available agent types for the Agent tool:\n- Explore: searches the tree",
+  skills: "The following skills are available for use with the Skill tool:\n\n- dataviz: Charts",
+  budget: "<total_tokens>15000000 tokens left</total_tokens>",
+  date: "Today's date is 2026-01-02.",
+  attribution:
+    "Attribution for git commits and pull requests you create from here on:\n- End git commit messages with:\nCo-Authored-By: Claude Sonnet 4.5 <noreply@example.com>\n- End pull request descriptions with:\nGenerated with Example Code",
+  task: "The task tools haven't been used recently. Consider using TaskCreate.\n",
+  autoMode:
+    "While bypass permissions mode is active:\n\nYou can do much of your work through the Bash tool when it is the simpler route.",
+} as const;
+
+/** The context pieces in the order the harness writes them, which both layouts share. */
+export const CONTEXT_PIECES = [
+  PIECES.environment,
+  PIECES.model,
+  PIECES.deferred,
+  PIECES.agents,
+  PIECES.skills,
+];
+
+/** The hand-authored profiles' deferred listing: its heading line, then its names. */
+export const [DEFERRED_HEADING = "", ...DEFERRED_NAMES] = PIECES.deferred.split("\n");
+
+/** The delta row listing every name of that listing. */
+export const DELTA_ROW: JsonObject = {
+  type: "deferred_tools_delta",
+  addedNames: DEFERRED_NAMES,
+  removedNames: [],
+};
+
+/** The auto-mode note's row, under bypass. */
+export const NOTE_ROW: JsonObject = { type: "auto_mode", bypass: true };
+
+/** The rows a session the harness wrote under the hand-authored profiles carries, which announce nothing on resume under the session's own string. */
+export const CARRIED_ROWS: readonly JsonObject[] = [
+  DELTA_ROW,
+  ...listingRows(SESSION_COMMIT_LINE),
+  NOTE_ROW,
+];
+
 /** The hand-authored profile for the fixture's store version, under the current probe digest so it reads as current. */
 export function profile(): Profile {
   return fixtureProfile(harness);
 }
 
+/** The fixture profile with its turn body's system message carrying the per-turn control `control` under its key, as the bodies of the 5-5 strings and fable do (GAPS `per-turn-control`). */
+export function profileWithControl(control: JsonObject): Profile {
+  const base = profile();
+  const turn = base.request.turn;
+  const messages = Array.isArray(turn.body.messages) ? turn.body.messages : [];
+  const system = messages[1];
+  if (!isJsonObject(system) || system.role !== "system") {
+    throw new Error("the fixture profile's turn body has no system message second");
+  }
+
+  return {
+    ...base,
+    request: {
+      ...base.request,
+      turn: {
+        ...turn,
+        body: { ...turn.body, messages: messages.with(1, { ...system, output_config: control }) },
+      },
+    },
+  };
+}
+
 /**
- * The fixture profile with its slots filled for `placement`, as the profile module hands it to the derive; the
- * caller's `fixed` values win, and the shell defaults where the environment names none.
+ * Every slot value for a derive in `placement`, as the CLI hands them beside the profile; the caller's `fixed`
+ * values win, and the shell defaults where the environment names none. The fixture's workspace, or a fictional one
+ * with no files for git to see, is the full session's as its rows record it, so a resume there announces no change
+ * (GAPS `resume-announcements`).
  */
-export function filledProfile(placement: Placement, fixed: SlotValues = {}): Profile {
+export function fixtureValues(placement: Placement, fixed: SlotValues = {}): SlotValues {
   const env = { ...process.env, SHELL: process.env.SHELL ?? "/bin/bash" };
-  const values = {
+  const recorded = placement.tree === FULL_TREE || !existsSync(placement.tree) ? FULL_SLOTS : {};
+
+  return {
     ...slotValues({
       ...placement,
       model: fixed.model ?? PROBE_MODEL,
-      date: fixed.date ?? localDate(),
+      date: fixed.date ?? recorded.date ?? localDate(),
       env,
     }),
+    ...recorded,
     ...fixed,
   };
+}
 
-  return fillProfile(profile(), values, rendererOf(harness));
+/** The fixture profile with its slots filled for `placement`, as the profile module hands it to the derive. */
+export function filledProfile(placement: Placement, fixed: SlotValues = {}): Profile {
+  return fillProfile(profile(), fixtureValues(placement, fixed), rendererOf(harness));
 }
 
 /** Runs `body` with a scratch directory that is removed on every path. */
@@ -145,16 +404,27 @@ export async function withScratch<T>(body: (dir: string) => T | Promise<T>): Pro
 
 /** The rows of a session file, through the store's own reader, so a row the store would refuse fails the test. */
 export async function rowsOf<T>(path: string): Promise<T[]> {
-  return (await readRows(path)).map(({ row }) => row as unknown as T);
+  return (await Array.fromAsync(readRows(path))).map(({ row }) => row as unknown as T);
 }
 
-/** Writes `document` and fails the test unless every file written holds together and carries the document. */
+/** Writes `document` with every string its request index records read under `profile`, as a single-string session is written. */
+export function writeUnder(
+  document: SessionDocument,
+  profile: Profile,
+  target: Placement,
+): Promise<SessionFiles> {
+  return writeSession(document, profile, target, underProfile(profile));
+}
+
+/** Writes `document` (as `writeUnder` does, or under `recorded`) and fails the test unless every file written holds together and carries the document. */
 export async function writeChecked(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
+  recorded?: RecordedProfiles,
 ): Promise<SessionFiles> {
-  const written = await writeSession(document, profile, target);
+  const under = recorded === undefined ? underProfile(profile) : async () => recorded;
+  const written = await writeSession(document, profile, target, under);
   const files = written.paths.filter((file) => SESSION_FILE_SUFFIX.test(file));
   for (const path of files) {
     expect(violationsOf(path, written.paths[0])).toEqual([]);
@@ -174,29 +444,60 @@ export async function writeChecked(
   return written;
 }
 
-/** A row with the fields a chain of rows is linked by. */
+/** A row with the fields a chain of rows is linked by: its identity and link, and for a result row its blocks and the row holding its first result's call. */
 export interface LinkedRow {
   readonly type: string;
   readonly uuid?: string;
   readonly parentUuid?: string | null;
+  readonly sourceToolAssistantUUID?: string;
+  readonly message?: { readonly content?: unknown };
 }
 
-/** `rows` with every chain row's parent set to the chain row before it, as the store links a file. */
+/** A block as the link rule reads it: its kind, a call's id, a result's call. */
+interface LinkedBlock {
+  readonly type?: unknown;
+  readonly id?: unknown;
+  readonly tool_use_id?: unknown;
+}
+
+function blocksOf(row: LinkedRow): readonly LinkedBlock[] {
+  const content = row.message?.content;
+
+  return Array.isArray(content) ? (content as LinkedBlock[]) : [];
+}
+
+/**
+ * `rows` linked as the store links a file (GAPS store-fields): a result row hangs from the row holding its first
+ * result's call, its source naming that row too, and every other chain row from the chain row before it.
+ */
 export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
+  const holders = new Map<unknown, string>();
+  for (const row of rows) {
+    if (row.type !== "assistant" || row.uuid === undefined) continue;
+
+    for (const block of blocksOf(row)) {
+      if (block.type === "tool_use") holders.set(block.id, row.uuid);
+    }
+  }
+
   let previous: string | null = null;
 
   return rows.map((row) => {
     if (!isChainKind(row.type)) return row;
 
-    const linked = { ...row, parentUuid: previous };
+    const [first] = blocksOf(row);
+    const holder =
+      row.type === "user" && first?.type === "tool_result"
+        ? holders.get(first.tool_use_id)
+        : undefined;
+    const linked =
+      holder === undefined
+        ? { ...row, parentUuid: previous }
+        : { ...row, parentUuid: holder, sourceToolAssistantUUID: holder };
     previous = row.uuid ?? null;
 
     return linked;
   });
-}
-
-function metaPathOf(transcript: string): string {
-  return transcript.replace(SESSION_FILE_SUFFIX, ".meta.json");
 }
 
 /** A transcript of the full fixture's home: the session's own file, or its sidechain's. */
@@ -241,7 +542,10 @@ export async function withResultRow(
     if (row.message.content[0]?.tool_use_id !== callId) return row;
 
     const own = edit(row);
-    hashes.set(messageHash(row.message), messageHash(own.message));
+    hashes.set(
+      messageHash({ role: row.message.role, content: row.message.content }),
+      messageHash({ role: own.message.role, content: own.message.content }),
+    );
 
     return own;
   });
@@ -262,15 +566,6 @@ export function withTextAfterResult(callId: string, text: string): Promise<Row[]
       content: [...(row.message.content as readonly Block[]), { type: "text", text }],
     },
   }));
-}
-
-// The row among `rows` holding the call a result answers, which the result's source field names.
-function callRowOf(rows: readonly Row[], callId: unknown): Row | undefined {
-  return rows.find(
-    (row) =>
-      row.type === "assistant" &&
-      row.message.content.some((block) => block.type === "tool_use" && block.id === callId),
-  );
 }
 
 // The rows `row` splits into, the uuid suffixed past the first.
@@ -315,37 +610,22 @@ function splitResults(rows: readonly Row[]): Row[] {
   });
 }
 
-// `rows` linked as the store links a file: the chain by parentUuid, every result's source the row holding its call.
-function relinked(rows: readonly Row[]): Row[] {
-  const linked = chained(rows);
-
-  return linked.map((row) => {
-    if (row.type !== "user" || typeof row.message.content === "string") return row;
-
-    const [block] = row.message.content;
-    if (block?.type !== "tool_result") return row;
-
-    return { ...row, sourceToolAssistantUUID: callRowOf(linked, block.tool_use_id)?.uuid };
-  });
-}
-
 /**
  * `rows` in the measured one-block form, the control for a session of several-block rows: each assistant row's
  * blocks one row apiece at their index, each result row's results one row apiece and its other blocks a user row
- * after them, the uuid suffixed past the first, the chain relinked, and every result's source the row that now
- * holds its call.
+ * after them, the uuid suffixed past the first, and the chain linked as the store links it (chained).
  */
 export function oneBlockRows(rows: readonly Row[]): Row[] {
-  return relinked(splitResults(splitResponses(rows)));
+  return chained(splitResults(splitResponses(rows)));
 }
 
 /**
- * `rows` with the responses alone split one row per block, relinked: what `to` writes for a session of
- * several-block rows, since a response renders one row per block (GAPS `several-block-row`) while a result row
- * writes back whole (`several-block-result-row`).
+ * `rows` with the responses alone split one row per block, linked as the store links them: what `to` writes for a
+ * session of several-block rows, since a response renders one row per block (GAPS `several-block-row`) while a
+ * result row writes back whole (`several-block-result-row`).
  */
 export function oneBlockResponses(rows: readonly Row[]): Row[] {
-  return relinked(splitResponses(rows));
+  return chained(splitResponses(rows));
 }
 
 /**
@@ -371,8 +651,13 @@ export function sidechainPathOf(paths: readonly string[]): string {
 export interface SettingsPlacement {
   readonly placement: Placement;
 
-  /** The user file under the config directory, the project and local files under the workspace's `.claude`. */
-  readonly files: { readonly user: string; readonly project: string; readonly local: string };
+  /** The user file under the config directory, the project and local files under the workspace's `.claude`, and the config file where this layout keeps it. */
+  readonly files: {
+    readonly user: string;
+    readonly project: string;
+    readonly local: string;
+    readonly config: string;
+  };
 
   /** Writes `settings` to `file` as JSON, a string as it is, or removes the file for nothing. */
   readonly set: (file: string, settings: JsonObject | string | undefined) => void;
@@ -391,6 +676,7 @@ export function settingsPlacement(scratch: string): SettingsPlacement {
       user: join(home, "settings.json"),
       project: join(workspace, ".claude", "settings.json"),
       local: join(workspace, ".claude", "settings.local.json"),
+      config: join(home, ".claude.json"),
     },
     set: (file, settings) => {
       if (settings === undefined) {
@@ -401,4 +687,249 @@ export function settingsPlacement(scratch: string): SettingsPlacement {
       writeFileSync(file, typeof settings === "string" ? settings : JSON.stringify(settings));
     },
   };
+}
+
+/** `text` inside the harness's system-reminder wrapper. */
+export function wrapped(text: string): string {
+  return `<system-reminder>\n${text}\n</system-reminder>`;
+}
+
+/** The texts of a message's text parts, in order; none for no message. */
+export function texts(message: Message | undefined): string[] {
+  return (message?.parts ?? [])
+    .filter((part): part is TextPart => part.type === "text")
+    .map((part) => part.text);
+}
+
+/** A text block of a captured body. */
+export function textBlock(text: string): JsonObject {
+  return { type: "text", text };
+}
+
+/** A step's extensions as the reader keeps them: its one chain row, and the side rows before it; the rows are JSON, as read. */
+export function kept(
+  row: StoreRow,
+  before: readonly StoreRow[] = [],
+  line = 0,
+): Step["extensions"] {
+  const record = { entries: [{ line, before, row }] } as unknown as JsonObject;
+
+  return { [VERBATIM_EXTENSION_NAMESPACE]: { record } };
+}
+
+/** A system step over the attachment row the harness wrote: rendered on `role`'s side with the wrapped text as its one part, or, with no role, a row the harness kept unrendered. */
+export function attachmentStep(
+  uuid: string,
+  attachment: JsonObject,
+  text?: string,
+  role?: string,
+): Step {
+  const row = {
+    type: "attachment",
+    uuid,
+    attachment,
+    ...(role === undefined
+      ? {}
+      : { renderedRole: role, rendered: [{ content: wrapped(text ?? "") }] }),
+  } as unknown as StoreRow;
+
+  return {
+    source: "system",
+    ...(text === undefined ? {} : { content: [{ type: "text", text: wrapped(text) }] }),
+    extensions: kept(row),
+  };
+}
+
+/** `document` with the root trajectory's steps replaced. */
+export function withSteps(document: SessionDocument, steps: readonly Step[]): SessionDocument {
+  return setInUnsafe(document, ["trajectory", "trajectories", 0, "steps"], [...steps]);
+}
+
+function stepsOf(document: SessionDocument): readonly Step[] {
+  return document.trajectory.trajectories[0]?.steps ?? [];
+}
+
+// `document` with `rows` as unrendered attachment steps inserted before the step at `index`, in order, each row's
+// uuid counted on from the steps already there, so nested calls never repeat one.
+function withRowsBefore(
+  document: SessionDocument,
+  rows: readonly JsonObject[],
+  index: number,
+): SessionDocument {
+  const steps = stepsOf(document);
+  const inserted = rows.map((row, at) => attachmentStep(`row-${steps.length + at}`, row));
+
+  return withSteps(document, steps.toSpliced(index, 0, ...inserted));
+}
+
+/**
+ * The full fixture written under `home` up to its last response, before the compaction that follows it; `efforts`
+ * sets `perTurnEffort` on each response's rows in order of first appearance, a response past the list keeping its
+ * rows as they are. The written file's path comes back for the reader.
+ */
+export async function beforeCompaction(
+  home: string,
+  efforts: readonly string[] = [],
+): Promise<string> {
+  const all = await rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
+  const boundary = all.findIndex(
+    (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
+  );
+  const rows = all.slice(0, boundary);
+  const responses = [
+    ...new Set(rows.flatMap((row) => (row.type === "assistant" ? [row.message?.id] : []))),
+  ];
+  const path = sessionPath(home, WORKSPACE, SESSION_ID);
+  await writeRows(
+    path,
+    rows.map((row) => {
+      const effort =
+        row.type === "assistant" ? efforts[responses.indexOf(row.message?.id)] : undefined;
+
+      return effort === undefined ? row : { ...row, perTurnEffort: effort };
+    }),
+  );
+
+  return path;
+}
+
+// A system turn of one text block as a captured body carries it, with its control where one is given.
+function controlledSystemTurn(text: string, control: JsonObject | undefined): JsonObject {
+  return wire({ role: "system", content: [textBlock(text)], output_config: control });
+}
+
+/**
+ * A profile whose bodies show the system-turns layout: the turn body's second message becomes the system turn of
+ * `pieces`, the compaction body gets a system turn of its own text after its first message, and each carries its
+ * control where one is given.
+ */
+export function systemTurnsProfile(
+  pieces: readonly string[],
+  control?: JsonObject,
+  compactControl = control,
+): Profile {
+  const fixture = profile();
+  const compactLive = fixture.request.compact;
+  if (compactLive === null) throw new Error("the fixture profile measured no compaction");
+  const turnMessages = fixture.request.turn.body.messages as JsonObject[];
+  const compactMessages = (compactLive.body.messages ?? []) as JsonObject[];
+  const turn = {
+    ...fixture.request.turn,
+    body: {
+      ...fixture.request.turn.body,
+      messages: turnMessages.with(1, controlledSystemTurn(pieces.join("\n\n"), control)),
+    },
+  };
+  const compact = {
+    ...compactLive,
+    body: {
+      ...compactLive.body,
+      messages:
+        compactControl === undefined
+          ? compactMessages
+          : compactMessages.toSpliced(1, 0, controlledSystemTurn(PIECES.date, compactControl)),
+    },
+  };
+
+  return { ...fixture, request: { turn, compact } };
+}
+
+/**
+ * A profile whose turn body shows the reminders layout: the opening message carries the pieces as wrapped blocks,
+ * no system message follows, and the last user turn carries the task reminder and the budget; `model` is the
+ * profile's and `bodyModel` the turn body's, where a test names another.
+ */
+export function remindersProfile(model: string, bodyModel = model): Profile {
+  const opening = {
+    role: "user",
+    content: [...CONTEXT_PIECES, PIECES.budget, PIECES.date]
+      .map((text) => textBlock(wrapped(text)))
+      .concat([textBlock(`${wrapped(PIECES.attribution)}\n`), textBlock("Read it.")]),
+  };
+  const last = {
+    role: "user",
+    content: [
+      textBlock(wrapped(PIECES.task)),
+      textBlock(`${wrapped(PIECES.budget)}\n`),
+      textBlock("Thanks."),
+    ],
+  };
+  const fixture = profile();
+  const turn = {
+    ...fixture.request.turn,
+    body: {
+      ...fixture.request.turn.body,
+      model: bodyModel,
+      messages: [opening, { role: "assistant", content: [textBlock("Done.")] }, last],
+    },
+  };
+
+  return { ...fixture, model, request: { ...fixture.request, turn } };
+}
+
+/**
+ * `profile` with its turn body under the fixture session's own model, its attribution reminder's commit line naming
+ * that model as the string's own would, so a continuing turn of a session carrying every row, at an unchanged
+ * placement, announces nothing.
+ */
+export function underSessionModel(profile: Profile): Profile {
+  const turn = mapStrings(profile.request.turn, (text) =>
+    text.replaceAll(PROFILE_ATTRIBUTION_LINES.commit, SESSION_COMMIT_LINE),
+  ) as LiveRequest;
+
+  return {
+    ...profile,
+    request: {
+      ...profile.request,
+      turn: { ...turn, body: { ...turn.body, model: SESSION_MODEL } },
+    },
+  };
+}
+
+/** The two placements the control and note tests use: one with everything under the scratch dir, and one for the fixture session's workspace, as the tests of that session place it. */
+export function placementsUnder(scratch: string): {
+  readonly placement: Placement;
+  readonly fixturePlacement: Placement;
+} {
+  return {
+    placement: { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
+    fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
+  };
+}
+
+/** `document` with `rows` as unrendered attachment steps before its last step, in order, each row's uuid counted on from the steps already there, so nested calls never repeat one. */
+export function withRows(document: SessionDocument, rows: readonly JsonObject[]): SessionDocument {
+  return withRowsBefore(document, rows, stepsOf(document).length - 1);
+}
+
+/** `document` with `rows` as unrendered attachment steps before its compaction boundary, where a session the harness wrote carries them; refused without one. */
+export function withRowsBeforeCompaction(
+  document: SessionDocument,
+  rows: readonly JsonObject[],
+): SessionDocument {
+  const boundary = stepsOf(document).findIndex((step) => step.compaction !== undefined);
+  if (boundary === -1)
+    throw new Error("the document has no compaction boundary to put rows before");
+
+  return withRowsBefore(document, rows, boundary);
+}
+
+/**
+ * The rows the harness writes when it lists the agents and the skills and sends the attribution reminder,
+ * hand-authored for a session under its own string, whose commit line is `commit`; the agents row lists the fixture
+ * profile's one type and `moreTypes` after it; the deferred and note rows are each test's own.
+ */
+export function listingRows(commit: string, moreTypes: readonly string[] = []): JsonObject[] {
+  return [
+    { type: "agent_listing_delta", addedTypes: ["Explore", ...moreTypes], removedTypes: [] },
+    { type: "skill_listing", content: "- dataviz: Charts" },
+    { type: "remote_session_change", url: null, commit, pr: PROFILE_ATTRIBUTION_LINES.pr },
+  ];
+}
+
+/** The fixture profile's attribution reminder as a turn sends it again, the seam newline after it, its commit line `commit`. */
+export function attributionAgain(commit: string): string {
+  return `${wrapped(
+    `Attribution for git commits and pull requests you create from here on:\n- End git commit messages with:\n${commit}\n- End pull request descriptions with:\n${PROFILE_ATTRIBUTION_LINES.pr}`,
+  )}\n`;
 }

@@ -14,11 +14,11 @@ import {
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
-import { catalogGaps, exemplars } from "../session/exemplars.ts";
-import { files, mint, pick } from "../session/locate.ts";
+import { exemplars } from "../session/exemplars.ts";
+import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
-import { writeSession } from "../session/write.ts";
+import { admit, writeSession } from "../session/write.ts";
 import { HARNESS_NAME, homeUnder, STORE_VERSION } from "./records.ts";
 
 /** The plug-in; the registry's one entry for this harness. */
@@ -42,24 +42,14 @@ export const harness: Harness = {
     pick,
     read: readById,
     files,
+    lay,
     walk,
+    admit,
     write: writeSession,
     exemplars,
-    unverified: catalogGaps,
   },
   probe,
-  slots: [
-    "cwd",
-    "home",
-    "model",
-    "date",
-    "os",
-    "os-version",
-    "shell",
-    "git",
-    "token-budget",
-    "timezone",
-  ],
+  slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "git", "token-budget"],
   placementPaths,
   slotSite,
   unstableSpan,

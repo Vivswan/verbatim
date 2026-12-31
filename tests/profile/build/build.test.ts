@@ -4,8 +4,11 @@
 // else to notice, a writer's or a derive's refusal of one turn would abort the build instead of standing as that
 // member's gap, a writer's typed refusal by path would open the member instead of settling the paths dropped from
 // it, and an unstable span named by a kind of the build's own instead of the plug-in's would have no row in
-// GAPS.md to match.
+// GAPS.md to match. The build's sandboxes run at once under the fence's cap; a build that drove them one after
+// another would pass every other test here, slower by the sum.
 import { beforeAll, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { asyncNoop, countBy, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
@@ -27,30 +30,40 @@ import {
 import {
   type BuildInput,
   buildProfile,
+  ConcurrencyError,
+  concurrencyOf,
+  framingVariation,
   inDocumentOrder,
   leafLists,
   measureProfile,
   namePlaces,
   probeDigest,
   promptSpans,
-  type RunBody,
+  type RunRequest,
+  sandboxCap,
+  settledInOrder,
   variedLeaves,
   withinReordered,
 } from "../../../src/profile/build/build.ts";
-import { spanNamer } from "../../../src/profile/measure/unstable.ts";
+import { UNDECLARED_SITE_KIND } from "../../../src/profile/measure/slots.ts";
+import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
+import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
 import {
+  type FirstTurnFraming,
   type Gap,
   type NamedSpan,
   PROBE_MODEL,
   type Profile,
   type Variation,
 } from "../../../src/profile/store/records.ts";
+import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
+import { freshPool } from "../../helpers/profile/pool.ts";
 import { settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
 import { gapRows, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
 import { MINTED_KIND, MINTED_LEAF, MINTING_SCRIPT, mintingExample } from "./minting.ts";
@@ -70,20 +83,23 @@ const DEFECT_PATH = "steps[0].start_time";
 const DEFECT = `the example writer refused again after dropping what it named, which is a defect of that writer: ${DEFECT_PATH}`;
 const ABSENT_PATH = "steps[99].a";
 const ABSENT = `the example writer refused ${ABSENT_PATH}, which the document does not hold, a defect of that writer`;
-// How the logged writer is asked when nothing of its own refuses: once per member, twice for the one the example
-// refuses, the second time less the count.
-const ASKED = [
-  "fresh",
-  "long",
-  "after-compaction",
-  "after-compaction",
-  "with-image",
-  "with-subagent",
-];
+// How often the logged writer is asked per member when nothing of its own refuses: once each, twice for the one
+// the example refuses, the second time less the count. The members run at once, so their order is nobody's.
+const ASKED = {
+  fresh: 1,
+  long: 1,
+  "after-compaction": 2,
+  "with-image": 1,
+  "with-subagent": 1,
+};
+// How long the first sandboxes of the overlap test hold in their seed for the rest to be seeded: far over any
+// fence pick under load, so the hold expiring reads as the suites running one after another, never as load.
+const OVERLAP_HOLD_MS = 120_000;
 // A plug-in whose one grammar is a clock, built from the production classifier.
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = {
   slots: ["cwd", "home"] as const,
+  slotSite: example.slotSite,
   unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]),
 };
 // Every probe turn, labelled as the build labels it; each of the example's draws a call.
@@ -126,13 +142,13 @@ interface DeriveAsk {
   readonly document: SessionDocument;
 }
 
-/** A writer case: how the logged writer refuses by member name, and what the build then holds. */
+/** A writer case: how the logged writer refuses by member name, and what the build then holds; `asked` counts the writer's calls per member. */
 interface WriterCase {
   readonly case: string;
   readonly refuse: (member: string | undefined) => void;
   readonly exact: boolean;
   readonly open: readonly Gap[];
-  readonly asked: readonly string[];
+  readonly asked: Readonly<Record<string, number>>;
 }
 
 function memberOf(document: SessionDocument): string | undefined {
@@ -157,7 +173,7 @@ function loggedPlugin(refuse: WriterCase["refuse"]): {
         asked.push(member);
         refuse(member);
 
-        return example.session.write(document, profile, target);
+        return example.session.write(document, profile, target, async () => new Map());
       },
     },
     deriveRequest: (document, profile, turn, placement, slots) => {
@@ -183,18 +199,24 @@ function refusingDerive(): Harness {
   };
 }
 
-// The example with a renderer that, once a derive has run, spells every slot under a form the profile never marked,
+// The example with a renderer that, once a derive has run, spells the model under a form the profile never marked,
 // so the next turn's fill of the profile (whose request body marks `{model}`) fails before the derive is asked. The
-// exact build is its control: until the flip this renderer answers as the example's default one does, and the derive
+// exact build is its control: until the flip this renderer answers as the example's own does, and the derive
 // forwards unchanged.
 function failingFill(): Harness {
   let derived = false;
 
   return {
     ...example,
-    slotSite: (_name, value) => [
-      derived ? { before: "", text: value, form: "flipped" } : { before: "", text: value },
-    ],
+    slotSite: (name, value) => {
+      if (name !== "model") return example.slotSite(name, value);
+
+      return [
+        derived
+          ? { at: "body.model", before: "", text: value, form: "flipped" }
+          : { at: "body.model", before: "", text: value },
+      ];
+    },
     deriveRequest: (document, profile, turn, placement, slots) => {
       derived = true;
 
@@ -221,8 +243,8 @@ test.concurrent(
     expect(profile.sessions.compact).toBe(profile.sessions.turn);
     expect(profile.tools).toEqual(EXAMPLE_TOOLS);
     expect(profile.wrapping.compaction_prompt).toBe(EXAMPLE_COMPACTION_PROMPT);
-    expect(profile.request.turn).toMatchObject({ model: "{model}", system: EXAMPLE_PROMPT });
-    expect(profile.request.compact).toMatchObject({ model: "{model}" });
+    expect(profile.request.turn.body).toMatchObject({ model: "{model}", system: EXAMPLE_PROMPT });
+    expect(profile.request.compact).toMatchObject({ body: { model: "{model}" } });
     expect(["bwrap", "unshare", "container", "none"]).toContain(profile.fence);
     expect(profile.probe_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(profile.gaps.open).toEqual([]);
@@ -268,8 +290,7 @@ test.concurrent(
     const profile = await buildProfile(input({ ...example, probe: [uncompacted, naming] }));
 
     expect(profile.request.compact).toMatchObject({
-      model: "{model}",
-      system: `${EXAMPLE_PROMPT}\n\nWork in {cwd}.\n`,
+      body: { model: "{model}", system: `${EXAMPLE_PROMPT}\n\nWork in {cwd}.\n` },
     });
     expect(profile.gaps.unverified.filter((gap) => gap.kind === "compaction")).toEqual([
       { kind: "compaction", note: `${bare.name}: the suite has no compact step` },
@@ -382,15 +403,7 @@ const WRITER_CASES: readonly WriterCase[] = [
     },
     exact: false,
     open: [{ kind: "writer", note: `writer long: ${DEFECT}` }],
-    asked: [
-      "fresh",
-      "long",
-      "long",
-      "after-compaction",
-      "after-compaction",
-      "with-image",
-      "with-subagent",
-    ],
+    asked: { ...ASKED, long: 2 },
   },
   {
     case: "a typed refusal naming a path the member does not hold is the writer's defect: that member's open gap, nothing dropped, no second ask",
@@ -427,7 +440,7 @@ test.concurrent.each(WRITER_CASES)(
     expect(profile.derived_exact).toBe(exact);
     expect([...profile.gaps.open]).toEqual([...open]);
     expect(profile.gaps.settled).toEqual([SETTLED]);
-    expect(asked).toEqual([...expected]);
+    expect(countBy(asked, String)).toEqual({ ...expected });
 
     const [userTurn, compaction, ...more] = derived.filter(
       (ask) => ask.id === "probe-after-compaction",
@@ -542,6 +555,144 @@ test.concurrent(
   BUILD_CAP,
 );
 
+/** The sandboxes a build opened, read off the example's seed and its session files: how many seeded so far, and the most in flight at once during the probe stage. */
+interface SandboxReading {
+  readonly seeded: number;
+  readonly peak: number;
+}
+
+// The example with its sandboxes counted: `seeded` on each seed, `ended` on each probe suite handing its files back
+// (a writer member's sandbox seeds too, but hands no files back, so the peak reads the probe stage alone), and
+// `hold` awaited in each seed before the example's own, given the count so far.
+function countingExample(hold: (seeded: number) => Promise<void> = asyncNoop): {
+  plugin: Harness;
+  reading: () => SandboxReading;
+} {
+  const probeLeaves = 2 * example.probe.length;
+  let seeded = 0;
+  let ended = 0;
+  let peak = 0;
+  const plugin: Harness = {
+    ...example,
+    launch: {
+      ...example.launch,
+      seed: async (home) => {
+        seeded += 1;
+        if (ended < probeLeaves) peak = Math.max(peak, seeded - ended);
+        await hold(seeded);
+
+        return example.launch.seed(home);
+      },
+    },
+    session: {
+      ...example.session,
+      files: (home, id) => {
+        ended += 1;
+
+        return example.session.files(home, id);
+      },
+    },
+  };
+
+  return { plugin, reading: () => ({ seeded, peak }) };
+}
+
+// Each of the first seeds holds until as many sandboxes are seeded as the cap admits of the probe stage, so that
+// many are in flight at once, failing the build when the hold expires, which only suites running one after another
+// do. Above one run's suite count only both runs' suites at once reach that many. The semaphore is the process's,
+// so the case runs with no sibling build beside it and the peak it reads is its own.
+test(
+  "both runs' suites are measured at once, as many as the fence's cap admits and never more, each in a sandbox of its own, and the build stays exact",
+  async () => {
+    const fence = (await pickFence("auto", () => {})).backend.name;
+    const probeLeaves = 2 * example.probe.length;
+    const together = Math.min(sandboxCap(fence), probeLeaves);
+    const enoughSeeded = Promise.withResolvers<void>();
+    const counted = countingExample(async (seeded) => {
+      if (seeded >= together) enoughSeeded.resolve();
+      if (seeded <= together) await withTimeout(() => enoughSeeded.promise, OVERLAP_HOLD_MS);
+    });
+
+    const profile = await buildProfile(input(counted.plugin));
+
+    expect(profile.derived_exact).toBe(true);
+    expect(counted.reading()).toEqual({
+      seeded: probeLeaves + SUITE_TRAJECTORIES.length,
+      peak: together,
+    });
+  },
+  BUILD_CAP,
+);
+
+// The pool a build's sandboxes draw permits from is the process's, one per fence, sized at its first use by the
+// build's `concurrency` or the fence's cap. The none fence's entry is the case's own for its scope, so the fence,
+// which runs the example unfenced, gets its first use here and the pool goes with the case: one permit runs the
+// probe leaves one at a time, and a later build asking another size is refused naming both sizes, since keeping
+// the pool in silence would drift the asked bound.
+test(
+  "concurrency sizes the fence's pool at its first use in the process: one permit runs the leaves one at a time, and a later build asking another size is refused naming both",
+  async () => {
+    using pool = freshPool("none");
+    const counted = countingExample();
+
+    const profile = await buildProfile({
+      ...input(counted.plugin),
+      fence: "none",
+      concurrency: concurrencyOf(1),
+    });
+
+    expect(profile.derived_exact).toBe(true);
+    expect(counted.reading()).toEqual({
+      seeded: 2 * example.probe.length + SUITE_TRAJECTORIES.length,
+      peak: 1,
+    });
+    await expect(
+      buildProfile({ ...input(example), fence: "none", concurrency: concurrencyOf(2) }),
+    ).rejects.toThrow("concurrency 2 asked, the none fence's pool holds 1 permit in this process");
+    void pool;
+  },
+  2 * BUILD_CAP,
+);
+
+// The one rule a concurrency meets where a number enters (the public operations, the CLI's parser); the build takes
+// the checked value alone, so nothing inside it checks again.
+test("concurrencyOf takes a whole number of 1 or more and refuses the rest by name, as its own error", () => {
+  expect<number[]>([concurrencyOf(1), concurrencyOf(8)]).toEqual([1, 8]);
+  for (const value of [0, 1.5, -1, Number.NaN]) {
+    expect(() => concurrencyOf(value)).toThrow(ConcurrencyError);
+    expect(() => concurrencyOf(value)).toThrow(
+      `concurrency must be a whole number of 1 or more, not ${value}`,
+    );
+  }
+});
+
+// The stage join: a sandbox leaf that failed first by time is not the failure the build throws, and no leaf is
+// still running when it is thrown, since the build's stack then removes every sandbox's tree.
+test("settledInOrder hands back every value in the tasks' order once all have settled, and throws the first failure in that order only after the later tasks settled too", async () => {
+  const log: string[] = [];
+  const after = async <T>(ms: number, name: string, value: T, failure?: Error): Promise<T> => {
+    await sleep(ms);
+    log.push(name);
+    if (failure !== undefined) throw failure;
+
+    return value;
+  };
+  const slow = new Error("the slow failure");
+  const fast = new Error("the fast failure");
+
+  await expect(
+    settledInOrder([after(30, "c", "C"), after(1, "a", "A"), after(10, "b", "B")]),
+  ).resolves.toEqual(["C", "A", "B"]);
+  await expect(
+    settledInOrder([
+      after(30, "slow", undefined, slow),
+      after(1, "fast", undefined, fast),
+      after(50, "last", "L"),
+    ]),
+  ).rejects.toBe(slow);
+  expect(log).toEqual(["a", "b", "c", "fast", "slow", "last"]);
+});
+
 // A plug-in whose one grammar is a clock: the token around a span is the run of digits and colons holding it.
 test("the places two texts disagree come back as the tokens the plug-in owns, one token once, the rest as given; a prompt varying where no rule names it refuses quoting both runs", () => {
   const first = "at 10:00:07 the run began at 10:00:07";
@@ -565,6 +716,88 @@ test("the places two texts disagree come back as the tokens the plug-in owns, on
   );
 });
 
+// Each run stamps its own clock into the first turn's framing, as agy does beside the user's text: the token the
+// grammar names is a row, and the check holds the text to the grammar; a variation no rule names stays a reading
+// of the framing, never a build failure, since the other harnesses' framings were never diffed before. A second
+// run whose framing could not be read (its user text standing twice) is a reading too, with its reason.
+test("two runs' first-turn framings: a grammar-named token is a row at its text, once; an unnamed variation, another block count, a nested list by its path, or an unreadable second run is a wrapping gap; an unreadable first run adds nothing", () => {
+  const clock = { unstableSpan: spanNamer([ISO_TIMESTAMP]) };
+  const first = "2026-01-01T10:00:00+00:00";
+  const second = "2026-01-01T10:05:30+00:00";
+  const built = (stamp: string, blocks = ["<env/>"]): FirstTurnFraming => ({
+    blocks_before: blocks.map((text) => ({ type: "text", text })),
+    text: { prefix: "<REQ>\n", suffix: `\n</REQ>\nnow: ${stamp}.` },
+    blocks_after: [{ type: "text", text: `<after at ${stamp}/>` }],
+  });
+  const framing = (stamp: string, blocks?: string[]): FirstTurnReading => ({
+    framing: built(stamp, blocks),
+  });
+  const twice = { note: "the user's first text stands 2 times in the first turn's messages" };
+
+  // The rows and gaps come in the diff's path order, the framing's keys sorted.
+  expect(framingVariation(clock, framing(first), framing(second))).toEqual({
+    rows: [
+      {
+        kind: "timestamp",
+        where: "wrapping: first_turn.blocks_after[0].text",
+        span: { start: 10, end: 35 },
+        excerpt: first,
+      },
+      {
+        kind: "timestamp",
+        where: "wrapping: first_turn.text.suffix",
+        span: { start: 13, end: 38 },
+        excerpt: first,
+      },
+    ],
+    unverified: [],
+  });
+  expect(framingVariation(example, framing(first), framing(second))).toEqual({
+    rows: [],
+    unverified: [
+      {
+        kind: "wrapping",
+        note: 'wrapping: first_turn.blocks_after[0].text varied between two runs: "0" became "5", which no rule names',
+      },
+      {
+        kind: "wrapping",
+        note: 'wrapping: first_turn.text.suffix varied between two runs: "0" became "5", which no rule names',
+      },
+    ],
+  });
+  expect(framingVariation(clock, framing(first), framing(first, []))).toEqual({
+    rows: [],
+    unverified: [
+      {
+        kind: "wrapping",
+        note: "the first turn's framing has 1 block before the user's text in one run and 0 in the other",
+      },
+    ],
+  });
+  // A list nested in a block is no block list: its gap keeps its path.
+  const cited = (citations: number[]): FirstTurnReading => {
+    const base = built(first);
+    const [block] = base.blocks_after;
+    if (block === undefined) throw new Error("the framing has a block after the text");
+
+    return { framing: { ...base, blocks_after: [{ ...block, extras: { citations } }] } };
+  };
+  expect(framingVariation(clock, cited([1]), cited([1, 2]))).toEqual({
+    rows: [],
+    unverified: [
+      {
+        kind: "wrapping",
+        note: "wrapping: first_turn.blocks_after[0].extras.citations differs between two runs where no text stands, which no rule names",
+      },
+    ],
+  });
+  expect(framingVariation(clock, framing(first), twice)).toEqual({
+    rows: [],
+    unverified: [{ kind: "wrapping", note: `the second run's first turn: ${twice.note}` }],
+  });
+  expect(framingVariation(clock, twice, framing(first))).toEqual({ rows: [], unverified: [] });
+});
+
 test("two runs' wire leaves name the owned token around what varied, in the first live text's offsets; a path, a session id, and a brace word are no variation; a leaf no rule names is kept with no token; one under a reordered list says so", () => {
   const body = (text: string): JsonObject => ({
     messages: [
@@ -578,8 +811,8 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
       },
     ],
   });
-  const run = (text: string, workspace: string, sessionId = ""): RunBody => ({
-    body: body(text),
+  const run = (text: string, workspace: string, sessionId = ""): RunRequest => ({
+    live: { query: "", headers: {}, body: body(text) },
     values: { cwd: workspace },
     sessionId,
   });
@@ -597,14 +830,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     ),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: first,
       named: [stamp],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: first,
       named: [stamp],
       owned: true,
@@ -623,14 +856,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     ),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: "thread s1 at 10:00:07",
       named: [{ start: 13, end: 21, kind: "stamp" }],
       owned: true,
@@ -639,14 +872,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   ]);
   expect(variedLeaves(clockNaming, run("id-abc", one), run("id-xyz", two))).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: "id-abc",
       named: [],
       owned: false,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: "id-abc",
       named: [],
       owned: false,
@@ -654,33 +887,49 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     },
   ]);
 
-  const results = (texts: readonly string[], workspace: string): RunBody => ({
-    body: {
-      messages: [
-        {
-          role: "user",
-          content: texts.map((text) => ({ type: "tool_result", content: text })),
-        },
-      ],
+  const results = (texts: readonly string[], workspace: string): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: {
+        messages: [
+          {
+            role: "user",
+            content: texts.map((text) => ({ type: "tool_result", content: text })),
+          },
+        ],
+      },
     },
     values: { cwd: workspace },
     sessionId: "",
   });
 
   expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "x"], two))).toEqual([
-    { path: "messages[0].content[0].content", text: "x", named: [], owned: false, reordered: true },
-    { path: "messages[0].content[1].content", text: "y", named: [], owned: false, reordered: true },
+    {
+      path: "body.messages[0].content[0].content",
+      text: "x",
+      named: [],
+      owned: false,
+      reordered: true,
+    },
+    {
+      path: "body.messages[0].content[1].content",
+      text: "y",
+      named: [],
+      owned: false,
+      reordered: true,
+    },
   ]);
   expect(variedLeaves(clockNaming, results(["x", "y"], one), results(["y", "z"], two))).toEqual([
     {
-      path: "messages[0].content[0].content",
+      path: "body.messages[0].content[0].content",
       text: "x",
       named: [],
       owned: false,
       reordered: false,
     },
     {
-      path: "messages[0].content[1].content",
+      path: "body.messages[0].content[1].content",
       text: "y",
       named: [],
       owned: false,
@@ -697,13 +946,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   expect(
     variedLeaves(
       clockNaming,
-      { ...run("at 10:00:07", one), body: { messages: [] } },
+      { ...run("at 10:00:07", one), live: { query: "", headers: {}, body: { messages: [] } } },
       run("at 10:00:12", two),
     ),
   ).toEqual([]);
 
   const asIs = {
     slots: ["cwd", "home"] as const,
+    slotSite: example.slotSite,
     unstableSpan: Object.assign(
       ({ first, second }: Variation): NamedSpan => ({
         ...first.span,
@@ -715,20 +965,20 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
 
   expect(
     variedLeaves(asIs, run("id-abc /tmp/run1 end", "/tmp/run1"), {
-      body: body("id-abc /tmp/run22 end"),
+      live: { query: "", headers: {}, body: body("id-abc /tmp/run22 end") },
       values: { home: "/tmp/run22" },
       sessionId: "",
     }),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
       owned: true,
@@ -747,14 +997,14 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     ),
   ).toEqual([
     {
-      path: "messages[1].content[0].content",
+      path: "body.messages[1].content[0].content",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
       owned: true,
       reordered: false,
     },
     {
-      path: "messages[1].content[1].text",
+      path: "body.messages[1].content[1].text",
       text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
       owned: true,
@@ -763,14 +1013,46 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   ]);
 });
 
+// A header's value is a leaf of the live request as a body's is: the two runs' disagreement inside it is named by
+// the grammar at the header's own path, a query that differs is a leaf no rule names, and the placements (a
+// session id in a header) are masked there too.
+test("two runs' heads vary like bodies: an owned token in a header is its leaf, a changed query is an unnamed one, and a session id in a header is no variation", () => {
+  const request = (headers: Record<string, string>, query = "", sessionId = ""): RunRequest => ({
+    live: { query, headers, body: { model: "m" } },
+    values: {},
+    sessionId,
+  });
+  const first = request({ "x-request-id": "req=10:00:07" });
+
+  expect(variedLeaves(clockNaming, first, request({ "x-request-id": "req=10:00:12" }))).toEqual([
+    {
+      path: "headers.x-request-id",
+      text: "req=10:00:07",
+      named: [{ start: 4, end: 12, kind: "stamp" }],
+      owned: true,
+      reordered: false,
+    },
+  ]);
+  expect(variedLeaves(clockNaming, request({}, "beta=true"), request({}, ""))).toEqual([
+    { path: "query", text: "beta=true", named: [], owned: false, reordered: false },
+  ]);
+  expect(
+    variedLeaves(
+      clockNaming,
+      request({ "x-session": "ses-one" }, "", "ses-one"),
+      request({ "x-session": "ses-two" }, "", "ses-two"),
+    ),
+  ).toEqual([]);
+});
+
 // `same` is directional (each side masked by its own run's placements), so one element may match two of the
 // other side's while a sibling matches one: a greedy walk that pairs the first match strands the sibling, and the
 // assignment pairs them all.
 test("a message's blocks in another order are judged by an assignment, not a greedy walk: an element matching two of the other side's leaves the sibling the one it alone matches", () => {
   const body = (texts: readonly string[]): JsonObject => ({
-    messages: [{ role: "user", content: [...texts] }],
+    body: { messages: [{ role: "user", content: [...texts] }] },
   });
-  const keys = ["messages", 0, "content", 0];
+  const keys = ["body", "messages", 0, "content", 0];
   const same = (mine: unknown, theirs: unknown): boolean =>
     mine === theirs || (mine === "both" && theirs === "second");
   const mine = body(["both", "second"]);
@@ -779,6 +1061,8 @@ test("a message's blocks in another order are judged by an assignment, not a gre
   expect(withinReordered(keys, mine, theirs, same)).toBe(true);
   expect(withinReordered(keys, mine, body(["both", "both"]), same)).toBe(false);
   expect(withinReordered(keys, body(["second", "second"]), mine, same)).toBe(false);
+  // A head's leaf is in no list of blocks, whatever stands at its path.
+  expect(withinReordered(["headers", "x-example"], mine, theirs, same)).toBe(false);
 });
 
 // Codex under its built-in provider stamps a fresh item with its creation time in fractional seconds, a number leaf,
@@ -787,17 +1071,22 @@ test("a message's blocks in another order are judged by an assignment, not a gre
 test("a number leaf the two runs disagree in is a varied leaf by its decimal spelling, named by the grammar; a string against a number is none", () => {
   const seconds = {
     slots: [] as const,
+    slotSite: example.slotSite,
     unstableSpan: spanNamer([{ pattern: /^\d+(?:\.\d+)?$/g, kind: "seconds" }]),
   };
-  const stamped = (createTime: number | string): RunBody => ({
-    body: { input: [{ role: "user", passthrough: { create_time: createTime } }] },
+  const stamped = (createTime: number | string): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: { input: [{ role: "user", passthrough: { create_time: createTime } }] },
+    },
     values: {},
     sessionId: "",
   });
 
   expect(variedLeaves(seconds, stamped(1798603765.1653333), stamped(1798603771.5691824))).toEqual([
     {
-      path: "input[0].passthrough.create_time",
+      path: "body.input[0].passthrough.create_time",
       text: "1798603765.1653333",
       named: [{ start: 0, end: 18, kind: "seconds" }],
       owned: true,
@@ -814,15 +1103,25 @@ test("a number leaf the two runs disagree in is a varied leaf by its decimal spe
 // reorder out, since it reads the reorder itself. A pattern is owned only where every leaf under it was: the
 // check would otherwise hold a leaf under it to a grammar the build saw fail at a sibling.
 test("the build's three leaf lists: grammar-named leaves (reorders among them) for request --check, leaves owned throughout for profile check (none under a pattern a sibling varied past), and varied, every other disagreement less a reorder", () => {
-  const blocks = (texts: readonly string[]): RunBody => ({
-    body: { messages: [{ role: "user", content: texts.map((text) => ({ type: "text", text })) }] },
+  const blocks = (texts: readonly string[]): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: {
+        messages: [{ role: "user", content: texts.map((text) => ({ type: "text", text })) }],
+      },
+    },
     values: {},
     sessionId: "",
   });
   const note = (file: string): string =>
     `Note: the file "${file}" was read or changed before this conversation was summarized`;
-  const reminders = { slots: [] as const, unstableSpan: claudeCodeSpans };
-  const pattern = "messages[*].content[*].text";
+  const reminders = {
+    slots: [] as const,
+    slotSite: example.slotSite,
+    unstableSpan: claudeCodeSpans,
+  };
+  const pattern = "body.messages[*].content[*].text";
   const swapped = variedLeaves(
     reminders,
     blocks([note("a.txt"), note("b.txt")]),
@@ -848,8 +1147,8 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
       leaf.named.map((span) => span.kind),
     ]),
   ).toEqual([
-    ["messages[0].content[0].text", true, true, ["file-reference"]],
-    ["messages[0].content[1].text", true, true, ["file-reference"]],
+    ["body.messages[0].content[0].text", true, true, ["file-reference"]],
+    ["body.messages[0].content[1].text", true, true, ["file-reference"]],
   ]);
   expect(leafLists(swapped)).toEqual({ unstable: [pattern], owned: [pattern], varied: [] });
   expect(leafLists(unnamed)).toEqual({ unstable: [], owned: [], varied: [pattern] });
@@ -874,7 +1173,7 @@ test(
             document.trajectory.trajectories.map((entry) => entry.trajectory.agent?.model?.name),
           );
 
-          return example.session.write(document, profile, target);
+          return example.session.write(document, profile, target, async () => new Map());
         },
       },
     };
@@ -883,7 +1182,7 @@ test(
 
     expect(profile.model).toBe("other-model");
     expect(profile.derived_exact).toBe(true);
-    expect(profile.request.turn).toMatchObject({ model: "{model}" });
+    expect(profile.request.turn.body).toMatchObject({ model: "{model}" });
     // One write per member at least: a member the writer refuses by path is written again less those paths.
     expect(written.length).toBeGreaterThanOrEqual(SUITE_TRAJECTORIES.length);
     expect(written.flat()).toEqual(written.flat().map(() => "other-model"));
@@ -912,7 +1211,7 @@ test(
             ),
           );
 
-          return example.session.write(document, profile, target);
+          return example.session.write(document, profile, target, async () => new Map());
         },
       },
     };
@@ -933,9 +1232,36 @@ test(
   BUILD_CAP,
 );
 
+// The example's prompt spells its own name, so a build under that string is the planted case of a value equal to a
+// literal: the word stays text where the plug-in declares no site, the body's model is marked, and the profile says
+// where the spelling stood. The exact build is the control: nothing of the probe name stands outside the sites.
+test(
+  "a build under a model string the example's prompt spells leaves the word as text, marks the body's model, lists each spelling under unverified as an undeclared site by leaf, and stays exact; the probe name lists none",
+  async () => {
+    const profile = await buildProfile(input(example, "example"));
+    const control = await exactBuild();
+    const undeclared = (built: Profile): string[] =>
+      built.gaps.unverified
+        .filter((gap) => gap.kind === UNDECLARED_SITE_KIND)
+        .map((gap) => gap.note);
+
+    expect(profile.derived_exact).toBe(true);
+    expect(profile.prompt.text).toContain("the example harness");
+    expect(profile.prompt.slots).toEqual([]);
+    expect(profile.request.turn.body).toMatchObject({ model: "{model}" });
+    expect(undeclared(profile)).toEqual([
+      'model "example" at prompt.text',
+      'model "example" at request.compact.body.system',
+      'model "example" at request.turn.body.system',
+    ]);
+    expect(undeclared(control)).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
 // The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
-// declaration, and how it spells a slot; a declaration's order is no fact, so a reordered one keeps every stored
-// profile current.
+// declaration, and how it spells a slot, and of the rules their kinds, which decide what a build lists; a
+// declaration's order is no fact, so a reordered one keeps every stored profile current.
 test("probeDigest moves with a probe suite, a declared slot, and a slot's spelling, not with the declaration's order", () => {
   const digest = probeDigest(example);
 

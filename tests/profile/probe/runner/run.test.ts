@@ -18,7 +18,10 @@ import {
   runTurn,
 } from "../../../../src/profile/probe/runner/run.ts";
 import type { Answered } from "../../../../src/recorder/records.ts";
+import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
+import type { PickedFence } from "../../../../src/sandbox/fence/select/records.ts";
 import type { Sandbox } from "../../../../src/sandbox/process/run.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
 
 const NOTES = { root: "workspace", path: "notes.txt", text: "Milk, eggs, bread.\n" } as const;
 // One scripted call as requests.jsonl keeps it, hand-written.
@@ -35,6 +38,8 @@ const CALL: Answered = {
   request: {
     harness: { name: "example", version: "1.0.0" },
     dialect: "anthropic",
+    query: "",
+    headers: {},
     model: "probe-model",
     params: {},
   },
@@ -42,6 +47,7 @@ const CALL: Answered = {
 };
 
 let binary: Binary;
+let picked: PickedFence;
 
 // The stack must outlive the probe, so the probe is awaited inside the scope that owns it.
 async function run(suite: ProbeSuite): Promise<ProbeCapture> {
@@ -50,8 +56,7 @@ async function run(suite: ProbeSuite): Promise<ProbeCapture> {
     plugin: example,
     binary,
     model: "probe-model",
-    fence: "auto",
-    notice: () => {},
+    fence: picked,
     sandboxes,
   };
 
@@ -59,152 +64,172 @@ async function run(suite: ProbeSuite): Promise<ProbeCapture> {
 }
 
 beforeAll(async () => {
+  picked = await pickFence("auto", () => {});
   const found = await example.launch.binary();
   if (found === undefined) throw new Error("the example binary is not installed");
   binary = found;
 });
 
-test("a suite's turns come back with the session before each, the first call, and the placeholders filled", async () => {
-  const capture = await run({
-    name: "placeholders",
-    files: () => [NOTES],
-    steps: [
-      { type: "user", text: "The workspace is {workspace} and the home is {home}." },
-      { type: "model", text: "Noted.", tool_calls: [] },
-      { type: "user", text: "Read it." },
-      {
-        type: "model",
-        text: "",
-        tool_calls: [
-          {
-            name: "read_file",
-            arguments: { path: "notes.txt" },
-            expect: { result_contains: "eggs" },
-          },
-        ],
-      },
-      { type: "model", text: "Milk, eggs, bread.", tool_calls: [] },
-      { type: "compact" },
-    ],
-  });
-  const [first, second, compaction] = capture.turns;
+test(
+  "a suite's turns come back with the session before each, the first call, and the placeholders filled",
+  async () => {
+    const capture = await run({
+      name: "placeholders",
+      files: () => [NOTES],
+      steps: [
+        { type: "user", text: "The workspace is {workspace} and the home is {home}." },
+        { type: "model", text: "Noted.", tool_calls: [] },
+        { type: "user", text: "Read it." },
+        {
+          type: "model",
+          text: "",
+          tool_calls: [
+            {
+              name: "read_file",
+              arguments: { path: "notes.txt" },
+              expect: { result_contains: "eggs" },
+            },
+          ],
+        },
+        { type: "model", text: "Milk, eggs, bread.", tool_calls: [] },
+        { type: "compact" },
+      ],
+    });
+    const [first, second, compaction] = capture.turns;
 
-  expect(capture.turns.map((turn) => turn.turn.type)).toEqual(["user", "user", "compact"]);
-  expect(first?.before.trajectory.trajectories[0]?.steps).toEqual([]);
-  expect(JSON.stringify(first?.first?.request.messages)).toContain(
-    `The workspace is ${capture.workspace} and the home is ${capture.home}.`,
-  );
-  expect(second?.before.trajectory.trajectories[0]?.steps.length).toBe(2);
-  expect(second?.scriptedCalls.length).toBe(2);
-  expect(compaction?.first?.request.messages?.at(-1)?.parts[0]).toMatchObject({ type: "text" });
-  expect(capture.files.paths.length).toBe(1);
-}, 30_000);
+    expect(capture.turns.map((turn) => turn.turn.type)).toEqual(["user", "user", "compact"]);
+    expect(first?.before.trajectory.trajectories[0]?.steps).toEqual([]);
+    expect(JSON.stringify(first?.first?.request.messages)).toContain(
+      `The workspace is ${capture.workspace} and the home is ${capture.home}.`,
+    );
+    expect(second?.before.trajectory.trajectories[0]?.steps.length).toBe(2);
+    expect(second?.scriptedCalls.length).toBe(2);
+    expect(compaction?.first?.request.messages?.at(-1)?.parts[0]).toMatchObject({ type: "text" });
+    expect(capture.files.paths.length).toBe(1);
+  },
+  scaled(30_000),
+);
 
 // Codex under its built-in provider compacts through the provider's route, which the recorder cannot answer (the
 // compact turn exits on "Failed to run pre-sampling compact"), so a probe under a provider the plug-in declares as
 // compacting remotely runs the suite up to its compact step; under the launcher's own provider, or a provider that
 // compacts locally, the whole suite runs.
-test("under a provider that compacts remotely the probe stops before the compact step", async () => {
-  const plugin = {
-    ...example,
-    providers: [{ id: "remote", compaction: "remote" as const }],
-  };
-  const suite: ProbeSuite = {
-    name: "remote-compaction",
-    files: () => [NOTES],
-    steps: [
-      { type: "user", text: "Hello." },
-      { type: "model", text: "Noted.", tool_calls: [] },
-      { type: "compact" },
-      { type: "model", text: "Summary.", tool_calls: [] },
-    ],
-  };
-  await using sandboxes = new AsyncDisposableStack();
-  const capture = await runProbe(suite, {
-    plugin,
-    binary,
-    model: "probe-model",
-    provider: "remote",
-    fence: "auto",
-    notice: () => {},
-    sandboxes,
-  });
+test(
+  "under a provider that compacts remotely the probe stops before the compact step",
+  async () => {
+    const plugin = {
+      ...example,
+      providers: [{ id: "remote", compaction: "remote" as const }],
+    };
+    const suite: ProbeSuite = {
+      name: "remote-compaction",
+      files: () => [NOTES],
+      steps: [
+        { type: "user", text: "Hello." },
+        { type: "model", text: "Noted.", tool_calls: [] },
+        { type: "compact" },
+        { type: "model", text: "Summary.", tool_calls: [] },
+      ],
+    };
+    await using sandboxes = new AsyncDisposableStack();
+    const capture = await runProbe(suite, {
+      plugin,
+      binary,
+      model: "probe-model",
+      provider: "remote",
+      fence: picked,
+      sandboxes,
+    });
 
-  expect(capture.turns.map((turn) => turn.turn.type)).toEqual(["user"]);
-  expect(capture.turns[0]?.scriptedCalls.length).toBe(1);
-  expect(capture.files.paths.length).toBe(1);
-}, 30_000);
+    expect(capture.turns.map((turn) => turn.turn.type)).toEqual(["user"]);
+    expect(capture.turns[0]?.scriptedCalls.length).toBe(1);
+    expect(capture.files.paths.length).toBe(1);
+  },
+  scaled(30_000),
+);
 
-test("a tool result that lacks what the step expects fails the probe by name", async () => {
-  const suite: ProbeSuite = {
-    name: "expectation",
-    files: () => [NOTES],
-    steps: [
-      { type: "user", text: "Read it." },
-      {
-        type: "model",
-        text: "",
-        tool_calls: [
-          {
-            name: "read_file",
-            arguments: { path: "notes.txt" },
-            expect: { result_contains: "caviar" },
-          },
-        ],
-      },
-      { type: "model", text: "Done.", tool_calls: [] },
-    ],
-  };
+test(
+  "a tool result that lacks what the step expects fails the probe by name",
+  async () => {
+    const suite: ProbeSuite = {
+      name: "expectation",
+      files: () => [NOTES],
+      steps: [
+        { type: "user", text: "Read it." },
+        {
+          type: "model",
+          text: "",
+          tool_calls: [
+            {
+              name: "read_file",
+              arguments: { path: "notes.txt" },
+              expect: { result_contains: "caviar" },
+            },
+          ],
+        },
+        { type: "model", text: "Done.", tool_calls: [] },
+      ],
+    };
 
-  await expect(run(suite)).rejects.toThrow(
-    'the result of read_file (call_1_1_1) at segment 1 does not contain "caviar"',
-  );
-}, 30_000);
+    await expect(run(suite)).rejects.toThrow(
+      'the result of read_file (call_1_1_1) at segment 1 does not contain "caviar"',
+    );
+  },
+  scaled(30_000),
+);
 
-test("each tool call's expectation is held to its own result: a second call on a missing file fails by name", async () => {
-  const suite: ProbeSuite = {
-    name: "two-calls",
-    files: () => [NOTES],
-    steps: [
-      { type: "user", text: "Read both." },
-      {
-        type: "model",
-        text: "",
-        tool_calls: [
-          {
-            name: "read_file",
-            arguments: { path: "notes.txt" },
-            expect: { result_contains: "Milk" },
-          },
-          {
-            name: "read_file",
-            arguments: { path: "missing.txt" },
-            expect: { result_contains: "Milk" },
-          },
-        ],
-      },
-      { type: "model", text: "Done.", tool_calls: [] },
-    ],
-  };
+test(
+  "each tool call's expectation is held to its own result: a second call on a missing file fails by name",
+  async () => {
+    const suite: ProbeSuite = {
+      name: "two-calls",
+      files: () => [NOTES],
+      steps: [
+        { type: "user", text: "Read both." },
+        {
+          type: "model",
+          text: "",
+          tool_calls: [
+            {
+              name: "read_file",
+              arguments: { path: "notes.txt" },
+              expect: { result_contains: "Milk" },
+            },
+            {
+              name: "read_file",
+              arguments: { path: "missing.txt" },
+              expect: { result_contains: "Milk" },
+            },
+          ],
+        },
+        { type: "model", text: "Done.", tool_calls: [] },
+      ],
+    };
 
-  await expect(run(suite)).rejects.toThrow(
-    'the result of read_file (call_1_1_2) at segment 1 does not contain "Milk"',
-  );
-}, 30_000);
+    await expect(run(suite)).rejects.toThrow(
+      'the result of read_file (call_1_1_2) at segment 1 does not contain "Milk"',
+    );
+  },
+  scaled(30_000),
+);
 
-test("a user turn scripted with more replies than the harness draws fails the probe with both counts", async () => {
-  const suite: ProbeSuite = {
-    name: "overscripted",
-    files: () => [],
-    steps: [
-      { type: "user", text: "Say hello." },
-      { type: "model", text: "Hello.", tool_calls: [] },
-      { type: "model", text: "Hello again.", tool_calls: [] },
-    ],
-  };
+test(
+  "a user turn scripted with more replies than the harness draws fails the probe with both counts",
+  async () => {
+    const suite: ProbeSuite = {
+      name: "overscripted",
+      files: () => [],
+      steps: [
+        { type: "user", text: "Say hello." },
+        { type: "model", text: "Hello.", tool_calls: [] },
+        { type: "model", text: "Hello again.", tool_calls: [] },
+      ],
+    };
 
-  await expect(run(suite)).rejects.toThrow("drew 1 model call(s) for 2 scripted replies");
-}, 30_000);
+    await expect(run(suite)).rejects.toThrow("drew 1 model call(s) for 2 scripted replies");
+  },
+  scaled(30_000),
+);
 
 // A sandbox whose one run exited 0 with the calls given, its log where it says.
 function sandboxLeaving(root: string, requestsLog: string, calls: readonly Answered[]): Sandbox {

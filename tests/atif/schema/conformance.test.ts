@@ -4,28 +4,22 @@
 // output, and the schema copies in src/atif/schema are the commit's. The cache is fetched, never checked in, and a
 // missing cache fails here with the command that fills it.
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  ATIF_SPEC_CACHE,
-  ATIF_SPEC_COMMIT,
-  FETCH_COMMAND,
-} from "../../../scripts/fetch_atif_conformance.ts";
+import { ATIF_SPEC_CACHE } from "../../../scripts/fetch_atif_conformance.ts";
 import { V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
+import {
+  CONFORMANCE,
+  caseFile,
+  conformanceCases as cases,
+} from "../../helpers/atif/conformance.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 
-if (!existsSync(ATIF_SPEC_CACHE)) {
-  throw new Error(
-    `the ATIF conformance suite at ${ATIF_SPEC_COMMIT} is not cached under ${ATIF_SPEC_CACHE}; run: ${FETCH_COMMAND}`,
-  );
-}
-
-const CONFORMANCE = join(ATIF_SPEC_CACHE, "conformance");
 const SCHEMA_DIR = join(ATIF_SPEC_CACHE, "spec", "v2.0", "schema");
 const SRC_ATIF = join(import.meta.dir, "..", "..", "..", "src", "atif", "schema");
 const SCHEMA_FILES = [
@@ -58,33 +52,6 @@ const READER_REFUSALS: Readonly<Record<string, string>> = {
   "truncated-final-line": "invalid-record-type",
   "unknown-record-and-meta-field": "invalid-record-type",
 };
-
-interface Case {
-  readonly id: string;
-  readonly dir: string;
-  readonly rules: readonly string[];
-  readonly meta: JsonObject;
-}
-
-function cases(suite: string): Case[] {
-  const root = join(CONFORMANCE, suite);
-
-  return readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort()
-    .map((name) => {
-      const dir = join(root, name);
-      const file = join(dir, "case.json");
-      const meta: JsonObject = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-      const rules = Array.isArray(meta.rules) ? (meta.rules as string[]) : [];
-      return { id: `${suite}/${name}`, dir, rules, meta };
-    });
-}
-
-function input(kase: Case, file: string): string {
-  return readFileSync(join(kase.dir, file), "utf8");
-}
 
 /** The extensions with the com.harborframework.v1 payload cut to the spec's keys, and dropped once nothing is left. */
 function specExtensions(extensions: JsonObject): JsonObject {
@@ -145,7 +112,7 @@ test("the spec's example trajectories document reads, and writes back to itself 
 test.each(cases("v2/trajectories/valid"))(
   "$id reads, writes back to itself, and warns as expected",
   (kase) => {
-    const read = parseAtifV2(input(kase, "input.atif.jsonl"));
+    const read = parseAtifV2(caseFile(kase, "input.atif.jsonl"));
     const written = atifText(read.document);
     const warned = new Set<string>(read.warnings.map((warning) => warning.rule));
 
@@ -156,14 +123,14 @@ test.each(cases("v2/trajectories/valid"))(
 );
 
 test.each(cases("v2/hydration"))("$id hydrates to its golden output", (kase) => {
-  const read = parseAtifV2(input(kase, "input.atif.jsonl"));
+  const read = parseAtifV2(caseFile(kase, "input.atif.jsonl"));
   const hydrated = hydrate(read.document, { recompute: kase.meta.recompute === true });
 
-  expect(records(atifText(hydrated))).toEqual(records(input(kase, "expected.atif.jsonl")));
+  expect(records(atifText(hydrated))).toEqual(records(caseFile(kase, "expected.atif.jsonl")));
 });
 
 test.each(cases("v2/trajectories/invalid"))("$id is refused naming one of its rules", (kase) => {
-  const rule: string = refusal(() => parseAtifV2(input(kase, "input.atif.jsonl"))).rule;
+  const rule: string = refusal(() => parseAtifV2(caseFile(kase, "input.atif.jsonl"))).rule;
 
   expect(kase.rules).toContain(rule);
   expect(RULES).toContain(rule);
@@ -174,7 +141,7 @@ test.each(cases("v2/reader"))("$id is refused as the table says", (kase) => {
   const file = existsSync(join(kase.dir, "input.atif.jsonl"))
     ? "input.atif.jsonl"
     : "input.atif-e.jsonl";
-  const rule: string = refusal(() => parseAtifV2(input(kase, file))).rule;
+  const rule: string = refusal(() => parseAtifV2(caseFile(kase, file))).rule;
 
   expect(rule).toBe(READER_REFUSALS[name] as string);
 });
@@ -183,7 +150,7 @@ test.each(cases("v2/migration").filter((kase) => existsSync(join(kase.dir, "inpu
   "$id upgrades to its golden output and warns as expected",
   (kase) => {
     const refs = join(kase.dir, "refs");
-    const read = parseAtifV1(input(kase, "input.json"), {
+    const read = parseAtifV1(caseFile(kase, "input.json"), {
       resolve: (ref) =>
         existsSync(join(refs, ref)) ? readFileSync(join(refs, ref), "utf8") : undefined,
       trajectoryId: kase.meta.trajectory_id as string | undefined,
@@ -191,20 +158,22 @@ test.each(cases("v2/migration").filter((kase) => existsSync(join(kase.dir, "inpu
     });
     const warned = new Set<string>(read.warnings.map((warning) => warning.rule));
 
-    expect(records(atifText(read.document))).toEqual(records(input(kase, "expected.atif.jsonl")));
+    expect(records(atifText(read.document))).toEqual(
+      records(caseFile(kase, "expected.atif.jsonl")),
+    );
     expect(kase.rules.filter((rule) => !warned.has(rule))).toEqual([]);
     if (kase.rules.length === 0) expect(read.warnings).toEqual([]);
   },
 );
 
 test.each(cases("v1/valid"))("$id upgrades to a document the writer accepts", (kase) => {
-  const read = parseAtifV1(input(kase, "input.json"));
+  const read = parseAtifV1(caseFile(kase, "input.json"));
 
   expect(parseAtifV2(atifText(read.document)).document.trajectories.length).toBeGreaterThan(0);
 });
 
 test.each(cases("v1/invalid"))("$id is refused naming one of its rules", (kase) => {
-  const rule: string = refusal(() => parseAtifV1(input(kase, "input.json"))).rule;
+  const rule: string = refusal(() => parseAtifV1(caseFile(kase, "input.json"))).rule;
 
   expect(kase.rules).toContain(rule);
   expect(RULES).toContain(rule);

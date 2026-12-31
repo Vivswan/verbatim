@@ -1,25 +1,38 @@
-// The ATIF reader's blobs reach the plug-in through sessionOf: a tool argument that merely looks like a blob
-// reference must never be read as one, and a walk that forgets a Modifiable owner drops a truncation blob in silence.
+// The ATIF input every operation takes, a file or a document in memory, reaches the plug-in through sessionOf: the
+// two read to one document, the rules over the whole document judging the derived lineage.
+//
+// The blobs are the ones the document names: a tool argument that merely looks like a blob reference is never
+// read as one, a walk that forgets a Modifiable owner drops a truncation blob in silence, and a blob in memory that
+// does not hash to its digest is refused as one beside a file is.
 import { expect, test } from "bun:test";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sessionOf } from "../../src/api/atif.ts";
+import { blobPath, sha256Urn } from "../../src/atif/document/blobs.ts";
 import {
   ATIF_SCHEMA_VERSION,
   type AtifTrajectory,
   type Sha256Urn,
 } from "../../src/atif/document/records.ts";
-import type { AtifFile } from "../../src/atif/v2/read.ts";
+import { writeAtifFile } from "../../src/atif/v2/write.ts";
+import { deltaGrandchild } from "../helpers/atif/lineage.ts";
+import { rejection } from "../helpers/atif/refusal.ts";
 
-const MEDIA =
-  "urn:sha256:1111111111111111111111111111111111111111111111111111111111111111" as Sha256Urn;
-const ARGUMENT =
-  "urn:sha256:2222222222222222222222222222222222222222222222222222222222222222" as Sha256Urn;
+const MEDIA_BYTES = new Uint8Array([1]);
+const MEDIA = sha256Urn(MEDIA_BYTES);
+const ARGUMENT_BYTES = new Uint8Array([2]);
+const ARGUMENT = sha256Urn(ARGUMENT_BYTES);
 // One truncation blob per Modifiable owner the schema has, each with its own digest, so the walk that forgets an
 // owner drops a known digest.
 const OWNERS = ["trajectory", "agent", "subagent", "step", "part", "action", "output"] as const;
 
+function bytesFor(owner: (typeof OWNERS)[number]): Uint8Array {
+  return new TextEncoder().encode(owner);
+}
+
 function digestFor(owner: (typeof OWNERS)[number]): Sha256Urn {
-  const index = OWNERS.indexOf(owner) + 3;
-  return `urn:sha256:${String(index).repeat(64)}` as Sha256Urn;
+  return sha256Urn(bytesFor(owner));
 }
 
 function truncated(owner: (typeof OWNERS)[number]) {
@@ -67,15 +80,6 @@ function documentWithEveryOwner(): AtifTrajectory {
   };
 }
 
-function fileOf(document: AtifTrajectory, has: (digest: Sha256Urn) => boolean): AtifFile {
-  return {
-    document,
-    warnings: [],
-    format: "atif-v2",
-    blobs: { get: (digest: Sha256Urn) => (has(digest) ? new Uint8Array([1]) : undefined) },
-  } as unknown as AtifFile;
-}
-
 function documentWith(): AtifTrajectory {
   return {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
@@ -98,28 +102,42 @@ function documentWith(): AtifTrajectory {
   };
 }
 
-test("every Modifiable owner's truncation blob is collected: a walk that forgets one drops its digest", () => {
-  const session = sessionOf(fileOf(documentWithEveryOwner(), () => true));
+test("every Modifiable owner's truncation blob is collected: a walk that forgets one drops its digest", async () => {
+  const blobs = new Map(OWNERS.map((owner) => [digestFor(owner), bytesFor(owner)]));
+
+  const session = await sessionOf({ trajectory: documentWithEveryOwner(), blobs });
 
   expect([...session.blobs.keys()].sort()).toEqual(OWNERS.map(digestFor).sort());
 });
 
-test("sessionOf takes the blobs the media sources name and never reads a tool argument as one", () => {
-  const asked: Sha256Urn[] = [];
-  const file = {
-    document: documentWith(),
-    warnings: [],
-    format: "atif-v2",
-    blobs: {
-      get: (digest: Sha256Urn) => {
-        asked.push(digest);
-        return digest === MEDIA ? new Uint8Array([1]) : undefined;
-      },
-    },
-  } as unknown as AtifFile;
+test("a document in memory reads as the file written from it, a Delta grandchild's inherited steps included: the blobs its media sources name, never a tool argument's, and a blob that does not hash to its digest refused", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-api-atif-"));
+  const path = join(scratch.path, "run.atif.jsonl");
+  await writeAtifFile(path, documentWith(), new Map([[MEDIA, MEDIA_BYTES]]));
+  // The argument's digest holds bytes that do not hash to it: a store asked for it would refuse, so the one way
+  // the read passes is to never ask.
+  const blobs = new Map([
+    [MEDIA, MEDIA_BYTES],
+    [ARGUMENT, MEDIA_BYTES],
+  ]);
 
-  const session = sessionOf(file);
+  const fromMemory = await sessionOf({ trajectory: documentWith(), blobs });
+  const fromFile = await sessionOf(path);
 
-  expect([...session.blobs.keys()]).toEqual([MEDIA]);
-  expect(asked).toEqual([MEDIA]);
+  expect([...fromMemory.blobs.keys()]).toEqual([MEDIA]);
+  expect(fromMemory).toEqual(fromFile);
+
+  const lineage = join(scratch.path, "lineage.atif.jsonl");
+  await writeAtifFile(lineage, deltaGrandchild());
+  const grandchild = await sessionOf({ trajectory: deltaGrandchild(), blobs: new Map() });
+  expect(grandchild).toEqual(await sessionOf(lineage));
+  expect(grandchild.trajectory.trajectories[2]?.trajectory.parent_step_id).toBe(2);
+
+  writeFileSync(join(scratch.path, blobPath(MEDIA)), ARGUMENT_BYTES);
+  const tamperedInMemory = await rejection(
+    sessionOf({ trajectory: documentWith(), blobs: new Map([[MEDIA, ARGUMENT_BYTES]]) }),
+  );
+  const tamperedBesideFile = await rejection(sessionOf(path));
+  expect(tamperedInMemory.rule).toBe("blob-digest-mismatch");
+  expect(tamperedBesideFile.rule).toBe("blob-digest-mismatch");
 });

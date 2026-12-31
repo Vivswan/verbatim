@@ -25,6 +25,7 @@ import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { Session } from "@opencode/schema/session";
 import { omit } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
@@ -43,20 +44,22 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
-  refusalOf,
+  admitByWalk,
+  type Placement,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
   storeSession,
 } from "../../contract/records.ts";
+import { spellingOf, stopReasonOf, withCalls } from "../harness/end-state.ts";
 import {
   attachmentBytes,
   attachmentPlacements,
   compactionOutcome,
-  DATABASE_SIDECARS,
   HARNESS_NAME,
   INLINE_PART,
   MESSAGE_ID_PREFIX,
@@ -87,6 +90,7 @@ import {
   unfinishedAs,
   usageAsRead,
 } from "../harness/records.ts";
+import { type ProjectRoots, projectIdOf } from "./project.ts";
 import { walk } from "./unsupported.ts";
 import { checkSchema, databasePath, sessionModelOf } from "./util.ts";
 
@@ -215,6 +219,40 @@ function mintId(prefix: string, at: number): string {
   return `${prefix}${at.toString(16).padStart(12, "0")}${tail}`;
 }
 
+// The bytes of an id's digest a session id is spelled from, so one trajectory id gives one session id on every
+// write and the derive names the same session in its headers.
+const ID_TIME_BYTES = 6;
+
+// A session id's two parts from `seed`'s digest: the time as its first bytes, the tail as the next ones read into the
+// alphabet (a byte's remainder is as even as an id needs).
+function derivedParts(seed: string): { readonly time: number; readonly tail: string } {
+  const digest = createHash("sha256").update(seed).digest();
+  const time = digest.subarray(0, ID_TIME_BYTES).readUIntBE(0, ID_TIME_BYTES);
+  let tail = "";
+  for (let index = 0; index < ID_RANDOM_LENGTH; index++) {
+    tail += ID_ALPHABET[(digest[ID_TIME_BYTES + index] ?? 0) % ID_ALPHABET.length];
+  }
+
+  return { time, tail };
+}
+
+/**
+ * The session id the store holds a trajectory under: the trajectory's own id when it is in the store's grammar and
+ * well formed (the id column gives a lone surrogate back replaced); else one spelled from the trajectory alone, its
+ * start (the header's, else the first step's) as the time part and its id's digest as the tail, an untimed one
+ * taking both parts from the digest, so the writer and `deriveRequest` name one session and no clock is read.
+ */
+export function sessionIdOf(entry: TrajectoryWithSteps): string {
+  const id = entry.trajectory_id;
+  if (id.startsWith(SESSION_ID_PREFIX) && id.isWellFormed()) return id;
+
+  const parts = derivedParts(id);
+  const start = entry.trajectory.start_time ?? entry.steps[0]?.start_time;
+  const created = ms(start, parts.time);
+
+  return `${SESSION_ID_PREFIX}${created.toString(16).padStart(12, "0")}${parts.tail}`;
+}
+
 /** A fresh session slug: the writer's prefix and six lowercase letters, each drawn evenly. */
 export function mintSlug(): string {
   let tail = "";
@@ -236,6 +274,22 @@ function recordOf(owner: Extensible): JsonObject {
   const payload = verbatimExtension("step", owner);
 
   return payload?.record ?? {};
+}
+
+// The finish the step's stop reason spells as (harness/end-state.ts); none where the step names none.
+function finishOf(step: Step): string | undefined {
+  return step.stop_reason === undefined
+    ? undefined
+    : spellingOf(step.stop_reason, withCalls(step)).finish;
+}
+
+// Whether the finish a row recorded still reads as the step's stop reason on the response as it stands, so an
+// unchanged row keeps its finish and what the store bound to the response (a finish of stop beside tool parts
+// reads as `tools`, as tool-calls does).
+function recordedFinishStands(step: Step, recorded: unknown): recorded is string {
+  return (
+    typeof recorded === "string" && stopReasonOf(recorded, withCalls(step)) === step.stop_reason
+  );
 }
 
 function rawFinishOf(finish: string | undefined): string | undefined {
@@ -588,7 +642,7 @@ function partTimes(
   return { created, updated: Math.max(updated, created) };
 }
 
-// One row per content part in order; every action is named by a part, or the step is refused. A part the
+// One row per content part in order, a call no part names after them (markedContent). A part the
 // message row held inline stays there while the message is as read (`inline`), and takes a row of its own once
 // the message changed, as the harness writes a new message.
 function partRows(
@@ -598,7 +652,7 @@ function partRows(
   where: string,
   inline: boolean,
 ): PartRow[] {
-  // The markers are held to their actions first (namedActions throws for one the walk would have named).
+  // The markers are held to their actions first (namedActions throws for one naming no action, which the walk refused).
   namedActions(step, where);
   const rows: PartRow[] = [];
   for (const { part, slot, action, call, identity: kept } of partPlacements(step)) {
@@ -760,14 +814,16 @@ function usageData(step: Step, record: JsonObject): Record<string, unknown> {
   return { cost: step.metrics.cost_usd ?? 0, tokens: tokensOf(step) };
 }
 
-// Whether the response an assistant row recorded is the step's: the model the row writes, the finish, the error,
-// the usage, and the parts as read, so the keys the store binds to that response (ASSISTANT_BOUND) still describe it.
+// Whether the response an assistant row recorded is the step's: the model the row writes, the finish it writes
+// (`finish`), the error, the usage, and the parts as read, so the keys the store binds to that response
+// (ASSISTANT_BOUND) still describe it.
 function responseAsRead(
   step: Step,
   stored: JsonObject,
   model: JsonObject,
   errored: JsonObject | undefined,
   partsSame: boolean,
+  finish: string | undefined,
 ): boolean {
   const read = isJsonObject(stored.model) ? stored.model : {};
 
@@ -775,7 +831,7 @@ function responseAsRead(
     partsSame &&
     read.id === model.id &&
     read.providerID === model.providerID &&
-    stored.finish === step.stop_reason &&
+    stored.finish === finish &&
     errored === stored.error &&
     usageAsRead(step)
   );
@@ -795,8 +851,9 @@ function assistantData(
 ): { readonly data: Record<string, unknown>; readonly asRead: boolean } {
   const read = rowFields(record);
   const { time, content, finish: recorded, rawFinish, error } = read;
-  // A store finish: the walk refused any other word.
-  const finish = step.stop_reason;
+  // The row's own finish while it reads as the step's word, else the table's spelling of that word (the walk
+  // refused any other).
+  const finish = recordedFinishStands(step, recorded) ? recorded : finishOf(step);
   const raw = recorded === finish ? rawFinish : rawFinishOf(finish);
   const errored = errorData(step, error, where);
   const agent = step.agent_name ?? String(exemplar.agent ?? "");
@@ -804,7 +861,7 @@ function assistantData(
   const placements = partPlacements(step);
   const asRead =
     read.agent === agent &&
-    responseAsRead(step, read, model, errored, partsAsRead(record, placements, where));
+    responseAsRead(step, read, model, errored, partsAsRead(record, placements, where), finish);
   const fresh = {
     time: assistantTime(step, time, created),
     agent,
@@ -1013,7 +1070,14 @@ function sessionRow(
   base: readonly FieldKey[],
 ): SessionRow {
   const exemplar = exemplarOf(profile, "session");
-  const record = (verbatimExtension("trajectory", entry.trajectory)?.record ?? {}) as JsonObject;
+  const retained = verbatimExtension("trajectory", entry.trajectory);
+  const record = (retained?.record ?? {}) as JsonObject;
+  // The row's own version rides on the trajectory's mark, so a round trip writes it back; a fresh write stamps the
+  // profile's.
+  const version =
+    typeof retained?.harness?.version === "string"
+      ? retained.harness.version
+      : profile.harness.version;
   const trajectory = entry.trajectory;
   const firstStep = entry.steps[0];
   const lastStep = entry.steps[entry.steps.length - 1];
@@ -1038,7 +1102,7 @@ function sessionRow(
     parent_id: parent === undefined ? null : (ids.get(parent) ?? parent),
     directory: target.workspace,
     title: trajectory.title ?? SESSION_TITLE,
-    version: profile.harness.version,
+    version,
     model: model === undefined ? null : JSON.stringify(sessionModel(model, record, base)),
     time_created: created,
     time_updated: Math.max(updated, created),
@@ -1077,15 +1141,35 @@ function bootstrap(db: DatabaseSync, schema: JsonObject): void {
   }
 }
 
+// The id the root's recorded project keeps for the workspace: its own, where the workspace is the directory it
+// recorded.
+function recordedProjectId(kept: JsonObject, workspace: string): string | undefined {
+  return kept.worktree === workspace && typeof kept.id === "string" ? kept.id : undefined;
+}
+
+/**
+ * The project id the writer gives the root's session in a store holding no project yet: the recorded one where
+ * the workspace is the directory it recorded, else the one the harness resolves at the roots (`projectIdOf`); what
+ * `deriveRequest` names in the project header, since a request's own write is into a fresh store.
+ */
+export function writtenProjectId(root: TrajectoryWithSteps, roots: ProjectRoots): string {
+  const record = (verbatimExtension("trajectory", root.trajectory)?.record ?? {}) as JsonObject;
+  const kept = (record.project ?? {}) as JsonObject;
+
+  return recordedProjectId(kept, roots.workspace) ?? projectIdOf(roots);
+}
+
 // The project row for the workspace: the one already there, else the root's recorded project over the exemplar,
 // under the id it was read with where the workspace is the directory it recorded (the row as read, byte for
-// byte), and under a digest of the workspace where the placement names another directory.
+// byte), and under the id the harness resolves at the placement's roots where it names another directory (git at
+// the tree, the claimed workspace in a digest, the OS home for git's environment).
 function projectRow(
   db: DatabaseSync,
   profile: Profile,
-  workspace: string,
+  target: Placement,
   kept: JsonObject,
 ): ProjectRow {
+  const { workspace } = target;
   const existing = db.prepare("SELECT * FROM project WHERE worktree = ?").get(workspace) as
     | ProjectRow
     | undefined;
@@ -1095,14 +1179,14 @@ function projectRow(
   const now = Date.now();
   // The recorded id stands only while no row of the destination holds it for another directory (one for this
   // directory was found above), since the store keys a project by its id.
-  const recorded = kept.worktree === workspace && typeof kept.id === "string" ? kept.id : undefined;
+  const recorded = recordedProjectId(kept, workspace);
   const taken =
     recorded !== undefined &&
     db.prepare("SELECT id FROM project WHERE id = ?").get(recorded) !== undefined;
   const id =
     recorded !== undefined && !taken
       ? recorded
-      : createHash("sha1").update(workspace).digest("hex");
+      : projectIdOf({ workspace, tree: target.tree, osHome: target.osHome });
   // The id the writer would give the workspace held by a row for another directory is the destination's state,
   // named before the store's own constraint would.
   const held = db.prepare("SELECT worktree FROM project WHERE id = ?").get(id) as
@@ -1144,7 +1228,7 @@ function missingDirectories(database: string): string[] {
 
 // The file, its sidecars, and the directories this write made for it go; what stood before the write stays.
 function removeStore(database: string, created: readonly string[]): void {
-  for (const suffix of ["", ...DATABASE_SIDECARS]) rmSync(database + suffix, { force: true });
+  for (const suffix of ["", ...SQLITE_SIDECARS]) rmSync(database + suffix, { force: true });
   for (const dir of created) {
     if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
   }
@@ -1169,18 +1253,9 @@ function openStore(database: string, created: readonly string[], profile: Profil
   return db;
 }
 
-// A session id the store keeps as given: in its grammar, and well formed, since the id column gives a lone
-// surrogate back replaced; any other trajectory id is minted anew.
+// Each trajectory's session id, by `sessionIdOf`.
 function sessionIds(document: AtifTrajectory): Map<string, string> {
-  const ids = new Map<string, string>();
-  for (const entry of document.trajectories) {
-    const id = entry.trajectory_id;
-    const created = ms(entry.trajectory.start_time, Date.now());
-    const kept = id.startsWith(SESSION_ID_PREFIX) && id.isWellFormed();
-    ids.set(id, kept ? id : mintId(SESSION_ID_PREFIX, created));
-  }
-
-  return ids;
+  return new Map(document.trajectories.map((entry) => [entry.trajectory_id, sessionIdOf(entry)]));
 }
 
 function writeSession(
@@ -1220,25 +1295,32 @@ function writeSession(
 }
 
 /**
+ * Admit the document for `write`, nothing created: the store's refusal, whole, the walk naming the document no
+ * drop makes writable on the way.
+ *
+ * @throws {UnsupportedFieldsError} every field the store has no home for, by its path
+ * @throws {UnwritableDocumentError} a document no drop makes writable (no trajectory, an unspelled root id)
+ */
+export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
+  admitByWalk(HARNESS_NAME, walk, document, target);
+}
+
+/**
  * Write a document's trajectories into the store under `target.home`, each claiming `target.workspace`.
  *
  * @returns the root session's id and the database file
- * @throws {UnsupportedFieldsError} every field the store has no home for, by its path, before anything is created
- * @throws {UnwritableDocumentError} a document no drop makes writable (no trajectory, an unspelled root id), before anything is created
+ * @throws as `admit`, before anything is created
  * @throws {Error} after the open: a session id already in the store, or a missing exemplar; a store this write created is removed
  */
 export async function write(
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  target: Placement,
 ): Promise<SessionFiles> {
+  admit(document, profile, target);
+
   const { trajectory, blobs } = document;
   const root = rootTrajectory(trajectory);
-  const refused = refusalOf(HARNESS_NAME, trajectory, (reduced) =>
-    walk({ trajectory: reduced, blobs }, target),
-  );
-  if (refused !== undefined) throw refused;
-
   const database = databasePath(target.home);
   const fresh = !existsSync(database);
   const created = fresh ? missingDirectories(database) : [];
@@ -1252,7 +1334,7 @@ export async function write(
       const rootRecord = (verbatimExtension("trajectory", root.trajectory)?.record ??
         {}) as JsonObject;
       const keptProject = (rootRecord.project ?? {}) as JsonObject;
-      const project = projectRow(db, profile, target.workspace, keptProject);
+      const project = projectRow(db, profile, target, keptProject);
       for (const [index, entry] of trajectory.trajectories.entries()) {
         const base = trajectoryKeys(trajectory, index);
         const row = sessionRow(entry, ids, project, profile, target, base);
@@ -1283,7 +1365,7 @@ export async function write(
   }
 }
 
-/** A new session id in the store's grammar: `ses_`, the time in hex, then random letters and digits. */
+/** A fresh session id as the harness mints one (`Session.ID.create`): a 12-hex prefix combining the descending timestamp and a counter, then 14 random characters; the harness's listing sorts by time_updated with the id as the tie-break. */
 export function mint(): string {
-  return mintId(SESSION_ID_PREFIX, Date.now());
+  return Session.ID.create();
 }

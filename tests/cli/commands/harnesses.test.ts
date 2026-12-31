@@ -1,10 +1,13 @@
 // `harnesses` is how a user learns what to type after `prefetch`: a plug-in missing from the table, a profile on
-// disk reported absent, or a kept binary not listed would each send them to the wrong command.
+// disk reported absent, a kept binary not listed, or a fetched binary not listed would each send them to the wrong
+// command.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
+import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { cachedBinary } from "../../../src/profile/store/binaries.ts";
 import { cacheRoot, keptDir } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
@@ -32,12 +35,19 @@ test("one line per plug-in, each starting with its name, and nothing on stderr",
   expect(outcome.code).toBe(0);
   expect(outcome.stderr).toBe("");
   expect(lines.map((line) => line.split(/\s+/)[0])).toEqual(HARNESSES.map((plugin) => plugin.name));
-  for (const line of lines)
-    expect(line).toMatch(/ {2}(installed \S+|not installed) {2}(profile \S+|no profile)/);
+  for (const [index, line] of lines.entries()) {
+    const verified = HARNESSES[index]?.verifiedVersion;
+
+    expect(line).toMatch(
+      new RegExp(
+        ` {2}verified ${RegExp.escape(verified ?? "")} {2}(installed \\S+|not installed) {2}(profile \\S+|no profile)`,
+      ),
+    );
+  }
 });
 
 test.each(HARNESSES.map((plugin) => plugin.name))(
-  "%s shows its stored profile versions and kept versions, each with the model strings under it, a provider profile named by its provider",
+  "%s shows its stored profile versions, kept versions, each with the model strings under it, a provider profile named by its provider, and the versions a fetched binary is cached for",
   async (name) => {
     const root = cacheRoot({ XDG_CACHE_HOME: cache });
     const harness = { name, version: "9.9.9" };
@@ -47,12 +57,16 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
     await mkdir(keptDir(root, { harness: { name, version: "9.9.8" }, model: "probe-model" }), {
       recursive: true,
     });
+    // Fetched binaries under the plug-in's name: the example's launcher stands in for the real one.
+    for (const version of ["9.9.7", "9.9.10"]) {
+      await cachedBinary({ ...example, name }, version, root, () => {});
+    }
 
     const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "harnesses");
 
     expect(outcome.stdout).toMatch(
       new RegExp(
-        `^${name} .* {2}profile 9\\.9\\.9 \\("claude-sonnet-4-5", "probe-model", "probe-model" under openai\\) {2}kept 9\\.9\\.8 \\("probe-model"\\)$`,
+        `^${name} .* {2}profile 9\\.9\\.9 \\("claude-sonnet-4-5", "probe-model", "probe-model" under openai\\) {2}kept 9\\.9\\.8 \\("probe-model"\\) {2}fetched 9\\.9\\.10 9\\.9\\.7$`,
         "m",
       ),
     );
@@ -70,9 +84,9 @@ test("a probe that fails between two that succeed still prints every row, then r
 
   expect(outcome.code).toBe(2);
   expect(lines.map((line) => line.split(/\s+/)[0])).toEqual(HARNESSES.map((plugin) => plugin.name));
-  expect(lines[0]).toMatch(/^example\s+installed 1\.0\.0 /);
-  expect(lines[1]).toMatch(/^claude-code\s+probe failed /);
-  expect(lines[2]).toMatch(/^codex\s+not installed /);
+  expect(lines[0]).toMatch(/^example\s+verified 1\.0\.0\s+installed 1\.0\.0 /);
+  expect(lines[1]).toMatch(/^claude-code\s+verified \S+\s+probe failed /);
+  expect(lines[2]).toMatch(/^codex\s+verified \S+\s+not installed /);
   expect(outcome.stderr).toMatch(/^verbatim harnesses: claude-code: .*not a version/);
 });
 

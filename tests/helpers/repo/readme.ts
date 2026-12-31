@@ -1,122 +1,149 @@
 // README.md's harness table, and the promises it makes: a harness's `request` cell says derived is served exactly
 // when every profile the tier builds at its pin is exact (the probe name's and each listed string's), `--live`
-// standing either way, and its `models` cell lists the strings the tier builds beyond the probe name, which the pins
-// hold. Each cell is one grammar: the request cell one slot, "[`--live`; derived served|off](GAPS.md#<name>)", the
-// link to the harness's section of GAPS.md; the models cell "probe name only", or code spans separated by a comma
-// and a space.
+// standing either way, its `models` cell lists the strings the tier builds beyond the probe name, which the pins
+// hold, and its `version` cell names the version the plug-in is verified at, which the registry census holds to the
+// plug-in and the pins bump moves. Each cell is one grammar: the request cell one slot, "[`--live`; derived
+// served|off](GAPS.md#<name>)", the link to the harness's section of GAPS.md; the models cell "probe name only", or
+// code spans separated by a comma and a space; the version cell one code span.
 //
-// The table is the first under `## Harnesses`, read as bun's markdown parser reads the page, and both tiers read it:
-// the registry test for the names and the models, the end-to-end gate for the request cells. A cell comes back as
-// inline markdown rendered from what the parser saw, with a backslash, a backtick, or an opening bracket in literal
-// text escaped (a code span's own text included), so literal text spells no span and no link, and one span never
-// reads as two.
+// The table is the first under `## Harnesses`, read as the page's syntax tree has it (mdast with GFM tables), so a
+// cell's children say what it holds (a code span against text, a link against a bracket the page spells as text)
+// and each node carries its offsets in the page; the census, the end-to-end tier, and the pins bump read it here
+// alone, and a failure quotes the cell as the page spells it.
+import type { Node, PhrasingContent, Table, TableCell } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { toString as textOf } from "mdast-util-to-string";
+import { gfmTable } from "micromark-extension-gfm-table";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
-import type { Profile } from "../../../src/profile/store/records.ts";
+import type { Profile, Span } from "../../../src/profile/store/records.ts";
 import { printModel, printProfileKey } from "../../../src/profile/store/records.ts";
 import type { ModelsReading } from "./pins.ts";
 import { kinds, type Verdict, verdict } from "./verdict.ts";
 
-/** The table: the header's cells, and each row's cells by the harness its first cell names, in the page's order; every cell as inline markdown. */
+/** The table: the page it sits in, the header's cells, and each row's cells by the harness its first cell names, in the page's order, as the page's syntax tree has them. */
 export interface HarnessTable {
-  readonly header: readonly string[];
-  readonly rows: ReadonlyMap<string, readonly string[]>;
+  readonly page: string;
+  readonly header: readonly TableCell[];
+  readonly rows: ReadonlyMap<string, readonly TableCell[]>;
 }
+
+/** The version the harness's `version` cell names, with the span of its code span in the page (backticks included), so the pins bump moves exactly what the census reads; or why none could be read: no table, column, or row, or a cell off the grammar. */
+export type VersionCell =
+  | { readonly version: string; readonly span: Span; readonly failure?: never }
+  | { readonly version?: never; readonly span?: never; readonly failure: string };
 
 const SECTION = "Harnesses";
 const SECTION_LEVEL = 2;
-const TEXT_ESCAPES = /[\\`[]/g;
-const NAME_SPAN = /^`([^`]+)`$/;
-const CELL = /^\[`--live`; derived (?<slot>served|off)\]\((?<target>[^)\s]*)\)$/;
 const GRAMMAR = "[`--live`; derived served|off](GAPS.md#<name>)";
 const SERVED = "served";
 const OFF = "off";
-const REQUEST_COLUMN = "`request`";
-const MODELS_COLUMN = "`models`";
+const LIVE_FLAG = "--live";
+const REQUEST_COLUMN = "request";
+const MODELS_COLUMN = "models";
+const VERSION_COLUMN = "version";
 const PROBE_ONLY = "probe name only";
-const MODELS_CELL = /^`[^`]+`(?:, `[^`]+`)*$/;
+const MODELS_SEPARATOR = ", ";
 const MODELS_GRAMMAR = "probe name only, or `<model>`, `<model>`, ...";
-const SPAN_TEXT = /`([^`]+)`/g;
-// The escape the renderer put before a backslash, a backtick, or an opening bracket of a span's own text.
-const ESCAPED = /\\([\\`[])/g;
+const VERSION_GRAMMAR = "`<version>`";
+// The pipes a cell's position takes in: the one before it, and the row's last.
+const CELL_PIPES = /^\||\|$/g;
 
-/** One harness's cell under one column, or why the table has none. */
+/** One harness's cell under one column (none where the row omits its trailing cells, which GFM reads as empty), or why the table has none. */
 type Cell =
-  | { readonly cell: string; readonly failure?: never }
+  | { readonly cell: TableCell | undefined; readonly failure?: never }
   | { readonly cell?: never; readonly failure: string };
 
-// A link's or an image's destination in inline form, the title after it where there is one.
-function destination(url: string, title: string | undefined): string {
-  return title === undefined ? url : `${url} "${title}"`;
+// A node's offsets in the page; a tree read from text has them on every node.
+function spanOf(node: Node): Span {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (start === undefined || end === undefined)
+    throw new Error("a node of the page has no offsets");
+
+  return { start, end };
+}
+
+// The cell as the page spells it, the pipes and the padding around it left out; an omitted cell spells nothing.
+function spelled(page: string, cell: TableCell | undefined): string {
+  if (cell === undefined) return "";
+
+  const { start, end } = spanOf(cell);
+
+  return page.slice(start, end).replace(CELL_PIPES, "").trim();
+}
+
+// The code span a cell opens with (a header's, before its parenthesis); nothing for a cell opening otherwise.
+function openingCode(cell: TableCell): string | undefined {
+  const [first] = cell.children;
+
+  return first?.type === "inlineCode" ? first.value : undefined;
+}
+
+// The one node a cell is made of; nothing for an empty or omitted cell, or one holding more.
+function only(cell: TableCell | undefined): PhrasingContent | undefined {
+  const [first, ...rest] = cell?.children ?? [];
+
+  return rest.length === 0 ? first : undefined;
 }
 
 // The name a row's first cell carries: its one code span's text, else the cell as spelled.
-function nameOf(cell: string): string {
-  return NAME_SPAN.exec(cell)?.[1] ?? cell;
+function nameOf(page: string, cell: TableCell): string {
+  const node = only(cell);
+
+  return node?.type === "inlineCode" ? node.value : spelled(page, cell);
 }
 
-/**
- * The first table under `## Harnesses` in the page's text; nothing when the page has no such section, or it holds
- * no table. Bun's markdown parser calls each callback after its children: a row's cells arrive before the row, and
- * the table after its rows, which is when the first table is known to have closed.
- */
-export function harnessTable(markdown: string): HarnessTable | undefined {
+// The first table under the `## Harnesses` heading; nothing when the page has no such section, or it holds no
+// table before the next heading.
+function tableUnderSection(markdown: string): Table | undefined {
   let inside = false;
-  let closed = false;
-  let cells: string[] = [];
-  let header: string[] | undefined;
-  const rows = new Map<string, string[]>();
-  const cell = (children: string): string => {
-    if (inside && !closed) cells.push(children);
-
-    return "";
-  };
-
-  Bun.markdown.render(markdown, {
-    heading: (children, { level }) => {
-      inside = level === SECTION_LEVEL && children === SECTION;
-
-      return "";
-    },
-    text: (text) => text.replace(TEXT_ESCAPES, "\\$&"),
-    codespan: (children) => `\`${children}\``,
-    link: (children, { href, title }) => `[${children}](${destination(href, title)})`,
-    image: (children, { src, title }) => `![${children}](${destination(src, title)})`,
-    strong: (children) => `**${children}**`,
-    emphasis: (children) => `*${children}*`,
-    strikethrough: (children) => `~~${children}~~`,
-    th: cell,
-    td: cell,
-    tr: () => {
-      if (inside && !closed) {
-        const [first] = cells;
-        if (header === undefined) header = cells;
-        else if (first !== undefined) rows.set(nameOf(first), cells);
-      }
-      cells = [];
-
-      return "";
-    },
-    table: () => {
-      closed = header !== undefined;
-
-      return "";
-    },
+  const tree = fromMarkdown(markdown, {
+    extensions: [gfmTable()],
+    mdastExtensions: [gfmTableFromMarkdown()],
   });
+  for (const node of tree.children) {
+    if (node.type === "heading") {
+      inside = node.depth === SECTION_LEVEL && textOf(node) === SECTION;
+    } else if (inside && node.type === "table") {
+      return node;
+    }
+  }
 
-  return header === undefined ? undefined : { header, rows };
+  return undefined;
 }
 
-// The harness's cell under the column whose header opens with `label`; the failure names what the table lacks.
+/** The first table under `## Harnesses` in the page's text, its rows keyed by the name their first cell carries; nothing when the page has no such section, or it holds no table. */
+export function harnessTable(markdown: string): HarnessTable | undefined {
+  const table = tableUnderSection(markdown);
+  const [header, ...rows] = table?.children ?? [];
+  if (header === undefined) return undefined;
+
+  return {
+    page: markdown,
+    header: header.children,
+    rows: new Map(
+      rows.flatMap((row) => {
+        const [first] = row.children;
+
+        return first === undefined ? [] : [[nameOf(markdown, first), row.children] as const];
+      }),
+    ),
+  };
+}
+
+// The harness's cell under the column whose header opens with the code span `label`; the failure names what the
+// table lacks. A row that stops short of the column has the cell omitted, which GFM reads as an empty one.
 function cellOf(table: HarnessTable | undefined, name: string, label: string): Cell {
   if (table === undefined) return { failure: "README.md has no table under ## Harnesses" };
 
-  const column = table.header.findIndex((cell) => cell.startsWith(label));
-  if (column === -1) return { failure: `README.md's harness table has no ${label} column` };
+  const column = table.header.findIndex((cell) => openingCode(cell) === label);
+  if (column === -1) return { failure: `README.md's harness table has no \`${label}\` column` };
 
-  const cell = table.rows.get(name)?.[column];
-  if (cell === undefined) return { failure: `README.md's harness table has no row for ${name}` };
+  const row = table.rows.get(name);
+  if (row === undefined) return { failure: `README.md's harness table has no row for ${name}` };
 
-  return { cell };
+  return { cell: row[column] };
 }
 
 // What the cell must say of the profiles: served while every one is exact, off otherwise, with the inexact ones named.
@@ -142,6 +169,22 @@ function expected(profiles: readonly [Profile, ...Profile[]]): { slot: string; b
   };
 }
 
+// The slot and the target of a request cell in the grammar: one link with no title, holding the flag's code span
+// and the slot's text; nothing for a cell holding anything else.
+function requestSlot(cell: TableCell | undefined): { slot: string; target: string } | undefined {
+  const link = only(cell);
+  if (link?.type !== "link" || (link.title ?? null) !== null) return undefined;
+
+  const [flag, text, ...rest] = link.children;
+  if (flag?.type !== "inlineCode" || flag.value !== LIVE_FLAG || text?.type !== "text")
+    return undefined;
+  if (rest.length > 0) return undefined;
+
+  const slot = [SERVED, OFF].find((word) => text.value === `; derived ${word}`);
+
+  return slot === undefined ? undefined : { slot, target: link.url };
+}
+
 // The failure, or nothing when the harness's cell is in the grammar, links its section, and agrees with the profiles.
 function cellFailure(
   profiles: readonly [Profile, ...Profile[]],
@@ -151,18 +194,21 @@ function cellFailure(
   const found = cellOf(table, name, REQUEST_COLUMN);
   if (found.failure !== undefined) return found.failure;
 
-  const { slot, target } = CELL.exec(found.cell)?.groups ?? {};
-  if (slot === undefined) {
-    return `the request cell for ${name} reads ${JSON.stringify(found.cell)}; the grammar is ${GRAMMAR}`;
+  const read = requestSlot(found.cell);
+  if (read === undefined) {
+    const text = JSON.stringify(spelled(table?.page ?? "", found.cell));
+
+    return `the request cell for ${name} reads ${text}; the grammar is ${GRAMMAR}`;
   }
 
   const section = `GAPS.md#${name}`;
-  if (target !== section) return `the request cell for ${name} links ${target}, not ${section}`;
+  if (read.target !== section)
+    return `the request cell for ${name} links ${read.target}, not ${section}`;
 
   const must = expected(profiles);
-  if (slot === must.slot) return undefined;
+  if (read.slot === must.slot) return undefined;
 
-  return `the cell says derived ${slot}, yet ${must.because}: it must say derived ${must.slot}`;
+  return `the cell says derived ${read.slot}, yet ${must.because}: it must say derived ${must.slot}`;
 }
 
 /** One verdict: ok when the harness's `request` cell, in the grammar and linking its GAPS section, says derived served exactly when every one of `profiles` (the ones built at the pin, one per model string) is exact. */
@@ -178,20 +224,56 @@ export function requestCellVerdict(
   );
 }
 
+// The strings a models cell lists: code spans with the separator's text between each pair; nothing for a cell off
+// that shape, an omitted one included.
+function listedSpans(cell: TableCell | undefined): string[] | undefined {
+  const children = cell?.children ?? [];
+  const models: string[] = [];
+  for (const [index, node] of children.entries()) {
+    if (index % 2 === 0) {
+      if (node.type !== "inlineCode") return undefined;
+      models.push(node.value);
+    } else if (node.type !== "text" || node.value !== MODELS_SEPARATOR) {
+      return undefined;
+    }
+  }
+
+  return models.length === 0 || children.length % 2 === 0 ? undefined : models;
+}
+
 /** The strings the harness's `models` cell lists beyond the probe name, as the page spells them (a `[1m]` suffix included), none for "probe name only"; or why none could be read: no table, column, or row, or a cell off the grammar. */
 export function listedModels(readme: string, name: string): ModelsReading {
-  const found = cellOf(harnessTable(readme), name, MODELS_COLUMN);
+  const table = harnessTable(readme);
+  const found = cellOf(table, name, MODELS_COLUMN);
   if (found.failure !== undefined) return { failure: found.failure };
-  if (found.cell === PROBE_ONLY) return { models: [] };
-  if (!MODELS_CELL.test(found.cell)) {
+
+  const text = spelled(table?.page ?? "", found.cell);
+  if (text === PROBE_ONLY) return { models: [] };
+
+  const models = listedSpans(found.cell);
+  if (models === undefined) {
     return {
-      failure: `the models cell for ${name} reads ${JSON.stringify(found.cell)}; the grammar is ${MODELS_GRAMMAR}`,
+      failure: `the models cell for ${name} reads ${JSON.stringify(text)}; the grammar is ${MODELS_GRAMMAR}`,
     };
   }
 
-  return {
-    models: [...found.cell.matchAll(SPAN_TEXT)].map((match) =>
-      (match[1] ?? "").replace(ESCAPED, "$1"),
-    ),
-  };
+  return { models };
+}
+
+/** The version the harness's `version` cell names in its one code span, with the span's offsets in the page; or why none could be read: no table, column, or row, or a cell off the grammar. */
+export function listedVersion(readme: string, name: string): VersionCell {
+  const table = harnessTable(readme);
+  const found = cellOf(table, name, VERSION_COLUMN);
+  if (found.failure !== undefined) return { failure: found.failure };
+
+  const node = only(found.cell);
+  if (node?.type !== "inlineCode") {
+    const text = JSON.stringify(spelled(table?.page ?? "", found.cell));
+
+    return {
+      failure: `the version cell for ${name} reads ${text}; the grammar is ${VERSION_GRAMMAR}`,
+    };
+  }
+
+  return { version: node.value, span: spanOf(node) };
 }

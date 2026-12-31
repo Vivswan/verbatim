@@ -1,9 +1,11 @@
-// `harnesses`: one line per plug-in with the version installed, the versions a profile exists for with the model
-// strings it is stored under, and the same for the builds `prefetch --keep` left. A binary that fails its probe is
-// that line's state, every line still prints, and the command then refuses naming the failure.
+// `harnesses`: one line per plug-in with the version it is verified at, the version installed, the versions a
+// profile exists for with the model strings it is stored under, the same for the builds `prefetch --keep` left, and
+// the versions a fetched binary is cached for. A binary that fails its probe is that line's state, every line still
+// prints, and the command then refuses naming the failure.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   type BinaryState,
+  type HarnessId,
   type HarnessStatus,
   harnesses,
   type Inventory,
@@ -29,6 +31,11 @@ function versionsOf(entries: readonly ProfileKey[], name: string): string[] {
   );
 }
 
+// The versions a fetched binary is cached for, in the listing's order.
+function fetchedOf(entries: readonly HarnessId[], name: string): string[] {
+  return entries.filter((entry) => entry.name === name).map((entry) => entry.version);
+}
+
 function installed(binary: BinaryState): string {
   if (binary.state === "installed") return `installed ${binary.version}`;
   if (binary.state === "absent") return "not installed";
@@ -39,9 +46,11 @@ function installed(binary: BinaryState): string {
 function describe(status: HarnessStatus, cache: Inventory, width: number): string {
   const columns = [
     status.name.padEnd(width),
+    `verified ${status.verified}`,
     installed(status.binary),
     listed("profile", versionsOf(cache.profiles, status.name), "no profile"),
     listed("kept", versionsOf(cache.kept, status.name), ""),
+    listed("fetched", fetchedOf(cache.binaries, status.name), ""),
   ];
 
   return `${columns.filter((column) => column !== "").join("  ")}\n`;
@@ -63,9 +72,12 @@ async function runHarnesses(): Promise<number> {
 /** The `harnesses` command: print the plug-in table; takes no arguments. */
 export function harnessesCommand(): CommandUnknownOpts {
   const command = new Command("harnesses")
-    .summary("every plug-in: the version installed, the profiles stored, the builds kept")
+    .summary(
+      "every plug-in: the verified version, the version installed, the profiles stored, the builds kept, the binaries fetched",
+    )
     .description(
-      "One line per plug-in: the version installed on this machine, the versions a profile is stored for with the model strings, and the providers, it is stored under, and the same for the builds `prefetch --keep` kept. " +
+      "One line per plug-in: the version its record is verified at, the version installed on this machine, the versions a profile is stored for with the model strings, and the providers, it is stored under, " +
+        "the same for the builds `prefetch --keep` kept, and the versions a fetched binary is cached for. " +
         "A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
     );
 

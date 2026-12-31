@@ -1,6 +1,9 @@
-// Builds the profile of one harness version under one model string: the plug-in's probe suites run twice through the sandbox asking for that model; the prompt,
-// tools, wrapping, and side calls are read off the first run, the exemplars off its session files through the
-// plug-in, and the unstable spans off the two runs' disagreement; derived_exact is decided by deriving every
+// Builds the profile of one harness version under one model string: the plug-in's probe suites run twice, each in a
+// sandbox of its own and as many at once as the fence's pool admits (the cap, unless a build sized it), asking for that model; the prompt,
+// tools, wrapping, side calls, and each live request with the head it was sent under are read off the first run,
+// the exemplars off its session files through the plug-in, and the unstable spans off the two runs' disagreement
+// (a header's value among them, named like a body's), the first turn's framing diffed as the prompt is;
+// derived_exact is decided by deriving every
 // captured turn, and every trajectory of the writer's suite written through the plug-in, and comparing with the
 // live capture after the slot rules fill the marks; a message text the two runs disagreed on (a wall clock stamped
 // into the turn) is unstable where it sits, as a prompt span is, each span widened to the token the plug-in's
@@ -10,10 +13,13 @@
 // another order (two tool results of one turn landing as they finish) left out as the check's own reading; the
 // profile keeps the leaves the grammar owned throughout, which the check holds to it instead.
 import { createHash } from "node:crypto";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, partition, uniqBy } from "es-toolkit";
+import { Effect, identity, Result, Semaphore } from "effect";
+import { clamp, difference, memoize, partition, uniqBy } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
+import pMemoize from "p-memoize";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
@@ -30,20 +36,23 @@ import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
 import { type Request, systemText } from "../../request/records.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
-import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
+import { pickFence } from "../../sandbox/fence/select/pick.ts";
+import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
-import { openSandbox } from "../../sandbox/process/run.ts";
+import { openPickedSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { alignRequest, compareRequests } from "../measure/compare.ts";
-import { pathOf, structuralDiff } from "../measure/diff.ts";
+import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
 import {
   fillProfile,
   fillPrompt,
   findSlots,
   localDate,
-  markBody,
+  type MarkingValues,
+  markLive,
   markMeasured,
+  markStrings,
   profileSlots,
   rendererOf,
   SLOT_RULES,
@@ -54,6 +63,9 @@ import {
   slotMatches,
   slotsMarkedIn,
   slotValues,
+  undeclaredSiteGap,
+  undeclaredSites,
+  type Varying,
 } from "../measure/slots.ts";
 import {
   leafPattern,
@@ -65,7 +77,12 @@ import {
   sessionPlacements,
   variations,
 } from "../measure/unstable.ts";
-import { type WrappingReading, wrappingOf } from "../measure/wrapping.ts";
+import {
+  type FirstTurnReading,
+  firstTurnOf,
+  type WrappingReading,
+  wrappingOf,
+} from "../measure/wrapping.ts";
 import type { ProbeSuite } from "../probe/runner/records.ts";
 import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
 import {
@@ -81,8 +98,12 @@ import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
 import { underModel } from "../probe/suite/util.ts";
 import {
   type Exemplars,
+  type Fence,
+  FIRST_TURN_KEYS,
+  type FirstTurnFraming,
   type Gap,
   type Gaps,
+  type LiveRequest,
   type NamedSpan,
   type Profile,
   type ProfileFields,
@@ -102,11 +123,29 @@ const DIGEST_PLACEMENT: Placement = {
   tree: "/workspace",
 };
 
-// The fences whose image this process has pulled.
-const FENCES_PREPARED = new Set<FenceChoice>();
+// The one key every image pull shares, whatever notice the caller gave.
+const IMAGE_PULL_KEY = "image";
+
+// The brand a checked concurrency carries, so the build takes no number the rule has not seen. The module's own,
+// not effect's: the type ships in the package's declarations, which carry no type of a package the bundle inlines.
+declare const CONCURRENCY_BRAND: unique symbol;
+
+// One pull per process, shared while it runs, its result kept, a failure forgotten so the next build tries again.
+const pullImageOnce = pMemoize(pullImage, { cacheKey: () => IMAGE_PULL_KEY });
 
 // The two runs a build takes, whose disagreement is the unstable spans.
 const RUNS = [1, 2] as const;
+
+// Design constants for how many sandboxes this process drives at once under one fence: one per fence-weighted
+// host thread, since a turn runs the harness and the recorder beside this process, and a container turn its
+// runtime's client and shim too; at most MOST_SANDBOXES, past which a shared host's memory runs out before its cores.
+const THREADS_PER_SANDBOX: Readonly<Record<Fence, number>> = {
+  none: 1,
+  bwrap: 1,
+  unshare: 1,
+  container: 2,
+};
+const MOST_SANDBOXES = 8;
 
 // How much of a span's text its row keeps as the excerpt.
 const EXCERPT_CHARS = 40;
@@ -117,12 +156,18 @@ const SESSION_KIND = "session";
 const WRITER_KIND = "writer";
 const DERIVE_KIND = "derive";
 const ATIF_FIELDS_KIND = "atif-fields";
+const WRAPPING_KIND = "wrapping";
+
+const NO_FRAMING_VARIATION: FramingVariation = { rows: [], unverified: [] };
 
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
 const TRAJECTORIES_KEY = "trajectories";
 
 // The key every dialect keeps a message's blocks under: the one list whose order the harness itself varies.
 const BLOCKS = "content";
+
+// The live request's own key for its body, under which the body's leaves are named; its head's leaves stand beside.
+const BODY = "body" satisfies keyof LiveRequest;
 
 /** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key, and `provider` the plug-in's provider identity every run goes under, the launcher's own when absent, the key's other half. */
 export interface BuildInput {
@@ -136,6 +181,24 @@ export interface BuildInput {
 
   /** Where the probe's requests and session files are copied; absent keeps nothing. */
   readonly evidence?: string;
+
+  /**
+   * How many sandboxes the build runs at once: the fence's pool, one per fence for the process, is made with this
+   * many permits at its first use, and a build asking another size of a pool already made is refused; absent, the
+   * pool as it is, or the fence's cap at its first use.
+   */
+  readonly concurrency?: Concurrency;
+}
+
+/** How many sandboxes a build may run at once, checked once where a number enters through `concurrencyOf`: a whole number of 1 or more. */
+export type Concurrency = number & { readonly [CONCURRENCY_BRAND]: true };
+
+/** A concurrency the rule refuses; the CLI maps it to its own usage error beside the flag. */
+export class ConcurrencyError extends Error {
+  constructor(value: number) {
+    super(`concurrency must be a whole number of 1 or more, not ${value}`);
+    this.name = "ConcurrencyError";
+  }
 }
 
 interface Run {
@@ -143,9 +206,9 @@ interface Run {
   readonly base: ProbeCapture;
 }
 
-/** One run's live wire body, with what reads as placement in it, not variation: its slot values and its session id. */
-export interface RunBody {
-  readonly body: JsonValue;
+/** One run's live request, with what reads as placement in it, not variation: its slot values and its session id. */
+export interface RunRequest {
+  readonly live: LiveRequest;
   readonly values: SlotValues;
   readonly sessionId: string;
 }
@@ -187,13 +250,19 @@ export interface LeafLists {
   readonly varied: readonly string[];
 }
 
-/** The places two strings, one of each run, disagree once each run's placements are masked. */
-type PairsOf = (mine: string, theirs: string) => SpanPair[];
+/** The places two strings, one of each run, disagree once each run's placements are masked; `leaf` is the strings' wire path where the caller has it. */
+type PairsOf = (mine: string, theirs: string, leaf?: string) => SpanPair[];
 
 /** What the plug-in makes of the places two texts disagree: the tokens its grammar owns, and the places it does not. */
 export interface NamedPlaces {
   readonly named: readonly NamedSpan[];
   readonly unnamed: readonly Variation[];
+}
+
+/** What the two runs' first-turn framings disagreed in: the tokens the grammar names as rows, and what it could not name as unverified gaps. */
+export interface FramingVariation {
+  readonly rows: readonly UnstableRow[];
+  readonly unverified: readonly Gap[];
 }
 
 /** A build's profile, and the wire leaves (patterns, an index as `*`) its two runs disagreed in, named by the grammar or not, a reorder left out. */
@@ -291,6 +360,79 @@ function excerpt(text: string): string {
   return text.length <= EXCERPT_CHARS ? text : `${text.slice(0, EXCERPT_CHARS)}...`;
 }
 
+// Where a framing's text sits, as its rows and gaps name it: the profile's keys, then the path inside the framing.
+function framingWhere(keys: readonly (string | number)[]): string {
+  return `${FIRST_TURN_KEYS[0]}: ${pathOf([...FIRST_TURN_KEYS.slice(1), ...keys])}`;
+}
+
+// One of the framing's two block lists, of another length in the other run, is one entry whole; the framing's
+// gap says it in the framing's words. A list nested in a block (an extras field) keeps its path in the generic gap.
+function blockCountGap(entry: DiffEntry): Gap | undefined {
+  const [side, ...rest] = entry.keys;
+  if (rest.length > 0 || (side !== "blocks_before" && side !== "blocks_after")) return undefined;
+  if (!Array.isArray(entry.before) || !Array.isArray(entry.after)) return undefined;
+
+  const place = side === "blocks_before" ? "before" : "after";
+  const count = `${entry.before.length} block${entry.before.length === 1 ? "" : "s"}`;
+
+  return {
+    kind: WRAPPING_KIND,
+    note: `the first turn's framing has ${count} ${place} the user's text in one run and ${entry.after.length} in the other`,
+  };
+}
+
+/**
+ * What the two runs' first-turn framings disagreed in, leaf by leaf: the tokens the plug-in names, as rows in the
+ * first run's offsets; a variation no rule names, blocks of another count, or a second run whose framing could
+ * not be read, as unverified `wrapping` gaps, never a failure, since the framing is cloned by a derive that reads
+ * it and read by none that does not. A first run whose framing could not be read lists its reason itself.
+ */
+export function framingVariation(
+  plugin: Pick<Plugin, "unstableSpan">,
+  first: FirstTurnReading,
+  second: FirstTurnReading,
+): FramingVariation {
+  if ("note" in first) return NO_FRAMING_VARIATION;
+  if ("note" in second) {
+    return {
+      rows: [],
+      unverified: [{ kind: WRAPPING_KIND, note: `the second run's first turn: ${second.note}` }],
+    };
+  }
+
+  const rows: UnstableRow[] = [];
+  const unverified: Gap[] = [];
+  for (const entry of structuralDiff(first.framing, second.framing)) {
+    const where = framingWhere(entry.keys);
+    if (typeof entry.before !== "string" || typeof entry.after !== "string") {
+      unverified.push(
+        blockCountGap(entry) ?? {
+          kind: WRAPPING_KIND,
+          note: `${where} differs between two runs where no text stands, which no rule names`,
+        },
+      );
+      continue;
+    }
+
+    const places = namePlaces(
+      plugin,
+      entry.before,
+      entry.after,
+      variations(entry.before, entry.after),
+    );
+    rows.push(...spanRows(entry.before, places.named, where));
+    const [unnamed] = places.unnamed;
+    if (unnamed !== undefined) {
+      unverified.push({
+        kind: WRAPPING_KIND,
+        note: `${where} varied between two runs: ${sliceOf(unnamed.first)} became ${sliceOf(unnamed.second)}, which no rule names`,
+      });
+    }
+  }
+
+  return { rows, unverified };
+}
+
 // One row per named span, placed by `where`.
 function spanRows(text: string, named: readonly NamedSpan[], where: string): UnstableRow[] {
   return named.map((span) => ({
@@ -303,8 +445,13 @@ function spanRows(text: string, named: readonly NamedSpan[], where: string): Uns
 
 // The placement values a live text spells, in text order and disjoint: the slot values where the harness prints
 // them, and the run's session id wherever it stands; an id inside a slot value is the slot's.
-function placementPieces(text: string, run: RunBody, render: SlotRenderer): PlacementPiece[] {
-  const pieces: PlacementPiece[] = slotMatches(text, run.values, render).map((match) => ({
+function placementPieces(
+  text: string,
+  run: RunRequest,
+  render: SlotRenderer,
+  leaf: string | undefined,
+): PlacementPiece[] {
+  const pieces: PlacementPiece[] = slotMatches(text, run.values, render, leaf).map((match) => ({
     label: match.name,
     start: match.start,
     end: match.end,
@@ -336,10 +483,11 @@ function samePermutation(
 
 /**
  * Whether the blocks of one message (the `content` list of an element of the body's own list) holding a differing
- * leaf at `keys`, read from the body's root, hold the same elements under `same` on both sides, so their order
- * alone differs: two tool results of one turn land as they finish, and a compaction's reminders came back in
+ * leaf at `keys`, read from the live request's root, hold the same elements under `same` on both sides, so their
+ * order alone differs: two tool results of one turn land as they finish, and a compaction's reminders came back in
  * either order. Every other list (the body's own items, messages, tools and system blocks, a namespace's tools, a
- * schema's required names) is the request's order, which the derive reads, so a swap there is a difference.
+ * schema's required names) is the request's order, which the derive reads, so a swap there is a difference; a
+ * head's leaf is never in a list.
  */
 export function withinReordered(
   keys: readonly (string | number)[],
@@ -347,15 +495,16 @@ export function withinReordered(
   theirs: unknown,
   same: (mine: unknown, theirs: unknown) => boolean = isDeepStrictEqual,
 ): boolean {
-  const [list, element, blocks, block] = keys;
+  const [root, list, element, blocks, block] = keys;
   const inBlocks =
+    root === BODY &&
     typeof list === "string" &&
     typeof element === "number" &&
     blocks === BLOCKS &&
     typeof block === "number";
   if (!inBlocks) return false;
 
-  const path = [list, element, blocks];
+  const path = [root, list, element, blocks];
 
   // Own properties alone (`valueAt`), as the diff walked them: `@thi.ng/paths` getInUnsafe follows inherited
   // ones, so a parsed `__proto__` key reads apart.
@@ -363,18 +512,20 @@ export function withinReordered(
 }
 
 // The masked comparison of the two runs' strings, prepared once per turn pair.
-function placedPairs(first: RunBody, second: RunBody, render: SlotRenderer): PairsOf {
-  return (mine, theirs) =>
+function placedPairs(first: RunRequest, second: RunRequest, render: SlotRenderer): PairsOf {
+  return (mine, theirs, leaf) =>
     placedVariations(
       mine,
       theirs,
-      placementPieces(mine, first, render),
-      placementPieces(theirs, second, render),
+      placementPieces(mine, first, render, leaf),
+      placementPieces(theirs, second, render, leaf),
     );
 }
 
 // Whether two values of the two runs read the same once each run's placements are masked: every leaf the
-// structural diff finds apart is a pair of strings with no variation left after the masking.
+// structural diff finds apart is a pair of strings with no variation left after the masking. The values are a
+// message's blocks, whose wire path the diff does not carry, so a site at a wire leaf is not masked here: such a
+// site holds a value the two runs share (the model string), never a per-run placement.
 function sameUpToPlacements(mine: unknown, theirs: unknown, pairsOf: PairsOf): boolean {
   return structuralDiff(mine, theirs).every(
     (entry) =>
@@ -385,36 +536,36 @@ function sameUpToPlacements(mine: unknown, theirs: unknown, pairsOf: PairsOf): b
 }
 
 /**
- * The string and number leaves of `first`'s wire body that `second`, the same turn of the other run, did not
- * reproduce once each run's placement values are masked (a number by its decimal spelling: a creation time), in the
- * diff's path order, each with the tokens the plug-in's grammar owns in it, none where no rule holds (a per-home id
- * the derive reads back), and whether a list holding it is the same in another order; a difference of shape is left
- * to the derivation's own comparison.
+ * The string and number leaves of `first`'s live request, head and body, that `second`, the same turn of the other
+ * run, did not reproduce once each run's placement values are masked (a number by its decimal spelling: a creation
+ * time), in the diff's path order, each with the tokens the plug-in's grammar owns in it, none where no rule holds
+ * (a per-home id the derive reads back), and whether a list holding it is the same in another order; a difference
+ * of shape is left to the derivation's own comparison.
  */
 export function variedLeaves(
   plugin: Pick<Plugin, "unstableSpan" | "slots" | "slotSite">,
-  first: RunBody,
-  second: RunBody,
+  first: RunRequest,
+  second: RunRequest,
 ): VariedLeaf[] {
   const pairsOf = placedPairs(first, second, rendererOf(plugin));
   const same = (mine: unknown, theirs: unknown): boolean =>
     sameUpToPlacements(mine, theirs, pairsOf);
   const varied: VariedLeaf[] = [];
-  // The leaves the two bodies differ in, as the diff walks them (a list of another length is one leaf of neither,
+  // The leaves the two live requests differ in, as the diff walks them (a list of another length is one leaf of neither,
   // a string against a number a difference of shape): the string and number pairs, each as its text.
-  for (const { keys, before, after } of structuralDiff(first.body, second.body)) {
+  for (const { keys, before, after } of structuralDiff(first.live, second.live)) {
     const mine = typeof before === typeof after ? leafText(before) : undefined;
     const theirs = leafText(after);
     if (mine === undefined || theirs === undefined) continue;
 
-    const pairs = pairsOf(mine, theirs);
+    const pairs = pairsOf(mine, theirs, pathOf(keys));
     if (pairs.length === 0) continue;
 
     const { named, unnamed } = namePlaces(plugin, mine, theirs, pairs);
     const place: VariedPlace = {
       path: pathOf(keys),
       text: mine,
-      reordered: withinReordered(keys, first.body, second.body, same),
+      reordered: withinReordered(keys, first.live, second.live, same),
     };
     const [token, ...tokens] = named;
     varied.push(
@@ -486,29 +637,133 @@ function checkDialect(plugin: Plugin, capture: ProbeCapture): void {
   }
 }
 
+/** The values of `tasks` in their order, as `Promise.all` types them. */
+type Settled<T extends readonly unknown[]> = { -readonly [P in keyof T]: Awaited<T[P]> };
+
+/**
+ * Every task's value in the tasks' order once every task has settled; a failure is thrown only then, and it is the
+ * first in that order, whatever failed first by time. A sandbox leaf still running when its stage threw would have
+ * its temp tree removed under it by the build's disposal stack, and the failure would be whichever leaf lost the race.
+ *
+ * @throws the first rejection in the tasks' order
+ */
+export async function settledInOrder<T extends readonly Promise<unknown>[] | []>(
+  tasks: T,
+): Promise<Settled<T>> {
+  // `mode: "result"` has every task settle and keeps each outcome in the tasks' order; the default mode would fail
+  // at the first failure by time and interrupt the rest.
+  const outcomes = await Effect.runPromise(
+    Effect.all(
+      tasks.map((task) => Effect.tryPromise({ try: () => task, catch: identity })),
+      { concurrency: "unbounded", mode: "result" },
+    ),
+  );
+
+  return Result.getOrThrow(Result.all(outcomes)) as Settled<T>;
+}
+
+/** The default permits of a fence's pool, what a build asking none sizes it with at its first use: one per fence-weighted host thread, at least one, at most eight. */
+export function sandboxCap(fence: Fence): number {
+  return clamp(Math.floor(availableParallelism() / THREADS_PER_SANDBOX[fence]), 1, MOST_SANDBOXES);
+}
+
+/** The sandboxes a fence admits at once in this process: the semaphore and the permits it was made with. */
+interface SandboxPool {
+  readonly slots: Semaphore.Semaphore;
+  readonly permits: number;
+}
+
+/** What a build's sandboxes run under: the picked fence, and the pool their permits come from. */
+interface BuildFence {
+  readonly picked: PickedFence;
+  readonly pool: SandboxPool;
+}
+
+/**
+ * A concurrency as given, checked: a whole number of 1 or more.
+ *
+ * @throws {ConcurrencyError} anything else, naming the value
+ */
+export function concurrencyOf(value: number): Concurrency {
+  if (!Number.isInteger(value) || value < 1) throw new ConcurrencyError(value);
+
+  return value as Concurrency;
+}
+
+// The pool of each fence, made with the permits of the first build under it in this process and shared by every
+// build after.
+const sandboxPool = memoize(
+  ({ permits }: { readonly fence: Fence; readonly permits: number }): SandboxPool => ({
+    slots: Semaphore.makeUnsafe(permits),
+    permits,
+  }),
+  { getCacheKey: ({ fence }) => fence },
+);
+
+/** Forget the fence's pool, so the next build under it gives the fence a first use: for a test that sizes one. */
+export function resetSandboxPool(fence: Fence): void {
+  sandboxPool.cache.delete(fence);
+}
+
+// The pool is the fence's for the process, made with the permits the first build under it asked, or the fence's
+// cap; a build asking another size of a pool already made is refused, since keeping the pool in silence would
+// drift the bound it asked.
+function fenceFor(picked: PickedFence, asked: Concurrency | undefined): BuildFence {
+  const fence = picked.backend.name;
+  const pool = sandboxPool({ fence, permits: asked ?? sandboxCap(fence) });
+  if (asked !== undefined && pool.permits !== asked) {
+    const held = `${pool.permits} permit${pool.permits === 1 ? "" : "s"}`;
+    throw new Error(
+      `concurrency ${asked} asked, the ${fence} fence's pool holds ${held} in this process`,
+    );
+  }
+
+  return { picked, pool };
+}
+
+// A leaf (one sandbox opened, driven and read) runs under one permit of the pool, and holds no other while it does,
+// so no leaf waits on a permit a waiting leaf holds.
+function underPermit<T>(pool: SandboxPool, leaf: () => Promise<T>): Promise<T> {
+  return Effect.runPromise(
+    pool.slots.withPermit(Effect.tryPromise({ try: leaf, catch: identity })),
+  );
+}
+
+async function captureSuite(
+  input: BuildInput,
+  picked: PickedFence,
+  suite: ProbeSuite,
+  run: number,
+  sandboxes: AsyncDisposableStack,
+): Promise<ProbeCapture> {
+  const capture = await runProbe(suite, {
+    plugin: input.plugin,
+    binary: input.binary,
+    model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
+    fence: picked,
+    sandboxes,
+    ...(input.evidence === undefined ? {} : { evidence: join(input.evidence, `run-${run}`) }),
+  });
+  checkDialect(input.plugin, capture);
+
+  return capture;
+}
+
 // The base suite is the plug-in's first: its prompt is the bare one, and what a later suite's placement files add
-// is the plug-in's derive to recompute. The sandboxes stay open on the stack until the derive has run against them.
+// is the plug-in's derive to recompute. The suites run at once, as many as the permits admit, and come back in the
+// plug-in's order; the sandboxes stay open on the stack until the derive has run against them.
 async function captureRun(
   input: BuildInput,
   run: number,
+  fenced: BuildFence,
   sandboxes: AsyncDisposableStack,
 ): Promise<Run> {
-  const captures: ProbeCapture[] = [];
-  for (const suite of input.plugin.probe) {
-    const capture = await runProbe(suite, {
-      plugin: input.plugin,
-      binary: input.binary,
-      model: input.model,
-      ...(input.provider === undefined ? {} : { provider: input.provider }),
-      fence: input.fence,
-      notice: input.notice,
-      sandboxes,
-      ...(input.evidence === undefined ? {} : { evidence: join(input.evidence, `run-${run}`) }),
-    });
-    checkDialect(input.plugin, capture);
-    captures.push(capture);
-  }
-
+  const captures = await settledInOrder(
+    input.plugin.probe.map((suite) =>
+      underPermit(fenced.pool, () => captureSuite(input, fenced.picked, suite, run, sandboxes)),
+    ),
+  );
   const base = captures[0];
   if (base === undefined) throw new Error(`${input.plugin.name} declares no probe suite`);
 
@@ -528,10 +783,31 @@ function firstRequest(capture: ProbeCapture): Request {
 }
 
 // The second run's prompt, marked alone, is what the first run's is diffed against for the unstable spans.
-function secondPromptText(second: Run, input: BuildInput, render: SlotRenderer): string {
-  const values = slotValues(inputsOf(second.base, input.model, input.env, firstCall(second.base)));
-
+function secondPromptText(second: Run, values: SlotValues, render: SlotRenderer): string {
   return findSlots(systemText(firstRequest(second.base)), values, render).text;
+}
+
+function userTextOf(run: Run): string {
+  const firstTurn = run.base.turns[0];
+
+  return firstTurn?.turn.type === "user" ? firstTurn.turn.text : "";
+}
+
+// The second run's first-turn framing marked with its own run's values, as the profile's is, so the two runs'
+// framings are diffed as the prompts are; a framing that could not be read keeps its reason.
+function secondFirstTurn(run: Run, values: SlotValues, render: SlotRenderer): FirstTurnReading {
+  const reading = firstTurnOf(firstRequest(run.base), userTextOf(run));
+  if ("note" in reading) return reading;
+
+  // The framing is JSON-shaped by the profile schema, which is what the casts say.
+  const marked = markStrings(
+    reading.framing as unknown as JsonValue,
+    values,
+    render,
+    FIRST_TURN_KEYS,
+  ) as unknown as FirstTurnFraming;
+
+  return { framing: marked };
 }
 
 function firstCompaction(captures: readonly ProbeCapture[]): CapturedCompaction | undefined {
@@ -546,8 +822,13 @@ function firstCompaction(captures: readonly ProbeCapture[]): CapturedCompaction 
   return undefined;
 }
 
-function parsedBody(call: Answered): JsonObject {
-  return JSON.parse(call.body) as JsonObject;
+// A call's live request: the head the recorder kept, and the body read off the bytes as sent.
+function liveOf(call: Answered): LiveRequest {
+  return {
+    query: call.request.query,
+    headers: call.request.headers,
+    body: JSON.parse(call.body) as JsonObject,
+  };
 }
 
 // The turn whose live body the plug-ins clone from: the base suite's last user turn that drew a call. draftFields
@@ -561,20 +842,15 @@ function lastUserTurn(base: ProbeCapture): AnsweredTurn {
   return lastUser;
 }
 
-// The live compaction body, marked with the slot values of the placement its own suite ran in: another sandbox
-// than the base suite's, whose values would leave its paths unmarked.
+// The live compaction request marked under its own placement's values; none where no suite compacted.
 function markedCompaction(
   compaction: CapturedCompaction | undefined,
-  input: BuildInput,
+  values: SlotValues,
   render: SlotRenderer,
-): JsonObject | null {
+): LiveRequest | null {
   if (compaction === undefined) return null;
 
-  const values = slotValues(
-    inputsOf(compaction.capture, input.model, input.env, compaction.turn.first),
-  );
-
-  return markBody(parsedBody(compaction.turn.first), values, render, "request.compact");
+  return markLive(liveOf(compaction.turn.first), values, render, "compact");
 }
 
 function allCalls(captures: readonly ProbeCapture[]): Answered[] {
@@ -601,18 +877,6 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   }
 
   return Object.fromEntries(merged);
-}
-
-// What the plug-in reads off the first run's session files that the build cannot settle, each noticed once.
-async function unverifiedOfRun(input: BuildInput, run: Run): Promise<Gap[]> {
-  const gaps: Gap[] = [];
-  for (const capture of run.captures) {
-    gaps.push(...((await input.plugin.session.unverified?.(capture.files)) ?? []));
-  }
-  const once = unique(gaps);
-  for (const gap of once) input.notice(`${gap.kind}: ${gap.note}`);
-
-  return once;
 }
 
 /** What the digest reads of a plug-in: its suites, its slot declaration, and its declared providers. */
@@ -718,39 +982,40 @@ function turnGaps(
   return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}` }));
 }
 
-// One turn's live body as the harness sent it, with the placement's slot values and the session the run continued;
-// the values under the requested string, as `request` fills (the wire's model may be the harness's rewriting of it).
-function runBody(first: Answered, capture: ProbeCapture, input: BuildInput): RunBody {
+// One turn's live request as the harness sent it, with the placement's slot values and the session the run
+// continued; the values under the requested string, as `request` fills (the wire's model may be the harness's
+// rewriting of it).
+function runRequest(first: Answered, capture: ProbeCapture, input: BuildInput): RunRequest {
   return {
-    body: JSON.parse(first.body) as JsonValue,
+    live: liveOf(first),
     values: slotValues(inputsOf(capture, input.model, input.env, first)),
     sessionId: capture.files.sessionId,
   };
 }
 
 // The same turn of the same suite in the other run, when it drew a call.
-function otherBody(
+function otherRequest(
   other: Run,
   suite: string,
   index: number,
   input: BuildInput,
-): RunBody | undefined {
+): RunRequest | undefined {
   const capture = other.captures.find((candidate) => candidate.suite === suite);
   const turn = capture?.turns[index];
   if (capture === undefined || turn?.first === undefined) return undefined;
 
-  return runBody(turn.first, capture, input);
+  return runRequest(turn.first, capture, input);
 }
 
 // Every captured turn of the first run paired with the second run's same turn.
 function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   return first.captures.flatMap((capture) =>
     capture.turns.map((turn, index) => {
-      const other = otherBody(second, capture.suite, index, input);
+      const other = otherRequest(second, capture.suite, index, input);
       const leaves =
         turn.first === undefined || other === undefined
           ? []
-          : variedLeaves(input.plugin, runBody(turn.first, capture, input), other);
+          : variedLeaves(input.plugin, runRequest(turn.first, capture, input), other);
 
       return {
         capture,
@@ -833,18 +1098,17 @@ export function inDocumentOrder(document: AtifTrajectory, paths: readonly string
 // compaction where the profile holds no compacted record) is written less that field, the refusal its settled gap.
 async function writerGaps(
   input: BuildInput,
+  picked: PickedFence,
   draft: Profile,
   entry: SuiteTrajectory,
 ): Promise<MemberGaps> {
-  await using sandbox = await openSandbox({
+  await using sandbox = await openPickedSandbox(picked, {
     harness: input.plugin,
     homeLayout: "default",
     binary: input.binary,
     model: input.model,
     ...(input.provider === undefined ? {} : { provider: input.provider }),
     files: () => [],
-    fence: input.fence,
-    notice: input.notice,
   });
   const placement = sandboxPlacement(sandbox);
   // The written session names the provider too, so the harness resumes it under the provider's own table.
@@ -854,7 +1118,8 @@ async function writerGaps(
   };
   let member: DroppedWrite;
   try {
-    member = await writeLessRefused(input.plugin, whole, draft, placement);
+    // A suite member comes from no store, so it records no request strings and no profile stands beside the draft.
+    member = await writeLessRefused(input.plugin, whole, draft, placement, async () => new Map());
   } catch (error) {
     const note = `writer ${entry.name}: ${messageOf(error)}`;
 
@@ -906,32 +1171,61 @@ async function writerGaps(
   return { open, settled };
 }
 
-// The writer suite's members, each judged in turn, their gaps gathered by list.
-async function suiteGaps(input: BuildInput, draft: Profile): Promise<MemberGaps> {
-  const open: Gap[] = [];
-  const settled: Gap[] = [];
-  for (const entry of SUITE_TRAJECTORIES) {
-    const member = await writerGaps(input, draft, entry);
-    open.push(...member.open);
-    settled.push(...member.settled);
-  }
+// The writer's members run at once, as many as the permits admit, and their gaps come back in the suite's order.
+async function suiteGaps(
+  input: BuildInput,
+  draft: Profile,
+  fenced: BuildFence,
+): Promise<MemberGaps> {
+  const members = await settledInOrder(
+    SUITE_TRAJECTORIES.map((entry) =>
+      underPermit(fenced.pool, () => writerGaps(input, fenced.picked, draft, entry)),
+    ),
+  );
 
-  return { open, settled };
+  return {
+    open: members.flatMap((member) => member.open),
+    settled: members.flatMap((member) => member.settled),
+  };
+}
+
+// A name slot's value spelled outside the declared sites: a site the plug-in lacks, or a literal the value equals,
+// left as text and stored as a row; noticed with the text around it, since the derive serves that text to every
+// request. The text the two runs varied in (the prompt's spans, the leaves of both lists) and each body's session
+// are not read: a spelling there stands for one run alone.
+function undeclaredGaps(
+  fields: ProfileFields,
+  values: MarkingValues,
+  render: SlotRenderer,
+  lists: LeafLists,
+  notice: BuildInput["notice"],
+): Gap[] {
+  const varying: Varying = {
+    prompt: fields.prompt.unstable,
+    leaves: [...lists.unstable, ...lists.varied],
+    sessions: fields.sessions,
+  };
+
+  return undeclaredSites(fields, values, render, varying).map((site) => {
+    const gap = undeclaredSiteGap(site);
+    notice(`${gap.kind}: ${gap.note}: ${JSON.stringify(site.excerpt)}`);
+
+    return gap;
+  });
 }
 
 /**
  * What a fenced run needs fetched before the fence besides the binary: the container image when the fence is the
- * container, which the fence never pulls itself, once per process; `auto` pulls nothing, a runtime without the
- * image being one reason among others for it to move on.
+ * container, which the fence never pulls itself, once per process, the builds starting at once sharing the one
+ * pull; `auto` pulls nothing, a runtime without the image being one reason among others for it to move on.
  */
 export async function fetchForFence(
   fence: FenceChoice,
   notice: (line: string) => void,
 ): Promise<void> {
-  if (fence !== "container" || FENCES_PREPARED.has(fence)) return;
+  if (fence !== "container") return;
 
-  await pullImage(notice);
-  FENCES_PREPARED.add(fence);
+  await pullImageOnce(notice);
 }
 
 // What a draft's fields are made of: the two runs, the compaction captured, the wrapping read, the paired turns'
@@ -946,10 +1240,13 @@ interface Measurement {
   readonly render: SlotRenderer;
 }
 
-// A draft's measured fields marked, with the prompt's named spans.
+// A draft's measured fields marked, with the prompt's named spans, what the two runs' first-turn framings varied
+// in, and the values each field was marked with.
 interface DraftFields {
   readonly fields: ProfileFields;
   readonly promptNamed: readonly NamedSpan[];
+  readonly framing: FramingVariation;
+  readonly values: MarkingValues;
 }
 
 // The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
@@ -969,7 +1266,8 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],
     wrapping: reading.wrapping,
-    request: { turn: {}, compact: null },
+    // The turn is marked below under its own call's values, where the day is the call's.
+    request: { turn: { query: "", headers: {}, body: {} }, compact: null },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
     unstable_leaves: lists.unstable,
@@ -979,20 +1277,32 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
       compact: compaction === undefined ? null : compaction.capture.files.sessionId,
     },
   };
-  const marked = markMeasured(
-    unmarked,
-    slotValues(inputsOf(first.base, input.model, input.env, firstCall(first.base))),
-    render,
-  );
   const lastUser = lastUserTurn(first.base);
-  const turnBody = markBody(
-    parsedBody(lastUser.first),
-    slotValues(inputsOf(first.base, input.model, input.env, lastUser.first)),
-    render,
-    "request.turn",
+  const values: MarkingValues = {
+    prompt: slotValues(inputsOf(first.base, input.model, input.env, firstCall(first.base))),
+    turn: slotValues(inputsOf(first.base, input.model, input.env, lastUser.first)),
+    compact:
+      compaction === undefined
+        ? {}
+        : slotValues(inputsOf(compaction.capture, input.model, input.env, compaction.turn.first)),
+  };
+  const marked = markMeasured(unmarked, values.prompt, render);
+  const turn = markLive(liveOf(lastUser.first), values.turn, render, "turn");
+  // The second run's prompt and first-turn framing, marked with that run's values, against the first run's marked
+  // ones: the prompt's variation must be named, since the prompt is cloned; the framing's is recorded named or not,
+  // the first run's framing the profile's marked one where its reading found one, else that reading.
+  const secondValues = slotValues(
+    inputsOf(second.base, input.model, input.env, firstCall(second.base)),
   );
-  const secondText = secondPromptText(second, input, render);
+  const secondText = secondPromptText(second, secondValues, render);
   const promptNamed = promptSpans(input.plugin, marked.prompt.text, secondText);
+  const firstTurn: FirstTurnReading =
+    "note" in reading.firstTurn ? reading.firstTurn : { framing: marked.wrapping.first_turn };
+  const framing = framingVariation(
+    input.plugin,
+    firstTurn,
+    secondFirstTurn(second, secondValues, render),
+  );
   const prompt: Prompt = {
     text: marked.prompt.text,
     slots: slotsMarkedIn(marked.prompt.text),
@@ -1003,9 +1313,11 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     fields: {
       ...marked,
       prompt,
-      request: { turn: turnBody, compact: markedCompaction(compaction, input, render) },
+      request: { turn, compact: markedCompaction(compaction, values.compact, render) },
     },
     promptNamed,
+    framing,
+    values,
   };
 }
 
@@ -1017,24 +1329,26 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
  */
 export async function measureProfile(input: BuildInput): Promise<Measured> {
   await fetchForFence(input.fence, input.notice);
+  // The one pick of the build, after the pull a container's control needs: it names the pool and every sandbox
+  // opens under it.
+  const fenced = fenceFor(await pickFence(input.fence, input.notice), input.concurrency);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
-  const runs: Run[] = [];
-  for (const run of RUNS) runs.push(await captureRun(input, run, sandboxes));
-  const [first, second] = runs;
+  const [first, second] = await settledInOrder(
+    RUNS.map((run) => captureRun(input, run, fenced, sandboxes)),
+  );
   if (first === undefined || second === undefined) throw new Error("two probe runs are needed");
 
-  const firstTurn = first.base.turns[0];
   const compaction = firstCompaction(first.captures);
   const reading = wrappingOf({
     first: firstRequest(first.base),
-    firstUserText: firstTurn?.turn.type === "user" ? firstTurn.turn.text : "",
+    firstUserText: userTextOf(first),
     all: allCalls(first.captures).map((call) => call.request),
     compaction: compaction?.turn.first.request,
   });
   const paired = pairedTurns(input, first, second);
   const lists = leafLists(paired.flatMap((turn) => turn.leaves));
-  const { fields, promptNamed } = await draftFields({
+  const { fields, promptNamed, framing, values } = await draftFields({
     input,
     first,
     second,
@@ -1044,23 +1358,29 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     render,
   });
   const prompt = fields.prompt;
+  const undeclared = undeclaredGaps(fields, values, render, lists, input.notice);
   const known: Gaps = {
     slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),
-    unstable: [...spanRows(prompt.text, promptNamed, "prompt"), ...leafVariation(paired)],
+    unstable: [
+      ...spanRows(prompt.text, promptNamed, "prompt"),
+      ...framing.rows,
+      ...leafVariation(paired),
+    ],
     open: [],
     unverified: [
       ...reading.unverified,
+      ...framing.unverified,
       ...compactionGaps(
         first.captures,
         input.plugin.probe,
         compactsRemotely(input.plugin, input.provider),
       ),
-      ...(await unverifiedOfRun(input, first)),
+      ...undeclared,
     ],
     settled: [],
   };
   const draft = profileOf(fields, known);
-  const members = await suiteGaps(input, draft);
+  const members = await suiteGaps(input, draft, fenced);
 
   return {
     profile: profileOf(fields, {

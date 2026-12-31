@@ -6,12 +6,12 @@ import { openaiResponsesVoice } from "../../src/recorder/openai-responses.ts";
 import type { ScriptedTurn, SseEvent, Stamp } from "../../src/recorder/records.ts";
 import { openaiResponses } from "../../src/request/openai-responses.ts";
 import type { JsonObject, JsonValue } from "../../src/shared/json.ts";
-import { fixtures, HARNESS } from "../request/fixtures.ts";
+import { fixtures, HARNESS, HEAD } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
 
 const WIRES = new Map(fixtures("openai-responses"));
 const TOOL_CALL_WIRE = WIRES.get("tool-call") as JsonObject;
-const REQUEST = openaiResponses.parse(TOOL_CALL_WIRE, HARNESS);
+const REQUEST = openaiResponses.parse(TOOL_CALL_WIRE, HARNESS, HEAD);
 const STAMP: Stamp = { serial: 7, time: new Date("2026-01-02T03:04:05Z") };
 const CREATED_AT = 1_767_323_045;
 const USAGE = {
@@ -107,7 +107,7 @@ test("a non-streaming response: the envelope, one item per part, created_at from
 test.each(NULL_ROWS)(
   "a request setting %s null is answered as %j, in the answer and in the stream's opening",
   (field, answered) => {
-    const request = openaiResponses.parse({ ...TOOL_CALL_WIRE, [field]: null }, HARNESS);
+    const request = openaiResponses.parse({ ...TOOL_CALL_WIRE, [field]: null }, HARNESS, HEAD);
     const [created = { data: {} }] = openaiResponsesVoice.events(TOOL_TURN, request, STAMP);
     const opening = (created.data as JsonObject).response as JsonObject;
 
@@ -117,7 +117,7 @@ test.each(NULL_ROWS)(
 );
 
 test("access_programs is never echoed: a request with an access_programs object is answered null", () => {
-  const request = openaiResponses.parse({ ...TOOL_CALL_WIRE, access_programs: {} }, HARNESS);
+  const request = openaiResponses.parse({ ...TOOL_CALL_WIRE, access_programs: {} }, HARNESS, HEAD);
 
   expect(openaiResponsesVoice.message(TOOL_TURN, request, STAMP).access_programs).toBeNull();
 });
@@ -126,7 +126,7 @@ test("the envelope echoes the settings the request carries, in the request's own
   const wire = WIRES.get("params") as JsonObject;
   const response = openaiResponsesVoice.message(
     TOOL_TURN,
-    openaiResponses.parse(wire, HARNESS),
+    openaiResponses.parse(wire, HARNESS, HEAD),
     STAMP,
   );
 

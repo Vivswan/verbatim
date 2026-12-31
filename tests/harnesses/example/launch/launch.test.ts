@@ -2,7 +2,7 @@
 // a surrounding package.json could turn into CommonJS, one that ignores the endpoint and the model its
 // environment names, or one labelled a version it does not report itself, would fail every pinned probe with the
 // harness's own error and no pointer here.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,11 @@ import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import { runCollected } from "../../../../src/sandbox/process/util.ts";
+import { SANDBOX_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile, scriptedRequests, sessionWith, textTurn } from "../harness/fixtures.ts";
+
+// A fetch from a checkout bundles the script before the launcher runs, so the file runs under the sandbox cap.
+setDefaultTimeout(SANDBOX_CAP);
 
 test("the fetched copy runs on its own, under a CommonJS package.json too: it reaches the endpoint its environment names with the model it names and grows the session", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launch-test-"));
@@ -26,7 +30,12 @@ test("the fetched copy runs on its own, under a CommonJS package.json too: it re
   mkdirSync(workspace, { recursive: true });
   mkdirSync(into, { recursive: true });
   writeFileSync(join(into, "package.json"), '{ "type": "commonjs" }\n');
-  const written = await write(sessionWith([], null), exampleProfile(), { home, workspace });
+  const written = await write(sessionWith([], null), exampleProfile(), {
+    home,
+    osHome: home,
+    workspace,
+    tree: workspace,
+  });
   const session = written.paths[0] ?? "";
 
   const fetched = await launch.fetch("9.9.9", into);

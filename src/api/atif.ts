@@ -1,8 +1,8 @@
-// ATIF files as the operations take and give them: a file read into a document with the blobs it names, and a
-// document written as a file or serialized as one. The blob walk is here because the reader's store holds every
-// blob beside the file, and only the ones the document names by digest travel with it.
+// ATIF as the operations take and give it: a file, or a document a caller holds in memory, read into one document
+// with the blobs it names, and a document written as a file or serialized as one. The blob walk is here because the
+// reader's store holds every blob beside the file, and only the ones the document names by digest travel with it.
 import { Readable } from "node:stream";
-import { type Blobs, writeArchive } from "../atif/document/blobs.ts";
+import { type BlobStore, type Blobs, blobStoreOf, writeArchive } from "../atif/document/blobs.ts";
 import type {
   AtifTrajectory,
   BlobReference,
@@ -12,8 +12,8 @@ import type {
   Sha256Urn,
 } from "../atif/document/records.ts";
 import { utf8Lines } from "../atif/document/util.ts";
-import type { AtifFile } from "../atif/v2/read.ts";
-import { writeAtifFile, writeAtifV2 } from "../atif/v2/write.ts";
+import { readAtifFile } from "../atif/v2/read.ts";
+import { readBack, writeAtifFile, writeAtifV2 } from "../atif/v2/write.ts";
 import type { SessionDocument } from "../harnesses/contract/records.ts";
 
 /** A document to write at a path: `.atif.tar.zst` holds the blobs inside; any other name gets a `blobs/` tree beside it. */
@@ -87,15 +87,32 @@ export function documentBlobs(document: AtifTrajectory): Set<Sha256Urn> {
   return out;
 }
 
-/** The ATIF file's document with every blob it names by digest that its store holds. */
-export function sessionOf(file: AtifFile): SessionDocument {
+// The document with every blob it names by digest that `store` holds.
+function withNamedBlobs(document: AtifTrajectory, store: BlobStore): SessionDocument {
   const blobs = new Map<Sha256Urn, Uint8Array>();
-  for (const digest of documentBlobs(file.document)) {
-    const bytes = file.blobs.get(digest);
+  for (const digest of documentBlobs(document)) {
+    const bytes = store.get(digest);
     if (bytes !== undefined) blobs.set(digest, bytes);
   }
 
-  return { trajectory: file.document, blobs: blobs satisfies Blobs };
+  return { trajectory: document, blobs: blobs satisfies Blobs };
+}
+
+/**
+ * The document an operation reads: the ATIF file at a path, or a document in memory read back as a file written
+ * from it reads (hydrated, every record through the reader), each with the blobs it names by digest that its
+ * store holds, a blob beside the file or one given with the document, verified against its digest alike.
+ *
+ * @throws {AtifError} the first rule the file or the document breaks, or a blob that does not hash to its digest
+ */
+export async function sessionOf(atif: string | SessionDocument): Promise<SessionDocument> {
+  if (typeof atif === "string") {
+    const file = await readAtifFile(atif);
+
+    return withNamedBlobs(file.document, file.blobs);
+  }
+
+  return withNamedBlobs(readBack(atif.trajectory).document, blobStoreOf(atif.blobs));
 }
 
 /**

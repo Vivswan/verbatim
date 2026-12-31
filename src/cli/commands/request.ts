@@ -1,8 +1,10 @@
 // `request`: the request a harness sends at the next turn, printed in the shape asked for: derived, the real
 // binary's with --live, with --check the remainder between the two, each difference headed by the step it came
 // from where it has one, or with --map where every message of the derived or the live request came from instead of
-// the request. Every mode takes the trajectory as the store writes it: a field the store cannot carry is refused by
-// path as `to` refuses it, and --drop-unsupported drops exactly those fields and lists each dropped path on stderr.
+// the request. The neutral shape and a provider's carry the head (the query, the headers) with the body; the wire
+// is the body's bytes. Every mode takes the trajectory as the store writes it: a field the store cannot carry is
+// refused by path as `to` refuses it, and --drop-unsupported drops exactly those fields and lists each dropped path
+// on stderr.
 import { Command, type CommandUnknownOpts, InvalidArgumentError, Option } from "commander";
 import {
   type CalendarDay,
@@ -73,7 +75,9 @@ function line() {
     .optionsGroup("Slots:")
     .option(
       "--model <id>",
-      "the model string the request is for: its profile (built on first use and rebuilt when the probe suites or slot rules changed since, with the binary installed; refused without it) and the model slot (default: the trajectory's)",
+      "the model under test: its profile (built on first use and rebuilt when the probe suites or slot rules changed since, with the binary installed; refused without it) and the model slot; " +
+        "default: the trajectory's agent.model, else the model of its last step that names one. The recorded model stays the session's history; " +
+        "what the harness does with the switch (announce it, refuse it by name, derive under the new string) is its own, as GAPS.md's model-switch rows say",
     )
     .addOption(
       new Option(
@@ -87,7 +91,7 @@ function line() {
     .addOption(
       new Option(
         "--as <shape>",
-        "the request's shape; wire is the body the provider receives, another provider's shape refuses the harness's own keys unless --drop-unsupported",
+        "the request's shape; wire is the body the provider receives, a provider's shape its path, query, headers, and body, another provider's shape refuses the harness's own keys and headers unless --drop-unsupported",
       )
         .choices(SHAPES)
         .default("neutral"),
@@ -117,8 +121,9 @@ function turnOf(flags: Flags, command: CommandUnknownOpts): Turn {
   return command.error("one of --turn <text> or --compact is required");
 }
 
-// Wire is the body as sent; the other shapes print for reading, another provider's less what it has no place for,
-// which the caller lists beside the store's drop, under the same flag.
+// Wire is the body as sent; the other shapes print for reading, a provider's with where it goes and what rides
+// above the body, another provider's less what it has no place for, which the caller lists beside the store's
+// drop, under the same flag.
 function render(
   result: RequestResult,
   shape: Shape,
@@ -137,13 +142,13 @@ function render(
     return { text, dropped: [], mapped: [] };
   }
 
-  const { body, dropped, mapped } = renderRequest({
+  const { path, query, headers, body, dropped, mapped } = renderRequest({
     request: result.request,
     dialect: shape,
     dropUnsupported: drop,
   });
 
-  return { text: `${JSON.stringify(body, null, 2)}\n`, dropped, mapped };
+  return { text: `${JSON.stringify({ path, query, headers, body }, null, 2)}\n`, dropped, mapped };
 }
 
 // A live turn that fails is reported under the command's own label, under --check as under --live; a refusal after

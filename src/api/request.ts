@@ -16,7 +16,6 @@ import {
   UnwritableDocumentError,
 } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
-import { readAtifFile } from "../atif/v2/read.ts";
 import type { FieldKey, Removed } from "../harnesses/contract/paths.ts";
 import {
   documentKeys,
@@ -25,17 +24,19 @@ import {
   stripFields,
 } from "../harnesses/contract/paths.ts";
 import type {
-  DroppedWrite,
   Placement,
   Harness as Plugin,
+  Reduced,
   SessionDocument,
   Turn,
   UnsupportedField,
 } from "../harnesses/contract/records.ts";
 import {
   printHarnessRef,
+  reduceSession,
   refusalOf,
   UnsupportedFieldsError,
+  verifiedClauseFor,
   withDropped,
   writeSession,
 } from "../harnesses/contract/records.ts";
@@ -56,11 +57,12 @@ import {
   slotValues,
 } from "../profile/measure/slots.ts";
 import { runTurn, SUMMARY_TURN } from "../profile/probe/runner/run.ts";
-import type { Profile } from "../profile/store/records.ts";
+import { type Gap, gapKinds, type Profile } from "../profile/store/records.ts";
 import { DIALECTS, reparsed } from "../request/dialects.ts";
 import {
   type DialectName,
   type HarnessId,
+  type Head,
   type Origin,
   originsOf,
   type Request,
@@ -69,22 +71,22 @@ import {
 import { translate } from "../request/translate.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../sandbox/process/home.ts";
+import { layoutOf, placementLayout, placementOf } from "../sandbox/process/placement.ts";
 import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
-import { tempRoot } from "../shared/temp.ts";
 import { sessionOf } from "./atif.ts";
 import {
+  binaryFor,
   harnessId,
-  heldBinary,
   type Notice,
   namedProvider,
   pluginOf,
   profileFor,
+  profilesUnder,
   type ResolvedHarness,
   SILENT,
 } from "./harnesses.ts";
-import { layoutOf, placementLayout, placementOf } from "./placement.ts";
 import { workspaceOf } from "./to.ts";
 
 // ajv-formats' full date format: four-digit year, the month's length, leap years.
@@ -95,16 +97,21 @@ declare const CALENDAR_DAY: unique symbol;
 export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
 
 /**
- * What every request runs with: the settled harness, the ATIF file, the turn, and the placement and slots the
- * caller fixes. `home` is the harness's own home, `osHome` the HOME it reads its `~/...` paths by, and `workspace`
- * where the workspace's files come from, the session's cwd being the trajectory's recorded one, else that
- * directory: each read as it is when named; absent, `osHome` and `workspace` are empty temp directories and `home`
- * sits where the plug-in lays it under `osHome`. `model` defaults to the trajectory's. `dropUnsupported`
- * drops the fields the harness's store cannot carry, as `to` does; without it such a field is refused by path.
+ * What every request runs with: the settled harness, the trajectory, the turn, and the placement and slots the
+ * caller fixes. `atif` is the trajectory as an ATIF file's path, or as the document `from` gives, read as a file
+ * written from it would be.
+ *
+ * `home` is the harness's own home, `osHome` the HOME it reads its `~/...` paths by, and `workspace` where the
+ * workspace's files come from, the session's cwd being the trajectory's recorded one, else that directory: each
+ * read as it is when named; absent, `osHome` and `workspace` are empty temp directories and `home` sits where the
+ * plug-in lays it under `osHome`.
+ *
+ * `model` defaults to the trajectory's. `dropUnsupported` drops the fields the harness's store cannot carry, as
+ * `to` does; without it such a field is refused by path.
  */
 export interface RequestInputs {
   readonly harness: ResolvedHarness;
-  readonly atif: string;
+  readonly atif: string | SessionDocument;
   readonly turn: Turn;
   readonly home?: string;
   readonly osHome?: string;
@@ -130,7 +137,7 @@ export interface LiveRequestOptions extends RequestInputs {
 /** What a request runs with: derived from the profile, or with `live` captured from the real binary. */
 export type RequestOptions = DerivedRequestOptions | LiveRequestOptions;
 
-/** What a check runs with: the inputs both paths share; the live side keeps its clock, so the derived side takes today. */
+/** What a check runs with: the inputs both paths share; the live side keeps its clock, so the derived side takes the day the live call arrived. */
 export interface RequestCheckOptions extends RequestInputs {
   readonly date?: never;
 }
@@ -173,8 +180,11 @@ export interface RenderRequestOptions {
   readonly dropUnsupported?: boolean;
 }
 
-/** A request rendered in a provider's shape: the body, and the fields of the request the shape could not carry. */
-export interface RenderedRequest {
+/** A request rendered in a provider's shape: where it goes and what it carries above the body, the body, and the fields of the request the shape could not carry. */
+export interface RenderedRequest extends Head {
+  /** The shape's path, which the query follows. */
+  readonly path: string;
+
   /** The body in the shape asked for. */
   readonly body: JsonObject;
 
@@ -201,6 +211,7 @@ interface Prepared {
   readonly resolved: ResolvedHarness;
   readonly plugin: Plugin;
   readonly profile: Profile;
+  readonly provider: string | undefined;
   readonly settings: Settings;
   readonly fence: FenceChoice;
   readonly notice: Notice;
@@ -211,12 +222,10 @@ interface Live {
   readonly body: string;
 }
 
-/** The document as the store writes it, the fields the write dropped, and what its lists lost: a write less its files. */
-export type Reduced = Omit<DroppedWrite, "written">;
-
-/** The live capture: the request, the placement it ran in, and the document as its write left it. */
+/** The live capture: the request, the day its call arrived (the day the harness printed), the placement it ran in, and the document as its write left it. */
 interface Captured {
   readonly live: Live;
+  readonly day: CalendarDay;
   readonly placement: Placement;
   readonly reduced: Reduced;
 }
@@ -249,11 +258,20 @@ export class MissingModelError extends Error {
 
 /**
  * The profile's derivation is inexact, so the derived request would be off; no request is built. `live` or
- * `requestCheck` reads the real binary instead.
+ * `requestCheck` reads the real binary instead. The message names each open kind with the note of the first gap that
+ * opened it, the cause a reader acts on (a derive's refusal says why it refused), and, at a version other than the
+ * one the plug-in is verified at, the verified version, where the derive is measured.
  */
 export class InexactProfileError extends Error {
-  constructor(harness: string, kinds: readonly string[]) {
-    super(`the derived request is off for ${harness}: open gaps ${kinds.join(", ")}`);
+  constructor(harness: HarnessId, verifiedVersion: string, open: readonly Gap[]) {
+    const kinds = gapKinds(open);
+    const causes = kinds.map(
+      (kind) => `${kind}: ${open.find((gap) => gap.kind === kind)?.note ?? ""}`,
+    );
+    const verified = verifiedClauseFor({ name: harness.name, verifiedVersion }, harness.version);
+    super(
+      `the derived request is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${verified === undefined ? "" : `; ${verified}`}`,
+    );
     this.name = "InexactProfileError";
   }
 }
@@ -275,7 +293,7 @@ async function settingsOf(
   date: CalendarDay | undefined,
 ): Promise<Settings> {
   const day = date ?? calendarDay(localDate());
-  const session = sessionOf(await readAtifFile(options.atif));
+  const session = await sessionOf(options.atif);
   // The root is asked for before the model, which a given `model` would pass over; an empty name is none.
   rootTrajectory(session.trajectory);
   const model = (options.model || undefined) ?? modelOf(session.trajectory);
@@ -308,7 +326,7 @@ function claimOf(settings: Settings): string | undefined {
 
 // The provider the written session names, which the live run resumes under: the trajectory's own where the plug-in
 // declares it, read on the document less what the writer's refusal names where a drop removes it (a store with no
-// place for the model's record loses `agent.model` whole), so the derive and the live turn read one profile.
+// place for a provider loses `agent.model.provider`), so the derive and the live turn read one profile.
 function writtenProvider(plugin: Plugin, settings: Settings): string | undefined {
   const trajectory = settings.session.trajectory;
   const target = { home: settings.home ?? "", workspace: settings.workspace ?? "" };
@@ -324,7 +342,7 @@ function writtenProvider(plugin: Plugin, settings: Settings): string | undefined
 }
 
 // The plug-in is looked up first, then the inputs are read, then the profile: an unknown harness is named before a
-// fault in the file, and a fault in the file before a missing profile.
+// fault in the file or the document, and that before a missing profile.
 async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prepared> {
   const notice = options.notice ?? SILENT;
   const resolved = options.harness;
@@ -333,15 +351,10 @@ async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prep
   // The document comes before the profile, so a document with no trajectory is the unwritable error on every
   // path, a missing profile notwithstanding.
   const settings = await settingsOf(options, date);
-  const profile = await profileFor(
-    resolved,
-    settings.model,
-    fence,
-    notice,
-    writtenProvider(plugin, settings),
-  );
+  const provider = writtenProvider(plugin, settings);
+  const profile = await profileFor(resolved, settings.model, fence, notice, provider);
 
-  return { resolved, plugin, profile, settings, fence, notice };
+  return { resolved, plugin, profile, provider, settings, fence, notice };
 }
 
 function valuesIn(placement: Placement, settings: Settings): SlotValues {
@@ -469,9 +482,12 @@ function derive(run: Prepared, reduced: Reduced, placement: Placement): Request 
 
 function refuseInexact(run: Prepared): void {
   if (run.profile.derived_exact) return;
-  const kinds = [...new Set(run.profile.gaps.open.map((gap) => gap.kind))];
 
-  throw new InexactProfileError(printHarnessRef(run.resolved), kinds);
+  throw new InexactProfileError(
+    harnessId(run.resolved),
+    run.plugin.verifiedVersion,
+    run.profile.gaps.open,
+  );
 }
 
 // Work after a write that dropped fields: a failure in it carries the drop, as the write's own failure would, so a
@@ -489,14 +505,17 @@ async function afterDrop<T>(
 
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
 // plug-in reads), the session written into the sandbox's home as `to` writes it, one turn taken, the first scripted
-// call kept. The binary and the sandbox go on the caller's stack, so a comparison that follows reads the placement
-// the turn ran in. A harness home the caller named apart from its default place is laid apart from the OS home, as
+// call kept. The sandbox goes on the caller's stack, so a comparison that follows reads the placement the turn ran
+// in. A harness home the caller named apart from its default place is laid apart from the OS home, as
 // the caller has it, so a file under the OS home's default tree never lands on one of its files. A cwd the
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
   const { resolved, plugin, settings, fence, notice, profile } = run;
+  // The live run writes the session, whose store reads a profile under every string its request index records; the
+  // derive composes no index and reads none.
+  const under = profilesUnder(resolved, profile, fence, notice, run.provider);
   await fetchForFence(fence, notice);
-  const binary = stack.use(await heldBinary(resolved, notice));
+  const binary = await binaryFor(resolved, notice);
   const claim = claimOf(settings);
   const given = stack.use(
     await placementOf(
@@ -528,6 +547,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     settings.session,
     profile,
     placement,
+    under,
     settings.drop,
   );
   const { dropped } = reduced;
@@ -542,7 +562,20 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     );
   }
 
-  return { live: { request: first.request, body: first.body }, placement, reduced };
+  // The call's instant in the zone the sandbox handed the harness as TZ (this process's) is the day the harness
+  // printed, read as a build reads its day.
+  return {
+    live: { request: first.request, body: first.body },
+    day: calendarDay(localDate(new Date(first.time))),
+    placement,
+    reduced,
+  };
+}
+
+// The run as a derive beside the capture takes it: under the live call's day, whatever this process's clock read
+// when the run started, so a check or a map that crosses midnight in between compares one day.
+function underDay(run: Prepared, day: CalendarDay): Prepared {
+  return { ...run, settings: { ...run.settings, date: day } };
 }
 
 async function liveRequest(run: Prepared): Promise<RequestResult> {
@@ -559,25 +592,9 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
   };
 }
 
-// The document a derive reads is exactly what `to` writes for `workspace`, the one `workspaceOf` claims: written
-// through the one rule into a scratch home that goes at once, since a derived request lays nothing in the
-// placement's own home.
-async function reducedDocument(run: Prepared, workspace: string): Promise<Reduced> {
-  await using stack = new AsyncDisposableStack();
-  const scratch = stack.use(tempRoot("verbatim-request-write-")).path;
-  const { written: _files, ...reduced } = await writeSession(
-    run.plugin,
-    run.settings.session,
-    run.profile,
-    { home: scratch, workspace },
-    run.settings.drop,
-  );
-
-  return reduced;
-}
-
-// Derived: the document as the store writes it, from an exact profile alone (the store's refusal first, an input's
-// fault before the profile's), in the placement given, the rest of it empty temp directories.
+// Derived: the document as the store would write it, from an exact profile alone (the store's refusal first, an
+// input's fault before the profile's), in the placement given, the rest of it empty temp directories; no session
+// is written, since a derived request lays nothing in the placement's home.
 async function derivedOf(run: Prepared): Promise<Mapped> {
   const { settings } = run;
   await using placement = await placementOf(
@@ -585,11 +602,17 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
     { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
     claimOf(settings),
   );
-  // The write is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd, else
-  // the directory given as spelled, else the process's), so the two commands refuse and drop alike; the derive's
-  // own placement claims the recorded cwd, else its tree, and reads the files under the tree.
+  // The document is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd,
+  // else the directory given as spelled, else the process's), so the two commands refuse and drop alike; the
+  // derive's own placement claims the recorded cwd, else its tree, and reads the files under the tree.
   const judged = workspaceOf(settings.workspace, settings.session.trajectory).path;
-  const reduced = await reducedDocument(run, judged);
+  const reduced = await reduceSession(
+    run.plugin,
+    settings.session,
+    run.profile,
+    { home: placement.home, workspace: judged },
+    settings.drop,
+  );
   const request = await afterDrop(reduced.dropped, async () => {
     refuseInexact(run);
 
@@ -615,6 +638,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
 
 /** The request the harness sends at the turn, derived from the profile or, with `live`, captured from the real binary.
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
+ * @throws {AtifError} the file or the document breaks a rule of ATIF, or a blob does not hash to its digest
  * @throws {MissingModelError} the trajectory names no model and `model` was not given
  * @throws {UnsupportedFieldsError} the store cannot carry a field and `dropUnsupported` is not set; no request is built
  * @throws {InexactProfileError} derived, and the profile's derivation is inexact
@@ -648,9 +672,13 @@ function referenceFor(run: Prepared, reduced: Reduced, placement: Placement): Re
 // The real binary's request, and the derived one for the same placement where the plug-in builds it.
 async function liveMapped(run: Prepared): Promise<Mapped> {
   await using stack = new AsyncDisposableStack();
-  const { live, placement, reduced } = await captureLive(run, stack);
+  const { live, day, placement, reduced } = await captureLive(run, stack);
 
-  return { request: live.request, reference: referenceFor(run, reduced, placement), reduced };
+  return {
+    request: live.request,
+    reference: referenceFor(underDay(run, day), reduced, placement),
+    reduced,
+  };
 }
 
 /**
@@ -689,14 +717,15 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   const run = await prepare(options);
 
   await using stack = new AsyncDisposableStack();
-  const { live, placement, reduced } = await captureLive(run, stack);
+  const { live, day, placement, reduced } = await captureLive(run, stack);
+  const checked = underDay(run, day);
   const remainder = await afterDrop(reduced.dropped, async () => {
-    const derived = derive(run, reduced, placement);
+    const derived = derive(checked, reduced, placement);
 
     return compareRequests(
       derived,
       live,
-      fillPrompt(run.profile.prompt, valuesIn(placement, run.settings), rendererOf(run.plugin)),
+      fillPrompt(run.profile.prompt, valuesIn(placement, checked.settings), rendererOf(run.plugin)),
       DIALECTS[run.plugin.dialect],
       { paths: run.profile.unstable_leaves, namer: run.plugin },
       callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
@@ -708,7 +737,8 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
 
 /**
  * The request in a provider's wire shape: its own dialect's as it is; another's in that shape's vocabulary alone,
- * the source's own keys and the parts the shape cannot spell dropped and listed, or refused by path.
+ * the source's own keys, its provider's own headers, and the parts the shape cannot spell dropped and listed, or
+ * refused by path. The path is the shape's, the query and the headers the request's as the shape keeps them.
  *
  * @throws {UnsupportedFieldsError} the shape has no place for a field of the request and `dropUnsupported` is not set
  * @throws {Error} the shape requires a field the request does not name
@@ -719,5 +749,14 @@ export function renderRequest(options: RenderRequestOptions): RenderedRequest {
     throw new UnsupportedFieldsError(`the ${options.dialect} shape`, dropped, "the request");
   }
 
-  return { body: DIALECTS[options.dialect].render(request), dropped, mapped };
+  const dialect = DIALECTS[options.dialect];
+
+  return {
+    path: dialect.path,
+    query: request.query,
+    headers: request.headers,
+    body: dialect.render(request),
+    dropped,
+    mapped,
+  };
 }

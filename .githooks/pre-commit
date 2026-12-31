@@ -5,3 +5,4 @@ set -e
 bun run lint
 bun run typecheck
 bun run knip
+bun dedupe --check

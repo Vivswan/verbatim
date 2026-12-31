@@ -36,12 +36,14 @@ const FIELDS: ProfileFields = {
   prompt: { text: "You work in {cwd}.", slots: ["cwd"], unstable: [] },
   tools: [],
   wrapping: {
-    first_turn_prefix: [],
-    first_turn_suffix: [],
+    first_turn: { blocks_before: [], text: { prefix: "", suffix: "" }, blocks_after: [] },
     tool_result: { prefix: "", suffix: "" },
     compaction_prompt: "Summarize the conversation.",
   },
-  request: { turn: { model: "example-model", messages: [] }, compact: null },
+  request: {
+    turn: { query: "", headers: {}, body: { model: "example-model", messages: [] } },
+    compact: null,
+  },
   exemplars: {},
   side_calls: [],
   unstable_leaves: [],
@@ -157,9 +159,9 @@ test("an unstable row prints as its place and quoted excerpt, an insertion as it
   expect(
     printUnstableRow({
       kind: "mark",
-      where: "bare user turn 1: input[0].content",
+      where: "bare user turn 1: body.input[0].content",
       span: { start: 5, end: 5 },
       excerpt: "",
     }),
-  ).toBe("an insertion at bare user turn 1: input[0].content[5]");
+  ).toBe("an insertion at bare user turn 1: body.input[0].content[5]");
 });

@@ -10,9 +10,11 @@
     "tests/profile/build/minting_example.ts",
     "tests/profile/build/day_example.ts",
     "tests/shared/temp_child.ts",
+    "tests/profile/store/binaries_child.ts",
     "scripts/*.ts",
-    "tests/**/*.test.ts"
+    "tests/**/*.test.ts",
+    "biome/*.ts"
   ],
-  "project": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"],
+  "project": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "biome/**/*.ts"],
   "ignoreExportsUsedInFile": true
 }

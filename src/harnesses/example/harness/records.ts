@@ -4,7 +4,8 @@
 
 import { join } from "node:path";
 import type { AtifTrajectory, Step } from "../../../atif/document/records.ts";
-import type { FunctionTool, HarnessId, Tool } from "../../../request/records.ts";
+import { anthropic } from "../../../request/anthropic.ts";
+import type { FunctionTool, HarnessId, Head, Tool } from "../../../request/records.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
@@ -42,12 +43,25 @@ export const AGENTS_FILE = "AGENTS.md";
 export const EXAMPLE_PROMPT =
   "You are the example harness. Answer in one short sentence; read a file with read_file when asked about one.";
 
+/** The label of the day line a dated example prints under its prompt (the unit tier's dated script); the shipped script prints no day, so the label is the site the declaration names. */
+export const EXAMPLE_DAY_LABEL = "Today: ";
+
 /** The user message a compaction turn ends with. */
 export const EXAMPLE_COMPACTION_PROMPT =
   "Summarize the conversation so far in one paragraph. The summary replaces it.";
 
 /** The output budget every request asks for. */
 export const EXAMPLE_MAX_TOKENS = 1024;
+
+/**
+ * The head the script sends every request under: no query, the dialect's content type, and the API version it
+ * speaks; the key rides beside them and no record keeps it. The script posts through node's http client, which
+ * adds the connection's own headers alone, so a profile built from it measures this head and nothing more.
+ */
+export const EXAMPLE_HEAD: Head = {
+  query: "",
+  headers: { "content-type": anthropic.contentType, "anthropic-version": "2023-06-01" },
+};
 
 /** The one tool the script offers and runs. */
 export const READ_FILE_TOOL: FunctionTool = {

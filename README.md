@@ -28,11 +28,27 @@ The library offers one function per command, `request` taking `live: true` for `
 
 A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/index.ts` is the whole surface.
 
-| Command                                                                | In                          | Out                                                                                    |
-| ---------------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------- |
-| `verbatim to <harness> --atif run.atif.jsonl --home H`                 | ATIF                        | the session, in a home the harness resumes                                             |
-| `verbatim from <harness> --home H --out run.atif.jsonl`                | a session in a harness home | ATIF, its blobs in a `blobs/` directory beside it, or one `.atif.tar.zst` with `--tar` |
-| `verbatim request <harness> --atif run.atif.jsonl --turn "..." --live` | ATIF and a turn             | the next request, as JSON                                                              |
+`to`, `request`, `requestCheck`, and `requestMap` take `atif` as a file's path or as the document `from` returns, read as a file written from it would be, so a malformed document is refused as a malformed file is, and a `from` to `request` loop needs no ATIF file between the two.
+
+| Command                                                                | In                               | Out                                                                                    |
+| ---------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
+| `verbatim to <harness> --atif run.atif.jsonl --home H`                 | ATIF                             | the session, in a home the harness resumes                                             |
+| `verbatim from <harness> --home H --out run.atif.jsonl`                | a session in a harness home      | ATIF, its blobs in a `blobs/` directory beside it, or one `.atif.tar.zst` with `--tar` |
+| `verbatim request <harness> --atif run.atif.jsonl --turn "..." --live` | ATIF and a turn                  | the next request, as JSON                                                              |
+| `verbatim verify <harness> session.jsonl`                              | a session file the harness wrote | one verdict table per file: lay, from, to, derived, check                              |
+
+`verify` takes a session file as the harness itself wrote it and runs the whole chain on it: the file laid into a scratch home where that harness's store expects it, `from`, `to` into a second scratch home, `request` derived, and `request --check` in the fence.
+
+The table carries counts and classes only, never the session's content: a step that fails is a row naming the error's class, and the exit is 1 when any row failed. `verify --json` adds each failed step's reason, the first line the reader gave.
+
+`--out-dir` keeps the homes and the ATIF file, one empty folder per file name; `--id` names the session where one file holds several; `--home` hands the request a copy of the harness's own home, since a check against a scratch home differs by that home's listings, tools, and device id.
+
+| Harness       | The file                                                                                       | Laid at                                                                                                                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | one projects jsonl, with the sibling `<session id>/` folder of its subagents when it has one   | `projects/<the recorded cwd as a slug>/<session id>.jsonl`                                                                                                                            |
+| `codex`       | one rollout jsonl                                                                              | `sessions/YYYY/MM/DD/rollout-<stamp>-<id>.jsonl`: its own name under its own day when that name is one codex lists for the thread, else a fresh name under its session_meta's UTC day |
+| `antigravity` | one conversation database, `<id>.db`, with `brain/<id>/` beside it when given                  | `conversations/<id>.db` and `brain/<id>/` under the store                                                                                                                             |
+| `opencode`    | one database, with its `-wal` and `-shm` sidecars and the `blobs/` folder beside it when there | the store's database path under the data directory                                                                                                                                    |
 
 `request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
 
@@ -54,6 +70,13 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 {
   "harness": { "name": "claude-code", "version": "2.1.0" },
   "dialect": "anthropic",
+  "query": "beta=true",
+  "headers": {
+    "content-type": "application/json",
+    "anthropic-version": "2023-06-01",
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "x-claude-code-session-id": "..."
+  },
   "model": "claude-sonnet-4-5",
   "system": [{ "text": "You are Claude Code, ..." }],
   "tools": [
@@ -99,17 +122,19 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 }
 ```
 
-A real one carries the whole system prompt and every tool as the harness sends them.
+A real one carries the whole system prompt, every tool, and every header as the harness sends them.
 
-`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice). The binary is the installed one, or a named version whose current profile the cache holds, fetched for the run; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
+`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice). The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
 
 A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then takes the first fence passing that placement control too.
 
 Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--isolate none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
 
-`request --as` renders a provider's shape instead (`wire`, `anthropic`, `openai-responses`, or `openai-chat`); the wire is the provider's body as sent.
+`request --as` renders a provider's shape instead: `wire` is the provider's body as sent; `anthropic`, `openai-responses`, or `openai-chat` is the path, the query, the headers, and the body in that provider's words.
 
-Another provider's shape is the request respelled in that provider's words: a key only the harness's dialect has, a part the shape cannot spell, or a signature another provider cannot verify is refused by its path, and `--drop-unsupported` drops each and lists it, as `to` does. A field the shape requires and the request lacks (Anthropic's `max_tokens`) is refused outright.
+The query and the headers are the harness's own as the build measured them under the model string: every header it sent (the content type, the API version, the betas, the user agent, its client and session headers, the last filled by the derive) but the credential (`x-api-key`, `authorization`) and the connection's own (`host`, `content-length`, `connection` and the options it names, `keep-alive`, `proxy-connection`, `te`, `transfer-encoding`, `upgrade`).
+
+Another provider's shape is the request respelled in that provider's words: a key only the harness's dialect has, a header of its provider (`anthropic-beta`), a part the shape cannot spell, or a signature another provider cannot verify is refused by its path, and `--drop-unsupported` drops each and lists it, as `to` does. A field the shape requires and the request lacks (Anthropic's `max_tokens`) is refused outright.
 
 What the shape carries otherwise than given is listed as `mapped` on stderr and refuses nothing: a tool result moved to right after its call's turn, a call id or tool name respelled in the shape's letters.
 
@@ -141,11 +166,11 @@ A live message takes the first derived message these rules give it, in sequence:
 
 System blocks pair by sequence by their texts alone: the same, else the closest in the gap, and nothing with nothing in common. Nothing stands against a block. Where the plug-in cannot build the derived request, a notice says so and every message maps by its call ids and the order.
 
-`request --check` runs the derived and the live request and prints what differs between them on the wire, a difference inside an aligned message headed by the step it came from, one outside any (a message only the live request holds) by its path alone:
+`request --check` runs the derived and the live request and prints what differs between them on the wire, each leaf named from the live request's root (`body.<path>` for the body, `headers.<name>`, `query`), a difference inside an aligned message headed by the step it came from, one outside any (a message only the live request holds, a header) by its path alone:
 
 ```text
---- messages[2].content[0].content (step 2, action call_1)	derived
-+++ messages[2].content[0].content (step 2, action call_1)	live
+--- body.messages[2].content[0].content (step 2, action call_1)	derived
++++ body.messages[2].content[0].content (step 2, action call_1)	live
 ```
 
 A call carries `arguments`, the object the model's text encodes, or `arguments_text`, that text itself where it encodes no object (`not json`), never both; the Responses dialect sends the text as the model wrote it, and the Anthropic and chat dialects take the object form alone and refuse such a call by its id.
@@ -166,30 +191,50 @@ verbatim prefetch <harness>    builds the profile once per harness version and m
   the harness runs twice in a sandbox, a recorder playing the model
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable
 
-verbatim to                    reads the profile
+verbatim to                    reads the profile, and one per model string the session's request index records
 verbatim request               derived from the profile; served only where the build's derived request equalled
                                the live one after the slots and the unstable spans, else it refuses and names the open kinds
 verbatim request --live        the real binary, exact by construction
 ```
 
+The cache's tree, under `$XDG_CACHE_HOME/verbatim`, else `~/.cache/verbatim`:
+
+```text
+profiles/<harness>@<version>/
+  <model>.json                   one profile per model string
+  <model>@<provider>.json        the same under a provider the harness declares
+kept/<harness>@<version>/
+  <model>/                       `--keep`: evidence/, binary/ when fetched
+  <model>@<provider>/            the same under a provider
+binaries/<harness>@<version>/    fetched once, reused by later builds and runs
+```
+
+A fetch writes into a sibling of its `binaries/` folder and renames it into place, so a failed fetch leaves nothing there and two runs fetching one version at once keep the folder one of them placed. Nothing under `binaries/` is copied into a profile, an artifact, or the package: a profile names its binary's path, and `prefetch --keep` is the one copy, into `kept/`.
+
 ## Harnesses
 
-| Harness       | `to` (ATIF to session)     | `from` (session to ATIF)   | `request` (next turn)                           | `models` (gated)                                                                                                     |
-| ------------- | -------------------------- | -------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `claude-code` | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [`--live`; derived served](GAPS.md#claude-code) | `claude-sonnet-4-5`, `claude-opus-5`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1` |
-| `codex`       | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived served](GAPS.md#codex)       | `gpt-6.3-astra`, `gpt-6.2-sol`                                                                                       |
-| `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived served](GAPS.md#opencode)    | `claude-opus-5`                                                                                                      |
-| `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived served](GAPS.md#antigravity) | `claude-sonnet-5-5`, `gemini-3.1-pro-high`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`                  |
+| Harness       | `version` (verified) | `to` (ATIF to session)     | `from` (session to ATIF)   | `request` (next turn)                           | `models` (gated)                                                                                                                                                                                                                      |
+| ------------- | -------------------- | -------------------------- | -------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | `2.1.353`            | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [`--live`; derived served](GAPS.md#claude-code) | `claude-fable-5-1`, `claude-fable-5-2`, `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-sonnet-5`, `claude-haiku-4-5`, `claude-opus-4-6`                                  |
+| `codex`       | `0.179.0`            | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived served](GAPS.md#codex)       | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-sol-fast`, `gpt-5.6-luna-utility`, `gpt-5.3-codex`, `gpt-5.4-nano` |
+| `opencode`    | `2.6.7`              | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived served](GAPS.md#opencode)    | `claude-opus-5`                                                                                                                                                                                                                       |
+| `antigravity` | `1.6.6`              | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived served](GAPS.md#antigravity) | `claude-sonnet-5-5`, `gemini-3.1-pro-high`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`                                                                                                                                   |
 
 The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise.
 
 Claude Code's request follows the model string it is asked for (GAPS `model-string`), so its profile is built under the exact string a request names and serves that string alone.
 
+One trajectory file serves every harness: `trajectory.agent.model` is the recorded model and `request --model` the model under test. Each writer keeps the recorded model where its store has a line for it: a step naming its own model keeps that, and codex writes it on the turn context each user turn opens (a response's own rides its usage record), refusing it where no turn opens (gone under `--drop-unsupported`).
+
+The switch from the recorded model is each harness's own: antigravity announces it, codex announces it in a `<model_switch>` developer item on an ordinary window and refuses by name where the announcement is unmeasured (their `model-switch` rows in GAPS.md), claude-code and opencode derive under the new string (claude-code's `prompt-snapshot` row).
+
 GAPS.md records what the builds measured, and each harness's `open` list there holds what stayed open at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
 
-The `request` cell above follows that measurement: the end-to-end tier builds each harness's profiles at its pinned version, under the probe name and under each string its `models` cell lists, and fails when the cell says derived is served and any of them is not exact, or the reverse.
+The `version` cell is the version the plug-in is verified at: the one its shapes were measured at, which the end-to-end tier runs (tests/e2e/gate/pins.json) and the CLI's refusals and notices name (`the verified version is <name>@<version>`), so a caller never reads GAPS.md for it; the nightly's bump moves it with the pin.
 
-The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/gate/pins.json): for each, the gate requires the derived request body to equal the live one on the probe suite, inside the fence, at the pinned version.
+The `request` cell above follows that measurement: the end-to-end tier builds each harness's profiles at its verified version, under the probe name and under each string its `models` cell lists, and fails when the cell says derived is served and any of them is not exact, or the reverse.
+
+The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/gate/pins.json): for each, the gate requires the derived request's query, headers, and body to equal the live request's on the probe suite, inside the fence, at the verified version.
 
 Any other string builds its own profile on first use where its version is installed (`prefetch --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
 

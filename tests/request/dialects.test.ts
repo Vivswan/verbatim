@@ -29,6 +29,7 @@ import {
   fixtures,
   fixtureText,
   HARNESS,
+  HEAD,
   neutralFixture,
   neutralForm,
   withoutOrigins,
@@ -291,7 +292,14 @@ function withContent(body: JsonObject, text: string): JsonObject | undefined {
 }
 
 function singleMessage(dialect: DialectName, role: Role, parts: readonly Part[]): Request {
-  return { harness: HARNESS, dialect, model: "m", messages: [{ role, parts }], params: {} };
+  return {
+    harness: HARNESS,
+    ...HEAD,
+    dialect,
+    model: "m",
+    messages: [{ role, parts }],
+    params: {},
+  };
 }
 
 // The text with its whitespace out and every number as written: lossless-json reads and writes the digits
@@ -320,20 +328,20 @@ describe.each(SUITES)("%s", (name, suite) => {
   test.each(wires)(
     "render(parse(%s)) reproduces the body, so no key the provider sent is dropped",
     (_scenario, wire) => {
-      expect(dialect.render(dialect.parse(wire, HARNESS))).toStrictEqual(wire);
+      expect(dialect.render(dialect.parse(wire, HARNESS, HEAD))).toStrictEqual(wire);
     },
   );
 
   test.each(shared)(
     "%s parses to the neutral form pinned for all dialects",
     (_scenario, wire, expected) => {
-      expect(neutralForm(dialect.parse(wire, HARNESS))).toStrictEqual(expected);
+      expect(neutralForm(dialect.parse(wire, HARNESS, HEAD))).toStrictEqual(expected);
     },
   );
 
   test("the caller's harness wins over a harness key on the wire, which stays an extra", () => {
     const onWire = { name: "wire-harness", version: "9" };
-    const request = dialect.parse({ ...suite.empty, harness: onWire }, HARNESS);
+    const request = dialect.parse({ ...suite.empty, harness: onWire }, HARNESS, HEAD);
 
     expect(request.harness).toBe(HARNESS);
     expect(request.params.extras?.harness).toStrictEqual(onWire);
@@ -359,7 +367,7 @@ describe.each(SUITES)("%s", (name, suite) => {
   });
 
   test("a tool a caller adds to a parsed empty tools list renders, and the empty list itself round-trips", () => {
-    const parsed = dialect.parse({ ...suite.empty, tools: [] }, HARNESS);
+    const parsed = dialect.parse({ ...suite.empty, tools: [] }, HARNESS, HEAD);
     const extended: Request = {
       ...parsed,
       tools: [{ type: "function", name: "read_file", parameters: READ_FILE_SCHEMA }],
@@ -372,7 +380,7 @@ describe.each(SUITES)("%s", (name, suite) => {
   test.each(suite.refusals)(
     "parse refuses %s instead of passing it through to fail later",
     (_what, body) => {
-      expect(() => dialect.parse(body, HARNESS)).toThrow();
+      expect(() => dialect.parse(body, HARNESS, HEAD)).toThrow();
     },
   );
 
@@ -381,7 +389,7 @@ describe.each(SUITES)("%s", (name, suite) => {
   // through reparsed, the boundary a logged body crosses, so a plain parse there shows here.
   test("a body's numbers spelled outside the safe range come back byte for byte, while 42 and 0.5 stay plain numbers", () => {
     const text = fixtureText(name, "number-literals");
-    const logged: Request = { harness: HARNESS, dialect: name, model: "m", params: {} };
+    const logged: Request = { harness: HARNESS, ...HEAD, dialect: name, model: "m", params: {} };
     const body = dialect.render(reparsed(logged, text));
     const numbers = plainNumbers(body);
 
@@ -401,13 +409,16 @@ test.each([
   (name, key) => {
     const body = { ...SUITE_BODIES[name].empty, [key]: losslessJson("0.1234567890123456789") };
 
-    expect(() => DIALECTS[name].parse(body, HARNESS)).toThrow(`${key} is 0.1234567890123456789`);
+    expect(() => DIALECTS[name].parse(body, HARNESS, HEAD)).toThrow(
+      `${key} is 0.1234567890123456789`,
+    );
   },
 );
 
 test("chat: a reasoning part has no spelling and is left out of the assistant message, nothing else moves", () => {
   const request: Request = {
     harness: HARNESS,
+    ...HEAD,
     dialect: "openai-chat",
     model: "example-model",
     messages: [
@@ -429,7 +440,7 @@ test("chat: a reasoning part has no spelling and is left out of the assistant me
 });
 
 test("responses: a string input parses as one bare user message and renders back as the string, until edited", () => {
-  const parsed = openaiResponses.parse({ model: "m", input: "Say hello." }, HARNESS);
+  const parsed = openaiResponses.parse({ model: "m", input: "Say hello." }, HARNESS, HEAD);
   const edited: Request = {
     ...parsed,
     messages: [{ role: "user", parts: [{ type: "text", text: "Say goodbye." }] }],
@@ -448,6 +459,7 @@ test("responses: a string input parses as one bare user message and renders back
 test("responses: several system blocks render as one instructions string, blocks joined by a blank line", () => {
   const rendered = openaiResponses.render({
     harness: HARNESS,
+    ...HEAD,
     dialect: "openai-responses",
     model: "m",
     system: [{ text: "One." }, { text: "Two." }],
@@ -462,6 +474,7 @@ test("responses: several system blocks render as one instructions string, blocks
 test("a function tool renders in each dialect's own tool shape from one neutral tool", () => {
   const request: Request = {
     harness: HARNESS,
+    ...HEAD,
     dialect: "anthropic",
     model: "m",
     system: [],
@@ -503,7 +516,7 @@ test("tool call arguments render as the provider's own text, and freshly once a 
       { type: "function_call", call_id: "c", name: "n", arguments: '{"id": 9007199254740993}' },
     ],
   };
-  const parsed = openaiResponses.parse(wire, HARNESS);
+  const parsed = openaiResponses.parse(wire, HARNESS, HEAD);
   const [message] = parsed.messages ?? [];
   const [call] = message?.parts ?? [];
   if (call?.type !== "tool_call" || call.arguments === undefined) {
@@ -528,7 +541,7 @@ test.each(["not json", "[1, 2]"])(
       model: "m",
       input: [{ type: "function_call", call_id: "c", name: "n", arguments: text }],
     };
-    const parsed = openaiResponses.parse(wire, HARNESS);
+    const parsed = openaiResponses.parse(wire, HARNESS, HEAD);
 
     expect(parsed.messages?.[0]?.parts).toStrictEqual([
       { type: "tool_call", id: "c", name: "n", arguments_text: text },
@@ -545,7 +558,7 @@ test.each(["not json", "[1, 2]"])(
 
 test("an own __proto__ key on the wire survives as an extra instead of setting a prototype", () => {
   const wire = JSON.parse('{"model":"m","input":[],"__proto__":{"polluted":true}}');
-  const request = openaiResponses.parse(wire, HARNESS);
+  const request = openaiResponses.parse(wire, HARNESS, HEAD);
 
   expect(Object.hasOwn(request.params.extras ?? {}, "__proto__")).toBe(true);
   expect(Object.hasOwn(openaiResponses.render(request), "__proto__")).toBe(true);
@@ -559,7 +572,7 @@ test.each([
   "%s: temperature is typed where the provider documents it and an extra where the Messages API (2026-10-21) removed it, top_k and top_p beside it",
   (name, expected) => {
     const wire = new Map(fixtures(name)).get("params");
-    const { params } = DIALECTS[name].parse(wire, HARNESS);
+    const { params } = DIALECTS[name].parse(wire, HARNESS, HEAD);
     const sampling = ["temperature", "top_k", "top_p"];
 
     expect(params.temperature).toBe(expected.temperature);
@@ -574,6 +587,7 @@ test.each([
 test("anthropic: a temperature set on the neutral record renders nowhere, since the Messages API has no key for it", () => {
   const request: Request = {
     harness: HARNESS,
+    ...HEAD,
     dialect: "anthropic",
     model: "m",
     messages: [],
@@ -598,11 +612,11 @@ test("anthropic: a usage whose cache counts exceed its input count is refused wi
 });
 
 test("anthropic: a count_tokens body parses with no budget and renders back whole; the Messages parse refuses it", () => {
-  const parsed = parseCount(COUNT_BODY, HARNESS);
+  const parsed = parseCount(COUNT_BODY, HARNESS, HEAD);
 
   expect(parsed.params).toStrictEqual({});
   expect(anthropic.render(parsed)).toStrictEqual(COUNT_BODY);
-  expect(() => anthropic.parse(COUNT_BODY, HARNESS)).toThrow(/max_tokens/);
+  expect(() => anthropic.parse(COUNT_BODY, HARNESS, HEAD)).toThrow(/max_tokens/);
 });
 
 test.each([
@@ -619,7 +633,7 @@ test.each([
 ])(
   "anthropic: a count_tokens body carrying %j, which only a Messages body takes, is refused naming %s",
   (patch, named) => {
-    expect(() => parseCount({ ...COUNT_BODY, ...patch }, HARNESS)).toThrow(named);
+    expect(() => parseCount({ ...COUNT_BODY, ...patch }, HARNESS, HEAD)).toThrow(named);
   },
 );
 
@@ -632,7 +646,7 @@ test("responses: a kept reasoning summary renders verbatim while it reads as the
       { type: "summary_text", text: "b" },
     ],
   };
-  const parsed = openaiResponses.parse({ model: "m", input: [item] }, HARNESS);
+  const parsed = openaiResponses.parse({ model: "m", input: [item] }, HARNESS, HEAD);
   const [message] = parsed.messages ?? [];
   const [part] = message?.parts ?? [];
   if (part?.type !== "reasoning") throw new Error("expected a reasoning part");
@@ -654,7 +668,7 @@ test.each(SUITES)(
     const wire = fixtures(name).find(([scenario]) => scenario === "edge-spellings")?.[1];
     if (wire === undefined) throw new Error("the edge-spellings fixture exists");
 
-    const parsed = suite.dialect.parse(wire, HARNESS);
+    const parsed = suite.dialect.parse(wire, HARNESS, HEAD);
     const messages = (parsed.messages ?? []).map((message) =>
       message.extras?.role === "system" ? { ...message, role: "assistant" as const } : message,
     );
@@ -673,7 +687,7 @@ test("responses: a text part a caller adds beside a parsed one takes its side's 
       { type: "message", role: "assistant", content: [{ type: "input_text", text: "kept" }] },
     ],
   };
-  const parsed = openaiResponses.parse(wire, HARNESS);
+  const parsed = openaiResponses.parse(wire, HARNESS, HEAD);
   const [message] = parsed.messages ?? [];
   if (message === undefined) throw new Error("expected a message");
 
@@ -733,7 +747,7 @@ test("chat: a system message of several text parts is one block that renders bac
       { role: "user", content: "hi" },
     ],
   };
-  const parsed = openaiChat.parse(wire, HARNESS);
+  const parsed = openaiChat.parse(wire, HARNESS, HEAD);
   const [block] = parsed.system ?? [];
   if (block === undefined) throw new Error("expected one system block");
 
@@ -751,6 +765,7 @@ test("chat: a system message of several text parts is one block that renders bac
 // the contract, and a key of verbatim's own in them would make every live comparison differ at it.
 const ORIGINATED: Request = {
   harness: HARNESS,
+  ...HEAD,
   dialect: "anthropic",
   model: "m",
   system: [{ text: "Be brief.", origin: { from: "prompt" } }],
@@ -786,7 +801,7 @@ test.each(Object.values(DIALECTS))(
 
     expect(wire).toStrictEqual(dialect.render(withoutOrigins(originated)));
     expect(JSON.stringify(wire)).not.toContain("origin");
-    expect(JSON.stringify(dialect.parse(wire, HARNESS))).not.toContain("origin");
+    expect(JSON.stringify(dialect.parse(wire, HARNESS, HEAD))).not.toContain("origin");
   },
 );
 

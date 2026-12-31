@@ -9,7 +9,7 @@ import { v7 } from "uuid";
 import type { Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { Turn } from "../../contract/records.ts";
-import { type InjectedKind, PASSTHROUGH_KEY } from "../harness/records.ts";
+import { COMMAND_SESSIONS_KIND, type InjectedKind, PASSTHROUGH_KEY } from "../harness/records.ts";
 
 export const MESSAGE_ID = "msg";
 
@@ -25,10 +25,18 @@ interface ContentAttribution {
 const HARNESS_PROVENANCE: JsonObject = { type: "harness", hook: false };
 
 // What each block carries in the passthrough (`content_kind` and `content_metadata` of its fragment in the source:
-// `base_instructions.rs`, `world_state/{mod,permissions,tools,agents_md,environment}.rs`, `user_instructions.rs`).
-export const BLOCK_ATTRIBUTION: Readonly<Record<InjectedKind, ContentAttribution>> = {
+// `base_instructions.rs`, `world_state/{mod,permissions,tools,agents_md,environment,command_sessions}.rs`,
+// `user_instructions.rs`); the command sessions block's measured on a retained fragment under the built-in provider.
+export const BLOCK_ATTRIBUTION: Readonly<
+  Record<InjectedKind | typeof COMMAND_SESSIONS_KIND, ContentAttribution>
+> = {
   base_instructions: { kind: "model.base_instructions", provenance: HARNESS_PROVENANCE },
+  developer_instructions: {
+    kind: "generic.developer_instructions",
+    provenance: { type: "developer_instructions", from_additional_requirements: false },
+  },
   skills_instructions: { kind: "host_skills.instructions", provenance: { type: "skills" } },
+  selected_skills: { kind: "skills.instructions", provenance: { type: "skills" } },
   permissions_instructions: { kind: "permissions.instructions", provenance: HARNESS_PROVENANCE },
   tools: {
     kind: "tools.deferred_namespaces",
@@ -39,6 +47,7 @@ export const BLOCK_ATTRIBUTION: Readonly<Record<InjectedKind, ContentAttribution
     kind: "environments.environment_context",
     provenance: HARNESS_PROVENANCE,
   },
+  [COMMAND_SESSIONS_KIND]: { kind: "exec.command_sessions", provenance: HARNESS_PROVENANCE },
 };
 
 // The person's text at the turn (`response_item_from_user_input` in `session/mod.rs`).
@@ -152,11 +161,46 @@ function isPrefixed(id: string): boolean {
 // allocation and no kind prefix is a provider's opaque one, removed before sending
 // (`prepare_response_items_for_request`).
 function identified(item: JsonObject): JsonObject {
-  const bare = omit(item, ["id_allocation"]);
+  // The hub's `incomplete_details` on an item stays in the rollout; Codex's typed items carry no such field
+  // (`ResponseItem` in protocol/src/models.rs), so a resumed Codex never sends it.
+  const bare = omit(item, ["id_allocation", "incomplete_details"]);
   const opaque =
     item.id_allocation === undefined && typeof item.id === "string" && !isPrefixed(item.id);
 
   return opaque ? omit(bare, ["id"]) : bare;
+}
+
+// A stored reasoning item as serde writes `ResponseItem::Reasoning` to the wire (protocol/src/models.rs L1193-1206):
+// `summary` always; `content` under `skip_serializing_if = "should_serialize_reasoning_content"`, whose body is
+// `match content { Some(content) => !content.iter().any(|c| matches!(c, ReasoningItemContent::ReasoningText { .. })), None => false }`,
+// so serde skips the field for a list holding no `reasoning_text` entry (an empty one included) and writes it for
+// `None` (as null) and for a list holding one; `encrypted_content` always, null where the item has none.
+function reasoningOnWire(item: JsonObject): JsonObject {
+  if (item.type !== "reasoning") return item;
+
+  const content = item.content ?? null;
+  const skipped =
+    Array.isArray(content) &&
+    !content.some((entry) => isJsonObject(entry) && entry.type === "reasoning_text");
+
+  return {
+    ...(skipped ? omit(item, ["content"]) : { ...item, content }),
+    encrypted_content: item.encrypted_content ?? null,
+  };
+}
+
+/** A `DefaultOnError` list of strings as serde reads it (models.rs L1099-1102): one holding anything but strings reads as none. */
+export function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string")
+    ? value
+    : undefined;
+}
+
+/** A `DefaultOnError` list of records as serde reads it: one holding anything but objects reads as none. */
+export function recordList(value: unknown): JsonObject[] | undefined {
+  return Array.isArray(value) && value.every((entry) => isJsonObject(entry))
+    ? (value as JsonObject[])
+    : undefined;
 }
 
 // A stored item as the launcher's own provider receives it: without the passthrough, without the top-level
@@ -190,12 +234,8 @@ function zippedPassthrough(
 ): JsonObject {
   const replayed = replayedPassthrough(passthrough ?? {}, shape);
   const content = Array.isArray(item.content) ? item.content : [];
-  const storedKinds = Array.isArray(passthrough?.content_item_kinds)
-    ? passthrough.content_item_kinds
-    : [];
-  const storedMetadata = Array.isArray(replayed.content_item_metadata)
-    ? replayed.content_item_metadata
-    : [];
+  const storedKinds = stringList(passthrough?.content_item_kinds) ?? [];
+  const storedMetadata = recordList(replayed.content_item_metadata) ?? [];
   const metadata = content.map((_element, at) => storedMetadata[at] ?? UNKNOWN_PROVENANCE);
   const attributed = metadata.some((entry) => !isDeepStrictEqual(entry, UNKNOWN_PROVENANCE));
 
@@ -210,7 +250,8 @@ function zippedPassthrough(
 // passthrough replayed, a message's zipped with its elements while the kinds are on. A passthrough left with no
 // field goes whole (`clear_content_item_metadata` and `clear_content_item_kinds` leave none where the default
 // record remains), as does one whose every field Codex skips on reading.
-export function sentItem(stored: JsonObject, shape: WireShape): JsonObject {
+export function sentItem(written: JsonObject, shape: WireShape): JsonObject {
+  const stored = reasoningOnWire(written);
   if (!shape.attributed) return sentToOwnProvider(stored);
 
   const item = identified(stored);
@@ -245,8 +286,14 @@ export function freshItem(
 }
 
 // The live turn item stands, text swapped for this turn's and its passthrough minted for it; the compaction prompt
-// is the live item as it is. The live turn item is the one before the effort update where the body closes on one.
-function turnItem(turn: Turn, liveInput: readonly JsonValue[], minted: Minted): JsonObject {
+// is the live item as it is, its text config.toml's where the home sets one (`compact_prompt`, measured). The live
+// turn item is the one before the effort update where the body closes on one.
+function turnItem(
+  turn: Turn,
+  liveInput: readonly JsonValue[],
+  minted: Minted,
+  compactPrompt: string | undefined,
+): JsonObject {
   const closing = liveInput.at(-1);
   const last =
     isJsonObject(closing) && closing.type === CONFIGURATION_UPDATE_TYPE
@@ -254,7 +301,11 @@ function turnItem(turn: Turn, liveInput: readonly JsonValue[], minted: Minted): 
       : closing;
   if (!isJsonObject(last)) throw new Error("the live request has no turn item last in input");
 
-  if (turn.type === "compact") return last;
+  if (turn.type === "compact") {
+    return compactPrompt === undefined
+      ? last
+      : { ...last, content: [{ type: "input_text", text: compactPrompt }] };
+  }
 
   const item = freshItem(
     { ...last, content: [{ type: "input_text", text: turn.text }] },
@@ -297,10 +348,15 @@ export function harnessAuthored(metadata: unknown): boolean {
 }
 
 // The turn's own entries: its message, then the effort update where the live body closes on one.
-export function turnEntries(turn: Turn, liveInput: JsonValue[], minted: Minted): OriginatedItem[] {
+export function turnEntries(
+  turn: Turn,
+  liveInput: JsonValue[],
+  minted: Minted,
+  compactPrompt: string | undefined,
+): OriginatedItem[] {
   return [
     {
-      item: turnItem(turn, liveInput, minted),
+      item: turnItem(turn, liveInput, minted, compactPrompt),
       origin: { from: "turn" },
       parts: [],
       baseFragment: false,

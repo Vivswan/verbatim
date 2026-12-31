@@ -5,9 +5,15 @@
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
 /** The workspace every foreign document names. */
 export const WORKSPACE = "/home/example/project";
+
+// A document with no mark of ours is written fresh, so its session row takes the planted profile's version, the
+// plug-in's verified one, and reads back under it.
+const WRITTEN_VERSION = fixtureProfile(harness).harness.version;
 
 /** A one-pixel PNG, base64, the attachment the documents carry. */
 export const PIXEL =
@@ -36,7 +42,7 @@ export function foreignDocument(): SessionDocument {
           start_time: "2026-02-01T08:00:00.000Z",
           agent: {
             name: "opencode",
-            version: "2.6.7",
+            version: WRITTEN_VERSION,
             model: { name: "example-model", provider: "other-provider" },
           },
           environments: [{ cwd: WORKSPACE }],
@@ -105,7 +111,7 @@ export function foreignDocument(): SessionDocument {
               cost_usd: 0.01,
             },
             end_time: "2026-02-01T08:00:02.000Z",
-            stop_reason: "tool-calls",
+            stop_reason: "tools",
           },
           {
             source: "agent",
@@ -117,7 +123,7 @@ export function foreignDocument(): SessionDocument {
               output_tokens: 0,
             },
             end_time: "2026-02-01T08:00:03.500Z",
-            stop_reason: "error",
+            stop_reason: "errored",
             error: { code: "provider.transport", message: "connection reset" },
           },
           {
@@ -155,7 +161,7 @@ export function foreignDocument(): SessionDocument {
               output_tokens: 3,
             },
             end_time: "2026-02-01T08:00:05.500Z",
-            stop_reason: "stop",
+            stop_reason: "completed",
           },
         ],
       },
@@ -184,7 +190,7 @@ export const FRESH_TRAJECTORY: AtifTrajectory = {
         start_time: "2026-02-01T08:00:00.000Z",
         agent: {
           name: "opencode",
-          version: "2.6.7",
+          version: WRITTEN_VERSION,
           model: { name: "example-model", provider: "anthropic" },
         },
         environments: [{ cwd: WORKSPACE }],
@@ -219,7 +225,7 @@ export const FRESH_TRAJECTORY: AtifTrajectory = {
             output_tokens: 8,
           },
           end_time: "2026-02-01T08:00:02.000Z",
-          stop_reason: "tool-calls",
+          stop_reason: "tools",
         },
         {
           source: "agent",
@@ -232,7 +238,7 @@ export const FRESH_TRAJECTORY: AtifTrajectory = {
             output_tokens: 2,
           },
           end_time: "2026-02-01T08:00:04.000Z",
-          stop_reason: "stop",
+          stop_reason: "completed",
         },
       ],
     },

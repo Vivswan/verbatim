@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { uniq } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import type {
   Action,
@@ -26,9 +27,11 @@ import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { verifiedAt } from "../../contract/records.ts";
+import { stopReasonOf } from "../harness/end-state.ts";
 import {
   type AssistantMessageData,
   attachmentKindOf,
+  BLOBS_DIR,
   type CompactionMessageData,
   type EventSequenceRow,
   HARNESS_NAME,
@@ -53,8 +56,6 @@ import {
 } from "../harness/records.ts";
 import { inlineItemFault } from "../store/record-schema.ts";
 import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
-
-const BLOBS_DIR = "blobs";
 
 // The rows of one open store, by the key each is looked up by; blobFile is the file the store keeps a blob's
 // bytes in, by the hex hash a media reference names.
@@ -339,7 +340,7 @@ function assistantStep(row: MessageRow, parts: readonly PartRow[]): Step {
     ...(actions.length === 0 ? {} : { actions }),
     ...(usage === undefined ? {} : { metrics: usage }),
     ...(time.completed === undefined ? {} : { end_time: isoTime(time.completed) }),
-    ...(finish === undefined ? {} : { stop_reason: finish }),
+    ...(finish === undefined ? {} : { stop_reason: stopReasonOf(finish, actions.length > 0) }),
     ...(error === undefined ? {} : { error: stepError(error) }),
   };
 
@@ -533,7 +534,7 @@ function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
   const blobs = new Map<Sha256Urn, Uint8Array>();
   const sessions = descendants(rows, root);
   const trajectories = sessions.map((row) => convertedTrajectory(rows, row, root.id, blobs));
-  const writtenBy = [...new Set(sessions.map((row) => row.version))];
+  const writtenBy = uniq(sessions.map((row) => row.version));
   const trajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
     // The row's title is the session's as it is the root trajectory's; the times and the rollup are the file's

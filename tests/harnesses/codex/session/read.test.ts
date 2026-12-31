@@ -4,11 +4,26 @@
 // from the extension, a rollout refused for its version alone, or a line out of shape read as if it fit instead of
 // refused by name.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { MediaPart, Step, TextPart } from "../../../../src/atif/document/records.ts";
+import { jsonl } from "js-jsonl";
+import type {
+  MediaPart,
+  Step,
+  TextPart,
+  TrajectoryWithSteps,
+} from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import {
   type ActionExtension,
@@ -21,11 +36,14 @@ import {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { walk } from "../../../../src/harnesses/codex/session/unsupported.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { type SessionDocument, versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   type Line,
+  REVERTED,
+  readFixtureDocument,
   rolloutFileName,
   WORKSPACE,
   withHome,
@@ -35,7 +53,12 @@ import {
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =
-  '{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z","cwd":"/home/example/project","cli_version":"0.179.0","model_provider":"verbatim"}}';
+  '{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z","cwd":"/home/example/project","cli_version":"0.179.0","model_provider":"verbatim","history_mode":"paginated"}}';
+// The same header under a legacy history mode, whose lines Codex numbers none of.
+const LEGACY_META_LINE = META_LINE.replace(
+  '"history_mode":"paginated"',
+  '"history_mode":"legacy"',
+).replace('"ordinal":0,', "");
 const USER_LINE =
   '{"timestamp":"2026-03-04T09:00:00.100Z","ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hi."}]},"metadata":{"history_sequence":1,"sampled_through_sequence":0,"client_authored":false}}';
 
@@ -57,6 +80,7 @@ const LIST_OUTPUT_ROLLOUT = [
       cwd: "/home/example/project",
       cli_version: "0.179.0",
       model_provider: "verbatim",
+      history_mode: "paginated",
     },
   },
   {
@@ -357,6 +381,258 @@ test("a reasoning item is a reasoning part with its signature; a custom tool cal
   expect(texts(steps[4])).toEqual(["Patched."]);
 });
 
+test("a local shell call is an action named local_shell with the exec action as its arguments, answered by the function_call_output of its call id; the reasoning item's null content reads as a summary", async () => {
+  const { steps } = await readFixture("local-shell.jsonl");
+  const response = steps[3];
+  const [reasoning, marker] = response?.content ?? [];
+  const [action] = response?.actions ?? [];
+
+  expect(steps.map((step) => step.source)).toEqual(["system", "system", "user", "agent", "agent"]);
+  expect(reasoning).toEqual({
+    type: "reasoning",
+    reasoning: {
+      text: "**Listing the files**",
+      summarized: true,
+      signature: "ZXhhbXBsZS1zaWduYXR1cmU=",
+    },
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 0 } },
+  });
+  expect(marker).toEqual({ type: "action", action_id: "call_1" });
+  expect(action).toEqual({
+    action_id: "call_1",
+    name: "local_shell",
+    arguments: {
+      type: "exec",
+      command: ["bash", "-lc", "ls"],
+      timeout_ms: null,
+      working_directory: null,
+      env: null,
+      user: null,
+    },
+    output: [{ type: "text", text: "notes.txt\n" }],
+    start_time: "2026-03-04T17:00:01.100Z",
+    end_time: "2026-03-04T17:00:01.300Z",
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        item: 1,
+        output: expect.objectContaining({
+          item: expect.objectContaining({ type: "function_call_output", call_id: "call_1" }),
+        }),
+      },
+    },
+  });
+  expect(response?.metrics?.response_id).toBe("resp_0001");
+  expect(ext<StepExtension>(response).items.map((kept) => kept.item.type)).toEqual([
+    "reasoning",
+    "local_shell_call",
+  ]);
+  expect(texts(steps[4])).toEqual(["One file: notes.txt."]);
+});
+
+// The serializer writes a reasoning item's `encrypted_content` as null when the provider gave none (an Option
+// with no skip on that variant alone), which reads as no signature.
+test("a web search call is an action named web_search with its action as the arguments by variant, never an output or an end; the reasoning item's content array reads as the text and its null signature as none", async () => {
+  const { steps } = await readFixture("web-search.jsonl");
+  const response = steps[3];
+  const [reasoning, first, second, third, answer] = response?.content ?? [];
+
+  expect(steps.map((step) => step.source)).toEqual(["system", "system", "user", "agent"]);
+  expect((reasoning as { reasoning: unknown }).reasoning).toEqual({
+    text: "Searching, then opening the page.",
+  });
+  expect([first, second, third]).toEqual([
+    { type: "action", action_id: "ws_0001" },
+    { type: "action", action_id: "ws_0002" },
+    { type: "action", action_id: "ws_0003" },
+  ]);
+  expect((answer as TextPart).text).toBe("The rollout is JSON Lines, one item per line.");
+  expect(response?.actions).toEqual([
+    {
+      action_id: "ws_0001",
+      name: "web_search",
+      arguments: { type: "search", query: "codex rollout jsonl" },
+      start_time: "2026-03-04T18:00:01.100Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 1 } },
+    },
+    {
+      action_id: "ws_0002",
+      name: "web_search",
+      arguments: { type: "open_page", url: "https://example.com/rollout" },
+      start_time: "2026-03-04T18:00:01.200Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 2 } },
+    },
+    {
+      action_id: "ws_0003",
+      name: "web_search",
+      arguments: { type: "find_in_page", url: "https://example.com/rollout", pattern: "ordinal" },
+      start_time: "2026-03-04T18:00:01.300Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 3 } },
+    },
+  ]);
+  expect(response?.metrics?.response_id).toBe("resp_0001");
+});
+
+// Codex pairs a tool search with its output by a present call_id alone and leaves every provider-run search
+// output (execution server, whatever its id) out of its orphan removal (`normalize.rs`), so such an output is
+// one more item of the response, not its end; an output the harness ran with a call id no call carries is one the
+// reader refuses, as it refuses a function output no call made.
+test("a provider-run tool search output rides on the open response without closing it, whatever its call id; a harness-run one with a call id and no call is refused", async () => {
+  const line = (ordinal: number, payload: string) =>
+    `{"timestamp":"2026-03-04T09:00:0${ordinal}.000Z","ordinal":${ordinal},"type":"response_item","payload":${payload},"metadata":{"history_sequence":${ordinal},"sampled_through_sequence":1,"client_authored":false}}`;
+  const search =
+    '{"type":"tool_search_call","id":"tsc_1","call_id":null,"status":"completed","execution":"server","arguments":{"query":"image"}}';
+  const served =
+    '{"type":"tool_search_output","id":"tso_1","call_id":null,"status":"completed","execution":"server","tools":[]}';
+  const answer =
+    '{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Found one."}]}';
+  const hosted = await readLines([
+    META_LINE,
+    USER_LINE,
+    line(2, search),
+    line(3, served),
+    line(4, answer),
+  ]);
+  const steps = hosted.trajectory.trajectories[0]?.steps ?? [];
+
+  expect(steps.map((step) => step.source)).toEqual(["user", "agent"]);
+  expect(ext<StepExtension>(steps[1]).items.map((kept) => kept.item.type)).toEqual([
+    "tool_search_call",
+    "tool_search_output",
+    "message",
+  ]);
+  expect(texts(steps[1])).toEqual(["Found one."]);
+
+  const stray = served.replace('"call_id":null', '"call_id":"call_9"');
+  const hostedStray = await readLines([
+    META_LINE,
+    USER_LINE,
+    line(2, search),
+    line(3, stray),
+    line(4, answer),
+  ]);
+  expect(
+    ext<StepExtension>(hostedStray.trajectory.trajectories[0]?.steps[1]).items.map(
+      (kept) => kept.item.type,
+    ),
+  ).toEqual(["tool_search_call", "tool_search_output", "message"]);
+
+  // A provider-run output is a response item like any other of the model's: after a counted response it opens
+  // the next, as the writer plans it.
+  const usage =
+    '{"timestamp":"2026-03-04T09:00:02.500Z","ordinal":3,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-000000000009","turn_id":"t","session_id":"00000000-0000-4000-8000-000000000009","root_turn_id":"t","response_id":"resp_1","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}';
+  const opened = await readLines([
+    META_LINE,
+    USER_LINE,
+    line(2, search),
+    usage,
+    line(4, served),
+    line(5, answer),
+  ]);
+  expect(
+    opened.trajectory.trajectories[0]?.steps.map((step) =>
+      ext<StepExtension>(step)?.items.map((kept) => kept.item.type),
+    ),
+  ).toEqual([["message"], ["tool_search_call"], ["tool_search_output", "message"]]);
+
+  const client = stray.replace('"execution":"server"', '"execution":"client"');
+  expect(await refusalOf([META_LINE, USER_LINE, line(2, search), line(3, client)])).toContain(
+    'a tool search output for call "call_9", which no open response made',
+  );
+});
+
+// Codex pairs an output with its call by the output's kind and the call id (`PairKey` in `normalize.rs`): a
+// function output answers a function call or a local shell call under that call id, never a call whose own id
+// happens to match, and a local shell call written with a null call_id is answered by nothing.
+test("a function output pairs by call id, never by an item id: one naming a null-call_id local shell call's item id is an output no call made", async () => {
+  const call =
+    '{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call","id":"call_1","call_id":null,"status":"completed","action":{"type":"exec","command":["ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}';
+  const output =
+    '{"timestamp":"2026-03-04T09:00:02.000Z","ordinal":3,"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"x"},"metadata":{"history_sequence":3,"sampled_through_sequence":1,"client_authored":false}}';
+
+  expect(await refusalOf([META_LINE, USER_LINE, call, output])).toContain(
+    'an output for call "call_1", which no open response made',
+  );
+});
+
+// The kinds Codex 0.179.0 persists that have no ATIF form ride on the record of the step they fall in, no part
+// or action made of them: a configuration_update and an agent_message as bare steps of the harness's, a tool
+// search pair and the model's image generation and compaction items on the response, the output closing it.
+test("the carried kinds read with no part or action: two bare system steps, then a response the tool search output closes, then the response holding the rest", async () => {
+  const { steps } = await readFixture("carried-items.jsonl");
+  const kindsOf = (step: Step | undefined) =>
+    ext<StepExtension>(step)?.items.map((kept) => kept.item.type);
+
+  expect(steps.map((step) => step.source)).toEqual([
+    "system",
+    "system",
+    "user",
+    "system",
+    "system",
+    "agent",
+    "agent",
+  ]);
+  expect(kindsOf(steps[3])).toEqual(["configuration_update"]);
+  expect(kindsOf(steps[4])).toEqual(["agent_message"]);
+  expect([steps[3]?.content, steps[4]?.content]).toEqual([undefined, undefined]);
+  expect(kindsOf(steps[5])).toEqual(["tool_search_call", "tool_search_output"]);
+  expect([steps[5]?.content, steps[5]?.actions]).toEqual([undefined, undefined]);
+  expect(steps[5]?.metrics?.response_id).toBe("resp_0001");
+  expect(kindsOf(steps[6])).toEqual([
+    "image_generation_call",
+    "compaction",
+    "context_compaction",
+    "message",
+  ]);
+  expect(texts(steps[6])).toEqual(["Drew the square."]);
+  expect(steps[6]?.content?.map((part) => ext<PartExtension>(part))).toEqual([{ item: 3 }]);
+  expect(steps[6]?.metrics?.response_id).toBe("resp_0002");
+});
+
+// Codex 0.179.0 records a local shell call and makes no tool call of it (measured: the turn ends without an
+// output; the next request carries an aborted function output the rollout never holds), so the measured shape is
+// an action with no output and no end; a call_id Codex wrote as null leaves the item's own id to name the action.
+test("a local shell call without an output is an action with no end; under a null call_id its item id names the action, and with neither it is refused by path", async () => {
+  const call = (ids: string) =>
+    `{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call",${ids}"status":"completed","action":{"type":"exec","command":["bash","-lc","ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}`;
+  const actionsOf = async (ids: string) =>
+    (await readLines([META_LINE, USER_LINE, call(ids)])).trajectory.trajectories[0]?.steps.at(-1)
+      ?.actions;
+
+  expect(await actionsOf('"id":"lsh_1","call_id":"call_1",')).toEqual([
+    {
+      action_id: "call_1",
+      name: "local_shell",
+      arguments: {
+        type: "exec",
+        command: ["bash", "-lc", "ls"],
+        timeout_ms: null,
+        working_directory: null,
+        env: null,
+        user: null,
+      },
+      start_time: "2026-03-04T09:00:01.000Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 0 } },
+    },
+  ]);
+  expect((await actionsOf('"id":"lsh_1","call_id":null,'))?.map((a) => a.action_id)).toEqual([
+    "lsh_1",
+  ]);
+  expect(await refusalOf([META_LINE, USER_LINE, call('"call_id":null,')])).toContain(
+    "a local_shell_call with no string in call_id or id, so nothing names its action",
+  );
+});
+
+// Codex's `WebSearchCall.id` is an `Option` it leaves out when none, and the schema reads the item without one;
+// the item's id alone names the action, so one without it meets the refusal a local shell call with no id meets.
+test("a web search call without an id is refused by name, as a local shell call with nothing naming its action is", async () => {
+  const search =
+    '{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{"type":"search","query":"codex"}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}';
+
+  expect(await refusalOf([META_LINE, USER_LINE, search])).toContain(
+    "a web_search_call with no string in id, so nothing names its action",
+  );
+});
+
 test("arguments the model wrote as something other than an object read as none, the text kept beside", async () => {
   const { steps } = await readFixture("raw-arguments.jsonl");
   const [action] = steps[3]?.actions ?? [];
@@ -606,21 +882,59 @@ const REFUSALS: readonly {
     lines: [META_LINE, '{"timestamp":"t","ordinal":1,"type":"window_closed","payload":{}}'],
     why: 'the line has a type this plug-in has no shape for: "window_closed"',
   },
+  // Codex numbers every line of a paginated rollout and none of a legacy one (`RolloutOrdinalState`, ordinal.rs);
+  // a line off its header's rule is refused rather than given a place that could sort it away from the file order.
+  {
+    name: "a line without an ordinal under a paginated header",
+    lines: [META_LINE, USER_LINE.replace('"ordinal":1,', "")],
+    why: "no ordinal under a paginated header, where Codex numbers every line",
+  },
+  {
+    name: "a line carrying an ordinal under a legacy header",
+    lines: [LEGACY_META_LINE, USER_LINE],
+    why: "ordinal 1 under a legacy header, where Codex numbers no line",
+  },
+  // The events the replay reads are held to their Rust structs' fields, so a line Codex's loader could not decode
+  // is refused here rather than read as a count of zero or a turn of none (`ThreadRolledBackEvent.num_turns` a u32).
+  {
+    name: "a rollback event whose count is no u32",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":"one"}}',
+    ],
+    why: "payload.num_turns must be integer",
+  },
+  {
+    name: "a user message event without its message",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"event_msg","payload":{"type":"user_message"}}',
+    ],
+    why: 'payload lacks "message"',
+  },
+  {
+    name: "a turn start event without its turn id",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"event_msg","payload":{"type":"task_started"}}',
+    ],
+    why: 'payload lacks "turn_id"',
+  },
   {
     name: "a compaction whose kept history holds an item of an unknown kind",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"m","window_id":"w","window_number":1,"replacement_history":[{"type":"web_search_call"}]}}',
+      '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"m","window_id":"w","window_number":1,"replacement_history":[{"type":"compaction_trigger"}]}}',
     ],
-    why: 'payload.replacement_history.0 has a type this plug-in has no shape for: "web_search_call"',
+    why: 'payload.replacement_history.0 has a type this plug-in has no shape for: "compaction_trigger"',
   },
   {
     name: "an item type this plug-in has no shape for",
     lines: [
       META_LINE,
-      USER_LINE.replace('"type":"message","role":"user"', '"type":"web_search_call"'),
+      USER_LINE.replace('"type":"message","role":"user"', '"type":"compaction_trigger"'),
     ],
-    why: 'payload has a type this plug-in has no shape for: "web_search_call"',
+    why: 'payload has a type this plug-in has no shape for: "compaction_trigger"',
   },
   {
     name: "a message whose content is not a list",
@@ -700,9 +1014,9 @@ const REFUSALS: readonly {
     name: "another version's line out of shape, that version and the verified one named",
     lines: [
       META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.178.0"'),
-      USER_LINE.replace('"type":"message","role":"user"', '"type":"web_search_call"'),
+      USER_LINE.replace('"type":"message","role":"user"', '"type":"compaction_trigger"'),
     ],
-    why: `payload has a type this plug-in has no shape for: "web_search_call"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
+    why: `payload has a type this plug-in has no shape for: "compaction_trigger"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
   },
   {
     name: "a turn context without a model",
@@ -868,6 +1182,30 @@ test("a rollout written by another version reads, carries that version, and is n
   expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
 });
 
+// Codex numbers lines under a paginated history_mode alone and its decoder takes a line without an ordinal
+// (`decode_rollout_line`, `Option<u64>`), so a legacy-mode rollout resumes with none; the reader places each such
+// line after the one before it, which is where the writer puts it back.
+test("a legacy-mode rollout with no ordinal on any line reads, each kept line placed after the one before it", async () => {
+  const document = await readFixtureDocument("legacy.jsonl");
+  const data = document.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const agent = steps.find((step) => step.source === "agent");
+  const own = extensionOf<StepExtension>(agent as Step);
+
+  expect(data.rollout.meta.payload.history_mode).toBe("legacy");
+  expect(data.rollout.meta.ordinal).toBe(0);
+  expect(data.rollout.lines.map((line) => [line.type, line.ordinal])).toEqual([
+    ["event_msg", 1],
+    ["turn_context", 2],
+    ["event_msg", 6],
+    ["event_msg", 7],
+  ]);
+  expect(steps.map((step) => step.source)).toEqual(["user", "agent"]);
+  expect(own?.items.map((kept) => kept.line.ordinal)).toEqual([4]);
+  expect(own?.usage?.line.ordinal).toBe(5);
+  expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
+});
+
 test("a header out of shape names its own version, and a second header its own", async () => {
   const noCwd = META_LINE.replace('"cwd":"/home/example/project",', "").replace(
     '"cli_version":"0.179.0"',
@@ -902,4 +1240,475 @@ test("a header out of shape names its own version, and a second header its own",
   expect(await refusalOf([META_LINE, second.replace(',"cli_version":"0.177.0"', "")])).toContain(
     `payload lacks "cli_version"; this plug-in is verified at ${CODEX_VERSION}`,
   );
+});
+
+// Codex 0.179.0's `thread/revert` writes a new rollout, `rollout-<stamp>-<thread id>_<rollout id>.jsonl`, whose
+// header's `history_base` names the retained prefix of the earlier rollout (rollout_lineage.rs at the tag): the
+// thread's history is that prefix and the new file's own lines, the reverted tail unread. A reader that took the
+// child alone would lose the first turn; one that took the base alone would keep the reverted one.
+// The base a day before the child, as Codex lays a thread whose revert came the next day: a lookup reading the
+// child's directory alone would miss it.
+const PAIR_HOME_DAYS = {
+  base: join("sessions", "2026", "03", "03"),
+  child: join("sessions", "2026", "03", "04"),
+} as const;
+
+/**
+ * The pair laid under a home as Codex lays it, each line of a file edited by `edit` when given, the child's
+ * `end_byte_offset` following the base as laid (an edit of the base's header moves its bytes), so a case tests the
+ * fault it names; the two paths.
+ */
+function layPair(
+  home: string,
+  edit: Partial<Record<"base" | "child", (line: Record<string, unknown>) => unknown>> = {},
+  names: { readonly base?: string; readonly child?: string } = {},
+): { readonly base: string; readonly child: string } {
+  for (const day of Object.values(PAIR_HOME_DAYS)) mkdirSync(join(home, day), { recursive: true });
+  const written = jsonl.parse<Record<string, unknown>>(
+    readFileSync(join(REVERTED.dir, REVERTED.base), "utf8"),
+  );
+  const base = written.map(
+    (line) => (edit.base === undefined ? line : edit.base(line)) as Record<string, unknown>,
+  );
+  // The retained prefix is the header and the lines the fixture numbers before the cut, whatever the header's own
+  // ordinal and whatever the edit made of the lines (one strips the ordinals; the prefix is the same lines).
+  const retained = base.filter((_, k) => k === 0 || (written[k]?.ordinal as number) < REVERTED.cut);
+  const offset = Buffer.byteLength(`${jsonl.stringify(retained)}\n`);
+  const child = jsonl
+    .parse<Record<string, unknown>>(readFileSync(join(REVERTED.dir, REVERTED.child), "utf8"))
+    .map((line, index) => (index === 0 ? editHistoryBase(line, { end_byte_offset: offset }) : line))
+    .map((line) => (edit.child === undefined ? line : edit.child(line)) as Record<string, unknown>);
+  const laid = {
+    base: join(home, PAIR_HOME_DAYS.base, names.base ?? REVERTED.base),
+    child: join(home, PAIR_HOME_DAYS.child, names.child ?? REVERTED.child),
+  };
+  writeFileSync(laid.base, `${jsonl.stringify(base)}\n`);
+  writeFileSync(laid.child, `${jsonl.stringify(child)}\n`);
+
+  return laid;
+}
+
+test("a reverted rollout reads as its base's retained prefix and its own lines, one trajectory, the reverted turn absent; the base alone reads with it", async () => {
+  const child = await read(join(REVERTED.dir, REVERTED.child));
+  const [trajectory] = child.trajectory.trajectories;
+  const steps = trajectory?.steps ?? [];
+  const data = child.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
+
+  expect(steps.map((step) => step.source)).toEqual([
+    "system",
+    "system",
+    "user",
+    "agent",
+    "user",
+    "agent",
+  ]);
+  expect(steps.flatMap(texts)).toEqual(
+    expect.arrayContaining([
+      "First question.",
+      "First answer.",
+      "Third question.",
+      "Third answer.",
+    ]),
+  );
+  expect(steps.flatMap(texts)).not.toContain("Second question.");
+  expect(
+    steps.flatMap((step) => ext<StepExtension>(step)?.items.map((kept) => kept.line.ordinal)),
+  ).toEqual([1, 4, 6, 7, 11, 12]);
+  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([2, 3, 5, 10]);
+  expect(data.rollout.file).toBe(REVERTED.child);
+  expect(data.rollout.meta.ordinal).toBe(REVERTED.cut);
+  expect(data.rollout.meta.payload.history_base).toEqual({
+    thread_id: REVERTED.thread,
+    end_ordinal_exclusive: REVERTED.cut,
+    end_byte_offset: REVERTED.offset,
+  });
+  expect(data.rollout.ancestors?.map((ancestor) => [ancestor.file, ancestor.meta.ordinal])).toEqual(
+    [[REVERTED.base, 0]],
+  );
+  // The thread starts where its base did; the model is the last turn context's, the third turn's, not the
+  // reverted second turn's.
+  expect(trajectory?.trajectory.start_time).toBe("2026-03-04T12:00:00.000Z");
+  expect(trajectory?.trajectory.agent.model).toEqual({
+    name: "example-model",
+    provider: "verbatim",
+  });
+  expect(trajectory?.session_id).toBe(REVERTED.thread);
+  expect(child.writtenBy).toEqual(["0.179.0"]);
+
+  const base = await read(join(REVERTED.dir, REVERTED.base));
+  const baseSteps = base.trajectory.trajectories[0]?.steps ?? [];
+  const baseData = base.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
+
+  expect(baseSteps.flatMap(texts)).toContain("Second question.");
+  expect(baseSteps.flatMap(texts)).not.toContain("Third question.");
+  expect(base.trajectory.trajectories[0]?.trajectory.agent.model?.name).toBe("example-model-2");
+  expect(baseData.rollout.ancestors).toBeUndefined();
+});
+
+// Codex reads the base up to the offset and never past it (model_context.rs), so a tail no reader could parse,
+// or a base shorter than the offset says, must not change what the child reads.
+test("the base is read up to end_byte_offset alone: a tail that is no JSON leaves the child readable, a compressed base is refused by name", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  const laid = layPair(home.path);
+  const prefix = readFileSync(laid.base).subarray(0, REVERTED.offset);
+  writeFileSync(laid.base, Buffer.concat([prefix, Buffer.from('{not json\n{"half":')]));
+  const document = await read(laid.child);
+
+  expect(document.trajectory.trajectories[0]?.steps.flatMap(texts)).toContain("Third question.");
+
+  renameSync(laid.base, `${laid.base}.zst`);
+  await expect(read(laid.child)).rejects.toThrow(".jsonl.zst");
+});
+
+// Codex reads a named thread from archived storage when the active sessions hold none of it
+// (`thread_rollout_resolver.rs`): a home read of the active tree alone would give nothing for an archived thread,
+// over which the launcher would seed a new one.
+test("a reverted rollout held under archived_sessions alone reads by the thread id", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  layPair(home.path);
+  renameSync(join(home.path, "sessions"), join(home.path, "archived_sessions"));
+
+  const byId = await harness.session.read(home.path, REVERTED.thread);
+
+  const read = byId?.trajectory.trajectories[0]?.steps.flatMap(texts);
+  expect(read).toContain("Third question.");
+  expect(read).not.toContain("Second question.");
+});
+
+// Codex backfills each file of a lineage on its own, the newest last (`extract.rs` in the state crate), so the
+// provider is the newest file's: a pair whose base held the only owned settings event resumed under the child
+// header's provider (measured on 0.179.0, GAPS `model-provider`); a reader taking the base's gave the wrong one.
+test("a reverted rollout's provider is the newest file's, the base's header not read for it", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  const laid = layPair(home.path, {
+    base: (line) =>
+      line.type === "session_meta"
+        ? { ...line, payload: { ...(line.payload as object), model_provider: "base-provider" } }
+        : line,
+  });
+
+  const document = await read(laid.child);
+
+  expect(document.trajectory.trajectories[0]?.trajectory.agent.model?.provider).toBe("verbatim");
+});
+
+test("a reverted rollout under a home reads through the home's sessions tree, the thread read by its id to the newest rollout", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+  const laid = layPair(home.path);
+  const byPath = await read(laid.child);
+  const byId = await harness.session.read(home.path, REVERTED.thread);
+
+  expect(byId).toBeDefined();
+  expect(byId?.trajectory.trajectories[0]?.steps.flatMap(texts)).toEqual(
+    byPath.trajectory.trajectories[0]?.steps.flatMap(texts),
+  );
+  expect(byId?.trajectory.trajectories[0]?.steps.flatMap(texts)).toContain("Third question.");
+});
+
+// Each refusal names the file and what the base does not give: the retained prefix is the base's bytes before the
+// offset, which must end a line whose ordinal is the last before the cut, in a paginated rollout of this thread.
+const LINEAGE_REFUSALS: readonly {
+  readonly name: string;
+  readonly base?: (line: Record<string, unknown>) => unknown;
+  readonly child?: (line: Record<string, unknown>) => unknown;
+  readonly names?: { readonly base?: string; readonly child?: string };
+  readonly why: string;
+}[] = [
+  {
+    name: "a base no file under the home carries the rollout id of",
+    names: { base: REVERTED.base.replace("000011.jsonl", "000099.jsonl") },
+    why: `no rollout ${REVERTED.thread}`,
+  },
+  {
+    name: "an offset that ends inside a line",
+    child: (line) =>
+      line.type === "session_meta"
+        ? editHistoryBase(line, { end_byte_offset: REVERTED.offset - 1 })
+        : line,
+    why: `end_byte_offset ${REVERTED.offset - 1}`,
+  },
+  {
+    // The header continues at the cut (ordinal 8), so the base's retained lines are examined: nine lines end at
+    // ordinal 8 where a cut at 8 names 7 as the last retained.
+    name: "a cut whose ordinal and offset name different prefixes",
+    child: (line) =>
+      line.type === "session_meta"
+        ? { ...editHistoryBase(line, { end_ordinal_exclusive: 8 }), ordinal: 8 }
+        : line,
+    why: "end_ordinal_exclusive 8 names 7",
+  },
+  {
+    name: "a cut past the base's retained lines",
+    child: (line) =>
+      line.type === "session_meta"
+        ? { ...editHistoryBase(line, { end_ordinal_exclusive: 10 }), ordinal: 10 }
+        : { ...line, ordinal: (line.ordinal as number) + 1 },
+    why: "end_ordinal_exclusive 10 names 9",
+  },
+  {
+    // The base's own header numbered at the cut, its lines before it: the header is not retained either.
+    name: "a base whose header is at the cut",
+    base: (line) => (line.type === "session_meta" ? { ...line, ordinal: 9 } : line),
+    why: "header ordinal 9 is not before end_ordinal_exclusive 9",
+  },
+  {
+    name: "a base that ends before the offset",
+    child: (line) =>
+      line.type === "session_meta" ? editHistoryBase(line, { end_byte_offset: 10_000_000 }) : line,
+    why: "before end_byte_offset 10000000",
+  },
+  {
+    name: "a child whose own lines do not continue past the cut",
+    child: (line) => (line.type === "turn_context" ? { ...line, ordinal: 4 } : line),
+    why: "ordinal 4",
+  },
+  {
+    // A legacy base numbers no line (the reader refuses a numbered one under that header first), so its lines are
+    // laid as Codex lays them, and the lineage check is the one that refuses it.
+    name: "a base that is not paginated",
+    base: ({ ordinal: _, ...line }) =>
+      line.type === "session_meta"
+        ? { ...line, payload: { ...(line.payload as object), history_mode: "legacy" } }
+        : line,
+    why: "history_mode",
+  },
+  {
+    name: "a base of another thread, a fork's",
+    base: (line) =>
+      line.type === "session_meta"
+        ? {
+            ...line,
+            payload: {
+              ...(line.payload as object),
+              id: "00000000-0000-4000-8000-000000000098",
+              session_id: "00000000-0000-4000-8000-000000000098",
+            },
+          }
+        : line,
+    why: "another thread",
+  },
+  {
+    name: "a base naming the child as its own base, a cycle",
+    base: (line) =>
+      line.type === "session_meta"
+        ? editHistoryBase(line, {
+            thread_id: REVERTED.rollout,
+            end_ordinal_exclusive: 1,
+            end_byte_offset: 10,
+          })
+        : line,
+    why: "cycle",
+  },
+];
+
+function editHistoryBase(
+  line: Record<string, unknown>,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  const payload = line.payload as Record<string, unknown>;
+  const base = (payload.history_base as Record<string, unknown> | undefined) ?? {};
+
+  return { ...line, payload: { ...payload, history_base: { ...base, ...fields } } };
+}
+
+test.each(LINEAGE_REFUSALS)(
+  "a lineage the base does not give is refused by name: $name",
+  async ({ base, child, names, why }) => {
+    using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-lineage-"));
+    const laid = layPair(home.path, { base, child }, names);
+
+    await expect(read(laid.child)).rejects.toThrow(why);
+  },
+);
+
+// A rollout of one turn whose response is one assistant message carrying `item` beside its content, hand-written in
+// the hub's shape (a Responses status on the last item, and `incomplete_details` beside an incomplete one), then
+// the event lines given; the first turn_context and the user line as every fixture has them.
+function endedRollout(
+  item: Record<string, unknown>,
+  events: readonly Record<string, unknown>[],
+): string[] {
+  const envelope = { history_sequence: 0, sampled_through_sequence: 0, client_authored: false };
+  const rows = [
+    JSON.parse(META_LINE),
+    {
+      timestamp: "2026-03-04T09:00:00.050Z",
+      ordinal: 1,
+      type: "event_msg",
+      payload: { type: "task_started", turn_id: "t1", root_turn_id: "t1" },
+    },
+    {
+      timestamp: "2026-03-04T09:00:00.100Z",
+      ordinal: 2,
+      type: "turn_context",
+      payload: {
+        turn_id: "t1",
+        root_turn_id: "t1",
+        cwd: "/home/example/project",
+        model: "example-model",
+      },
+    },
+    {
+      timestamp: "2026-03-04T09:00:00.200Z",
+      ordinal: 3,
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "msg_u",
+        role: "user",
+        content: [{ type: "input_text", text: "Hi." }],
+      },
+      metadata: { ...envelope, history_sequence: 1 },
+    },
+    {
+      timestamp: "2026-03-04T09:00:01.000Z",
+      ordinal: 4,
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "msg_a",
+        role: "assistant",
+        content: [{ type: "output_text", text: "Hello." }],
+        ...item,
+      },
+      metadata: { ...envelope, history_sequence: 2, sampled_through_sequence: 1 },
+    },
+    ...events.map((payload, index) => ({
+      timestamp: `2026-03-04T09:00:02.${String(index).padStart(3, "0")}Z`,
+      ordinal: 5 + index,
+      type: "event_msg",
+      payload,
+    })),
+  ];
+
+  return rows.map((row) => JSON.stringify(row));
+}
+
+// The hub's nine hand-written rollout endings: the last message item's status, completed, incomplete, incomplete
+// with its reason, failed, cancelled, in_progress, paused, queued, and none (the Responses API itself gives an item
+// in_progress, completed or incomplete alone). Each reads to its own stop reason, ATIF's word where one fits (GAPS
+// `end-state`), and the status a caller sees is the file's derivation from it.
+const ENDINGS: readonly (readonly [Record<string, unknown>, string | undefined, string])[] = [
+  [{ status: "completed" }, "completed", "completed"],
+  [{ status: "incomplete" }, "incomplete", "running"],
+  [
+    { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+    "max_tokens",
+    "failed",
+  ],
+  [{ status: "failed" }, "errored", "failed"],
+  [{ status: "cancelled" }, "cancelled", "cancelled"],
+  [{ status: "in_progress" }, "in_progress", "running"],
+  [{ status: "paused" }, "paused", "running"],
+  [{ status: "queued" }, "queued", "running"],
+  [{}, undefined, "running"],
+];
+
+test("a rollout whose last message ends completed, incomplete, incomplete with max_output_tokens, failed, cancelled, in_progress, paused, queued, or with no status reads to its own stop reason, and the status derives from each", async () => {
+  const read = await Promise.all(
+    ENDINGS.map(async ([item]) => {
+      const document = await readLines(endedRollout(item, []));
+      const hydrated = hydrate(document.trajectory).trajectories[0];
+
+      return [hydrated?.steps.at(-1)?.stop_reason, hydrated?.trajectory.status] as const;
+    }),
+  );
+
+  expect(read).toEqual(ENDINGS.map(([, stop, status]) => [stop, status]));
+  expect(new Set(read.map(([stop]) => stop)).size).toBe(ENDINGS.length);
+});
+
+test("a response whose last item is a call reads as tools, one whose last item is a message as completed, and the item's own status stays under the step's record", async () => {
+  const { steps } = await readFixture("tool-calls.jsonl");
+  const agent = steps.filter((step) => step.source === "agent");
+
+  expect(agent.map((step) => step.stop_reason)).toEqual(["tools", "tools", "tools", "completed"]);
+  expect(ext<StepExtension>(agent[0]).items.at(-1)?.item).toMatchObject({
+    type: "function_call",
+    status: "completed",
+  });
+});
+
+test("the last turn's end event is the trajectory's status and error: task_complete completed, with an error failed or context_limit, turn_aborted cancelled, a turn still open none", async () => {
+  const endOf = async (events: readonly Record<string, unknown>[]) => {
+    const { trajectory } = (await readLines(endedRollout({ status: "completed" }, events)))
+      .trajectory.trajectories[0] as TrajectoryWithSteps;
+
+    return [trajectory.status, trajectory.error] as const;
+  };
+  const complete = { type: "task_complete", turn_id: "t1", last_agent_message: "Hello." };
+  const started = { type: "task_started", turn_id: "t2", root_turn_id: "t2" };
+
+  expect(await endOf([complete])).toEqual(["completed", undefined]);
+  expect(
+    await endOf([
+      {
+        ...complete,
+        error: { message: "context exceeded", codex_error_info: "context_window_exceeded" },
+      },
+    ]),
+  ).toEqual(["context_limit", { code: "context_window_exceeded", message: "context exceeded" }]);
+  expect(
+    await endOf([
+      {
+        ...complete,
+        error: {
+          message: "connection failed",
+          codex_error_info: { http_connection_failed: { http_status_code: 502 } },
+        },
+      },
+    ]),
+  ).toEqual(["failed", { code: "http_connection_failed", message: "connection failed" }]);
+  expect(await endOf([{ ...complete, error: { message: "it broke" } }])).toEqual([
+    "failed",
+    { message: "it broke" },
+  ]);
+  expect(await endOf([{ type: "turn_aborted", turn_id: "t1", reason: "interrupted" }])).toEqual([
+    "cancelled",
+    undefined,
+  ]);
+  expect(
+    await endOf([
+      {
+        type: "turn_aborted",
+        turn_id: "t1",
+        reason: "replaced",
+        error: { message: "steered", codex_error_info: "other" },
+      },
+    ]),
+  ).toEqual(["cancelled", { code: "other", message: "steered" }]);
+  expect(await endOf([complete, started])).toEqual([undefined, undefined]);
+  expect(await endOf([])).toEqual([undefined, undefined]);
+  // A fixture with no task_started line at all keeps the file's derivation.
+  expect((await readFixture("compaction.jsonl")).trajectory.trajectory.status).toBeUndefined();
+  expect((await readFixture("text-turn.jsonl")).trajectory.trajectory.status).toBe("completed");
+});
+
+// The Responses API and Codex both allow a function call without a status (models.rs at rust-v0.179.0 makes it
+// optional); a response that ends in such a call still stopped to call tools.
+test("a final function call with no status reads as tools, and an incomplete item's unmapped reason reads as incomplete", async () => {
+  const lines = readFileSync(join(FIXTURES, "tool-calls.jsonl"), "utf8").trim().split("\n");
+  const stripped = lines.map((line) => {
+    const row = JSON.parse(line) as {
+      payload?: { type?: string; call_id?: string; status?: string };
+    };
+    if (row.payload?.type !== "function_call" || row.payload.call_id !== "call_1") return line;
+
+    const { status: _status, ...payload } = row.payload;
+
+    return JSON.stringify({ ...row, payload });
+  });
+  const document = await readLines(stripped);
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  expect(steps.filter((step) => step.source === "agent").map((step) => step.stop_reason)).toEqual([
+    "tools",
+    "tools",
+    "tools",
+    "completed",
+  ]);
+
+  const unmapped = await readLines(
+    endedRollout({ status: "incomplete", incomplete_details: { reason: "max_messages" } }, []),
+  );
+  expect(unmapped.trajectory.trajectories[0]?.steps.at(-1)?.stop_reason).toBe("incomplete");
 });

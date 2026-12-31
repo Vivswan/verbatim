@@ -1,12 +1,15 @@
 // Shared by the antigravity tests: the fixture paths, a scratch directory removed on every path, the fixture
-// database built into it, the profile filled as the derive is handed it, and the record extensions stripped from a
-// document so the ATIF fields can be compared on their own.
-import { mkdtempDisposableSync } from "node:fs";
+// database built into it, a hand-authored ATIF fixture parsed, the profile filled as the derive is handed it, the
+// record extensions stripped from a document so the ATIF fields can be compared on their own, and a document with
+// its steps replaced.
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { updateIn } from "@thi.ng/paths";
 import { modelOf } from "../../../../src/atif/document/model.ts";
-import type { AtifTrajectory, Extensible } from "../../../../src/atif/document/records.ts";
+import type { AtifTrajectory, Extensible, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type {
   Conversation,
@@ -44,6 +47,13 @@ export function fixtureDb(dir: string): string {
   buildFixture(CONVERSATION, path);
 
   return path;
+}
+
+/** A hand-authored ATIF fixture under tests/fixtures/atif, parsed, with no blobs. */
+export function fromAtifFixture(name: string): SessionDocument {
+  const text = readFileSync(join(import.meta.dir, "../../../fixtures/atif", name), "utf8");
+
+  return { trajectory: parseAtifV2(text).document, blobs: new Map() };
 }
 
 /** The hand-authored profile fixture, its prompt, tools, and compaction instruction text written by hand, under the current probe digest so it reads as current. */
@@ -175,4 +185,90 @@ export function respellings(time: string): string[] {
   if (unfractioned !== time) spellings.push(unfractioned);
 
   return spellings;
+}
+
+/** The document with its one trajectory's steps replaced by what `edit` makes of a copy of them, the rest as given. */
+export function withSteps(
+  document: SessionDocument,
+  edit: (steps: Step[]) => Step[],
+): SessionDocument {
+  if (document.trajectory.trajectories[0] === undefined)
+    throw new Error("the fixture has no trajectory");
+
+  return updateIn(document, ["trajectory", "trajectories", 0, "steps"], (steps) =>
+    edit([...steps]),
+  );
+}
+
+/** A captured request an older checkpoint stored with media beside its text, as agy keeps one. */
+export const CAPTURED_WITH_MEDIA = {
+  text: "One more turn.",
+  media: [{ mime_type: "image/png", uri: "file:///home/user/project/pic.png" }],
+};
+
+/**
+ * The fixture with a bare `/compact` user step and the checkpoint it made, as agy 1.6.5 stored them: the
+ * checkpoint's captured requests list the fixture's two user texts, the second with media, and the bare turn.
+ */
+export function withStoredCompact(fixture: Conversation): Conversation {
+  const lastUser = fixture.steps[6];
+  if (lastUser?.payload.user_input === undefined) throw new Error("the fixture changed shape");
+
+  const compactTurn: Conversation["steps"][number] = {
+    ...lastUser,
+    columns: { ...lastUser.columns, idx: 13 },
+    payload: {
+      ...lastUser.payload,
+      user_input: {
+        ...lastUser.payload.user_input,
+        user_response: "/compact",
+        items: [{ text: "/compact", chunk: "text" }],
+      },
+    },
+  };
+  const checkpoint: Conversation["steps"][number] = {
+    columns: { idx: 14, step_format: 0, has_subtrajectory: 0 },
+    payload: {
+      type: "CORTEX_STEP_TYPE_CHECKPOINT",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        created_at: { seconds: "1767225800" },
+        source: "CORTEX_STEP_SOURCE_SYSTEM",
+        model_usage: { model: "MODEL_PLACEHOLDER_M341", input_tokens: "1200", output_tokens: "9" },
+      },
+      checkpoint: {
+        session_summary: "<summary>Stored with a bare compact entry.</summary>",
+        included_step_index_end: 14,
+        captured_user_requests: [
+          { text: "Read notes.txt, then the missing one." },
+          CAPTURED_WITH_MEDIA,
+          { text: "/compact" },
+        ],
+      },
+    },
+  };
+
+  return { ...fixture, steps: [...fixture.steps, compactTurn, checkpoint] };
+}
+
+/**
+ * The fixture with a bare `/compact` user step and a checkpoint step whose body is `body`: absent, as a record of
+ * the checkpoint type and no `checkpoint` field, or whatever is given; what such a checkpoint stored is nothing.
+ */
+export function withBodiedCompact(
+  fixture: Conversation,
+  body: Conversation["steps"][number]["payload"]["checkpoint"],
+): Conversation {
+  const stored = withStoredCompact(fixture);
+  const checkpoint = stored.steps.at(-1);
+  if (checkpoint === undefined) throw new Error("the fixture changed shape");
+  const { checkpoint: _stored, ...payload } = checkpoint.payload;
+
+  return {
+    ...stored,
+    steps: [
+      ...stored.steps.slice(0, -1),
+      { ...checkpoint, payload: body === undefined ? payload : { ...payload, checkpoint: body } },
+    ],
+  };
 }

@@ -50,6 +50,18 @@ export function keptRollout(document: SessionDocument): {
   return { path: ["extensions", index, "extension", "data", "rollout"], lines: rollout.lines };
 }
 
+/** The path to the state of the document's first full world_state line, or of its first partial one. */
+export function worldStatePath(document: SessionDocument, full: boolean): (string | number)[] {
+  const { path, lines } = keptRollout(document);
+  const index = lines.findIndex(
+    (line) => line.type === "world_state" && line.payload.full === full,
+  );
+  if (index < 0)
+    throw new Error(`the document keeps no ${full ? "full" : "partial"} world_state line`);
+
+  return [...path, "lines", index, "payload", "state"];
+}
+
 export const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
 
 /** Whether `id` is `prefix` followed by a UUID the library accepts, of the given version. */

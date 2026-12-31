@@ -1,0 +1,243 @@
+// `verify` is the one command a user points at a harness's own session file: a step that crashed instead of
+// reading as a row, a failure hidden behind a later step's success, one file's refusal aborting the files after
+// it, or exit 0 over a failed row would each hide what the owner asked to see. The example runs the whole chain
+// green; a codex rollout under a planted profile, with no binary to be had, shows the rows up to the check that
+// cannot run.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { VERIFY_STEPS, type VerifyResult } from "../../../src/api/index.ts";
+import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { cacheRoot } from "../../../src/profile/store/records.ts";
+import { writeProfile } from "../../../src/profile/store/store.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import type { SuiteFixture } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { exampleSessionFile, fixture } from "../app/fixture.ts";
+import { verbatim, verbatimWith } from "../app/run.ts";
+
+const CODEX_ROLLOUT = resolve(import.meta.dir, "../../fixtures/sessions/codex/text-turn.jsonl");
+const CODEX = "codex@0.179.0";
+// A registry nothing answers at, so a binary fetched for the check fails at once instead of downloading.
+const NO_REGISTRY = { VERBATIM_NPM_REGISTRY: "http://127.0.0.1:1" };
+
+let fx: SuiteFixture;
+// The example's own session file, written by `to` from the fresh suite member.
+let raw: string;
+
+function outcomesOf(result: VerifyResult): [string, string][] {
+  return VERIFY_STEPS.map((step) => [step, result.steps[step].outcome]);
+}
+
+beforeAll(async () => {
+  fx = await fixture();
+  raw = await exampleSessionFile(fx);
+  // The rollout names `example-model`, so the planted profile is stored under that string, the one `to` reads;
+  // the fixture profile carries the current probe digest, so no step rebuilds it.
+  const profile = fixtureProfile(harnessNamed("codex"));
+  await writeProfile(cacheRoot(process.env), { ...profile, model: "example-model" });
+}, BUILD_CAP);
+
+afterAll(async () => {
+  await fx[Symbol.asyncDispose]();
+});
+
+test(
+  "the example's own session file runs every step green, the table has the five rows with their counts, the homes stay under --out-dir in the default layout, and the exit is 0",
+  async () => {
+    const out = join(fx.work, "kept");
+
+    const outcome = await verbatim("verify", "example", raw, "--out-dir", out);
+
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toMatch(
+      new RegExp(
+        `^${RegExp.escape(raw)} \\(example@1\\.0\\.0\\)\n` +
+          "  lay      ok       laid\n" +
+          "  from     ok       1 trajectories, \\d+ steps\n" +
+          "  to       ok       0 dropped\n" +
+          "  derived  ok       \\d+ messages\n" +
+          "  check    ok       no remainder\n$",
+      ),
+    );
+    const kept = join(out, basename(raw));
+    expect(existsSync(join(kept, "source-home", ".example", "sessions", "probe-fresh.json"))).toBe(
+      true,
+    );
+    expect(existsSync(join(kept, "session.atif.jsonl"))).toBe(true);
+    expect(existsSync(join(kept, "target-home", ".example", "sessions", "probe-fresh.json"))).toBe(
+      true,
+    );
+  },
+  BUILD_CAP,
+);
+
+test(
+  "--json gives one record per file with the five verdicts, what to wrote on its row, and a layout whose temp root is gone once the run ends",
+  async () => {
+    const outcome = await verbatim("verify", "example", raw, "--json");
+
+    expect(outcome.code).toBe(0);
+    const [result, ...rest] = JSON.parse(outcome.stdout) as VerifyResult[];
+    expect(rest).toEqual([]);
+    expect(result?.file).toBe(raw);
+    expect(outcomesOf(result as VerifyResult)).toEqual([
+      ["lay", "ok"],
+      ["from", "ok"],
+      ["to", "ok"],
+      ["derived", "ok"],
+      ["check", "ok"],
+    ]);
+    expect(result?.steps.to).toMatchObject({
+      outcome: "ok",
+      written: { sessionId: "probe-fresh" },
+    });
+    expect(result?.layout.target.home).toBe(result?.layout.target.userHome);
+    expect(existsSync(result?.layout.root ?? "")).toBe(false);
+  },
+  BUILD_CAP,
+);
+
+// A real harness's rollout under its hand-authored profile, with no binary installed or fetchable: the rows up to
+// the check are verdicts of their own, and the check that cannot run is a row with a class, not a crash.
+test(
+  "a codex rollout lays, reads, writes, and derives under the planted profile, and the check that cannot get a binary is a failed row with a class",
+  async () => {
+    const outcome = await verbatimWith(NO_REGISTRY, "verify", CODEX, CODEX_ROLLOUT, "--json");
+
+    expect(outcome.code).toBe(1);
+    const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
+    expect(outcomesOf(result as VerifyResult)).toEqual([
+      ["lay", "ok"],
+      ["from", "ok"],
+      ["to", "ok"],
+      ["derived", "ok"],
+      ["check", "failed"],
+    ]);
+    expect(result?.steps.check).toMatchObject({
+      outcome: "failed",
+      class: expect.stringMatching(/Error$/),
+    });
+    expect(result?.steps.from).toMatchObject({ outcome: "ok", note: "1 trajectories, 4 steps" });
+  },
+  BUILD_CAP,
+);
+
+test(
+  "--model naming a model with no profile leaves to green under the trajectory's, and derived is the row that fails",
+  async () => {
+    const outcome = await verbatimWith(
+      NO_REGISTRY,
+      "verify",
+      CODEX,
+      CODEX_ROLLOUT,
+      "--json",
+      "--model",
+      "another-model",
+    );
+
+    expect(outcome.code).toBe(1);
+    const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
+    expect(result?.model).toBe("another-model");
+    expect(outcomesOf(result as VerifyResult)).toEqual([
+      ["lay", "ok"],
+      ["from", "ok"],
+      ["to", "ok"],
+      ["derived", "failed"],
+      ["check", "failed"],
+    ]);
+  },
+  BUILD_CAP,
+);
+
+test(
+  "an --out-dir folder that already holds something is a failed lay row, so no earlier run's session is read as this file's",
+  async () => {
+    const out = join(fx.work, "kept-before");
+    const folder = join(out, basename(raw));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "stale"), "");
+
+    const outcome = await verbatim("verify", "example", raw, "--out-dir", out, "--json");
+
+    expect(outcome.code).toBe(1);
+    const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
+    expect(result?.steps.lay).toMatchObject({
+      outcome: "failed",
+      class: "Error",
+      detail: expect.stringContaining("is not empty"),
+    });
+    expect(outcomesOf(result as VerifyResult).slice(1)).toEqual(
+      ["from", "to", "derived", "check"].map((step) => [step, "skipped"]),
+    );
+    expect(existsSync(join(folder, "source-home"))).toBe(false);
+    expect(existsSync(join(folder, "stale"))).toBe(true);
+  },
+  BUILD_CAP,
+);
+
+test(
+  "an --out-dir that is a regular file is a failed lay row, not a crash",
+  async () => {
+    const blocker = join(fx.work, "blocker");
+    writeFileSync(blocker, "");
+
+    const outcome = await verbatim("verify", "example", raw, "--out-dir", blocker, "--json");
+
+    expect(outcome.code).toBe(1);
+    const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
+    expect(result?.steps.lay).toMatchObject({ outcome: "failed", class: "Error" });
+    expect(outcomesOf(result as VerifyResult).slice(1)).toEqual(
+      ["from", "to", "derived", "check"].map((step) => [step, "skipped"]),
+    );
+  },
+  BUILD_CAP,
+);
+
+test(
+  "a file that is no session is a failed lay row naming its class, the rest skipped after it, the next file still runs whole, and the exit is 1",
+  async () => {
+    const stray = join(fx.work, "stray.txt");
+    writeFileSync(stray, "not a session");
+
+    const outcome = await verbatim("verify", "example", stray, raw);
+
+    expect(outcome.code).toBe(1);
+    expect(outcome.stdout).toMatch(
+      new RegExp(
+        `^${RegExp.escape(stray)} \\(example@1\\.0\\.0\\)\n` +
+          "  lay      failed   Error\n" +
+          "  from     skipped  after lay\n" +
+          "  to       skipped  after lay\n" +
+          "  derived  skipped  after lay\n" +
+          "  check    skipped  after lay\n" +
+          `${RegExp.escape(raw)} \\(example@1\\.0\\.0\\)\n` +
+          "  lay      ok       laid\n",
+      ),
+    );
+  },
+  BUILD_CAP,
+);
+
+test.each([
+  ["--id with two files", ["--id", "probe-fresh"], /--id names one session, so it takes one file/],
+  [
+    "--out-dir with two files of one name",
+    ["--out-dir", "KEPT"],
+    /--out-dir keeps one folder per file name; two of the files share one/,
+  ],
+])(
+  "%s is a usage refusal with exit 2 and nothing run",
+  async (_name, flags, message) => {
+    const kept = join(fx.work, "kept-twice");
+    const given = flags.map((flag) => (flag === "KEPT" ? kept : flag));
+
+    const outcome = await verbatim("verify", "example", raw, raw, ...given);
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stdout).toBe("");
+    expect(outcome.stderr).toMatch(message);
+    expect(existsSync(kept)).toBe(false);
+  },
+  BUILD_CAP,
+);

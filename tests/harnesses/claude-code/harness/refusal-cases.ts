@@ -16,7 +16,6 @@ import type {
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
   blockIdentities,
   identityBlocksOf,
@@ -28,7 +27,14 @@ import {
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
-import { FULL_SESSION, profile, WORKSPACE, withScratch, writeChecked } from "./fixtures.ts";
+import {
+  FULL_SESSION,
+  profile,
+  WORKSPACE,
+  withScratch,
+  writeChecked,
+  writeUnder,
+} from "./fixtures.ts";
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 /** The version the fixture session's chain rows are stamped with, the rows the reader consults for the version it hands back as the harness's. */
@@ -43,6 +49,8 @@ export interface Refusal {
 /** A document edited into one the rows cannot hold as given, and the fields the refusal must name for it. */
 export interface Case {
   readonly name: string;
+  /** The document the edit starts from; the full fixture's when absent. */
+  readonly document?: () => SessionDocument;
   readonly edit: (document: SessionDocument) => SessionDocument;
   readonly refused: readonly Refusal[];
   /** A step whose read back equals the document less the refused paths, as trajectory and step index. */
@@ -270,19 +278,33 @@ export function expectIds(
   };
 }
 
-export async function expectRefused({ name, edit, refused, same, back }: Case): Promise<void> {
-  const given = edit(fixture());
+export async function expectRefused({
+  name,
+  document = fixture,
+  edit,
+  refused,
+  same,
+  back,
+}: Case): Promise<void> {
+  const given = edit(document());
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
     const fields = await refusedFields(() =>
-      writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      writeUnder(given, profile(), {
+        home: join(home, "given"),
+        osHome: join(home, "given"),
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
     );
     expect(byPath(fields), name).toEqual(byPath(refused));
 
     const { reduced } = expectOnePass(walk, given.trajectory, name);
     const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
       home: join(home, "reduced"),
+      osHome: join(home, "reduced"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const read = (await readSession(written.paths[0] ?? "")).trajectory;
     if (same !== undefined) {

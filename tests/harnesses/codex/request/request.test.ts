@@ -11,23 +11,39 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { validate } from "uuid";
+import { v5, validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import {
+  type ContentPart,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import type {
+  InjectedKind,
+  StepExtension,
+} from "../../../../src/harnesses/codex/harness/records.ts";
 import {
   deriveRequest,
+  placementPaths,
   slotSite,
   unstableSpan,
 } from "../../../../src/harnesses/codex/request/request.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
-import { fillSlots, findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
+import {
+  fillSlots,
+  findSlots,
+  markLive,
+  rendererOf,
+} from "../../../../src/profile/measure/slots.ts";
 import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
+import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -37,7 +53,10 @@ import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
   baseStep,
+  FIXTURES,
   inserting,
+  keptRecordIndex,
+  linesOf,
   MIRROR_PATH,
   PROFILE,
   readFixtureDocument,
@@ -45,6 +64,7 @@ import {
   withHome,
   withSteps,
   writeInto,
+  writeRollout,
 } from "../harness/fixtures.ts";
 import {
   FRESH_THREAD,
@@ -59,21 +79,11 @@ import {
   RECORDED,
   texts,
   withPlacement,
+  worldStatePath,
 } from "./helpers.ts";
 
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 
-/** The path to the state of the document's first full world_state line, or of its first partial one. */
-function worldStatePath(document: SessionDocument, full: boolean): (string | number)[] {
-  const { path, lines } = keptRollout(document);
-  const index = lines.findIndex(
-    (line) => line.type === "world_state" && line.payload.full === full,
-  );
-  if (index < 0)
-    throw new Error(`the document keeps no ${full ? "full" : "partial"} world_state line`);
-
-  return [...path, "lines", index, "payload", "state"];
-}
 const BASE_TEXT = "You are an example coding agent.";
 // Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
 // namespace (codex-rs/thread-context-ids); these are that derivation for the fixture's thread and four texts.
@@ -92,6 +102,40 @@ const TOOLS_BLOCK =
 const SKILLS_INTRO =
   "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
 
+// The update Codex's selected-environment skills section draws where it has nothing to list (`NO_EXECUTOR_SKILLS_BODY`).
+const SKILLS_UPDATE =
+  "<skills_instructions>\n## Skills update\nNo selected-environment skills are currently available.\n</skills_instructions>";
+const GREET_LISTING =
+  "<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `/home/example/project/.agents/skills`\n### Available skills\n- greet: (file: r0/greet/SKILL.md)\n</skills_instructions>";
+const GREET_SKILL = "---\nname: greet\ndescription: Greets the person by name.\n---\nSay hello.\n";
+
+/** A text part the harness put in, marked with its block's kind as the reader marks one. */
+function injected(text: string, kind: InjectedKind): ContentPart {
+  return {
+    type: "text",
+    text,
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind } } },
+  };
+}
+
+/** A history opening on a stored skills listing: the harness's developer step, a question, an answer. */
+function listingHistory(): Step[] {
+  return [
+    {
+      source: "system",
+      content: [
+        injected(GREET_LISTING, "skills_instructions"),
+        injected(
+          "<permissions instructions>\nApproval policy is currently never.\n</permissions instructions>",
+          "permissions_instructions",
+        ),
+      ],
+    },
+    { source: "user", content: [{ type: "text", text: "Say hello." }] },
+    { source: "agent", content: [{ type: "text", text: "Hello from the model." }] },
+  ];
+}
+
 function heads(request: ReturnType<typeof deriveRequest>): string[] {
   return inputOf(request).map((item) => firstText(item)?.slice(0, 20) ?? "");
 }
@@ -100,6 +144,81 @@ function heads(request: ReturnType<typeof deriveRequest>): string[] {
 function stepless(document: SessionDocument): SessionDocument {
   return { ...document, trajectory: withoutFields(document.trajectory, ["agent.model"]) };
 }
+
+// Codex keeps a stored window id only when it is a UUIDv7 (`ContextWindowId::validated` in
+// rollout_reconstruction.rs) and mints one otherwise (measured: under a v4 header id the live turn carried a
+// fresh v7, GAPS `lineage`): a derivation sending the stored v4 literal differed from the live request there.
+test("the context window id is the header's when it is a UUIDv7 and a fresh UUIDv7 when the stored one is not", async () => {
+  const stored = await readFixtureDocument("second-turn.jsonl");
+  const kept = keptRecordIndex(stored.trajectory);
+  const at = [
+    "extensions",
+    kept,
+    "extension",
+    "data",
+    "rollout",
+    "meta",
+    "payload",
+    "context_window",
+    "window_id",
+  ];
+  // The live turn's metadata string carries the key (0.179.0's `x-codex-turn-metadata`), which the hand
+  // profile's request does not spell: the derive replaces the keys the live string names.
+  const live = PROFILE.request.turn.body.client_metadata as JsonObject;
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: {
+            ...live,
+            "x-codex-turn-metadata": JSON.stringify({
+              context_window_id: "00000000-0000-7000-8000-00000000ffff",
+            }),
+          },
+        },
+      },
+    },
+  };
+  const windowOf = (document: SessionDocument) => {
+    const request = deriveRequest(
+      document,
+      profile,
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    );
+    const turnMetadata = JSON.parse(
+      String(metadataOf(request)["x-codex-turn-metadata"]),
+    ) as JsonObject;
+
+    return String(turnMetadata.context_window_id);
+  };
+
+  const minted = windowOf(stored);
+  expect(version(minted)).toBe(7);
+  expect(minted).not.toBe("00000000-0000-4000-8000-0000000000a4");
+  expect(windowOf(planted(stored, at, "00000000-0000-7000-8000-0000000000a4"))).toBe(
+    "00000000-0000-7000-8000-0000000000a4",
+  );
+  // Codex reads the version nibble alone (`get_version_num`), never the variant bits, and refuses nothing: a
+  // version-7 id with a zero variant is kept, a version-1 or version-9 id is minted over; a check through uuid's
+  // RFC validation threw on all three.
+  expect(windowOf(planted(stored, at, "00000000-0000-7000-0000-000000000001"))).toBe(
+    "00000000-0000-7000-0000-000000000001",
+  );
+  for (const stored_ of [
+    "11111111-1111-1111-1111-111111111111",
+    "00000000-0000-9000-8000-000000000001",
+  ]) {
+    const fresh = windowOf(planted(stored, at, stored_));
+    expect(fresh).not.toBe(stored_);
+    expect(version(fresh)).toBe(7);
+  }
+});
 
 test("a user turn at the recorded world: the base item under Codex's derived id, the stored items without passthrough, no injected item, then the turn's item with a fresh id", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
@@ -138,6 +257,18 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
     content: [{ type: "input_text", text: "Second turn." }],
   });
   expect(isUuid(input[5]?.id, 7, "msg_")).toBe(true);
+  // The head names the thread as the body's client metadata does (measured on 0.179.0): the thread id under three
+  // names, the window key spelled as the body spells it, the rest as the probe sent them.
+  const metadata = (request.params.extras?.client_metadata ?? {}) as JsonObject;
+  expect(request.query).toBe("");
+  expect(request.headers).toEqual({
+    ...PROFILE.request.turn.headers,
+    "session-id": "00000000-0000-4000-8000-000000000001",
+    "thread-id": "00000000-0000-4000-8000-000000000001",
+    "x-client-request-id": "00000000-0000-4000-8000-000000000001",
+    "x-codex-window-id": String(metadata["x-codex-window-id"]),
+    "x-codex-turn-metadata": String(metadata["x-codex-turn-metadata"]),
+  });
   expect(request.params.extras).toMatchObject({
     prompt_cache_key: "00000000-0000-4000-8000-000000000001",
     parallel_tool_calls: true,
@@ -172,6 +303,22 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
     [undefined],
     [undefined],
   ]);
+});
+
+// Codex spells the turn metadata string through its ASCII serializer (`to_ascii_json_string`,
+// utils/string/src/json.rs), in the body's client metadata and in the header alike: a model name outside ASCII is
+// escaped as UTF-16 units in both, where JSON.stringify would carry the character raw.
+test("a model name outside ASCII is \\u-escaped in the turn metadata string, in the body and in its header alike", () => {
+  const model = "mod\u00e8le";
+  const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "x" }, PLACEMENT, {
+    ...RECORDED,
+    model,
+  });
+  const spelled = String(metadataOf(request)["x-codex-turn-metadata"]);
+
+  expect(spelled).toContain('"model":"mod\\u00e8le"');
+  expect(request.headers["x-codex-turn-metadata"]).toBe(spelled);
+  expect((JSON.parse(spelled) as JsonObject).model).toBe(model);
 });
 
 test("a request read off the wire with a custom tool call is placed by the call id its opaque items carry: the call and its output name the action, the reasoning and the reply their steps", async () => {
@@ -417,11 +564,11 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
     deriveRequest(document, PROFILE, { type: "compact" }, { ...PLACEMENT, home }, RECORDED);
   const cases: [string, (home: string) => void][] = [
     [
-      '# by hand\n  model_auto_compact_token_limit = 1_28 # the count\n\n[model_providers.verbatim]\nname = "verbatim"\n',
+      '# by hand\n  model_auto_compact_token_limit = 1_28 # the count\n\n[model_providers.verbatim]\nname = "verbatim"\nbase_url = "http://127.0.0.1:43121/v1"\nenv_key = "OPENAI_API_KEY"\nwire_api = "responses"\n',
       (home) => expect(compact(home).tools).toEqual([]),
     ],
     [
-      "[model_providers.verbatim]\nmodel_auto_compact_token_limit = 1\n",
+      "[tui]\nmodel_auto_compact_token_limit = 1\n",
       (home) => expect(firstText(inputOf(compact(home)).at(-1))).toBe("Continue."),
     ],
     [
@@ -450,6 +597,41 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
   for (const [config, check] of cases) {
     await withPlacement({ "home/config.toml": config }, (laid) => check(laid.home));
   }
+});
+
+// The sandbox lays what the list names, so a file config.toml named relative to itself was absent there, and Codex
+// stopped on it before any turn (measured in the fence). A home with no config.toml, or one naming an absolute
+// file, which both sides read where it stands, lists the fixed paths alone; a name that walks above its root by its
+// text, or a directory (which the layout would otherwise copy whole), refuses before any layout.
+test("placementPaths lists the fixed home paths, then the compaction prompt file config.toml names under the harness home or, after a ~, the OS home; no key or an absolute one adds nothing; one above its root or a directory refuses", async () => {
+  const listed = (config: string | undefined, files: Record<string, string> = {}) =>
+    withPlacement(config === undefined ? files : { ...files, "home/config.toml": config }, (laid) =>
+      placementPaths(laid),
+    );
+  const control = await listed(undefined);
+
+  expect(control).toContainEqual({ root: "home", path: "config.toml" });
+  expect(await listed('experimental_compact_prompt_file = "/home/example/compact.md"\n')).toEqual(
+    control,
+  );
+  expect(await listed('experimental_compact_prompt_file = "./prompts/../compact.md"\n')).toEqual([
+    ...control,
+    { root: "home", path: "compact.md" },
+  ]);
+  expect(await listed('experimental_compact_prompt_file = "~/prompts/compact.md"\n')).toEqual([
+    ...control,
+    { root: "osHome", path: "prompts/compact.md" },
+  ]);
+  expect(await listed('experimental_compact_prompt_file = "compact.md\\\\"\n')).toEqual([
+    ...control,
+    { root: "home", path: "compact.md\\" },
+  ]);
+  await expect(listed('experimental_compact_prompt_file = "../home/compact.md"\n')).rejects.toThrow(
+    "a path Codex resolves against",
+  );
+  await expect(
+    listed('experimental_compact_prompt_file = "sessions"\n', { "home/sessions/old.jsonl": "{}" }),
+  ).rejects.toThrow("a directory; Codex reads a file there and stops before any turn");
 });
 
 test("a trajectory no Codex session wrote gets every block Codex injects at the turn: one developer item with the skills and permissions blocks, one user item with the environment block, between the history and the turn", () => {
@@ -496,6 +678,126 @@ test("a trajectory no Codex session wrote gets every block Codex injects at the 
     prompt_cache_key: FRESH_THREAD,
     client_metadata: { thread_id: FRESH_THREAD, session_id: FRESH_THREAD },
   });
+});
+
+// Codex's selected-environment skills section (`executor_skills_world_state_section`, `ext/skills/src/world_state.rs`)
+// lists nothing in the local CLI. With no stored `skills` section, its legacy matcher reads a developer
+// `<skills_instructions>` text in the history as a listing it can no longer compare and draws the update
+// (`render_history_diff`); a stored section without a body under included instructions, a history without such a
+// text, and a window opened anew (the full render compares nothing) draw none. The extension sections render
+// after the deferred namespaces, so the update follows that block, after the environment where that stands in its
+// place. Measured on a fresh thread `to` wrote: the update was the live body's one difference, the listed skill's
+// file absent from the placement and present alike, so the placement plays no part.
+test("a skills listing in the history with no stored skills section draws the no-selected-skills update after the namespaces, whatever the placement holds; no listing, a standing stored section, or a window opened anew draws none", async () => {
+  const items = (document: SessionDocument, profile: Profile, placement = PLACEMENT) =>
+    inputOf(deriveRequest(document, profile, { type: "user", text: "Go on." }, placement, RECORDED))
+      .map((item) => [
+        item.role,
+        ...texts(item).map((text) => text.split("\n").slice(0, 2).join(" ")),
+      ])
+      .filter(([role]) => role !== "assistant");
+  const listed = withSteps(fresh(), listingHistory);
+
+  // The environment stands in its section's place on a turn that loads no AGENTS.md text, between the
+  // permissions and the deferred namespaces, so the update is an item of its own on the plain route and joins the
+  // namespaces block on the lite one.
+  expect(items(listed, PROFILE).slice(-5)).toEqual([
+    ["user", "Say hello."],
+    [
+      "developer",
+      "<skills_instructions> ## Skills",
+      "<permissions instructions> Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.",
+    ],
+    ["user", "<environment_context>   <cwd>/home/example/project</cwd>"],
+    ["developer", "<skills_instructions> ## Skills update"],
+    ["user", "Go on."],
+  ]);
+  expect(items(listed, PROFILE_LITE).slice(-3)).toEqual([
+    ["user", "<environment_context>   <cwd>/home/example/project</cwd>"],
+    ["developer", "<tools> Deferred tool namespaces:", "<skills_instructions> ## Skills update"],
+    ["user", "Go on."],
+  ]);
+  const plain = deriveRequest(
+    listed,
+    PROFILE,
+    { type: "user", text: "Go on." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const update = inputOf(plain).at(-2);
+  expect(texts(update)).toEqual([SKILLS_UPDATE]);
+  expect(plain.messages?.at(-2)?.origin).toEqual({ from: "injected", kind: "selected_skills" });
+  expect(plain.messages?.at(-2)?.parts.map((part) => part.origin)).toEqual([
+    { from: "injected", kind: "selected_skills" },
+  ]);
+
+  // The listed skill's file in the placement lists it again and changes nothing of the update.
+  await withPlacement({ "home/skills/greet/SKILL.md": GREET_SKILL }, (laid) => {
+    const laidItems = items(listed, PROFILE, laid);
+
+    expect(laidItems.at(-4)?.[1]).toBe("<skills_instructions> ## Skills");
+    expect(
+      texts(
+        inputOf(
+          deriveRequest(listed, PROFILE, { type: "user", text: "Go on." }, laid, RECORDED),
+        ).at(-4),
+      )[0],
+    ).toContain("- greet: (file: r0/greet/SKILL.md)");
+    expect(laidItems.at(-2)).toEqual(["developer", "<skills_instructions> ## Skills update"]);
+  });
+
+  // No skills text in the history: nothing to read as a listing.
+  const unlisted = withSteps(fresh(), () => listingHistory().slice(1));
+  expect(
+    items(unlisted, PROFILE).some((item) =>
+      item.includes("<skills_instructions> ## Skills update"),
+    ),
+  ).toBe(false);
+
+  // A stored section standing without a body; the same section with its instructions off, or a body, or gone.
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const section = [...worldStatePath(document, true), "skills"];
+  const drawn = (edited: SessionDocument) =>
+    items(edited, PROFILE).some((item) => item.includes("<skills_instructions> ## Skills update"));
+  expect(drawn(planted(document, section, { includeInstructions: true }))).toBe(false);
+  expect(drawn(planted(document, section, { body: null, includeInstructions: true }))).toBe(false);
+  expect(drawn(planted(document, section, { includeInstructions: false }))).toBe(true);
+  expect(
+    drawn(planted(document, section, { body: "listed elsewhere", includeInstructions: true })),
+  ).toBe(true);
+  expect(drawn(without(document, section))).toBe(true);
+
+  // A history of a listing and an answer, no user turn: no turn reference, so the window opens anew.
+  const opened = withSteps(fresh(), () => [
+    listingHistory()[0] as Step,
+    listingHistory()[2] as Step,
+  ]);
+  expect(
+    items(opened, PROFILE_LITE).some((item) =>
+      item.includes("<skills_instructions> ## Skills update"),
+    ),
+  ).toBe(false);
+});
+
+// Codex restores the capability roots a session_meta names (`get_selected_capability_roots`, `history/src/lib.rs`)
+// and discovers skills under them (`ext/skills/src/provider/executor.rs`), which can change the selected-environment
+// skills catalog it renders where the derivation renders the update, so a thread naming any refuses by name; none,
+// or an empty list, derives.
+test("a session_meta naming selected capability roots refuses by name; an empty list derives", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const rootsPath = [...keptRollout(document).path, "meta", "payload", "selected_capability_roots"];
+  const root = {
+    id: "example-root",
+    location: { type: "environment", environmentId: "local", path: "/home/example/selected" },
+  };
+  const derive = (edited: SessionDocument) =>
+    deriveRequest(edited, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  expect(() => derive(planted(document, rootsPath, [root]))).toThrow(
+    "session_meta.selected_capability_roots names 1 root(s), which can change the selected-environment skills catalog Codex renders where the derivation renders the update; no fenced run measured one, so use --live",
+  );
+  expect(() => derive(planted(document, rootsPath, [root, root]))).toThrow("names 2 root(s)");
+  expect(inputOf(derive(planted(document, rootsPath, [])))).toHaveLength(6);
 });
 
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
@@ -992,20 +1294,27 @@ test("after a kept compaction, input is the base item, the kept history, what ca
     PLACEMENT,
     RECORDED,
   );
-  expect(heads(unstored).slice(-4)).toEqual([
+  // The retained skills listing is one the selected-environment skills section can no longer compare, so its
+  // unavailable notice follows the environment.
+  expect(heads(unstored).slice(-5)).toEqual([
     "# AGENTS.md instruct",
     "<skills_instructions",
     "<environment_context",
+    "<skills_instructions",
     "Third question.",
   ]);
   expect(
     inputOf(unstored)
       .slice(7, -1)
-      .map((item) => texts(item).map((text) => text.split("\n")[0])),
+      .map((item) => texts(item).map((text) => text.split("\n").slice(0, 2).join(" "))),
   ).toEqual([
-    ["# AGENTS.md instructions"],
-    ["<skills_instructions>", "<permissions instructions>"],
-    ["<environment_context>"],
+    ["# AGENTS.md instructions "],
+    [
+      "<skills_instructions> ## Skills",
+      "<permissions instructions> Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.",
+    ],
+    ["<environment_context>   <cwd>/home/example/project</cwd>"],
+    ["<skills_instructions> ## Skills update"],
   ]);
 });
 
@@ -1022,6 +1331,8 @@ test("a compaction step the trajectory added, and an edited summary, are honoure
   const derived = (turned: SessionDocument) =>
     heads(deriveRequest(turned, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED));
 
+  // No world line follows the added compaction, so the retained skills listing draws the selected-environment
+  // skills notice behind the environment.
   expect(derived(added)).toEqual([
     "You are an example c",
     "<skills_instructions",
@@ -1033,6 +1344,7 @@ test("a compaction step the trajectory added, and an edited summary, are honoure
     "# AGENTS.md instruct",
     "<skills_instructions",
     "<environment_context",
+    "<skills_instructions",
     "Next.",
   ]);
   expect(derived(edited)[4]).toBe("New summary.");
@@ -1080,63 +1392,30 @@ test("a rollout of tool calls derives its calls and outputs in file order, argum
   });
 });
 
-// Codex resumes a thread under the model its last turn context names (`previous_turn_settings`, restored from the
-// newest surviving context baseline), the stored world naming it too, and announces another model in a
-// `<model_switch>` developer item the derivation has no copy of (`model.rs`); so a slot naming another model is
-// served only over a thread written with no turn, and refused by name over a kept turn context, whether the stored
-// world names the model, lacks the key, or is gone.
-test("the caller's model slot sets the request's model over a thread with no turn; over a kept turn context naming another model the switch is refused by name, with the stored world naming it, lacking its key, or gone", async () => {
-  const document = await readFixtureDocument("text-turn.jsonl");
-  const { path, lines } = keptRollout(document);
-  const unstored = planted(
-    document,
-    [...path, "lines"],
-    lines.filter((line) => line.type !== "world_state"),
-  );
-  const unnamed = without(document, [...worldStatePath(document, true), "model"]);
-  const derive = (turned: SessionDocument, slots: Parameters<typeof deriveRequest>[4]) =>
-    deriveRequest(turned, PROFILE, { type: "user", text: "x" }, PLACEMENT, slots).model;
-  const refusal = "names the model example-model and this turn slot-model";
-
-  // A response's own model rides on its usage record, never on a turn context, so it moves nothing here.
-  const last = document.trajectory.trajectories[0]?.steps.length ?? 0;
-  const answered = planted(unstored, ["trajectories", 0, "steps", last - 1, "model"], {
-    name: "other-response-model",
+// Codex writes the turn metadata as ASCII JSON (`utils/string/src/json.rs` at rust-v0.179.0), so a model id with a
+// character outside ASCII stands escaped there and as itself in the body's `model`: the site spells it that way
+// under its own form, or the metadata's spelling would go unmarked and the finder would list it.
+test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON, marked under the json form and filled back escaped; the ASCII control marks the same two sites", () => {
+  const render = rendererOf({ slots: ["model"], slotSite });
+  const body = (model: string, spelled: string): JsonObject => ({
+    model,
+    client_metadata: { "x-codex-turn-metadata": `{"model":"${spelled}","turn_id":"t1"}` },
   });
+  const accented = "probe-\u00e9";
 
-  expect(derive(fresh(), { ...RECORDED, model: "slot-model" })).toBe("slot-model");
-  expect(derive(document, RECORDED)).toBe("example-model");
-  expect(() => derive(document, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
-  expect(() => derive(unnamed, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
-  expect(() => derive(unstored, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
-  expect(() => derive(answered, { ...RECORDED, model: "other-response-model" })).toThrow(
-    "names the model example-model and this turn other-response-model",
+  const live = (wire: JsonObject): LiveRequest => ({ query: "", headers: {}, body: wire });
+  expect(
+    markLive(live(body(accented, "probe-\\u00e9")), { model: accented }, render, "turn"),
+  ).toEqual(live(body("{model}", "{model:json}")));
+  expect(markLive(live(body("probe-e", "probe-e")), { model: "probe-e" }, render, "turn")).toEqual(
+    live(body("{model}", "{model:json}")),
   );
-  // Held on every turn: a compaction request (the limit below the fixture's count, so the request compacts), and
-  // a window Codex opens anew behind a written compaction.
-  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 128\n" }, (laid) => {
-    const placement = { ...PLACEMENT, home: laid.home };
-    const compacting = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
-    expect(firstText(inputOf(compacting).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
-      true,
-    );
-    expect(() =>
-      deriveRequest(document, PROFILE, { type: "compact" }, placement, {
-        ...RECORDED,
-        model: "slot-model",
-      }),
-    ).toThrow(refusal);
-  });
-  const opened = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => [
-    ...steps,
-    { source: "system", compaction: { summary: "Summary." } },
-  ]);
-  expect(() =>
-    deriveRequest(opened, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, {
-      ...RECORDED,
-      model: "other-model",
-    }),
-  ).toThrow("names the model example-lite-model and this turn other-model");
+  expect(
+    fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: accented }, render),
+  ).toBe('{"model":"probe-\\u00e9"}');
+  expect(
+    fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: 'a"b\\c' }, render),
+  ).toBe('{"model":"a\\"b\\\\c"}');
 });
 
 test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {
@@ -1199,7 +1478,7 @@ test("a trajectory from another harness derives: Codex sends its own base text a
 // `to` writes from another harness's trajectory) resumes a legacy window, whose prefix Codex rebuilds per request
 // under ids it derives from the thread and the content; the developer blocks item gains the `<tools>` block.
 function liteTools(): JsonObject[] {
-  const [declaration] = PROFILE_LITE.request.turn.input as JsonObject[];
+  const [declaration] = PROFILE_LITE.request.turn.body.input as JsonObject[];
 
   return declaration?.tools as JsonObject[];
 }
@@ -1409,25 +1688,22 @@ test("under a lite profile a base step the trajectory carries gives the legacy p
   expect(isUuid(input[1]?.id, 5, "msg_")).toBe(true);
 });
 
-// The world state a lite rollout keeps names the declared tools by their hashes (`top_level_tools`), the deferred
-// namespaces (`tools`), and the base text's hash beside the model (`model.instructions`); Codex renders a delta
-// for each that moved (changed declarations, removal notices, replacement instructions), which the derivation has
-// no copy of, so a stored state that disagrees with the profile's is refused by name; one that names no
-// deferred namespaces draws the `<tools>` block, as the first turn did.
-test("under a lite profile a stored tool catalog or base hash that differs from the profile's is refused by name, and a stored world naming no deferred namespaces draws the tools block alone", async () => {
+// The world state a lite rollout keeps names the base text's hash beside the model (`model.instructions`) and the
+// deferred namespaces (`tools`); Codex re-sends its instructions where the hash moved, which the derivation has no
+// copy of, so that state is refused by name; a stored world naming no deferred namespaces draws the `<tools>`
+// block as the first turn did, and one naming an empty set lists the profile's as added (the declared tools'
+// catalog is catalog.test.ts's).
+test("under a lite profile a stored base hash that differs from this turn's is refused by name, a stored world naming no deferred namespaces draws the tools block alone, and an empty stored set lists the profile's namespaces as added", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const derive = (edited: SessionDocument) =>
     deriveRequest(edited, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
 
   expect(() =>
-    derive(planted(document, [...state, "top_level_tools", "functions.exec"], "f".repeat(40))),
-  ).toThrow("tool catalog");
-  expect(() =>
     derive(planted(document, [...state, "model", "instructions"], "f".repeat(40))),
   ).toThrow("base instructions");
   expect(() => derive(planted(document, [...state, "model", "model"], "another-model"))).toThrow(
-    "names the model another-model",
+    "the stored world's model and base instructions hash differ from this turn's",
   );
 
   const unlisted = derive(without(document, [...state, "tools"]));
@@ -1440,13 +1716,13 @@ test("under a lite profile a stored tool catalog or base hash that differs from 
     { from: "injected", kind: "tools" },
   ]);
   // A stored namespace set under a profile naming none: Codex lists the removals and says none remain
-  // (`tools.rs`), an item the derivation has no copy of; a stored empty set is a known state to Codex, whose
-  // block announces the added namespaces under another heading than a first turn's.
+  // (`tools.rs`), a line no probe has measured; a stored empty set is a known state to Codex (`Known({})`), whose
+  // block lists the profile's namespaces as added.
   expect(() =>
     deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("deferred tool namespaces");
-  expect(() => derive(planted(document, [...state, "tools"], {}))).toThrow(
-    "an empty set of deferred tool namespaces",
+  ).toThrow("deferred tool namespaces where the profile lists none");
+  expect(firstText(inputOf(derive(planted(document, [...state, "tools"], {}))).at(-2))).toBe(
+    TOOLS_BLOCK.replace("Deferred tool namespaces:", "Added deferred tool namespaces:"),
   );
   // A stored value Codex's section cannot read as a map of strings is unknown to it, and the first turn's block
   // comes back (`world_state/mod.rs`), as with no stored state at all.
@@ -1487,7 +1763,8 @@ test("under a lite profile the stored world folds its partial lines as merge pat
     },
   };
   const restored = inserting(broken, patch);
-  expect(() => derive(broken)).toThrow("tool catalog");
+  // The wrong hash alone draws the hint and the member's declaration; the restoring line takes both back.
+  expect(inputOf(derive(broken))).toHaveLength(9);
   expect(inputOf(derive(restored)).at(-1)?.content).toEqual([{ type: "input_text", text: "x" }]);
   expect(inputOf(derive(restored))).toHaveLength(7);
 
@@ -1535,7 +1812,7 @@ test("under a lite profile the stored base hash is judged against the current mo
   ];
   const moved = setInUnsafe(
     PROFILE_LITE,
-    ["request", "turn", "input", 1, "content", 0, "text"],
+    ["request", "turn", "body", "input", 1, "content", 0, "text"],
     "Updated base.",
   ) as Profile;
   const derive = (turned: SessionDocument, profile: Profile) =>
@@ -1678,7 +1955,7 @@ test("under a lite profile the pair re-sent behind a written compaction carries 
   ]);
   const moved = setInUnsafe(
     PROFILE_LITE,
-    ["request", "turn", "input", 1, "content", 0, "text"],
+    ["request", "turn", "body", "input", 1, "content", 0, "text"],
     "Updated base.",
   ) as Profile;
   const input = inputOf(
@@ -1717,7 +1994,7 @@ test("under a lite profile a seeded thread is judged against agent.system_instru
   });
   const moved = setInUnsafe(
     PROFILE_LITE,
-    ["request", "turn", "input", 1, "content", 0, "text"],
+    ["request", "turn", "body", "input", 1, "content", 0, "text"],
     "Updated base.",
   ) as Profile;
   const derive = (turned: SessionDocument, profile = PROFILE_LITE) =>
@@ -2028,10 +2305,11 @@ test("under a lite profile a user message carrying an unmarked environment block
   );
 });
 
-// A newer baseline segment without a turn context leaves Codex's reference unset rather than cleared, so an
-// older segment's may stand (`rollout_reconstruction.rs`); which one Codex takes is unmeasured, so the state is
-// refused by name.
-test("a newer context baseline without a turn context before an older one with it is refused by name", async () => {
+// A newer baseline segment without a turn context leaves Codex's reference unset rather than cleared
+// (`finalize_active_segment`, rollout_reconstruction.rs L174-184), so the older segment's turn context stands and
+// the blocks compare against the newest snapshot: the fixture's request, plus the AGENTS.md text and the
+// environment, which the re-sent snapshot no longer holds (the patch that added them came before it).
+test("a newer context baseline without a turn context leaves the older segment's turn reference standing, the blocks compared against the newest snapshot", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   const full = lines.find((line) => line.type === "world_state" && line.payload.full === true);
@@ -2050,15 +2328,32 @@ test("a newer context baseline without a turn context before an older one with i
       { ...full, timestamp: "2026-03-04T16:01:00.100Z", ordinal: 21 },
     ],
   );
-
-  expect(() =>
+  const shape = (request: ReturnType<typeof deriveRequest>) =>
+    inputOf(request).map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""]);
+  const alone = shape(
+    deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+  const input = inputOf(
     deriveRequest(later, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("a newer context baseline holds no turn context");
+  );
+
+  expect(alone.at(-1)).toEqual(["message", "x"]);
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""])).toEqual([
+    ...alone.slice(0, -1),
+    ["message", "# AGENTS.md instruct"],
+    ["message", "x"],
+  ]);
+  expect(texts(input.at(-2)).map((text) => text.split("\n")[0])).toEqual([
+    "# AGENTS.md instructions",
+    "<environment_context>",
+  ]);
 });
 
-// Codex drops rolled-back turns and their context updates on resume (`thread_rolled_back`), which the derivation
-// does not model, so the thread is served live.
-test("a rollout holding a thread_rolled_back event is refused by name", async () => {
+// Codex drops the rolled-back user turns on resume (`drop_last_n_user_turns`, history.rs); the contextual items
+// right above the first turn are the session prefix and stay (`trim_pre_turn_context_updates` never crosses the
+// first instruction turn), and the dropped turn's segment restores no reference, so the window opens anew: the
+// kept prefix, the fresh pair behind it, then the blocks as at a first turn.
+test("a thread_rolled_back event drops the newest user turn behind its session prefix, the window opening anew", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   const rolled = planted(
@@ -2074,11 +2369,30 @@ test("a rollout holding a thread_rolled_back event is refused by name", async ()
       },
     ],
   );
-
-  expect(() =>
+  const input = inputOf(
     deriveRequest(rolled, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("thread_rolled_back");
-  // One before the last compaction is outside the replay Codex bounds at it, so it refuses nothing.
+  );
+
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""])).toEqual([
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "# AGENTS.md instruct"],
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "<environment_context"],
+    ["message", "x"],
+  ]);
+  expect(input.slice(0, 4).map((item) => item.id)).toEqual([
+    "at_tools_1",
+    "msg_base_1",
+    "msg_dev_3",
+    "msg_ctx_1",
+  ]);
+  expect(isUuid(input[4]?.id, 7, "at_")).toBe(true);
+  expect(input.slice(5).every((item) => isUuid(item.id, 7, "msg_"))).toBe(true);
+  // One before the last compaction is outside the replay Codex bounds at it, so it changes nothing.
   const before = withSteps(
     planted(
       document,
@@ -2095,14 +2409,77 @@ test("a rollout holding a thread_rolled_back event is refused by name", async ()
     ),
     (steps) => [...steps, { source: "system", compaction: { summary: "Summary." } }],
   );
-  expect(() =>
-    deriveRequest(before, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).not.toThrow();
+  const kept = withSteps(document, (steps) => [
+    ...steps,
+    { source: "system", compaction: { summary: "Summary." } },
+  ]);
+  const shape = (document: SessionDocument) =>
+    inputOf(
+      deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    ).map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""]);
+  expect(shape(before)).toEqual(shape(kept));
 });
 
-// Codex answers a call no output followed with an aborted output of the call's kind (`normalize.rs`), which the
-// derivation does not render.
-test("a call with no recorded output is refused by name", async () => {
+// Codex reads an AGENTS.md block in its history from `input_text` parts alone (`render_history_diff`,
+// world_state/mod.rs L786-801), so a user message whose output_text carries the markers is no block: with a
+// reference standing and a world naming no AGENTS.md state, the input_text form draws the removal notice (the
+// block the model saw, no file now) and the output_text form draws none.
+test("a user output_text carrying the AGENTS.md markers is no block in the history, where the input_text form is", async () => {
+  const document = await readFixtureDocument("legacy.jsonl");
+  const { path, lines } = keptRollout(document);
+  // A full snapshot after the turn context gives the segment a baseline whatever the user text is.
+  const snapshot = planted(
+    document,
+    [...path, "lines"],
+    [
+      ...lines.slice(0, 2),
+      {
+        timestamp: "2026-03-04T15:00:00.120Z",
+        ordinal: 3,
+        type: "world_state",
+        payload: { full: true, state: {} },
+      },
+      ...lines.slice(2),
+    ],
+  );
+  const agents =
+    "# AGENTS.md instructions for /home/example/project\n\n<INSTRUCTIONS>\nkeep it short\n</INSTRUCTIONS>";
+  const carrying = (type: string) =>
+    withSteps(snapshot, (steps) =>
+      steps.map((step) => {
+        if (step.source !== "user") return step;
+
+        const record = extensionOf<StepExtension>(step);
+        if (record === undefined) throw new Error("the user step keeps no record");
+
+        return {
+          ...step,
+          content: [{ type: "text", text: agents }],
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              ...record,
+              items: record.items.map((kept) => ({
+                ...kept,
+                item: { ...kept.item, content: [{ type, text: agents }] },
+              })),
+            } as unknown as JsonObject,
+          },
+        };
+      }),
+    );
+  const notices = (type: string) =>
+    inputOf(
+      deriveRequest(carrying(type), PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    ).filter((item) => texts(item).some((text) => text.includes("no longer apply"))).length;
+
+  expect(notices("input_text")).toBe(1);
+  expect(notices("output_text")).toBe(0);
+});
+
+// Codex answers a call no output followed with an aborted output of the call's kind when it builds the prompt
+// (`ensure_call_outputs_present`, normalize.rs), its id the v5 UUID of `fco:<call item id>` under the synthetic
+// namespace; a call a compaction dropped is gone with its turn.
+test("a call with no recorded output is answered by an aborted output of its kind, placed right after it", async () => {
   const document = await readFixtureDocument("tool-calls.jsonl");
   const steps = document.trajectory.trajectories[0]?.steps ?? [];
   const called = steps.findIndex((step) => (step.actions?.length ?? 0) > 0);
@@ -2113,12 +2490,21 @@ test("a call with no recorded output is refused by name", async () => {
         : step,
     ),
   );
-
-  expect(() =>
+  const input = inputOf(
     deriveRequest(dangling, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("no recorded output");
-  // Codex pairs a call with an output of its own kind (`normalize.rs`), so a function call answered only by a
-  // custom tool call output is as unanswered as one with no output at all.
+  );
+  const call = input.findIndex((item) => item.type === "function_call");
+  const callItem = input[call] as JsonObject;
+
+  expect(input[call + 1]).toEqual({
+    type: "function_call_output",
+    id: `fco_${v5(`fco:${String(callItem.id)}`, "90d38d3e-6a5b-4d52-bfe2-2f1e634bfac4")}`,
+    call_id: String(callItem.call_id),
+    output: "aborted",
+  });
+  // Codex pairs a call with an output of its own kind (`call_key`, `output_key`), so a function call answered only
+  // by a custom tool call output is as unanswered as one with no output at all, and the orphan output goes
+  // (`remove_orphan_outputs`).
   const crossed = withSteps(document, (all) =>
     all.map((step, index) =>
       index === called
@@ -2135,18 +2521,22 @@ test("a call with no recorded output is refused by name", async () => {
         : step,
     ),
   );
-  expect(() =>
+  const crossedInput = inputOf(
     deriveRequest(crossed, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("no recorded output of their kind");
+  );
+  expect(crossedInput.map((item) => item.type)).toEqual(input.map((item) => item.type));
+  expect(crossedInput.some((item) => item.type === "custom_tool_call_output")).toBe(false);
   // A call a compaction dropped is gone with its turn: Codex normalizes the reconstructed history alone.
   const compacted = withSteps(dangling, (all) => [
     ...all,
     { source: "system", compaction: { summary: "Summary." } },
     { source: "user", content: [{ type: "text", text: "Again." }] },
   ]);
-  expect(() =>
-    deriveRequest(compacted, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).not.toThrow();
+  expect(
+    inputOf(
+      deriveRequest(compacted, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    ).some((item) => item.type === "function_call_output"),
+  ).toBe(false);
 });
 
 // `compact.rs` empties the compaction prompt's base whenever the raw history holds a tools declaration, whatever
@@ -2292,7 +2682,7 @@ test("the derived base item carries agent.system_instructions under the id of th
   // A profile whose live request sends another base text than the fixture's header, so the two sources tell apart.
   const profile = setInUnsafe(
     PROFILE,
-    ["request", "turn", "input", 0, "content", 0, "text"],
+    ["request", "turn", "body", "input", 0, "content", 0, "text"],
     "You are the live agent.",
   ) as Profile;
   const derive = (turned: SessionDocument) =>
@@ -2340,6 +2730,115 @@ test("an edited retained message reaches the derived request through the rebuilt
     ["msg_asst_2", "Second answer."],
   ]);
   expect(firstText(input.at(-1))).toBe("Next.");
+});
+
+// Codex restores the history before it seeds the count and chooses the turn (`apply_rollout_reconstruction`, then
+// `last_token_info_from_rollout`, session/mod.rs L2033-2060), and counts retained reasoning before the last
+// instruction boundary of that history (history.rs L1358-1382): a reasoning item of the first turn counts once a
+// second user turn stands behind it, and counts for nothing again once a rollback drops that turn. The fixture's
+// only usage is a kept record, so the count is the retained reasoning alone; a 4000-character signature is 588
+// tokens by Codex's estimate against a limit of 500.
+test("a rolled-back second turn leaves the first turn's reasoning uncounted: the asked user turn runs, where the standing second turn compacts", async () => {
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
+  const { path, lines } = keptRollout(document);
+  const steps = rootTrajectory(document.trajectory).steps;
+  const reasoned = steps.findIndex((step) =>
+    (step.content ?? []).some((part) => part.type === "reasoning"),
+  );
+  const user = steps.find((step) => step.source === "user");
+  const kept = user === undefined ? undefined : extensionOf<StepExtension>(user)?.items[0];
+  if (reasoned < 0 || kept === undefined)
+    throw new Error("the fixture has a reasoning step and a kept user item");
+  const signed = (signature: string): SessionDocument =>
+    withSteps(document, (all) =>
+      all.map((step, index) => {
+        if (index !== reasoned) return step;
+
+        const record = extensionOf<StepExtension>(step);
+        if (record === undefined) throw new Error("the reasoning step keeps no record");
+
+        return {
+          ...step,
+          content: (step.content ?? []).map((part) =>
+            part.type === "reasoning"
+              ? { ...part, reasoning: { ...part.reasoning, signature } }
+              : part,
+          ),
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              ...record,
+              items: record.items.map((item) =>
+                item.item.type === "reasoning"
+                  ? { ...item, item: { ...item.item, encrypted_content: signature } }
+                  : item,
+              ),
+            } as unknown as JsonObject,
+          },
+        };
+      }),
+    );
+  // A second user turn kept at ordinals 13 and 14, and a rollback of one turn at 15 where asked.
+  const secondTurn = (target: SessionDocument, rolledBack: boolean): SessionDocument => {
+    const second: Step = {
+      source: "user",
+      content: [{ type: "text", text: "Second." }],
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          items: [
+            {
+              line: { ...kept.line, timestamp: "2026-03-04T15:02:00.000Z", ordinal: 14 },
+              item: {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: "Second." }],
+                id: "msg_user_2",
+              },
+            },
+          ],
+        } as unknown as JsonObject,
+      },
+    };
+    const events = [
+      {
+        timestamp: "2026-03-04T15:01:59.000Z",
+        ordinal: 13,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "00000000-0000-4000-8000-0000000000c2" },
+      },
+      ...(rolledBack
+        ? [
+            {
+              timestamp: "2026-03-04T15:02:01.000Z",
+              ordinal: 15,
+              type: "event_msg",
+              payload: { type: "thread_rolled_back", num_turns: 1 },
+            },
+          ]
+        : []),
+    ];
+
+    return withSteps(planted(target, [...path, "lines"], [...lines, ...events]), (all) => [
+      ...all,
+      second,
+    ]);
+  };
+  const long = "s".repeat(4000);
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 500\n" }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    const lastText = (target: SessionDocument) =>
+      firstText(
+        inputOf(
+          deriveRequest(target, PROFILE, { type: "user", text: "Go on." }, placement, RECORDED),
+        ).at(-1),
+      );
+
+    expect(lastText(secondTurn(signed(long), true))).toBe("Go on.");
+    expect(lastText(signed(long))).toBe("Go on.");
+    expect(lastText(secondTurn(signed("short"), true))).toBe("Go on.");
+    expect(
+      lastText(secondTurn(signed(long), false))?.startsWith("You are performing a CONTEXT"),
+    ).toBe(true);
+  });
 });
 
 test("a profile whose probe saw no compaction refuses a compaction turn past the limit and points at the live path", async () => {
@@ -2510,4 +3009,43 @@ test("a minted id whose first group moved under its prefix is the grammar's own,
   const across = "item msg_01a2c420-0000-7000-8000-000000000002 sent";
 
   expect(ownedThroughout(first, across, variations(first, across), { unstableSpan })).toBe(true);
+});
+
+// Codex sends a stored reasoning item back with `content: null` when the rollout holds the key as null or not at
+// all (both read as a summary-only part), and with the list when it holds one (measured on 0.179.0, GAPS
+// `reasoning-content`); the rollout keeps its own spelling, which the projection alone changes.
+test("a stored reasoning item is sent with content null when the rollout holds null or no content key, and with the list when it holds one", async () => {
+  const reasoningSent = (document: SessionDocument) =>
+    inputOf(
+      deriveRequest(document, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
+    ).filter((item) => item.type === "reasoning");
+  const absent = linesOf(join(FIXTURES, "local-shell.jsonl")).map((line) => {
+    if (line.payload.type !== "reasoning") return line;
+
+    const { content: _dropped, ...payload } = line.payload;
+
+    return { ...line, payload };
+  });
+
+  expect(reasoningSent(await readFixtureDocument("local-shell.jsonl"))).toEqual([
+    expect.objectContaining({ id: "rs_0001", content: null }),
+  ]);
+  expect(reasoningSent(await readFixtureDocument("web-search.jsonl"))).toEqual([
+    expect.objectContaining({
+      id: "rs_0001",
+      content: [{ type: "reasoning_text", text: "Searching, then opening the page." }],
+    }),
+  ]);
+  await withHome(async (home) => {
+    const document = await read(writeRollout(join(home, "absent"), absent));
+    const step = rootTrajectory(document.trajectory).steps[3];
+    const record = step?.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as StepExtension | undefined;
+    const [kept] = record?.items ?? [];
+
+    expect(kept?.item.type).toBe("reasoning");
+    expect(kept?.item).not.toHaveProperty("content");
+    expect(reasoningSent(document)).toEqual([
+      expect.objectContaining({ id: "rs_0001", content: null }),
+    ]);
+  });
 });

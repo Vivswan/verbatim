@@ -1,6 +1,9 @@
 // Hand-built Claude Code sessions for the shared-row cases: one response holding one call per row, the measured
 // form, answered by the result rows a spec lays out (several results in one row, blocks after them, a notice or
-// a shape row before one), with the edits the cases make to their records.
+// a shape row before one), with the edits the cases make to their records. The rows link as the writer links them
+// (GAPS `store-fields`): a result row hangs from the row holding its first call while nothing but the response's
+// own rows stand between them, and every other chain row, a result after a notice included, from the chain row
+// before it.
 
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -50,7 +53,9 @@ function callRow(index: number, id: string, uuid: string, parentUuid: string): S
       type: "message",
       role: "assistant",
       model: "example-model",
-      content: [{ type: "tool_use", id, name: "Bash", input: { command: id } }],
+      content: [
+        { type: "tool_use", id, name: "Bash", caller: { type: "direct" }, input: { command: id } },
+      ],
       stop_reason: "tool_use",
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 },
@@ -71,11 +76,11 @@ export interface ResultRowSpec {
   readonly before?: readonly StoreRow[];
 }
 
-// A result row answering `ids` in order, its source the row of its first call among `calls`.
+// A result row answering `ids` in order, its source `holder`, the row of its first call, hung from `parentUuid`.
 function resultRow(
   spec: ResultRowSpec,
-  calls: readonly string[],
   uuid: string,
+  holder: string,
   parentUuid: string,
   time: string,
 ): StoreRow {
@@ -90,7 +95,7 @@ function resultRow(
     parentUuid,
     timestamp: time,
     message: { role: "user", content: [...results, ...(spec.after ?? [])] },
-    sourceToolAssistantUUID: uuidAt(calls.indexOf(spec.ids[0] ?? "") + 1),
+    sourceToolAssistantUUID: holder,
     ...spec.over,
   });
 }
@@ -200,7 +205,8 @@ export function sessionPath(home: string): string {
 
 // A hand-built session of one response holding one call per row, the measured form, answered by the result rows
 // `rows` specifies in file order, one second apart; a row's `before` rows go ahead of it, a chain row among them
-// linked in.
+// linked in. A result row hangs from its call's row until a chain row before a result interleaves, from the chain
+// row before it after that, as the writer links them.
 export async function callsSession(
   home: string,
   calls: readonly string[],
@@ -212,7 +218,9 @@ export async function callsSession(
     ...calls.map((id, index) => callRow(index, id, uuidAt(index + 1), uuidAt(index))),
   ];
   let parent = uuidAt(calls.length);
+  let interleaved = false;
   const link = (row: StoreRow): void => {
+    interleaved = interleaved || row.type !== "api-request-shape";
     if (row.type === "api-request-shape") {
       chain.push(row);
     } else if (row.subtype === "compact_boundary") {
@@ -226,7 +234,9 @@ export async function callsSession(
   for (const [index, spec] of rows.entries()) {
     for (const row of spec.before ?? []) link(row);
     const uuid = uuidAt(calls.length + 1 + index);
-    chain.push(resultRow(spec, calls, uuid, parent, `2026-03-04T09:00:0${2 + index}.000Z`));
+    const holder = uuidAt(calls.indexOf(spec.ids[0] ?? "") + 1);
+    const time = `2026-03-04T09:00:0${2 + index}.000Z`;
+    chain.push(resultRow(spec, uuid, holder, interleaved ? parent : holder, time));
     parent = uuid;
   }
   for (const row of after) link(row);
@@ -243,7 +253,12 @@ export async function expectWrittenByteEqual(
   original: string,
   home: string,
 ): Promise<void> {
-  const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+  const written = await writeChecked(document, profile(), {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
   expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(original, "utf8"));
 }
 

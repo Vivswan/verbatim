@@ -1,9 +1,14 @@
 {
   "harness": {
     "name": "antigravity",
-    "version": "1.6.5"
+    "version": "1.6.6"
   },
   "dialect": "openai-chat",
+  "query": "",
+  "headers": {
+    "content-type": "application/json",
+    "user-agent": "example-agy/1.6.5"
+  },
   "model": "probe-model",
   "system": [
     {

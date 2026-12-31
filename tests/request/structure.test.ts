@@ -9,7 +9,7 @@ import { DIALECTS } from "../../src/request/dialects.ts";
 import type { DialectName, Part, Request, ToolCallPart } from "../../src/request/records.ts";
 import { translate } from "../../src/request/translate.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../src/shared/json.ts";
-import { fixtures, HARNESS, NAMES, pairFixture, REFUSED } from "./fixtures.ts";
+import { fixtures, HARNESS, HEAD, NAMES, pairFixture, REFUSED } from "./fixtures.ts";
 
 type Checker = (body: JsonObject) => string[];
 
@@ -245,7 +245,7 @@ function violations(body: JsonObject, dialect: DialectName): string[] {
 // Whether a translated request stands toward `to`, by the checkers alone: rendered, and read back by the target.
 function structured(translated: Request, to: DialectName): string[] {
   const body = DIALECTS[to].render(translated);
-  DIALECTS[to].parse(body, HARNESS);
+  DIALECTS[to].parse(body, HARNESS, HEAD);
 
   return violations(body, to);
 }
@@ -447,7 +447,7 @@ test("the checkers trip on bodies that break each rule, and pass the minimal bod
 describe.each(NAMES)("%s fixtures", (name) => {
   test.each(NAMES.filter((to) => to !== name))("translated to %s satisfy its checkers", (to) => {
     for (const [file, wire] of fixtures(name)) {
-      const parsed = DIALECTS[name].parse(wire, HARNESS);
+      const parsed = DIALECTS[name].parse(wire, HARNESS, HEAD);
       if (REFUSED[`${name}->${to}`]?.[file] !== undefined) continue;
 
       const body = DIALECTS[to].render(translate(parsed, to).request);
@@ -491,6 +491,7 @@ function request(messages: Request["messages"], rest: Partial<Request> = {}): Re
   return {
     harness: HARNESS,
     dialect: "openai-responses",
+    ...HEAD,
     model: "m",
     params: { max_tokens: 64 },
     messages,
@@ -850,6 +851,7 @@ test("anthropic refuses a conversation ending with an assistant turn, naming the
       ],
     },
     HARNESS,
+    HEAD,
   );
 
   expect(() => translate(emptied, "anthropic")).toThrow(

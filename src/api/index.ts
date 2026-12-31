@@ -82,35 +82,50 @@ export {
   type UnsupportedField,
   UnsupportedFieldsError,
   type UserTurn,
+  verifiedClause,
+  verifiedClauseFor,
   WriteAfterDropError,
   withDropped,
 } from "../harnesses/contract/records.ts";
+export {
+  type Concurrency,
+  ConcurrencyError,
+  concurrencyOf,
+} from "../profile/build/build.ts";
 export type { Drift } from "../profile/build/check.ts";
-export type { PrefetchOutcome, PrefetchOutcomes } from "../profile/build/prefetch.ts";
+export type {
+  BuiltOutcome,
+  PrefetchOutcome,
+  PrefetchOutcomes,
+  StandingOutcome,
+} from "../profile/build/prefetch.ts";
 export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
 export type {
-  BodySessions,
   ExactProfile,
   Exemplars,
   Fence,
+  FirstTurnFraming,
   Gap,
   Gaps,
   InexactProfile,
+  LiveRequest,
   LiveRequests,
   Profile,
   ProfileFields,
   ProfileKey,
   Prompt,
+  RequestSessions,
   SideCall,
   SlotName,
   Span,
-  ToolResultFraming,
+  TextFraming,
   UnstableRow,
   Wrapping,
 } from "../profile/store/records.ts";
 export {
+  gapKinds,
   PROBE_MODEL,
   printKeyModel,
   printModel,
@@ -211,3 +226,19 @@ export {
   type Workspace,
   type WorkspaceSource,
 } from "./to.ts";
+export {
+  DEFAULT_TURN,
+  type FailedVerdict,
+  type HomePair,
+  type OkVerdict,
+  type SkippedVerdict,
+  type ToVerdict,
+  VERIFY_STEPS,
+  type Verdict,
+  type VerifyLayout,
+  type VerifyOptions,
+  type VerifyResult,
+  type VerifyStep,
+  type VerifySteps,
+  verify,
+} from "./verify.ts";

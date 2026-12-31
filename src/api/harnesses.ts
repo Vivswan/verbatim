@@ -1,8 +1,8 @@
 // The plug-ins as the operations reach them: listed with the installed version, a reference settled against this
-// machine, the binary of a settled version held for one run, and its profile read or built on first use; the cache's
-// inventory is listed apart, so a plug-in is found without reading the cache. The plug-in itself never leaves this
-// folder, and nothing here remembers the machine between calls: a caller settles once and passes the settled harness
-// to each operation.
+// machine, the binary of a settled version, installed or the cache's fetched one, and its profile read or built on
+// first use; the cache's inventory is listed apart, so a plug-in is found without reading the cache. The plug-in
+// itself never leaves this folder, and nothing here remembers the machine between calls: a caller settles once and
+// passes the settled harness to each operation.
 
 import { rootTrajectory } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
@@ -11,11 +11,13 @@ import {
   type HarnessRef,
   installedVersion,
   type Harness as Plugin,
+  type ProfilesUnder,
   printHarnessRef,
+  verifiedClause,
 } from "../harnesses/contract/records.ts";
 import { HARNESSES, harnessNamed } from "../harnesses/contract/registry.ts";
 import { buildProfile, builtUnder } from "../profile/build/build.ts";
-import { temporaryBinary } from "../profile/build/prefetch.ts";
+import { cachedBinary, fetchedBinaries } from "../profile/store/binaries.ts";
 import { cacheRoot, type Profile, type ProfileKey, profilePath } from "../profile/store/records.ts";
 import {
   describeKey,
@@ -30,7 +32,7 @@ import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { messageOf } from "../shared/error.ts";
 
-/** A line of progress an operation reports while it runs: a binary fetched, a profile built on first use. */
+/** A line of progress an operation reports while it runs: a binary fetched into the cache, a profile built on first use. */
 export type Notice = (line: string) => void;
 
 /** The notice an operation uses when the caller gave none. */
@@ -42,16 +44,18 @@ export type BinaryState =
   | { readonly state: "absent" }
   | { readonly state: "failed"; readonly message: string };
 
-/** One plug-in and the state of its binary here. */
+/** One plug-in, the version it is verified at, and the state of its binary here. */
 export interface HarnessStatus {
   readonly name: string;
+  readonly verified: string;
   readonly binary: BinaryState;
 }
 
-/** What the cache holds: the keys a profile is stored under, and the keys `prefetch` with `keep` left a binary and evidence under. */
+/** What the cache holds: the keys a profile is stored under, the keys `prefetch` with `keep` left a binary and evidence under, and the versions a fetched binary is cached for. */
 export interface Inventory {
   readonly profiles: readonly ProfileKey[];
   readonly kept: readonly ProfileKey[];
+  readonly binaries: readonly HarnessId[];
 }
 
 /** A reference to settle. */
@@ -66,9 +70,6 @@ export interface ResolveHarnessOptions {
 export interface ResolvedHarness extends HarnessId {
   readonly binary: Binary | undefined;
 }
-
-/** A binary to run, released when done: the installed one (nothing to release) or one fetched for the call. */
-export type HeldBinary = Binary & AsyncDisposable;
 
 /** A settled record that names a binary of another version than its own, which no settle produces. */
 export class MismatchedHarnessError extends Error {
@@ -109,19 +110,20 @@ export function pluginOf(resolved: ResolvedHarness): Plugin {
  * Settle a reference against this machine: no version means the installed binary's.
  *
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or names `latest`,
- * which only `prefetch` settles
+ * which only `prefetch` settles; either refusal names the verified version
  */
 export async function resolveHarness(options: ResolveHarnessOptions): Promise<ResolvedHarness> {
   const ref = options.harness;
-  const installed = await harnessNamed(ref.name).launch.binary();
+  const plugin = harnessNamed(ref.name);
+  const installed = await plugin.launch.binary();
 
   if (ref.version === undefined) {
-    return { name: ref.name, version: installedVersion(ref, installed), binary: installed };
+    return { name: ref.name, version: installedVersion(plugin, installed), binary: installed };
   }
 
   if (ref.version === "latest") {
     throw new Error(
-      `@latest is settled by prefetch; run \`verbatim prefetch ${ref.name}@latest\`, then name the version it prints`,
+      `@latest is settled by prefetch; run \`verbatim prefetch ${ref.name}@latest\`, then name the version it prints; ${verifiedClause(plugin)}`,
     );
   }
 
@@ -131,17 +133,17 @@ export async function resolveHarness(options: ResolveHarnessOptions): Promise<Re
 }
 
 /**
- * The installed binary of the settled version, or one fetched into a temp directory for this call.
+ * The installed binary of the settled version, or the cache's fetched one, fetched there on the first call that
+ * needs it.
  *
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
+ * @throws {Error} the fetch failed
  */
-export async function heldBinary(resolved: ResolvedHarness, notice: Notice): Promise<HeldBinary> {
+export async function binaryFor(resolved: ResolvedHarness, notice: Notice): Promise<Binary> {
   const plugin = pluginOf(resolved);
-  if (resolved.binary !== undefined)
-    return { ...resolved.binary, [Symbol.asyncDispose]: async () => {} };
+  if (resolved.binary !== undefined) return resolved.binary;
 
-  notice(`no installed ${printHarnessRef(resolved)}; fetching it for this run`);
-  return temporaryBinary(plugin, resolved.version);
+  return cachedBinary(plugin, resolved.version, cacheRoot(process.env), notice);
 }
 
 /**
@@ -230,6 +232,32 @@ export async function profileFor(
   return profile;
 }
 
+/**
+ * The read a store's writer asks for the profiles under the model strings its records name, bound to the settled
+ * harness: `own`, the document's own profile, stands for its string, and every other is read or built as
+ * `profileFor` does under the same provider.
+ *
+ * @throws as `profileFor` throws, at the first string with no profile stored and no binary to build one
+ */
+export function profilesUnder(
+  resolved: ResolvedHarness,
+  own: Profile,
+  fence: FenceChoice,
+  notice: Notice,
+  provider?: string,
+): ProfilesUnder {
+  return async (models) => {
+    const recorded = new Map<string, Profile>();
+    for (const model of models) {
+      const profile =
+        model === own.model ? own : await profileFor(resolved, model, fence, notice, provider);
+      recorded.set(model, profile);
+    }
+
+    return recorded;
+  };
+}
+
 // One plug-in's probe never ends the listing: a binary on PATH that fails --version is that row's state.
 async function probed(plugin: Plugin): Promise<BinaryState> {
   try {
@@ -243,11 +271,16 @@ async function probed(plugin: Plugin): Promise<BinaryState> {
   }
 }
 
-/** Every plug-in in registry order with the state of its binary here; the cache is not read. */
+/** Every plug-in in registry order with its verified version and the state of its binary here; the cache is not read. */
 export async function harnesses(): Promise<readonly HarnessStatus[]> {
   const statuses: HarnessStatus[] = [];
-  for (const plugin of HARNESSES)
-    statuses.push({ name: plugin.name, binary: await probed(plugin) });
+  for (const plugin of HARNESSES) {
+    statuses.push({
+      name: plugin.name,
+      verified: plugin.verifiedVersion,
+      binary: await probed(plugin),
+    });
+  }
 
   return statuses;
 }
@@ -257,11 +290,13 @@ export async function inventory(): Promise<Inventory> {
   const root = cacheRoot(process.env);
   const profiles: ProfileKey[] = [];
   const kept: ProfileKey[] = [];
+  const binaries: HarnessId[] = [];
 
   for (const { name } of HARNESSES) {
     profiles.push(...(await storedProfiles(root, name)));
     kept.push(...(await keptProfiles(root, name)));
+    binaries.push(...(await fetchedBinaries(root, name)));
   }
 
-  return { profiles, kept };
+  return { profiles, kept, binaries };
 }

@@ -3,7 +3,8 @@
 // model step of its own holding that one action, and a checkpoint becomes a compaction step. Nothing is dropped:
 // each step's decoded payload and row columns ride under verbatim's namespace on the ATIF step or action it
 // became, the text agy injected on its own behalf is marked `injected`, and the trajectory keeps the store's own
-// identity rows and side tables. A step's model name comes from the generator rows, decoded once per read.
+// identity rows and side tables. A step's model name comes from the generator rows, decoded once per read, and the
+// agent's model is the last model step's, since the store has no field for a conversation's own.
 
 import { fileURLToPath } from "node:url";
 import type {
@@ -12,6 +13,7 @@ import type {
   ContentPart,
   ErrorInfo,
   Extensions,
+  ModelMetadata,
   ReasoningContent,
   Step,
   StepMetrics,
@@ -30,6 +32,7 @@ import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, parsedObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { verifiedAt } from "../../contract/records.ts";
+import { stopReasonOf } from "../harness/end-state.ts";
 import type {
   Conversation,
   ConversationHeader,
@@ -294,7 +297,7 @@ function agentStep(
   const atif = envelopeOf(step, "agent", names);
   if (content.length > 0) atif.content = content;
   if (actions.length > 0) atif.actions = [...actions];
-  const stop = step.payload.planner_response?.stop_reason;
+  const stop = stopReasonOf(step.payload.planner_response?.stop_reason, actions.length > 0);
   if (stop !== undefined) atif.stop_reason = stop;
 
   return atif;
@@ -344,17 +347,20 @@ function orphanToolStep(step: StoredStep, names: StepNames): Step {
   return { ...agentStep(step, [], [action], names), extensions: recordOf(step) };
 }
 
-// The user's text parts are agy's text items while any of them says something; a store whose items say nothing (a
-// slash command is an item of its own beside an empty text chunk) keeps the one response text, as agy's own list
-// of the user's requests does.
+// The user's text parts are agy's text items while every item is one and any says something; a slash command is
+// an item of its own beside a text chunk holding what followed it (` keep it short`, or nothing), and the response
+// holds the whole turn, which the request prints and the checkpoint captures (measured on 1.6.5 and 1.6.6), so a
+// step with such an item, or whose items say nothing, keeps the one response text.
 function userStep(step: StoredStep, names: StepNames): Step {
   const input = step.payload.user_input ?? {};
-  const items = (input.items ?? []).flatMap((item) =>
+  const list = input.items ?? [];
+  const items = list.flatMap((item) =>
     typeof item.text === "string" ? [textPart(item.text)] : [],
   );
   const response = input.user_response ?? "";
-  const content =
-    items.every((item) => item.text === "") && response !== "" ? [textPart(response)] : items;
+  const whole =
+    list.some((item) => item.chunk !== "text") || items.every((item) => item.text === "");
+  const content = whole && response !== "" ? [textPart(response)] : items;
   const atif = envelopeOf(step, "user", names);
   if (content.length > 0) atif.content = content;
 
@@ -501,16 +507,33 @@ export function trajectoryHeader(conversation: ConversationHeader, path: string)
   };
 }
 
+/**
+ * The agent's model as the store gives it: the name of the last model step naming one, where one stands (a tool
+ * step read as a step of its own names none). agy's store has no field for a conversation's own model, so the
+ * writer puts the agent's name on every model step naming none, and a document naming it on the agent alone reads
+ * back the same (GAPS `atif-fields`).
+ */
+export function agentModelOf(steps: readonly Step[]): ModelMetadata | undefined {
+  const last = steps.findLast((step) => step.source === "agent" && step.model !== undefined);
+  const name = last?.model?.name;
+
+  return name === undefined ? undefined : { name };
+}
+
 function trajectoryOf(conversation: Conversation, path: string): TrajectoryWithSteps {
+  const header = trajectoryHeader(conversation, path);
+  const steps = stepsOf(
+    conversation.steps,
+    stepNamesOf(generationsOf(conversation.tables.gen_metadata)),
+  );
+  const model = agentModelOf(steps);
+
   return {
     type: "trajectory",
     session_id: conversation.trajectory.cascade_id,
     trajectory_id: conversation.trajectory.trajectory_id,
-    trajectory: trajectoryHeader(conversation, path),
-    steps: stepsOf(
-      conversation.steps,
-      stepNamesOf(generationsOf(conversation.tables.gen_metadata)),
-    ),
+    trajectory: model === undefined ? header : { ...header, agent: { ...header.agent, model } },
+    steps,
   };
 }
 

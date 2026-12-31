@@ -318,12 +318,48 @@
             },
             "apiBlockIndex": {
               "type": "number"
+            },
+            "isApiErrorMessage": {
+              "type": "boolean"
             }
           }
         }
       ]
     },
     "assistantRecordRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/assistantRow"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "isApiErrorMessage": {
+              "not": {
+                "const": true
+              }
+            },
+            "message": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "not": {
+                    "const": "<synthetic>"
+                  }
+                },
+                "content": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/identityBlock"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "syntheticRecordRow": {
       "allOf": [
         {
           "$ref": "#/$defs/assistantRow"
@@ -342,7 +378,31 @@
                 }
               }
             }
-          }
+          },
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["isApiErrorMessage"],
+              "properties": {
+                "isApiErrorMessage": {
+                  "const": true
+                }
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "const": "<synthetic>"
+                    }
+                  }
+                }
+              }
+            }
+          ]
         }
       ]
     },
@@ -538,7 +598,14 @@
           }
         },
         "params": {
-          "type": "object"
+          "type": "object",
+          "required": ["model"],
+          "properties": {
+            "model": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },
@@ -704,7 +771,7 @@
             }
           },
           "then": {
-            "$ref": "#/$defs/assistantRecordRow"
+            "$ref": "#/$defs/syntheticRecordRow"
           }
         },
         {
@@ -834,6 +901,109 @@
         }
       ]
     },
+    "row": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "enum": [
+                "user",
+                "assistant",
+                "system",
+                "attachment",
+                "agent-name",
+                "ai-title",
+                "api-request",
+                "api-request-shape",
+                "api-request-blob",
+                "api-request-route",
+                "atis-latch",
+                "call-started",
+                "cost-state",
+                "custom-title",
+                "file-history-delta",
+                "file-history-snapshot",
+                "last-prompt",
+                "mode",
+                "permission-mode",
+                "pr-link",
+                "queue-operation",
+                "relocated",
+                "tools-used",
+                "worktree-state"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "user"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/userRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "assistant"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/assistantRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "system"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/systemRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "attachment"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/attachmentRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": ["user", "assistant", "system", "attachment"]
+              }
+            }
+          },
+          "else": {
+            "$ref": "#/$defs/sideRow"
+          }
+        }
+      ]
+    },
     "entry": {
       "type": "object",
       "required": ["line", "before", "row"],
@@ -844,7 +1014,7 @@
         "before": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/sideRow"
+            "$ref": "#/$defs/row"
           }
         },
         "digest": {
@@ -1006,20 +1176,22 @@
         "after": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/sideRow"
+            "$ref": "#/$defs/row"
           }
         },
         "meta": {
-          "type": "object",
-          "properties": {
-            "toolUseId": {
-              "type": "string"
-            }
-          },
-          "required": ["toolUseId"]
+          "$ref": "#/$defs/subagentMeta"
         }
       },
       "additionalProperties": false
+    },
+    "subagentMeta": {
+      "type": "object",
+      "properties": {
+        "toolUseId": {
+          "type": "string"
+        }
+      }
     },
     "rowTail": {
       "type": "object",

@@ -92,32 +92,32 @@
     "wrapping": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["first_turn_prefix", "first_turn_suffix", "tool_result", "compaction_prompt"],
+      "required": ["first_turn", "tool_result", "compaction_prompt"],
       "properties": {
-        "first_turn_prefix": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/textPart"
-          }
-        },
-        "first_turn_suffix": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/textPart"
+        "first_turn": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["blocks_before", "text", "blocks_after"],
+          "properties": {
+            "blocks_before": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/textPart"
+              }
+            },
+            "text": {
+              "$ref": "#/$defs/textFraming"
+            },
+            "blocks_after": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/textPart"
+              }
+            }
           }
         },
         "tool_result": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["prefix", "suffix"],
-          "properties": {
-            "prefix": {
-              "type": "string"
-            },
-            "suffix": {
-              "type": "string"
-            }
-          }
+          "$ref": "#/$defs/textFraming"
         },
         "compaction_prompt": {
           "type": "string"
@@ -130,10 +130,10 @@
       "required": ["turn", "compact"],
       "properties": {
         "turn": {
-          "type": "object"
+          "$ref": "#/$defs/liveRequest"
         },
         "compact": {
-          "type": ["object", "null"]
+          "oneOf": [{ "$ref": "#/$defs/liveRequest" }, { "type": "null" }]
         }
       }
     },
@@ -162,14 +162,14 @@
     "unstable_leaves": {
       "type": "array",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/leafPattern"
       },
       "uniqueItems": true
     },
     "owned_leaves": {
       "type": "array",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/leafPattern"
       },
       "uniqueItems": true
     },
@@ -216,6 +216,30 @@
     }
   },
   "$defs": {
+    "leafPattern": {
+      "description": "A wire leaf named from the live request's root: under its body, one of its headers, or the query.",
+      "type": "string",
+      "pattern": "^(body\\.|headers\\.|query$)"
+    },
+    "liveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query", "headers", "body"],
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "type": "object"
+        }
+      }
+    },
     "slotName": {
       "enum": [
         "cwd",
@@ -336,6 +360,19 @@
           }
         }
       ]
+    },
+    "textFraming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prefix", "suffix"],
+      "properties": {
+        "prefix": {
+          "type": "string"
+        },
+        "suffix": {
+          "type": "string"
+        }
+      }
     }
   },
   "if": {

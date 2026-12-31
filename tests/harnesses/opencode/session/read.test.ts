@@ -2,9 +2,16 @@
 // and tool parts, a failed tool, an edit's patch, a compaction, the idle rows, a child session, and the token
 // sums made inclusive. A field dropped or moved here would be lost silently by `from` and never put back by `to`.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import {
   type AtifTrajectory,
@@ -12,12 +19,13 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { lay, locate, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { read, readSession } from "../../../../src/harnesses/opencode/session/read.ts";
+import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
+import { A1, buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
 
 // Every test builds the fixture store and reads it, the first six through readFixture, so the file runs under the store cap.
 setDefaultTimeout(STORE_CAP);
@@ -130,7 +138,7 @@ test("an assistant message keeps its text, its tool calls as actions, and inclus
   try {
     const first = steps(document, ROOT)[1];
     expect(first?.agent_name).toBe("build");
-    expect(first?.stop_reason).toBe("tool-calls");
+    expect(first?.stop_reason).toBe("tools");
     expect(first?.model).toEqual({ name: "example-model", provider: "anthropic" });
     expect(first?.metrics).toEqual({
       input_tokens: 1200,
@@ -490,6 +498,71 @@ test("inline message content reads as parts, an empty input as no arguments, no 
     expect(columns(CHILD).tokens_input).toBe(0);
     expect(columns(CHILD).cost).toBe(0);
     expect(columns(ROOT).tokens_input).toBe(5380);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// A dropped database is the whole store: its WAL sidecars hold a live writer's rows and its blobs/ folder the
+// attachments the rows reference by hash, so all of them land in the data directory with it.
+test("lay copies a raw database with its sidecars and its blobs folder into the data directory, where pick names the root session and read gives it back", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-lay-"));
+  const built = join(scratch.path, "built");
+  const database = buildStore(
+    built,
+    fixture<SchemaFixture>("schema.json"),
+    fixture<RowsFixture>("session.json"),
+  );
+  mkdirSync(join(dirname(database), "blobs"));
+  writeFileSync(join(dirname(database), "blobs", "0123"), "bytes");
+  writeFileSync(`${database}-wal`, "");
+  const home = join(scratch.path, "home");
+
+  await lay(database, home);
+
+  expect(pick(home)).toBe(ROOT);
+  expect(existsSync(`${databasePath(home)}-wal`)).toBe(true);
+  expect(existsSync(join(dirname(databasePath(home)), "blobs", "0123"))).toBe(true);
+  const back = await readSession(home, ROOT);
+  expect(back?.trajectory.trajectories.map((entry) => entry.trajectory_id)).toEqual([ROOT, CHILD]);
+});
+
+test("lay leaves a regular file named blobs beside the database where it is, since the reader expects a folder", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-lay-stray-"));
+  const database = buildStore(
+    join(scratch.path, "built"),
+    fixture<SchemaFixture>("schema.json"),
+    fixture<RowsFixture>("session.json"),
+  );
+  writeFileSync(join(dirname(database), "blobs"), "not a folder");
+  const home = join(scratch.path, "home");
+
+  await lay(database, home);
+
+  expect(pick(home)).toBe(ROOT);
+  expect(existsSync(join(dirname(databasePath(home)), "blobs"))).toBe(false);
+});
+
+// The rule every harness shares: a response with calls stopped to call tools, whatever word its row holds, so a
+// row whose finish says stop beside its tool parts reads as `tools`, as the row saying tool-calls does.
+test("an assistant row whose finish says stop beside its tool parts reads as tools", async () => {
+  const rows = fixture<RowsFixture>("session.json");
+  const respelled: RowsFixture = {
+    ...rows,
+    session_message: (rows.session_message ?? []).map((row) =>
+      row.id === A1
+        ? { ...row, data: { ...(row.data as JsonObject), finish: "stop", rawFinish: "end_turn" } }
+        : row,
+    ),
+  };
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-stop-"));
+  try {
+    buildStore(home, fixture<SchemaFixture>("schema.json"), respelled);
+    const { trajectory } = await read(locate(home));
+    const first = steps(trajectory, ROOT)[1];
+
+    expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
+    expect(first?.stop_reason).toBe("tools");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

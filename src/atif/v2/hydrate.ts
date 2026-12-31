@@ -66,6 +66,7 @@ function extreme(
   return best;
 }
 
+// The status a trajectory derives from its last step's stop reason, as the spec's reference derives it.
 function deriveStatus(steps: readonly Step[]): string {
   const stop = steps.at(-1)?.stop_reason;
   if (stop === "completed" || stop === "cancelled" || stop === "context_limit") return stop;

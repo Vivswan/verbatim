@@ -1,0 +1,464 @@
+// The field script is what the owner points at a session file with an account's key: a half-given endpoint running
+// as if none were given, a key echoed in a row, an error line, or bun's own echo of the command, a base URL that
+// already ends in a provider route posted to twice over, or a resume whose turn never reached the session would each
+// misreport a run on a real account. The example harness stands for the real ones against a local provider stub
+// behind a path prefix, the one endpoint a unit test may post to.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import type { VerifyResult } from "../../../src/api/index.ts";
+import { runCollected } from "../../../src/sandbox/process/util.ts";
+import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
+import { tmpdirScope } from "../../helpers/host/env.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import type { SuiteFixture } from "../../helpers/profile/example.ts";
+
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
+const SCRIPT = join(REPO_ROOT, "scripts", "test_field.ts");
+const KEY = "sk-field-test-0123456789";
+const ROWS = ["lay", "from", "to", "derived", "check"];
+// The one-reply budget the shape post asks for, which tells it from the example's own turn.
+const SHAPE_BUDGET = 16;
+
+/** One request the stub saw: its path, its headers, and its JSON body. */
+interface Seen {
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+  readonly body: Record<string, unknown>;
+}
+
+/** A file's record under --json, the real step's verdicts beside the five. */
+type FieldRecord = VerifyResult & {
+  readonly real?: {
+    readonly resume: { class?: string };
+    readonly shape: { class?: string; detail?: string };
+  };
+};
+
+let fx: SuiteFixture;
+let raw: string;
+let server: Server | undefined;
+// The endpoint behind a path prefix, as a gateway has one: every route hangs under it.
+let base: string;
+const seen: Seen[] = [];
+// Whether the stub refuses the shape post with an error of its own.
+let refusesShape = false;
+
+// A Messages API reply the example accepts; the shape post, the one with the one-reply budget, is refused on demand
+// with an error whose message must never reach a line the script prints.
+function answer(request: IncomingMessage, response: ServerResponse): void {
+  const chunks: Buffer[] = [];
+  request.on("data", (chunk: Buffer) => chunks.push(chunk));
+  request.on("end", () => {
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+    seen.push({ path: request.url ?? "", headers: request.headers, body });
+    if (refusesShape && body.max_tokens === SHAPE_BUDGET) {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "SECRET-MESSAGE" },
+        }),
+      );
+      return;
+    }
+
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        id: "msg_stub",
+        type: "message",
+        role: "assistant",
+        model: body.model,
+        content: [{ type: "text", text: "OK." }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 3, output_tokens: 1 },
+      }),
+    );
+  });
+}
+
+// The script as a child, the way the tests of the other scripts run theirs.
+function run(args: readonly string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return runCollected([process.execPath, SCRIPT, ...args], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, NO_COLOR: "1" },
+  });
+}
+
+// The documented launcher, `bun run --silent test:field -- ...`, and its plain form.
+function launch(
+  silent: boolean,
+  args: readonly string[],
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return runCollected(
+    [process.execPath, "run", ...(silent ? ["--silent"] : []), "test:field", "--", ...args],
+    { cwd: REPO_ROOT, env: { ...process.env, NO_COLOR: "1" } },
+  );
+}
+
+function endpointFlags(): string[] {
+  return ["--base-url", `${base}/`, "--api-key", KEY];
+}
+
+beforeAll(async () => {
+  fx = await fixture();
+  raw = await exampleSessionFile(fx);
+  const listening = createServer(answer);
+  server = listening;
+  await new Promise<void>((started) => listening.listen(0, "127.0.0.1", started));
+  base = `http://127.0.0.1:${(listening.address() as AddressInfo).port}/gateway`;
+}, BUILD_CAP);
+
+afterAll(async () => {
+  const listening = server;
+  if (listening !== undefined) await new Promise<void>((closed) => listening.close(() => closed()));
+  await fx[Symbol.asyncDispose]();
+});
+
+test.each([
+  ["--base-url alone", ["--base-url", "http://127.0.0.1:1"], /go together/],
+  ["--api-key alone", ["--api-key", KEY], /go together/],
+  ["--header alone", ["--header", "X-Test: 1"], /--header goes with/],
+  [
+    "a base URL ending in a provider route",
+    ["--base-url", "http://127.0.0.1:1/v1/chat/completions", "--api-key", KEY],
+    /already ends in the provider route \/v1\/chat\/completions/,
+  ],
+  [
+    "a base URL with credentials in it",
+    ["--base-url", `http://user:${KEY}@127.0.0.1:1`, "--api-key", KEY],
+    /carries credentials/,
+  ],
+  [
+    "a base URL with a query",
+    ["--base-url", "http://127.0.0.1:1/v1?version=1", "--api-key", KEY],
+    /takes no query or fragment/,
+  ],
+  [
+    "a base URL with an empty fragment",
+    ["--base-url", "http://127.0.0.1:1/v1#", "--api-key", KEY],
+    /takes no query or fragment/,
+  ],
+  ["an empty key", ["--base-url", "http://127.0.0.1:1", "--api-key", ""], /--api-key is empty/],
+  [
+    "a header carrying the key with no colon",
+    [
+      "--base-url",
+      "http://127.0.0.1:1",
+      "--api-key",
+      KEY,
+      "--header",
+      `Authorization Bearer ${KEY}`,
+    ],
+    /a header is 'Name: value'/,
+  ],
+  [
+    "a base URL off http",
+    ["--base-url", "ftp://127.0.0.1:1", "--api-key", KEY],
+    /takes http or https/,
+  ],
+  [
+    "a header without a colon",
+    ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "broken"],
+    /a header is 'Name: value'/,
+  ],
+  [
+    "a header whose name HTTP refuses",
+    ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "bad name: 1"],
+    /Header name must be a valid HTTP token/,
+  ],
+  ["--id with two files", ["--id", "probe-fresh", "RAW"], /--id names one session/],
+  [
+    "a --header naming authorization",
+    ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "Authorization: Bearer x"],
+    /Authorization is --api-key's/,
+  ],
+  [
+    "a --header naming content-type",
+    ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "content-type: text/plain"],
+    /content-type is the request's/,
+  ],
+  [
+    "a --header naming anthropic-version",
+    [
+      "--base-url",
+      "http://127.0.0.1:1",
+      "--api-key",
+      KEY,
+      "--header",
+      "ANTHROPIC-VERSION: 2023-01-01",
+    ],
+    /ANTHROPIC-VERSION is the request's/,
+  ],
+])(
+  "%s is a usage refusal with exit 2 before anything runs, the key in no line",
+  async (_name, flags, message) => {
+    const before = seen.length;
+
+    const outcome = await run([
+      "example",
+      raw,
+      ...flags.map((flag) => (flag === "RAW" ? raw : flag)),
+    ]);
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stdout).toBe("");
+    expect(outcome.stderr).toMatch(message);
+    expect(outcome.stderr).not.toContain(KEY);
+    expect(seen.length).toBe(before);
+  },
+  BUILD_CAP,
+);
+
+// Three keys planted in every spelling the line admits: the pair, the equals form, and a pair past a `--` that
+// --turn swallowed as its value; every output path is grepped for all three, so a path that bypasses the writer
+// shows at once.
+const PLANTED = ["sk-plant-alpha-0001", "sk-plant-beta-0002", "sk-plant-gamma-0003"] as const;
+
+function plantedKeys(): string[] {
+  return [
+    "--api-key",
+    PLANTED[0],
+    `--api-key=${PLANTED[1]}`,
+    "--turn",
+    "--",
+    "--api-key",
+    PLANTED[2],
+  ];
+}
+
+test.each([
+  [
+    "a commander diagnostic",
+    (keyFile: string): string[] => [
+      "example",
+      keyFile,
+      "--header",
+      `Authorization Bearer ${PLANTED[0]}\nX: ${PLANTED[1]}`,
+    ],
+    2,
+    /^test_field: error: option '--header <line>' argument '[^\n]*' is invalid\. [^\n]*\n$/,
+  ],
+  [
+    "the outer catch",
+    (keyFile: string): string[] => [`${PLANTED[1]}@`, keyFile],
+    2,
+    /^test_field: malformed harness reference "<api-key>@"; expected <name>\[@<version>\]\n$/,
+  ],
+  [
+    "a table heading",
+    (keyFile: string): string[] => ["example", keyFile],
+    1,
+    /^[^\n]*<api-key>\.txt \(example@1\.0\.0\)\n {2}lay {6}failed {3}Error\n/,
+  ],
+  [
+    "a JSON record",
+    (keyFile: string): string[] => ["example", keyFile, "--json"],
+    1,
+    /"file": "[^"\n]*<api-key>\.txt"/,
+  ],
+])(
+  "%s carries none of the three planted keys, whatever spelling gave them",
+  async (_name, line, code, shape) => {
+    const keyFile = join(fx.work, `${PLANTED[2]}.txt`);
+    writeFileSync(keyFile, "not a session");
+    const before = seen.length;
+
+    const outcome = await run([...line(keyFile), "--base-url", base, ...plantedKeys()]);
+
+    expect(outcome.code).toBe(code);
+    expect(outcome.stdout + outcome.stderr).toMatch(shape);
+    for (const key of PLANTED) {
+      expect(outcome.stdout).not.toContain(key);
+      expect(outcome.stderr).not.toContain(key);
+    }
+    expect(seen.length).toBe(before);
+  },
+  BUILD_CAP,
+);
+
+test(
+  "a turn starting with a dash is refused for antigravity before anything runs, since agy reads it as a flag",
+  async () => {
+    const outcome = await run(["antigravity@1.6.5", raw, ...endpointFlags(), "--turn", "-v"]);
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stdout).toBe("");
+    expect(outcome.stderr).toMatch(/^test_field: agy reads a turn starting with a dash as a flag/);
+  },
+  BUILD_CAP,
+);
+
+test.each([
+  ["as given, slash and all", (url: string) => `${url}/`],
+  ["as the endpoint carries it, the slash off", (url: string) => url],
+])(
+  "a base URL echoed from the line %s shows as its host",
+  async (_name, echoed) => {
+    const outcome = await run([
+      "example",
+      echoed(base),
+      "--base-url",
+      `${base}/`,
+      "--api-key",
+      KEY,
+    ]);
+
+    expect(outcome.code).toBe(1);
+    expect(outcome.stdout).toMatch(
+      /^127\.0\.0\.1:\d+ \(example@1\.0\.0\)\n {2}lay {6}failed {3}Error\n/,
+    );
+    expect(outcome.stdout).not.toContain("http://");
+  },
+  BUILD_CAP,
+);
+
+test(
+  "a base URL with no host echoed in a diagnostic shows as a mask, not as nothing",
+  async () => {
+    const outcome = await run([
+      "example",
+      raw,
+      "--base-url",
+      "file:///tmp/secret-path",
+      "--api-key",
+      KEY,
+      "--header",
+      ": file:///tmp/secret-path",
+    ]);
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stderr).toContain("argument ': <base-url>' is invalid");
+    expect(outcome.stderr).not.toContain("secret-path");
+  },
+  BUILD_CAP,
+);
+
+test(
+  "a malformed harness reference is one refusal line and exit 2, not a stack",
+  async () => {
+    const outcome = await run(["bogus@", raw]);
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stdout).toBe("");
+    expect(outcome.stderr).toBe(
+      'test_field: malformed harness reference "bogus@"; expected <name>[@<version>]\n',
+    );
+  },
+  BUILD_CAP,
+);
+
+test(
+  "without an endpoint the table has the five rows alone, nothing is posted, and the scratch root is gone",
+  async () => {
+    using scope = tmpdirScope("verbatim-field-tmp-");
+    const before = seen.length;
+
+    const outcome = await run(["example", raw]);
+
+    expect(outcome.stderr).toBe("");
+    expect(outcome.code).toBe(0);
+    const steps = outcome.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("  "))
+      .map((line) => line.trim().split(/\s+/)[0]);
+    expect(steps).toEqual(ROWS);
+    expect(seen.length).toBe(before);
+    expect(scope.leftovers()).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+// The documented launcher is what the owner types; the plain form is the control that the echo it suppresses is
+// real, so the silent form's clean stderr is evidence and not an idle assertion.
+test(
+  "through the documented launcher the example resumes against the stub behind its path prefix and the derived request is posted with a one-reply budget, the key in the headers and in no line printed; the plain launcher echoes the key",
+  async () => {
+    using scope = tmpdirScope("verbatim-field-tmp-");
+    seen.length = 0;
+
+    const outcome = await launch(true, [
+      "example",
+      raw,
+      ...endpointFlags(),
+      "--header",
+      "X-Test: 1",
+      "--header",
+      "anthropic-beta: feature-one",
+      "--header",
+      "anthropic-beta: feature-two",
+    ]);
+    const requests = [...seen];
+    const echoed = await launch(false, ["example", raw, ...endpointFlags()]);
+
+    expect(outcome.stderr).toBe("");
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toMatch(
+      /\n {2}resume {3}ok {7}replied; 2 new steps\n {2}shape {4}ok {7}HTTP 200\n$/,
+    );
+    expect(outcome.stdout).not.toContain(KEY);
+    const [resumed, shape, ...more] = requests;
+    expect(more).toEqual([]);
+    expect(resumed?.path).toBe("/gateway/v1/messages");
+    expect(resumed?.body.max_tokens).not.toBe(SHAPE_BUDGET);
+    expect(shape?.path).toBe("/gateway/v1/messages");
+    expect(shape?.body.max_tokens).toBe(SHAPE_BUDGET);
+    expect(shape?.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(shape?.headers["x-api-key"]).toBeUndefined();
+    expect(shape?.headers["content-type"]).toBe("application/json");
+    expect(shape?.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(shape?.headers["x-test"]).toBe("1");
+    expect(shape?.headers["anthropic-beta"]).toBe("feature-one, feature-two");
+    expect(echoed.stderr).toContain(KEY);
+    expect(echoed.stdout).not.toContain(KEY);
+    expect(scope.leftovers()).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+// The example answers a slash command itself with no model call, so the session is untouched: the negative control
+// for the reply verdict, which exit 0 alone would pass; no request is derived for such a turn either, so the shape
+// post waits on the derived step.
+test(
+  "a turn the harness answers without the model is a failed resume row, no reply, and the shape post waits on the derived step",
+  async () => {
+    seen.length = 0;
+
+    const outcome = await run(["example", raw, ...endpointFlags(), "--turn", "/status"]);
+
+    expect(outcome.code).toBe(1);
+    expect(outcome.stdout).toMatch(
+      /\n {2}derived {2}failed {3}Error\n {2}check {4}failed {3}Error\n {2}resume {3}failed {3}no reply\n {2}shape {4}skipped {2}after derived\n$/,
+    );
+    expect(seen).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+test(
+  "a provider that refuses the shape is a failed shape row with the status, its error class in the JSON and its message nowhere, and exit 1",
+  async () => {
+    seen.length = 0;
+    refusesShape = true;
+
+    const outcome = await run(["example", raw, ...endpointFlags(), "--json"]);
+    refusesShape = false;
+
+    expect(outcome.stderr).toBe("");
+    expect(outcome.code).toBe(1);
+    expect(outcome.stdout).not.toContain("SECRET-MESSAGE");
+    expect(outcome.stdout).not.toContain(KEY);
+    const [record] = JSON.parse(outcome.stdout) as FieldRecord[];
+    expect(record?.real?.shape).toMatchObject({
+      outcome: "failed",
+      class: "HTTP 400",
+      detail: "invalid_request_error",
+    });
+    expect(record?.real?.resume).toMatchObject({ outcome: "ok" });
+    expect(seen.map((request) => request.body.max_tokens === SHAPE_BUDGET)).toEqual([false, true]);
+  },
+  BUILD_CAP,
+);

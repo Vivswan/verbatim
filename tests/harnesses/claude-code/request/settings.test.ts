@@ -8,6 +8,8 @@
 // date is a row to add here; the source holds the rule and its own lists, and the two must agree.
 
 import { expect, test } from "bun:test";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import { settingsPlacement, withScratch } from "../harness/fixtures.ts";
@@ -286,10 +288,9 @@ const REFUSED_NESTED_KEYS = [
   "worktree.symlinkDirectories",
 ];
 
-// The index's keys under `permissions`: four read, five refused by name.
-const READ_PERMISSION_KEYS = ["allow", "ask", "deny", "defaultMode"];
+// The index's keys under `permissions`: five read, four refused by name.
+const READ_PERMISSION_KEYS = ["allow", "ask", "deny", "defaultMode", "additionalDirectories"];
 const REFUSED_PERMISSION_KEYS = [
-  "additionalDirectories",
   "blockReadsOutsideWorkingDirectories",
   "blockWritesOutsideWorkingDirectories",
   "denyInsteadOfPrompting",
@@ -843,7 +844,204 @@ test("every documented variable is read or refused by name as the census says; a
       todoTools: undefined,
       tasksOff: undefined,
       denied: { rules: [], names: new Set() },
+      mcpServers: { file: files.config, names: new Map() },
+      deviceId: "",
+      directories: [],
     });
+  });
+});
+
+// The MCP servers a request reaches are the config file's user scope alone (a stdio server there was measured in
+// the fence, GAPS mcp-row-tool), each matched by the form its tools' names carry, a character outside letters,
+// digits, `_` and `-` as `_` (the permissions page: `my.server` writes `mcp__my_server__*`): the local scope, the
+// config file's entry for the workspace with its servers or its per-project toggles, and the project scope, the
+// workspace's .mcp.json, which the harness loads under -p without asking (the MCP page), are unmeasured and refuse
+// by file; an entry for another workspace counts for nothing.
+test("the config file names its MCP servers in their tool-name form and the device id; two keys of one form, a non-object, the workspace's entry with servers or toggles, and a .mcp.json with servers refuse; another workspace's entry passes", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    const projectFile = join(placement.tree, ".mcp.json");
+    const server = { type: "stdio", command: "node", args: ["server.mjs"] };
+
+    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    set(files.config, {
+      userID: "0123",
+      mcpServers: { example: server, "my.server": server, "a b": server },
+    });
+    expect(requestSettings(placement)).toMatchObject({
+      mcpServers: {
+        file: files.config,
+        names: new Map([
+          ["example", "example"],
+          ["my_server", "my.server"],
+          ["a_b", "a b"],
+        ]),
+      },
+      deviceId: "0123",
+    });
+    set(files.config, { mcpServers: { "my.server": server, my_server: server } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.config} names the MCP servers my.server and my_server, whose tools would share the name form my_server`,
+    );
+
+    set(files.config, { mcpServers: ["example"] });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.config} sets mcpServers to no object`,
+    );
+
+    const other = { [join(scratch, "elsewhere")]: { mcpServers: { example: server } } };
+    set(files.config, { mcpServers: {}, projects: { ...other, [placement.workspace]: {} } });
+    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    for (const key of ["mcpServers", "disabledMcpServers", "enabledMcpServers"]) {
+      const entry = key === "mcpServers" ? { example: server } : ["example"];
+      set(files.config, { projects: { [placement.workspace]: { [key]: entry } } });
+      expect(() => requestSettings(placement), key).toThrow(
+        `${files.config} sets ${key} under projects for this workspace, the local scope`,
+      );
+    }
+
+    set(files.config, undefined);
+    set(projectFile, { mcpServers: {} });
+    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    set(projectFile, { mcpServers: { shared: server } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${projectFile} names MCP servers, the project scope`,
+    );
+  });
+});
+
+// Measured in the fence (2.1.353 under claude-fable-5-1, one shape per capture) through the user file: a trailing
+// separator is not printed, a repeated path prints once, a missing directory prints nothing, and a relative entry
+// printed nothing where the fence's cwd held no such directory. The permissions page holds a project file's
+// entries for the workspace's trust and a local file's to whether git tracks it, neither measured, so the key
+// refuses in either file, an empty list included; the errors page has the harness refuse an automount path
+// without looking it up, unmeasured too, as is a dangling link or a file at the path. The settings key is a list,
+// so a path with a space in it is one entry. A path missing anywhere (a parent, a leaf under a resolved link) is
+// a missing path; a link to a directory is listed under its configured spelling, which no capture verified.
+test("the user file's additional directories are resolved, listed once, and kept where a directory stands; a relative, automount, dangling, or file entry refuses, and so does the key in the project or local file", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    const alpha = join(scratch, "alpha");
+    const beta = join(scratch, "beta");
+    const spaced = join(scratch, "shared docs");
+    mkdirSync(alpha);
+    mkdirSync(beta);
+    mkdirSync(spaced);
+    symlinkSync(beta, join(scratch, "to-beta"));
+    set(files.user, {
+      permissions: {
+        additionalDirectories: [
+          `${beta}/`,
+          alpha,
+          spaced,
+          beta,
+          join(scratch, "missing"),
+          join(scratch, "missing", "docs"),
+          join(scratch, "to-beta", "docs"),
+          join(scratch, "to-beta"),
+        ],
+      },
+    });
+    expect(requestSettings(placement).directories).toEqual([
+      beta,
+      alpha,
+      spaced,
+      join(scratch, "to-beta"),
+    ]);
+
+    set(files.user, { permissions: { additionalDirectories: ["docs/"] } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.user} sets permissions.additionalDirectories with "docs/", a relative path, unmeasured`,
+    );
+    symlinkSync("/net/example.com/docs", join(scratch, "to-net"));
+    symlinkSync(join(scratch, "nowhere"), join(scratch, "dangling"));
+    writeFileSync(join(scratch, "a-file"), "");
+    symlinkSync(join(scratch, "a-file", "child"), join(scratch, "through-file"));
+    for (const [entry, reason] of [
+      ["/net/example.com/docs", `"/net/example.com/docs", under /net, a network path`],
+      [join(scratch, "to-net"), `"${join(scratch, "to-net")}", under /net, a network path`],
+      [
+        join(scratch, "dangling"),
+        `"${join(scratch, "dangling")}", a dangling link, its target missing or under a file`,
+      ],
+      [join(scratch, "a-file"), `"${join(scratch, "a-file")}", a file where a directory was named`],
+      [
+        join(scratch, "through-file"),
+        `"${join(scratch, "through-file")}", a dangling link, its target missing or under a file`,
+      ],
+    ] as const) {
+      set(files.user, { permissions: { additionalDirectories: [alpha, entry] } });
+      expect(() => requestSettings(placement), entry).toThrow(
+        `${files.user} sets permissions.additionalDirectories with ${reason}`,
+      );
+    }
+
+    set(files.user, undefined);
+    set(files.project, { permissions: { additionalDirectories: [] } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.project} sets permissions.additionalDirectories, whose entries wait for the workspace's trust`,
+    );
+    set(files.project, undefined);
+    set(files.local, { permissions: { additionalDirectories: [alpha] } });
+    expect(() => requestSettings(placement)).toThrow(
+      `${files.local} sets permissions.additionalDirectories, whose entries apply unless git tracks the file or .claude is a link`,
+    );
+  });
+});
+
+// The contract: the workspace's files stand under the placement's tree and are named under the workspace, so an
+// entry under the claimed workspace is judged by the tree, whether or not the claim stands on this host, and a
+// workspace recorded with a trailing separator maps the same; an entry under the automount root is refused
+// however the workspace maps it into the tree.
+test("an additional directory under the claimed workspace is kept by what the placement's tree holds and named under the workspace", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    const claim = join(scratch, "claim");
+    mkdirSync(join(claim, "docs"), { recursive: true });
+    mkdirSync(join(placement.tree, "notes"), { recursive: true });
+    const claimed = { ...placement, workspace: claim };
+    set(files.user, {
+      permissions: {
+        additionalDirectories: [join(claim, "notes"), join(claim, "docs"), join(scratch, "alpha")],
+      },
+    });
+    mkdirSync(join(scratch, "alpha"));
+
+    expect(requestSettings(claimed).directories).toEqual([
+      join(claim, "notes"),
+      join(scratch, "alpha"),
+    ]);
+    expect(requestSettings({ ...claimed, workspace: `${claim}/` }).directories).toEqual([
+      join(claim, "notes"),
+      join(scratch, "alpha"),
+    ]);
+    const elsewhere = { ...placement, workspace: "/home/example/project" };
+    set(files.user, {
+      permissions: {
+        additionalDirectories: ["/home/example/project/notes", "/home/example/project/docs"],
+      },
+    });
+    expect(requestSettings(elsewhere).directories).toEqual(["/home/example/project/notes"]);
+
+    mkdirSync(join(placement.tree, "net", "example.com", "docs"), { recursive: true });
+    set(files.user, { permissions: { additionalDirectories: ["/net/example.com/docs"] } });
+    expect(() => requestSettings({ ...placement, workspace: "/" })).toThrow(
+      `${files.user} sets permissions.additionalDirectories with "/net/example.com/docs", under /net, a network path`,
+    );
+
+    // A workspace recorded with a `..` after a link is read as spelled: a configured path is the tree's only when
+    // it is spelled under that spelling, never by what the `..` collapses to.
+    const repo = join(scratch, "repo");
+    mkdirSync(join(repo, "actual", "sub"), { recursive: true });
+    mkdirSync(join(repo, "actual", "notes"));
+    mkdirSync(join(repo, "docs"));
+    symlinkSync(join("actual", "sub"), join(repo, "link"));
+    // Spelled by hand: `join` would collapse the `..` that the recorded workspace keeps.
+    const spelled = { ...placement, workspace: `${repo}/link/..`, tree: join(repo, "actual") };
+    set(files.user, {
+      permissions: { additionalDirectories: [join(repo, "docs"), join(repo, "notes")] },
+    });
+    expect(requestSettings(spelled).directories).toEqual([join(repo, "docs")]);
   });
 });
 

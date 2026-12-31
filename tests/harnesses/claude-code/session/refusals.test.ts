@@ -17,14 +17,15 @@ import type {
 } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
   blockIdentities,
   blockOfPart,
   identityBlocksOf,
+  injectedKindOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
 import {
   EMPTY_NAMESPACE,
+  type Placement,
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -32,6 +33,7 @@ import { withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
+  OWN_ROWS_SESSION,
   oneBlockSession,
   profile,
   SESSION_ID,
@@ -39,6 +41,7 @@ import {
   WORKSPACE,
   withScratch,
   writeChecked,
+  writeUnder,
 } from "../harness/fixtures.ts";
 import {
   boundaryRow,
@@ -58,6 +61,7 @@ import {
 import {
   type Case,
   DUPLICATE_ROWS,
+  type Edit,
   type Extended,
   entriesOf,
   expectIds,
@@ -66,11 +70,14 @@ import {
   FROM_LAST_RESPONSE,
   fixture,
   MARK_NOT_CARRIED,
+  markGone,
   NOT_A_FIELD,
   NOTHING_LEFT,
   NS,
   ONE_ROW_END,
+  outOfShape,
   RESULT_END,
+  type Refusal,
   recordOf,
   recordPath,
   refusedFields,
@@ -86,6 +93,11 @@ import {
   withTrajectory,
 } from "../harness/refusal-cases.ts";
 
+/** The placement a session is written under here: `home` as the harness home and the OS home, WORKSPACE as the claimed workspace and the tree. */
+function placed(home: string): Placement {
+  return { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+}
+
 const ENCODED_NUMBER =
   "a number no store's encoding gives back as given: not finite, a negative zero, or an integer past 2^53 - 1";
 const RECORD_ENCODING = "the retained record holds a value no store's encoding gives back as given";
@@ -96,7 +108,7 @@ const RESULT_CONTENT =
 const NO_DIGEST =
   "a media block carries its bytes from the document's blob, which only a digest names";
 const ACTION_ORDER =
-  "the reader gives the calls back in the order of their markers in the content, and this list orders them otherwise, so the calls go with their markers";
+  "the reader gives the calls back in the order of their markers in the content, a call no part names after them, and this list orders them otherwise, so the calls go with their markers";
 const RESULT_LINE =
   "its result row's line is not past the row holding its call, and the writer lays the rows out by line";
 const UNWRITTEN_RECORD =
@@ -232,7 +244,6 @@ const CALL: Action = {
   arguments: { command: "true" },
 };
 const MARKER: ContentPart = { type: "action", action_id: "toolu_open" };
-const ANSWERED: Action = { ...CALL, output: [{ type: "text", text: "" }] };
 
 // A record in shape the writer still cannot restore goes whole too, by the rule's own reason.
 const RECORD_RULE_CASES: Case[] = [
@@ -370,11 +381,13 @@ test.each(RECORD_RULE_CASES)(
 const UNANSWERED =
   "a result row carries the flag and the end, and a call without an output writes no result row";
 
+// The call makes the response one with calls, which stopped to call tools (the end-state table), so its word follows.
 function withUnansweredCall(document: SessionDocument, call: Action): SessionDocument {
   return withStep(document, 13, (step) => ({
     ...step,
     content: [...(step.content ?? []), MARKER],
     actions: [call],
+    stop_reason: "tools",
   }));
 }
 
@@ -624,33 +637,6 @@ const CARRIED_CASES: Case[] = [
       { path: "trajectories[1].steps[3].end_time", why: ONE_ROW_END },
     ],
     same: [1, 3],
-  },
-  {
-    name: "a call no marker names, beside one a marker names",
-    edit: (document) =>
-      withStep(document, 13, (step) => ({
-        ...step,
-        content: [...(step.content ?? []), MARKER],
-        actions: [ANSWERED, { ...ANSWERED, action_id: "toolu_more" }],
-      })),
-    refused: [
-      {
-        path: "steps[13].actions[1]",
-        why: "no part of the step names it, and the reader gives a part for every block it writes; name it with a marker",
-      },
-    ],
-    same: [0, 13],
-  },
-  {
-    name: "calls no marker names, so the list goes whole",
-    edit: (document) => withStep(document, 13, (step) => ({ ...step, actions: [ANSWERED] })),
-    refused: [
-      {
-        path: "steps[13].actions",
-        why: "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker",
-      },
-    ],
-    same: [0, 13],
   },
   {
     name: "an answered call flagged as not errored",
@@ -1969,7 +1955,7 @@ function stepsOf(document: SessionDocument): readonly Step[] {
 }
 
 async function writtenBack(document: SessionDocument, home: string): Promise<SessionDocument> {
-  const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+  const written = await writeChecked(document, profile(), placed(home));
 
   return readSession(written.paths[0] ?? "");
 }
@@ -2846,7 +2832,7 @@ test.each(ENCODING_CASES)(
 test("a lone surrogate in a call's arguments is written and read back as given", async () => {
   const given = withArguments(fixture(), { text: "half \ud83d of a pair" });
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), placed(home));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 6])?.actions?.[0]?.arguments).toEqual(
       stepOf(given.trajectory, [0, 6])?.actions?.[0]?.arguments,
@@ -2857,7 +2843,7 @@ test("a lone surrogate in a call's arguments is written and read back as given",
 test("a zero and the largest exact integer are written as given", async () => {
   const given = withArguments(fixture(), { offset: 0, limit: 2 ** 53 - 1 });
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), placed(home));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 6])?.actions?.[0]?.arguments).toEqual(
       stepOf(given.trajectory, [0, 6])?.actions?.[0]?.arguments,
@@ -2886,7 +2872,7 @@ test("a system step whose injected kind rides on an image part is refused there 
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
     const refused = await refusedFields(() =>
-      writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      writeUnder(given, profile(), placed(join(home, "given"))),
     );
     expect(refused).toEqual([
       {
@@ -2895,10 +2881,11 @@ test("a system step whose injected kind rides on an image part is refused there 
       },
     ]);
     const { reduced } = expectOnePass(walk, given.trajectory, "a kind on an image part");
-    const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
-      home: join(home, "reduced"),
-      workspace: WORKSPACE,
-    });
+    const written = await writeChecked(
+      { ...given, trajectory: reduced },
+      profile(),
+      placed(join(home, "reduced")),
+    );
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const row = entriesOf(recordOf(stepOf(back, [0, 15]) as Step))[0]?.row as JsonObject;
     expect([
@@ -2919,7 +2906,7 @@ test("a compact summary step of two text parts after a summaryless compaction is
     content: [...(step.content ?? []), { type: "text", text: "and more" }],
   }));
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), placed(home));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect([
       back.trajectories[0]?.steps.length,
@@ -2956,7 +2943,7 @@ test("a compact summary step whose text carries extras of an empty list is writt
     ],
   }));
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), placed(home));
     expectOwnRow("compact_summary")(
       given.trajectory,
       (await readSession(written.paths[0] ?? "")).trajectory,
@@ -2981,7 +2968,7 @@ test("a media source's extras with a key come back beside the digest", async () 
     blobs: new Map([...fixture().blobs, [DIGEST, BYTES]]),
   };
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), placed(home));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 8])?.content?.[1]?.extensions).toEqual({
       [NS]: { extras: { source: { label: "ok" } } },
@@ -3011,9 +2998,7 @@ test.each([
       ],
     }));
     await withScratch(async (home) => {
-      const fields = await refusedFields(() =>
-        writeSession(given, profile(), { home, workspace: WORKSPACE }),
-      );
+      const fields = await refusedFields(() => writeUnder(given, profile(), placed(home)));
       expect(fields.map((field) => [field.path, field.why])).toEqual([
         ["steps[8].content[1].data.content", RESULT_CONTENT],
       ]);
@@ -3062,8 +3047,123 @@ test("a response whose first result lost its record keeps its end, which the rec
     1,
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), placed(home));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [1, 3])?.end_time).toBe(stepOf(given.trajectory, [1, 3])?.end_time);
   });
 });
+
+const SYNTHETIC_RESPONSE =
+  "the synthetic model marks the harness's own row, which the reader gives back as a system step marked synthetic; a response names the model that wrote it, else the trajectory's stands in";
+const SYNTHETIC_EMPTY =
+  "the harness's own response row holds a block, and no part of this step would stand, so the step has no row";
+
+const OWN_ROWS_DOCUMENT = await readSession(OWN_ROWS_SESSION);
+
+// A case on the own-rows fixture: step `at` edited, and what it reads back as, through the step and its row.
+function ownRowCase(
+  name: string,
+  at: number,
+  edit: Edit<Step>,
+  refused: readonly Refusal[],
+  back: (step: Step | undefined, row: JsonObject | undefined) => unknown,
+  expected: unknown,
+): Case {
+  return {
+    name,
+    document: () => structuredClone(OWN_ROWS_DOCUMENT),
+    edit: (document) => withStep(document, at, edit),
+    refused,
+    back: (_reduced, read) => {
+      const step = stepOf(read, [0, at]);
+      const row = entriesOf(recordOf(step as Step))[0]?.row as JsonObject | undefined;
+      expect(back(step, row), name).toEqual(expected);
+    },
+  };
+}
+
+const modelOf = (row: JsonObject | undefined) => (row?.message as JsonObject | undefined)?.model;
+
+// The harness's own response row (GAPS synthetic-row) comes back by the rule the reader read it with, and what no
+// row would give back is refused: a user step over it maps to a user row (its record goes whole, a fresh user row
+// is written); a text marked otherwise loses its mark (the row carries synthetic back); a step left with no part
+// has no row; a response or the trajectory's agent naming the synthetic model goes whole at its model (one path,
+// its keys unjudged), and a response record holding such a row is off its shape; a fresh step marked synthetic
+// has no row of its own and writes as a meta row.
+const OWN_ROW_CASES: Case[] = [
+  ownRowCase(
+    "a user step over the row",
+    3,
+    (step) => ({
+      ...step,
+      source: "user",
+      content: [omit(step.content?.[0] as ContentPart, ["extensions"]) as ContentPart],
+    }),
+    [wholeRecord("steps[3]", rowReplaced("user", "synthetic"))],
+    (step, row) => [step?.source, row?.type, row?.isApiErrorMessage],
+    ["user", "user", undefined],
+  ),
+  ownRowCase(
+    "a text marked meta over the row",
+    3,
+    (step) =>
+      withPart(step, 0, (part) => ({
+        ...part,
+        extensions: { [NS]: { injected: { kind: "meta" } } },
+      })),
+    [markGone("steps[3].content[0]")],
+    (step, row) => [injectedKindOf(step?.content?.[0] as ContentPart), row?.isApiErrorMessage],
+    ["synthetic", true],
+  ),
+  ownRowCase(
+    "the step left with no part",
+    3,
+    (step) => omit(step, ["content"]),
+    [{ path: "steps[3]", why: SYNTHETIC_EMPTY }],
+    (step) => step?.content?.map((part) => (part.type === "text" ? part.text : part.type)),
+    ["Try again."],
+  ),
+  ownRowCase(
+    "a response naming the synthetic model, with a key beside the name",
+    1,
+    (step) => ({ ...step, model: { name: "<synthetic>", provider: "example" } }),
+    [{ path: "steps[1].model", why: SYNTHETIC_RESPONSE }],
+    (step, row) => [step?.model, modelOf(row), row?.uuid],
+    [{ name: "example-model" }, "example-model", "00000000-0000-4000-8000-000000000502"],
+  ),
+  ownRowCase(
+    "a response over the harness's own row",
+    3,
+    (step) => ({ ...step, source: "agent", model: { name: "<synthetic>" } }),
+    [
+      wholeRecord("steps[3]", outOfShape("entries[0].row.isApiErrorMessage: must NOT be valid")),
+      { path: "steps[3].model", why: SYNTHETIC_RESPONSE },
+      { path: `steps[3].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED },
+    ],
+    (step, row) => [step?.source, step?.model, modelOf(row)],
+    ["agent", { name: "example-model" }, "example-model"],
+  ),
+  ownRowCase(
+    "a fresh step marked synthetic",
+    10,
+    (step) => omit(step, ["extensions"]),
+    [{ path: `steps[10].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED }],
+    (step, row) => [step?.source, injectedKindOf(step?.content?.[0] as ContentPart), row?.isMeta],
+    ["system", "meta", true],
+  ),
+  {
+    name: "the trajectory's agent naming the synthetic model, with a key beside the name",
+    document: () => structuredClone(OWN_ROWS_DOCUMENT),
+    edit: (document) =>
+      withHeader(document, (header) => ({
+        ...header,
+        agent: { ...header.agent, model: { name: "<synthetic>", provider: "example" } },
+      })),
+    refused: [{ path: "agent.model", why: SYNTHETIC_RESPONSE }],
+    back: (_reduced, read) => {
+      expect(read.trajectories[0]?.trajectory.agent.model).toEqual({ name: "example-model" });
+    },
+  },
+];
+
+test.each(OWN_ROW_CASES)("the harness's own response row holds its kind: $name", expectRefused);

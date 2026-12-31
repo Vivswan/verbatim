@@ -5,10 +5,10 @@ import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
-import { files, pick } from "../session/locate.ts";
+import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
-import { mint, write } from "../session/write.ts";
+import { admit, mint, write } from "../session/write.ts";
 import { CODEX_VERSION, HARNESS_NAME, OPENAI_PROVIDER } from "./records.ts";
 
 /** codex-cli, speaking the Responses dialect. */
@@ -17,16 +17,16 @@ export const harness: Harness = {
   verifiedVersion: CODEX_VERSION,
   dialect: "openai-responses",
   launch,
-  session: { mint, pick, read: readSession, files, walk, write, exemplars },
+  session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
   probe: PROBE,
   // The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`), so a profile is built under
   // it; it compacts through the provider's route (`compact_remote_v2`), which the recorder cannot answer.
   providers: [{ id: OPENAI_PROVIDER, compaction: "remote" }],
-  // No git line in the environment context and no token budget at this version (`environment.rs` writes neither),
-  // so a literal `false` or a count in its prose is never marked as one.
-  slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "timezone"],
-  slotSite,
+  // No git line, platform, or token budget in the environment context at this version (`environment.rs` writes
+  // none), so a literal `false`, `linux`, or a count in its prose is never marked as one.
+  slots: ["cwd", "home", "model", "date", "shell", "timezone"],
   placementPaths,
+  slotSite,
   unstableSpan,
   deriveRequest,
 };

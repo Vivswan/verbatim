@@ -117,7 +117,12 @@ function editedStep(
 // The document written under a scratch home and read back through the store, the home removed either way.
 async function roundTrip(document: SessionDocument, profile = PROFILE): Promise<SessionDocument> {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-contract-"));
-  const files = await write(document, profile, { home: home.path, workspace: WORKSPACE });
+  const files = await write(document, profile, {
+    home: home.path,
+    osHome: home.path,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
 
   return await read(locate(home.path, files.sessionId));
 }

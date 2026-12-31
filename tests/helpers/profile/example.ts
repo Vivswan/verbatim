@@ -5,11 +5,12 @@
 import { mkdirSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { prefetch } from "../../../src/api/index.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
 import { type BuildInput, probeDigest } from "../../../src/profile/build/build.ts";
 import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
@@ -40,7 +41,10 @@ export interface SuiteFixture extends AsyncDisposable {
   atif(name: string): string;
 }
 
-/** The fields of a profile for `example@1.0.0` whose probe found the cwd, model, and date slots. */
+/** The example's script printing `Today: <day>` under its prompt, the dated example of the build's day test. */
+const DAY_SCRIPT = resolve(import.meta.dir, "..", "..", "profile", "build", "day_example.ts");
+
+/** The fields of a hand-authored profile for `example@1.0.0`: its prompt marks the cwd and the model, which the example's own build never prints there, so a prompt with two slots is filled; a fill-only shape, not the example's measured one. */
 export const EXAMPLE_FIELDS: ProfileFields = {
   harness: { name: "example", version: "1.0.0" },
   model: "probe-model",
@@ -50,8 +54,8 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   probe_digest: probeDigest(example),
   fence: "none",
   prompt: {
-    text: "You are example, working in {cwd} on {date}.\nModel: {model}.",
-    slots: ["cwd", "model", "date"],
+    text: "You are example, working in {cwd}.\nModel: {model}.",
+    slots: ["cwd", "model"],
     unstable: [],
   },
   tools: [
@@ -63,16 +67,22 @@ export const EXAMPLE_FIELDS: ProfileFields = {
     },
   ],
   wrapping: {
-    first_turn_prefix: [{ type: "text", text: "<context>workspace</context>" }],
-    first_turn_suffix: [],
+    first_turn: {
+      blocks_before: [{ type: "text", text: "<context>workspace</context>" }],
+      text: { prefix: "", suffix: "" },
+      blocks_after: [],
+    },
     tool_result: { prefix: "", suffix: "" },
     compaction_prompt: "Summarize the conversation so far.",
   },
   request: {
     turn: {
-      model: "{model}",
-      system: "You are example, working in {cwd} on {date}.",
-      messages: [],
+      ...EXAMPLE_HEAD,
+      body: {
+        model: "{model}",
+        system: "You are example, working in {cwd}.",
+        messages: [],
+      },
     },
     compact: null,
   },
@@ -115,6 +125,11 @@ export async function exampleBinary(): Promise<Binary> {
   if (found === undefined) throw new Error("the example binary is not installed");
 
   return found;
+}
+
+/** The dated example as a binary: its script at the installed example's version, the one request shape of the tests whose day is a leaf. */
+export async function datedBinary(): Promise<Binary> {
+  return { path: DAY_SCRIPT, version: (await exampleBinary()).version };
 }
 
 /** A build of `plugin` from `binary` under the automatic fence, silent, in this process's environment: what a build test runs. */

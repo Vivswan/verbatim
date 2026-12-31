@@ -9,6 +9,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { diffArrays } from "diff";
+import { intersection } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import {
@@ -50,10 +51,13 @@ import {
   refuseNamespaces,
   type SessionWalk,
   storeSession,
+  UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
+  unspelledIds,
   withoutDescendants,
 } from "../../contract/records.ts";
+import { spellingOf } from "../harness/end-state.ts";
 import {
   absentAction,
   attachmentKindOf,
@@ -68,7 +72,6 @@ import {
   idleRecords,
   isAttachment,
   isRefused,
-  MESSAGE_FINISHES,
   MESSAGE_ID_PREFIX,
   METRIC_COLUMNS,
   metricsAsRecorded,
@@ -84,7 +87,6 @@ import {
   summaryOutcome,
   switchesWithinModel,
   UNFINISHED_STATES,
-  UNNAMED_ACTION,
   uncarriedValue,
   unfinishedAs,
   WITHIN_MODEL_SWITCH,
@@ -185,7 +187,6 @@ const NO_MODEL_NAME =
 const EMPTY_PROVIDER =
   "the store spells a provider by a word; an empty one is none, so the agent's or the plug-in's stands";
 const ZERO_COUNT = "the store's zero is ATIF's absence here; name no count or a positive one";
-const STORE_FINISHES = `the store holds a finish of ${MESSAGE_FINISHES.join(", ")}; another word would read back changed`;
 const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASONS.join(", ")}; another word would read back changed`;
 const NO_RESULT_LEFT =
   "the store holds a completed call's result as one or more texts, and this call's result holds none; the call goes with its marker";
@@ -219,26 +220,22 @@ const DATA_UNION =
 const REASONING_TIME =
   "a reasoning row's time holds a created instant in milliseconds and an optional completed one (2.6.7)";
 const CALL_ORDER =
-  "the store places calls in their markers' order, which the reader gives back; this call stands elsewhere in the list, so it goes with its marker";
+  "the store places calls in their markers' order, a call no part names after the content, which the reader gives back; this call stands elsewhere in the list, so it goes with its marker";
 const UNCARRIED_COUNT = "a count the columns would give back changed goes with its record";
 const NO_COMPACTION_LEFT =
   "every key of the compaction goes, and a system step without a compaction has no row";
 const NON_RECORD_PAYLOAD =
   "verbatim's namespace here holds the record the reader wrote, and this value is no record";
-const UNSPELLED_ID =
-  "the store keys a session by its id, and this one is not well formed (a lone surrogate), so the record and the sessions under it have no row";
-const UNSPELLED_ROOT =
-  "the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session";
 const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.6.7)";
 // The keys the reader writes under verbatim's namespace: a record on a step, an agent step's text or data part,
 // and a call; the harness beside the record on a trajectory header; nothing anywhere else.
 const RECORD_ONLY = ["record"] as const;
 const HEADER_PAYLOAD = ["harness", "record"] as const;
 // The header payload's harness is the reader's record of the store that wrote the row, its name and the version
-// the session row says, which the writer sets again from the profile: a key past the two would vanish, and a
-// record that is not the reader's (a key missing, another name, a version that is no string) has nothing to stand in.
+// the session row says, which the writer writes back to the row: a key past the two would vanish, and a record
+// that is not the reader's (a key missing, another name, a version that is no string) has nothing to stand in.
 const HARNESS_KEY_GOES =
-  "the reader writes the harness as its name and version, which the writer sets from the profile; a key past them would vanish";
+  "the reader writes the harness as its name and the row's version, which the writer writes back; a key past them would vanish";
 const HARNESS_SHAPE =
   "the reader writes the harness as a record of its name and version; this value is no such record";
 const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: <the session row's>}; another name, or a version that is no string, is no such record, and the reader gives the row's own back`;
@@ -632,37 +629,42 @@ function markerGoes(
 
 // The calls the list places out of their markers' order: the store writes a call where its marker stands and the
 // reader gives the calls back in that order, so the longest run of the list that agrees with the markers stands and
-// every other named call goes with its marker; a call that goes on its own account (callDoomed) is no part of the
-// order, since the drops leave it out.
+// every other marked call goes with its marker; a call no part names stands after the content (markedContent), so
+// one listed before a standing marked call goes too; a call that goes on its own account (callDoomed) is no part
+// of the order, since the drops leave it out.
 function misorderedCalls(step: Step): Set<string> {
   const standing = (step.actions ?? []).filter((action) => callDoomed(action) === undefined);
   const ids = new Set(standing.map((action) => action.action_id));
-  const order: string[] = [];
+  // The calls' order as the markers give it, each at its first marker.
+  const order = new Set<string>();
   for (const part of step.content ?? []) {
-    if (part.type === "action" && ids.has(part.action_id) && !order.includes(part.action_id)) {
-      order.push(part.action_id);
-    }
+    if (part.type === "action" && ids.has(part.action_id)) order.add(part.action_id);
   }
-  const named = standing.map((action) => action.action_id).filter((id) => order.includes(id));
+  const named = intersection([...ids], [...order]);
   // The common subsequence of the two orders is the run that stands (the diff's unchanged chunks); any other
   // named call is out of order.
   const kept = new Set(
-    diffArrays(order, named).flatMap((change) =>
+    diffArrays([...order], named).flatMap((change) =>
       change.added || change.removed ? [] : change.value,
     ),
   );
+  const misordered = new Set(named).difference(kept);
+  const last = standing.findLastIndex((action) => kept.has(action.action_id));
+  for (const [index, action] of standing.entries()) {
+    if (!order.has(action.action_id) && index < last) misordered.add(action.action_id);
+  }
 
-  return new Set(named.filter((id) => !kept.has(id)));
+  return misordered;
 }
 
-// The markers in place, each by its own path where it goes; the actions the markers name.
+// The markers in place, each by its own path where it goes.
 function knownMarkers(
   out: Out,
   step: Step,
   at: FieldKey[],
   blobs: Blobs,
   misordered: ReadonlySet<string>,
-): Set<string> {
+): void {
   const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
   const named = new Set<string>();
   for (const [index, part] of (step.content ?? []).entries()) {
@@ -673,8 +675,6 @@ function knownMarkers(
     if (goes === undefined) knownPart(out, part, here, "agent", blobs);
     else refuseField(out, here, goes);
   }
-
-  return named;
 }
 
 // A model is spelled by its name and provider; one with no name, or nothing else carried, goes whole, and an
@@ -756,24 +756,29 @@ function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey
   modelSpelling(name === undefined ? given : name, provider(own) ?? provider(fallback), holder);
 }
 
-// A response's own fields: its keys, its model, a finish among the store's words, an agent name the store gives
-// back as given, and a content with parts in it (the reader gives a message with no parts no content at all).
+// A response's own fields: its keys, its model, an agent name the store gives back as given, and a content with
+// parts in it (the reader gives a message with no parts no content at all); its stop reason is judged once its
+// calls are (knownStopReason).
 function knownResponseFields(out: Out, step: Step, at: FieldKey[]): void {
   knownRecord(out, step, KNOWN.agentStep, at, RECORD_ONLY);
   knownModel(out, step.model, [...at, "model"]);
-  const finishes: readonly string[] = MESSAGE_FINISHES;
-  if (step.stop_reason !== undefined && !finishes.includes(step.stop_reason)) {
-    refuseField(out, [...at, "stop_reason"], STORE_FINISHES);
-  }
   if (step.content !== undefined && step.content.length === 0) {
     refuseField(out, [...at, "content"], EMPTY_CONTENT);
   }
 }
 
-// The store places a call by the part that names it: a marker naming no action of the step, an action no marker
-// names, a call out of its markers' order, and a call with no text result go whole by their paths, and nothing
-// under them is named; a list every call of which goes, or one given empty, goes whole, since the reader gives no
-// empty list back.
+// A response's stop reason among the store's finishes, judged on the calls that stand (`call`): a response whose
+// calls all go stopped with none, so its `completed` spells as stop; a word the store holds no finish for, or
+// whose finish would read back as another word, goes by its path.
+function knownStopReason(out: Out, step: Step, at: FieldKey[], call: boolean): void {
+  const spelled = step.stop_reason === undefined ? undefined : spellingOf(step.stop_reason, call);
+  if (spelled?.refused !== undefined) refuseField(out, [...at, "stop_reason"], spelled.refused);
+}
+
+// The store places a call by the part that names it, a call no part names after the content: a marker naming no
+// action of the step, a call out of its markers' order, and a call with no text result go whole by their paths,
+// and nothing under them is named; a list every call of which goes, or one given empty, goes whole, since the
+// reader gives no empty list back.
 function knownAgentStep(
   out: Out,
   step: Step,
@@ -784,10 +789,14 @@ function knownAgentStep(
   requireModel(step, agent, at);
   knownResponseFields(out, step, at);
   const misordered = misorderedCalls(step);
-  const named = knownMarkers(out, step, at, blobs, misordered);
+  knownMarkers(out, step, at, blobs, misordered);
   const actions = step.actions ?? [];
-  const fates = actions.map((action) =>
-    named.has(action.action_id) ? callWhole(action, misordered) : UNNAMED_ACTION,
+  const fates = actions.map((action) => callWhole(action, misordered));
+  knownStopReason(
+    out,
+    step,
+    at,
+    fates.some((fate) => fate === undefined),
   );
   if (step.actions !== undefined && fates.every((fate) => fate !== undefined)) {
     const folded = fates.map((fate, index) => `actions[${index}]: ${fate}`);
@@ -1034,39 +1043,28 @@ function refuseRecords(out: Out, document: AtifTrajectory, walked: ReadonlySet<n
   }
 }
 
-// Whether the store keeps a session id as given: well formed, since the id column gives a lone surrogate back
-// replaced and every child names its parent by it; a child whose id is not goes whole with its descendants, and
-// a root whose id is not leaves nothing to write, which no path names, so it is the writer's own error.
-function spelledId(entry: TrajectoryWithSteps): boolean {
-  return uncarriedValue(entry.trajectory_id) === undefined;
-}
-
-/** The root's position and the positions the reader walks from it. */
+/** The root's position, the positions the reader walks from it, and the positions whose id the store cannot spell. */
 interface Reach {
   readonly root: number;
   readonly walked: ReadonlySet<number>;
+  readonly unspelled: ReadonlySet<number>;
 }
 
 // The records the reader walks, by position: the root and every session under it through their parent ids, each
-// id once, since the store keys a session by it, and none under an id the store would not keep.
+// id once, since the store keys a session by it, and none under an id the store would not keep (the id column
+// gives a lone surrogate back replaced, and every child names its parent by it).
 function reachable(document: AtifTrajectory): Reach {
-  const walked = new Set<number>();
-  const ids = new Set<string>();
-  const first = rootTrajectory(document);
   const root = rootIndex(document);
-  if (!spelledId(first)) {
-    throw refusal(fieldPath(...trajectoryKeys(document, root), "trajectory_id"), UNSPELLED_ROOT);
-  }
-
-  walked.add(root);
-  ids.add(first.trajectory_id);
+  const unspelled = unspelledIds(document, HARNESS_NAME, document.trajectories.keys());
+  const walked = new Set<number>([root]);
+  const ids = new Set<string>([rootTrajectory(document).trajectory_id]);
   let grew = true;
   while (grew) {
     grew = false;
     for (const [index, entry] of document.trajectories.entries()) {
       const parent = entry.trajectory.parent_trajectory_id;
       if (walked.has(index) || parent === undefined || !ids.has(parent)) continue;
-      if (ids.has(entry.trajectory_id) || !spelledId(entry)) continue;
+      if (ids.has(entry.trajectory_id) || unspelled.has(index)) continue;
 
       walked.add(index);
       ids.add(entry.trajectory_id);
@@ -1074,7 +1072,7 @@ function reachable(document: AtifTrajectory): Reach {
     }
   }
 
-  return { root, walked };
+  return { root, walked, unspelled };
 }
 
 // The store keys a message row by its id and brands it with msg_ (2.6.7); the ids a trajectory's records name
@@ -1217,8 +1215,12 @@ function knownPartPlaces(out: Out, document: AtifTrajectory, walked: ReadonlySet
 
 // Why a record the reader would not walk goes whole: its id is not well formed, repeats a walked one, or hangs on
 // nothing the reader walks (the root's own id is the writer's error before anything is named).
-function unwalkedWhy(entry: TrajectoryWithSteps, walkedIds: ReadonlySet<string>): string {
-  if (!spelledId(entry)) return UNSPELLED_ID;
+function unwalkedWhy(
+  entry: TrajectoryWithSteps,
+  index: number,
+  { walkedIds, unspelled }: { walkedIds: ReadonlySet<string>; unspelled: ReadonlySet<number> },
+): string {
+  if (unspelled.has(index)) return UNSPELLED_ID;
 
   return walkedIds.has(entry.trajectory_id) ? DUPLICATE_ID : UNREACHABLE;
 }
@@ -1235,7 +1237,7 @@ function unwalkedWhy(entry: TrajectoryWithSteps, walkedIds: ReadonlySet<string>)
  */
 export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
   const out: Out = [];
-  const { root, walked } = reachable(given);
+  const { root, walked, unspelled } = reachable(given);
   refuseRecords(out, given, walked);
   // A record refused whole is no record for the rest of the walk: it is set aside as named, so its owner renders
   // from the ATIF as one from elsewhere and what else sits under the namespace is walked on this pass; a record
@@ -1260,7 +1262,11 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   for (const [index, entry] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
     if (!walked.has(index)) {
-      refuseField(out, ["trajectories", index], unwalkedWhy(entry, walkedIds));
+      refuseField(
+        out,
+        ["trajectories", index],
+        unwalkedWhy(entry, index, { walkedIds, unspelled }),
+      );
       continue;
     }
 

@@ -5,8 +5,10 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
+import { sentItem } from "../../../../src/harnesses/codex/request/passthrough.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
@@ -39,7 +41,7 @@ import {
 
 /** The plain route under openai: the launcher's plain profile (no tools declaration opens its body) with the passthrough on every item and no provenance, as the plain route's live body shows it. */
 function plainOpenaiProfile(): Profile {
-  const plainInput = PROFILE.request.turn.input as JsonObject[];
+  const plainInput = PROFILE.request.turn.body.input as JsonObject[];
   const plainKind = (at: number): string => {
     if (at === 0) return "model.base_instructions";
 
@@ -53,14 +55,17 @@ function plainOpenaiProfile(): Profile {
       ...PROFILE.request,
       turn: {
         ...PROFILE.request.turn,
-        input: plainInput.map((item, at) => ({
-          ...item,
-          [PASSTHROUGH]: {
-            turn_id: "00000000-0000-7000-8000-0000000000aa",
-            create_time: 1772643600.1,
-            content_item_kinds: [plainKind(at)],
-          },
-        })),
+        body: {
+          ...PROFILE.request.turn.body,
+          input: plainInput.map((item, at) => ({
+            ...item,
+            [PASSTHROUGH]: {
+              turn_id: "00000000-0000-7000-8000-0000000000aa",
+              create_time: 1772643600.1,
+              content_item_kinds: [plainKind(at)],
+            },
+          })),
+        },
       },
     },
   };
@@ -187,6 +192,36 @@ test("under openai on the plain route a stored call's provenance goes, and its p
   ).toEqual({ turn_id: "00000000-0000-4000-8000-0000000000bb" });
 });
 
+// A retained <command_sessions> fragment under the built-in provider: Codex renders the block anew as a developer
+// item of its own before the turn's other items, under the harness provenance (measured in the fence).
+test("under openai a retained command_sessions fragment renders anew as the turn's first item, attributed to the harness", async () => {
+  const document = await read(join(FIXTURES, "openai.jsonl"));
+  const blocks = ["trajectories", 0, "steps", 2, "content"];
+  const parts = getInUnsafe(document.trajectory, blocks) as JsonObject[];
+  const sessions = planted(document, blocks, [
+    ...parts,
+    { type: "text", text: "<command_sessions>running 1</command_sessions>" },
+  ]);
+  const items = inputOf(
+    deriveRequest(sessions, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+  const fresh = items.findIndex(
+    (item) =>
+      item.role === "developer" &&
+      Array.isArray(item.content) &&
+      JSON.stringify(item.content).includes("<command_sessions>none</command_sessions>"),
+  );
+  expect(fresh).toBeGreaterThan(0);
+  expect(items[fresh]?.content).toEqual([
+    { type: "input_text", text: "<command_sessions>none</command_sessions>" },
+  ]);
+  expect(items[fresh]?.internal_chat_message_metadata_passthrough).toMatchObject({
+    content_item_kinds: ["exec.command_sessions"],
+    content_item_metadata: [{ provenance: { hook: false, type: "harness" } }],
+  });
+  expect(items.slice(fresh + 1).map((item) => item.role)).toEqual(["user"]);
+});
+
 // A stored effort update replays only with the flag Codex set on its line (`is_api_message`), and of two adjacent
 // the latest alone is sent (`dedup_by` in `build_responses_request_base`).
 test("under openai a stored effort update without harness_authored_configuration goes unsent, and of two adjacent the latest alone is sent", async () => {
@@ -248,7 +283,13 @@ test("under openai a trajectory with a compaction step is refused by the writer 
       "paths",
       expect.arrayContaining([expect.stringMatching(/^steps\[\d+\](\.compaction.*)?$/)]),
     );
-    const dropped = await writeLessRefused(harness, document, PROFILE_OPENAI, laid);
+    const dropped = await writeLessRefused(
+      harness,
+      document,
+      PROFILE_OPENAI,
+      laid,
+      async () => new Map(),
+    );
     expect(dropped.dropped.map((field) => field.why).join("\n")).toContain(
       "holds no compacted record",
     );
@@ -509,4 +550,35 @@ test("under the launcher's own provider a message's encrypted content and a call
   expect(withReasoning.find((item) => item.type === "reasoning")?.encrypted_content).toBe(
     "reasoning-sealed",
   );
+});
+
+// serde writes `ResponseItem::Reasoning` (protocol/src/models.rs L1193-1206) with `summary` always, `content` under
+// `skip_serializing_if = "should_serialize_reasoning_content"`, a predicate true for a list holding no
+// `reasoning_text` entry and false for `None` or a list holding one, so the field is skipped for a text-only or empty
+// list and written (null for `None`) otherwise; `encrypted_content` always, null where none. The builder renders an
+// unsummarized reasoning part as `reasoning_text` content, which the wire carries, under either provider.
+test("a reasoning item goes to the wire as serde writes it: reasoning_text content and a null content written, text-only or empty content skipped, encrypted_content null where none", () => {
+  const own = { attributed: false, metadata: "none", effortUpdate: undefined } as const;
+  const openai = { attributed: true, metadata: "kinds", effortUpdate: undefined } as const;
+  const thought = {
+    type: "reasoning",
+    id: "rs_1",
+    summary: [],
+    content: [{ type: "reasoning_text", text: "weighing" }],
+  };
+  const quoted = {
+    type: "reasoning",
+    id: "rs_2",
+    summary: [{ type: "summary_text", text: "**Plan**" }],
+    content: [{ type: "text", text: "shown" }],
+    encrypted_content: "enc",
+  };
+
+  for (const shape of [own, openai]) {
+    expect(sentItem(thought, shape)).toEqual({ ...thought, encrypted_content: null });
+    expect(sentItem(quoted, shape)).toEqual(omit(quoted, ["content"]));
+    expect(sentItem({ ...quoted, content: [] }, shape)).toEqual(omit(quoted, ["content"]));
+    expect(sentItem(omit(quoted, ["content"]), shape)).toEqual({ ...quoted, content: null });
+    expect(sentItem({ ...quoted, content: null }, shape)).toEqual({ ...quoted, content: null });
+  }
 });

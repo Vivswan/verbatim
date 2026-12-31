@@ -4,11 +4,17 @@
 // row. Every case asserts the typed refusal, the one-pass contract, and that the document less the refused paths
 // writes and reads back as the rule claims (refusal-cases.ts); the other classes are refusals.test.ts.
 import { expect, test } from "bun:test";
+import { readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import { omit } from "es-toolkit";
+import { validate, version } from "uuid";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
 import { CHAIN_KINDS } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { sessionIdOf } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { type SessionDocument, UNSPELLED_ID } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
@@ -17,9 +23,11 @@ import {
   rowsOf,
   SESSION_ID,
   sidechainPathOf,
+  UNLINKED_SESSION,
   WORKSPACE,
   withScratch,
   writeChecked,
+  writeUnder,
 } from "../harness/fixtures.ts";
 import {
   type Case,
@@ -33,7 +41,6 @@ import {
   fixture,
   markGone,
   NS,
-  ONE_ROW_END,
   outOfShape,
   recordOf,
   recordPath,
@@ -56,10 +63,13 @@ const YIELDED_NO_DESTINATION =
 const DUPLICATE_ID =
   "another trajectory of the document carries its id, which names the sidechain's transcript; ATIF holds ids unique, so this one goes whole";
 const META_LINK =
-  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
+  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, or none, so it goes whole";
 
 const SECOND_ID = "aaaa000000000002";
 const THIRD_ID = "aaaa000000000003";
+
+// The session with a teammate and a forked-skill sidechain, whose meta files name no call (GAPS `unlinked-sidechain`).
+const UNLINKED_DOCUMENT = await readSession(UNLINKED_SESSION);
 
 // The sidechain again under another id: fresh, with no record of the first's rows, or as read, its records
 // carrying the first's rows. Its header names nothing a shape row or an environment row answers for, since
@@ -510,6 +520,20 @@ const IDENTITY_CASES: Case[] = [
       expect(meta.toolUseId).toBe("toolu_004");
     },
   },
+  // An unlinked meta names no call; given a parent action, the meta file written would name that call, so the
+  // retained meta goes whole and the fresh one names the link.
+  {
+    name: "a retained meta naming no call, once its sidechain names a parent action",
+    document: () => structuredClone(UNLINKED_DOCUMENT),
+    edit: (document) =>
+      withHeader(document, (header) => ({ ...header, parent_action_id: "toolu_902" }), 2),
+    refused: [{ path: `${recordPath("trajectories[2]")}.meta`, why: META_LINK }],
+    back: (_reduced, back) => {
+      const forked = back.trajectories[2] as TrajectoryWithSteps;
+      expect(forked.trajectory.parent_action_id).toBe("toolu_902");
+      expect((recordOf(forked.trajectory).meta as JsonObject).toolUseId).toBe("toolu_902");
+    },
+  },
   // A result row written fresh goes at the last line the step's rows and recorded results reach, before a recorded
   // result at that line only by call order: here the first call's, ahead of the recorded second result, which
   // still carries the step's end.
@@ -552,9 +576,9 @@ const IDENTITY_CASES: Case[] = [
       .concat(markGone("trajectories[2].steps[1].content[0]")),
     back: expectThreeTrajectories,
   },
-  // The calls go whole with their records, so no record under them is counted against the file's uuids.
+  // The call stands after the content, so its record is counted against the file's uuids as the step's is.
   {
-    name: "a response appended without its marker, its calls and their records going whole",
+    name: "a response appended without its marker, its record and its call's going as duplicates of the first copy's rows",
     edit: (document) =>
       withTrajectory(document, 0, (main) => {
         const response = main.steps[6] as Step;
@@ -572,11 +596,7 @@ const IDENTITY_CASES: Case[] = [
       }),
     refused: [
       wholeRecord("steps[18]", DUPLICATE_ROWS),
-      {
-        path: "steps[18].actions",
-        why: "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker",
-      },
-      { path: "steps[18].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[18].actions[0]", DUPLICATE_ROWS),
       {
         path: "steps[18].metrics.response_id",
         why: "the reader folds rows into one response by this id, and another response of the file already carries it; without it the writer mints one",
@@ -619,7 +639,12 @@ test("a record whose rows carry another session id is written under the session'
     ),
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const row = entriesOf(recordOf(stepOf(back, [0, 8]) as Step))[0]?.row as JsonObject;
     expect([back.trajectories[0]?.trajectory_id, row.sessionId]).toEqual([SESSION_ID, SESSION_ID]);
@@ -633,7 +658,12 @@ test("a sidechain whose retained rows lack its id is written with it on every ro
     withRows(side, (row) => omit(row, ["agentId"])),
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(given, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const ids = (await rowsOf<JsonObject>(sidechainPathOf(written.paths)))
       .filter((row) => (CHAIN_KINDS as readonly string[]).includes(String(row.type)))
@@ -643,5 +673,107 @@ test("a sidechain whose retained rows lack its id is written with it on every ro
       rows: ids.length,
       agentIds: [...new Set(ids)],
     }).toEqual({ trajectories: [SESSION_ID, AGENT_ID], rows: 8, agentIds: [AGENT_ID] });
+  });
+});
+
+// The session file is named by the trajectory id, hashed to a v5 UUID when it is none, and a fresh sidechain's
+// file by its id: uuid v5 throws a URIError on a lone surrogate, which the walk admitted and the writer let
+// escape before any file, and the disk gives a file so named back as U+FFFD, so two sidechain ids apart only
+// there would share one file. The root's id is the writer's own error before any file; a fresh sidechain's takes
+// the sidechain whole; a recorded sidechain keeps its recorded name, its rows carrying the id, and stands; a
+// paired surrogate hashes.
+test("a lone surrogate in the root's id is refused before anything is written, in a fresh sidechain's id takes the sidechain whole, a recorded sidechain stands, and a paired one is written under its hash", async () => {
+  const lone = `${AGENT_ID}\ud800`;
+  const renamedRoot = (suffix: string): SessionDocument =>
+    withTrajectory(
+      withTrajectory(fixture(), 0, (root) => ({
+        ...root,
+        trajectory_id: `${SESSION_ID}${suffix}`,
+      })),
+      1,
+      (sidechain) => ({
+        ...sidechain,
+        trajectory: { ...sidechain.trajectory, parent_trajectory_id: `${SESSION_ID}${suffix}` },
+      }),
+    );
+  const rootLone = renamedRoot("\ud800");
+  const walk = (): unknown => unsupportedFields(rootLone.trajectory, WORKSPACE, rootLone.blobs);
+  expect(walk).toThrow(UnwritableDocumentError);
+  expect(walk).toThrow(`claude-code cannot write trajectory_id: ${UNSPELLED_ID}`);
+  await withScratch(async (home) => {
+    const thrown = await writeUnder(rootLone, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+    expect(readdirSync(home)).toEqual([]);
+
+    const paired = renamedRoot("\u{1F600}");
+    const written = await writeChecked(paired, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const hashed = sessionIdOf(`${SESSION_ID}\u{1F600}`);
+    expect([validate(hashed), version(hashed)]).toEqual([true, 5]);
+    expect(basename(written.paths[0] ?? "")).toBe(`${hashed}.jsonl`);
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
+    expect(back.trajectories.map((entry) => entry.trajectory_id).toSorted()).toEqual(
+      [AGENT_ID, hashed].toSorted(),
+    );
+
+    const recorded = withTrajectories(fixture(), [
+      recordedSidechain(fixture(), lone, "agent-recorded.jsonl"),
+    ]);
+    const kept = await writeChecked(recorded, profile(), {
+      home: join(home, "recorded"),
+      osHome: join(home, "recorded"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const keptBack = (await readSession(kept.paths[0] ?? "")).trajectory;
+    expect(keptBack.trajectories.map((entry) => entry.trajectory_id).toSorted()).toEqual(
+      [SESSION_ID, AGENT_ID, lone].toSorted(),
+    );
+  });
+  await expectRefused({
+    name: "a lone surrogate in a fresh sidechain's id",
+    edit: (document) => withTrajectories(document, [freshSidechain(document, lone)]),
+    refused: [{ path: "trajectories[2]", why: UNSPELLED_ID }],
+    back: expectIds([SESSION_ID, AGENT_ID]),
+  });
+});
+
+// A recorded transcript name holding a lone surrogate is one the disk spells as U+FFFD, so two records naming one
+// such file would be one file; the name is no transcript's, and each sidechain is judged by its own id as a fresh
+// one: the first's id is the U+FFFD spelling, so it writes fresh under it, and the second's holds the surrogate,
+// so it goes whole. Before this rule the assignment kept the first record, and the second write took its file.
+// The name is judged as given: under bun (the unit tier's runtime) node:path's resolve and join spell the
+// surrogate as U+FFFD too, where node 24's keep it, so a resolved name would pass here and fail there.
+test("two recorded sidechains naming one transcript file that is not well formed lose their records; the first writes fresh under its U+FFFD id, the other goes whole", async () => {
+  const file = "agent-x\ud800.jsonl";
+  await expectRefused({
+    name: "two records on one file not well formed",
+    edit: (document) =>
+      withTrajectories(document, [
+        recordedSidechain(document, "x\ufffd", file),
+        recordedSidechain(document, "b\ud800", file),
+      ]),
+    refused: [
+      wholeRecord(
+        "trajectories[2]",
+        outOfShape(
+          "file: a transcript under the session folder's subagents/, with a transcript suffix and a well-formed name",
+        ),
+      ),
+      { path: "trajectories[3]", why: UNSPELLED_ID },
+    ],
+    back: expectIds([SESSION_ID, AGENT_ID, "x\ufffd"]),
   });
 });

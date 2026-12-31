@@ -5,8 +5,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { cartesianProduct } from "es-toolkit";
+import { markedStep } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step, Trajectory } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
@@ -16,12 +18,14 @@ import { compareTimestamps } from "../../../../src/atif/document/util.ts";
 import {
   HARNESS_NAME,
   KIND_OF_TYPE,
+  STEP_TYPE,
   STORE_VERSION,
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
-import { fieldKeys } from "../../../../src/harnesses/contract/paths.ts";
+import { atOrUnder, fieldKeys } from "../../../../src/harnesses/contract/paths.ts";
 import {
   type SessionDocument,
   UnsupportedFieldsError,
@@ -119,11 +123,14 @@ const REQUIRED_HEADER = new Set(["agent", "agent.name"]);
 /**
  * Every optional key a store-read header carries, and what its deletion alone must do: the start is the header's
  * own and the agent and the environments the writer's, so each survives, the retained record re-rendered only when
- * the start goes.
+ * the start goes; the agent's model is the last model step's again on read back, and a model left with no name
+ * goes whole.
  */
 const HEADER_DELETIONS: Readonly<Record<string, HeaderOutcome>> = {
   start_time: "rendered",
   "agent.version": "retained",
+  "agent.model": "retained",
+  "agent.model.name": "refused",
   environments: "retained",
   "environments.0.cwd": "retained",
 };
@@ -139,7 +146,7 @@ const UNKNOWN_HEADER: readonly (readonly [Path, unknown])[] = [
   [["title"], "A title"],
   [["tags"], ["example"]],
   [["agent", "role"], "lead"],
-  [["agent", "model"], { name: "example-model" }],
+  [["agent", "model", "provider"], "example"],
   [["environments", 0, "os"], "linux"],
   [["environments", 1], { cwd: "/elsewhere" }],
   OTHER_NAMESPACE,
@@ -286,19 +293,12 @@ function edits(leaf: unknown, key: string): Edit[] {
   return [...texts.map((value) => ({ value })), ...held];
 }
 
-// A deletion that would leave an action without its marker, or a marker without its action, is not a document.
-function keepsReferences(step: Step, path: Path): boolean {
+// A deletion that would leave a marker without its action is not a document; one leaving a call without its
+// marker is, the call then standing after the content.
+function keepsReferences(path: Path): boolean {
   const [head] = path;
-  if (head === "content" && path.length === 1) return (step.actions ?? []).length === 0;
-  if (head === "actions" && path.length === 1) return false;
-  if (head === "actions" && path.length === 2) return false;
-  if (head === "content" && path.length === 2) {
-    const part = getInUnsafe(step, path) as ContentPart;
 
-    return part.type !== "action";
-  }
-
-  return true;
+  return !(head === "actions" && (path.length === 1 || path.length === 2));
 }
 
 function fieldOf(path: Path): string {
@@ -326,7 +326,7 @@ function* setMutations(step: Step, chosen: (field: string) => boolean): Generato
 // Every optional key deleted alone.
 function* deletions(step: Step): Generator<Mutation> {
   for (const path of keys(step, [])) {
-    if (keepsReferences(step, path)) {
+    if (keepsReferences(path)) {
       yield { name: `delete ${path.join(".")}`, path, step: withoutKey(step, path) };
     }
   }
@@ -520,24 +520,86 @@ function signatures(step: Step): (string | undefined)[] {
 
 // Read back as given: the same times to the digit (then the spelling the reader gives takes the original's
 // place, so that the whole can be compared as one), and the same everything else, verbatim's extensions aside.
-function expectAsGiven(back: unknown, given: unknown, label: string): void {
+// The reading with each of the given's times respelled as the given spells it where the instants agree, and the
+// first time path whose instant disagrees or is no string, if any.
+function alignedTimes(
+  back: unknown,
+  given: unknown,
+): { readonly aligned: unknown; readonly off: Path | undefined } {
   let aligned = back;
   for (const [path, text] of times(given, [])) {
     const read = getInUnsafe(back, path);
-    expect(typeof read, `${label}: ${path.join(".")}`).toBe("string");
-    expect(compareTimestamps(text, read as string), `${label}: ${path.join(".")}`).toBe(0);
+    if (typeof read !== "string" || compareTimestamps(text, read) !== 0)
+      return { aligned, off: path };
+
     aligned = withAt(aligned, path, text);
   }
+
+  return { aligned, off: undefined };
+}
+
+function expectAsGiven(back: unknown, given: unknown, label: string): void {
+  const { aligned, off } = alignedTimes(back, given);
+  expect(off, `${label}: a time read back at another instant`).toBeUndefined();
   expect(stripped(aligned), label).toEqual(stripped(given));
 }
 
-// Steps read back as given, each signature by its text first.
-function expectReadBackAsGiven(back: readonly Step[], given: readonly Step[], label: string): void {
+// The agent's model as the reader lifts it: the name of the last model step naming one.
+function lastModelName(steps: readonly Step[]): string | undefined {
+  return steps.findLast((step) => step.source === "agent" && step.model !== undefined)?.model?.name;
+}
+
+// The same step as given: the same times by instant and the same everything else, verbatim's extensions aside.
+function sameAsGiven(step: Step, given: Step): boolean {
+  const { aligned, off } = alignedTimes(step, given);
+
+  return off === undefined && isDeepStrictEqual(stripped(aligned), stripped(given));
+}
+
+// The steps as the store gives them back for a document naming `model` on the agent, judged from the input: a
+// model step naming none carries the agent's name where the writer renders it as the model's step (no retained
+// record; a planner response kept as read; a tool step read as a step of its own and changed since the fixture,
+// which renders anew; a change the placement undoes, its marker deleted, is none), and a tool step or a kind the
+// reader never renders, kept as read, names none (GAPS `atif-fields`).
+function filledSteps(
+  given: readonly Step[],
+  fixture: readonly Step[],
+  model: string | undefined,
+): Step[] {
+  return given.map((step) => {
+    if (model === undefined || step.source !== "agent" || step.model !== undefined) return step;
+
+    const record = storedRecord(step);
+    const original = fixture.find(
+      (candidate) => storedRecord(candidate)?.columns.idx === record?.columns.idx,
+    );
+    const rendered =
+      record === undefined ||
+      record.payload.type === STEP_TYPE.plannerResponse ||
+      (record.payload.type === STEP_TYPE.generic &&
+        original !== undefined &&
+        !sameAsGiven(markedStep(step), original));
+
+    return rendered ? { ...step, model: { name: model } } : step;
+  });
+}
+
+// Steps read back as given, each signature by its text first; a model step naming no model reads back with the
+// agent's, the store's own where the document names none (`filledSteps`).
+function expectReadBackAsGiven(
+  back: readonly Step[],
+  given: readonly Step[],
+  fixture: readonly Step[],
+  agentModel: string | undefined,
+  label: string,
+): void {
   expect(back.length, label).toBe(given.length);
+  // A call no part names comes back with its marker after the content (markedStep, the store's own fill).
+  const expected = filledSteps(given, fixture, agentModel).map(markedStep);
   for (const [index, original] of given.entries()) {
     const step = back[index] as Step;
     expect(signatures(step), `${label}: signatures of step ${index}`).toEqual(signatures(original));
-    expectAsGiven(step, original, `${label}: step ${index}`);
+    expectAsGiven(step, expected[index], `${label}: step ${index}`);
   }
 }
 
@@ -551,22 +613,18 @@ function typedRefusal(error: unknown, label: string): UnsupportedFieldsError {
 // On one branch: the refusal names the edit, a field under it, or a record above it (a list edited whole may
 // come back wrong at one of its items); an edit of an action's `errored` beside its error is answered at the
 // error, the field the store has no home for once the call is no longer failed; an edit of the content may be
-// answered under the step's actions, since a marker moved out of the calls' order takes its call with it. Every
+// answered under the step's actions, since a marker moved out of the calls' order takes its call with it; an edit
+// of a step's model may be answered at the agent's model, the header's copy of the last model step's name. Every
 // path a refusal names must be, since the fixture carries nothing else the store refuses.
 function onBranch(error: UnsupportedFieldsError, edited: Path): boolean {
   const asked = [edited];
   if (edited.at(-1) === "errored") asked.push([...edited.slice(0, -1), "error"]);
   if (edited[2] === "content") asked.push([...edited.slice(0, 2), "actions"]);
+  if (edited[2] === "model") asked.push(["agent", "model"]);
 
   return error.paths
-    .map((path) => fieldKeys(path).map(String))
-    .every((refused) =>
-      asked.some((path) => {
-        const shared = Math.min(refused.length, path.length);
-
-        return refused.slice(0, shared).every((segment, index) => segment === String(path[index]));
-      }),
-    );
+    .map((path) => fieldKeys(path))
+    .every((refused) => asked.some((keys) => atOrUnder(refused, keys) || atOrUnder(keys, refused)));
 }
 
 function shapesDb(dir: string): string {
@@ -614,6 +672,7 @@ function expectRefusedOnBranch(
 // document less what it named), and that document writes and reads back as given.
 async function expectReducedWrites(
   document: SessionDocument,
+  fixture: readonly Step[],
   error: UnsupportedFieldsError,
   profile: Profile,
   home: string,
@@ -625,7 +684,9 @@ async function expectReducedWrites(
   );
   const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
     home,
+    osHome: home,
     workspace: WORKSPACE,
+    tree: WORKSPACE,
   }).catch((thrown: unknown) => {
     throw new Error(
       `${label}: the reduced document (less ${error.paths.join(", ")}) was refused: ${String(thrown)}`,
@@ -635,6 +696,8 @@ async function expectReducedWrites(
   expectReadBackAsGiven(
     back.trajectory.trajectories[0]?.steps ?? [],
     reduced.trajectories[0]?.steps ?? [],
+    fixture,
+    reduced.trajectories[0]?.trajectory.agent.model?.name,
     `${label}: reduced`,
   );
 }
@@ -649,14 +712,20 @@ async function attempted(
   label: string,
 ): Promise<boolean> {
   const mutated = withStep(document, index, mutation.step);
+  const fixture = document.trajectory.trajectories[0]?.steps ?? [];
   const edited: Path = ["steps", index, ...mutation.path];
   let written: { readonly paths: readonly string[] };
   try {
-    written = await writeTrajectory(mutated, profile, { home, workspace: WORKSPACE });
+    written = await writeTrajectory(mutated, profile, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
   } catch (thrown) {
     const error = typedRefusal(thrown, label);
     expectRefusedOnBranch(error, mutation, edited, label);
-    await expectReducedWrites(mutated, error, profile, join(home, "again"), label);
+    await expectReducedWrites(mutated, fixture, error, profile, join(home, "again"), label);
 
     return true;
   }
@@ -668,6 +737,8 @@ async function attempted(
   expectReadBackAsGiven(
     back.trajectory.trajectories[0]?.steps ?? [],
     mutated.trajectory.trajectories[0]?.steps ?? [],
+    fixture,
+    mutated.trajectory.trajectories[0]?.trajectory.agent.model?.name,
     label,
   );
 
@@ -731,12 +802,14 @@ function retainedRecord(header: Trajectory): RetainedRecord | undefined {
   return { tables: record.tables, furtherUris: Array.isArray(uris) ? uris.slice(1) : [] };
 }
 
-// The header's agent is the harness identity and its environments the placement, both the writer's by its own
-// rule, so a header read back carries the writer's values there; every other field comes back as given, times by
-// instant and verbatim's extensions aside, and the retained record as the edit's outcome says.
+// The header's agent is the harness identity with the model of the input's last model step naming one lifted,
+// and its environments the placement, both the writer's by its own rule, so a header read back carries the
+// writer's values there; every other field comes back as given, times by instant and verbatim's extensions aside,
+// and the retained record as the edit's outcome says.
 function expectHeaderAsGiven(
   back: Trajectory,
   given: Trajectory,
+  model: string | undefined,
   outcome: HeaderOutcome,
   label: string,
 ): void {
@@ -749,7 +822,11 @@ function expectHeaderAsGiven(
     ...content
   } = given;
   const { agent, environments, ...backContent } = back;
-  expect(agent, label).toEqual({ name: HARNESS_NAME, version: STORE_VERSION });
+  expect(agent, label).toEqual({
+    name: HARNESS_NAME,
+    version: STORE_VERSION,
+    ...(model === undefined ? {} : { model: { name: model } }),
+  });
   expect(environments, label).toEqual([{ cwd: WORKSPACE }]);
   expectAsGiven(backContent, content, label);
   expect(retainedRecord(back), `${label}: the retained record`).toEqual(
@@ -765,7 +842,9 @@ async function attemptedHeaderEdit(fixture: HeaderFixture, edit: HeaderEdit): Pr
   try {
     written = await writeTrajectory(withHeader(fixture.document, edit.header), fixture.profile, {
       home: join(fixture.dir, label),
+      osHome: join(fixture.dir, label),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
   } catch (thrown) {
     const error = typedRefusal(thrown, label);
@@ -773,6 +852,7 @@ async function attemptedHeaderEdit(fixture: HeaderFixture, edit: HeaderEdit): Pr
     expect(edit.outcome, `${label}: refused, though the writer derives or owns it`).toBe("refused");
     await expectReducedWrites(
       withHeader(fixture.document, edit.header),
+      fixture.document.trajectory.trajectories[0]?.steps ?? [],
       error,
       fixture.profile,
       join(fixture.dir, `${label} again`),
@@ -790,7 +870,9 @@ async function attemptedHeaderEdit(fixture: HeaderFixture, edit: HeaderEdit): Pr
   if (produced === undefined)
     throw new Error(`${label}: the written conversation has no trajectory`);
 
-  expectHeaderAsGiven(produced, edit.header, edit.outcome, label);
+  // A header edit leaves the steps as the fixture has them, so the lifted model is the fixture's.
+  const model = lastModelName(fixture.document.trajectory.trajectories[0]?.steps ?? []);
+  expectHeaderAsGiven(produced, edit.header, model, edit.outcome, label);
 }
 
 // Every optional key of the header and of its agent deleted alone, as the step test deletes a step's keys, each to
@@ -867,8 +949,31 @@ function* headerDerivations(fixture: HeaderFixture): Generator<HeaderEdit> {
   }
 }
 
+// The agent's model, which the reader lifts from the last model step: set to that step's name it passes and the
+// retained record stays (the agent is no content of the record); set to another name it is refused by its path,
+// since the reader would give the step's name back.
+function* headerModels(fixture: HeaderFixture): Generator<HeaderEdit> {
+  const last = lastModelName(fixture.document.trajectory.trajectories[0]?.steps ?? []);
+  if (last === undefined)
+    throw new Error(`${fixture.name}: no model step to lift the agent's model from`);
+
+  yield {
+    name: "set trajectory.agent.model to the last model step's name",
+    path: ["agent", "model"],
+    header: withAt(fixture.header, ["agent", "model"], { name: last }),
+    outcome: "retained",
+  };
+  yield {
+    name: "set trajectory.agent.model to another name",
+    path: ["agent", "model"],
+    header: withAt(fixture.header, ["agent", "model"], { name: "another-model" }),
+    outcome: "refused",
+  };
+}
+
 test.each(CONVERSATIONS)(
-  "every optional field of a %s header or its agent deleted alone survives under the writer's header rule or refuses on its branch, as listed, a respelled start keeps the retained record, and a header field the store has no home for is refused",
+  "every optional field of a %s header or its agent deleted alone survives under the writer's header rule or refuses on its branch, as listed, " +
+    "a respelled start keeps the retained record, the agent's model follows the last model step's, and a header field the store has no home for is refused",
   async (name, build) => {
     const profile = profileFixture();
     await withScratch(async (dir) => {
@@ -882,6 +987,7 @@ test.each(CONVERSATIONS)(
         ...headerRespellings(fixture),
         ...headerAdditions(fixture),
         ...headerDerivations(fixture),
+        ...headerModels(fixture),
       ];
       expect(edits.length, name).toBeGreaterThan(10);
       for (const edit of edits) await attemptedHeaderEdit(fixture, edit);
@@ -899,7 +1005,12 @@ test.each(CONVERSATIONS)(
       // Written back where it was: the workspace is the conversation's own.
       const workspace =
         document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd ?? WORKSPACE;
-      const written = await writeTrajectory(document, profile, { home: dir, workspace });
+      const written = await writeTrajectory(document, profile, {
+        home: dir,
+        osHome: dir,
+        workspace,
+        tree: workspace,
+      });
       const target = written.paths[0] as string;
 
       for (const table of TABLES) {

@@ -11,6 +11,12 @@ import type { KeptNameFate } from "../store/util.ts";
 export const NO_FIELD = "no rollout line has a field for it";
 export const RESPONSE_ONLY =
   "the usage record is the only line that holds it, and only a response writes one";
+export const STOP_ON_RESPONSE =
+  "a response's last item alone carries a status; a person's or the harness's step writes no response";
+export const NO_LAST_STATUS =
+  "the last item the step writes carries no status (a reasoning item), so the stop reason would not come back";
+export const END_EVENT_ONLY =
+  "the last turn's end event alone carries the run's error, and the kept event lines give back none, or another";
 export const CALL_ONLY = "only a response holds a call item";
 export const COMPACTED_ONLY =
   "a compacted line holds the summary and the replacement history alone";
@@ -54,6 +60,22 @@ export const DATA_IMAGE_SIZE = "an input_image by data URL reads back with its b
 export const CUSTOM_INPUT = "a custom tool call carries its input text alone";
 export const NO_CUSTOM_INPUT =
   "a custom tool call's input is one string, and this call has none; the item would carry an empty one in its place";
+export const FIXED_CALL_NAME =
+  "a local shell call or a web search call names no tool; the reader names the action after the item's kind, and another name has no field";
+export const NO_EXEC_ACTION =
+  "a local shell call's arguments are its exec action as Codex's LocalShellExecAction reads it, and this call's are not, so the item cannot stand";
+export const WEB_SEARCH_ACTION =
+  "a web search's arguments are its action as Codex's WebSearchAction reads it, and these are not, so the item would carry none";
+export const ACTION_KEYS_ONLY =
+  "a local shell call's or a web search's arguments are the keys its action declares, which alone the reader reads back; this key has no place among them";
+export const WEB_SEARCH_OUTPUT =
+  "a web search call has no output item; its result reaches the model inside the response, so an output has no line";
+export const OUTPUT_KIND =
+  "the retained output item is of another pairing than the call's, or under another call id (Codex pairs a call with its output by kind and call id, PairKey in normalize.rs), so it would read back as an output no call made";
+export const SEARCH_OUTPUT_UNPAIRED =
+  "the retained record holds a tool search output the harness ran whose call id names no tool search call before it on the step, which the reader refuses as an output no open response made";
+export const NO_CALL_ID_OUTPUT =
+  "Codex pairs a local shell call with its output by call_id alone (normalize.rs), and this call was written with none, so an output would be an orphan Codex drops";
 export const CALL_GONE = "names a call that goes whole";
 export const RESPONSE_REASONING =
   "a reasoning item belongs to a response; on another step it would read back as one";
@@ -71,19 +93,23 @@ export const UNNAMEABLE_START =
 export const UNRESUMABLE_START =
   "Codex reads a thread's start back in milliseconds and takes a count before 2020 as seconds (epoch_millis_to_datetime in its state crate), so a start before 1969-09-26T12:49:58.772Z falls outside its calendar on resume and the thread fails to read";
 
-// The earliest start Codex resumes, in milliseconds since the epoch: the smallest count whose thousandfold its
-// calendar still holds (measured: 1969-09-26T12:49:58.772Z resumes, one millisecond earlier fails).
-export const EARLIEST_RESUMED_START_MS = -8334601228;
-
 // Why a retained rollout name goes by its path, by the fate the store gives it (keptNameFate in store/util.ts).
 export const KEPT_NAME_REASONS: Readonly<Record<Exclude<KeptNameFate["kind"], "kept">, string>> = {
   "off-grammar":
-    "the writer keeps a rollout file name of the one-id form rollout-<stamp>-<thread id>.jsonl, which Codex lists a thread by; this retained name is not of that form (a reverted thread's <thread id>_<rollout id> name among them)",
+    "the writer keeps a rollout file name of Codex's grammar, rollout-<stamp>-<thread id>.jsonl or a reverted thread's rollout-<stamp>-<thread id>_<rollout id>.jsonl, which Codex lists a thread by; this retained name is of neither form",
   "unlistable-stamp":
     "Codex parses a rollout file's stamp as a calendar time and lists no file named otherwise; this retained name's stamp is no calendar time (a 60th second, an impossible day, an hour past 23)",
   "other-thread":
     "Codex finds a thread's rollout by the thread id in its file name, and this retained name names neither this thread nor the one the rollout was recorded under",
+  compressed:
+    "this retained name is a compressed rollout's (.jsonl.zst), which the writer never writes and the reader does not read",
 };
+
+export const NAME_NOT_UNIQUE =
+  "Codex finds a lineage's files by the rollout id in each name, and this retained name carries the rollout id of a file before it, so the written header would name the file as its own base";
+
+export const NAME_NOT_NEWEST =
+  "Codex resumes a thread at its newest rollout by the name's stamp, then the rollout id, and this retained name does not sort after the name of the file its history continues from; the writer names the file afresh by its header's time";
 
 export const COUNTS_MISSING =
   "the usage record writes an input and an output count; this record lacks one, or spells one as a negative zero, and a zero would stand in";
@@ -94,10 +120,8 @@ export const EMPTY_ARGUMENTS =
   "an empty arguments object reads back as none; the call item's text cannot tell them apart";
 export const NO_SUMMARY =
   "a compacted line holds its summary message, and this compaction names none; an empty one would stand in";
-export const UNMARKED_ACTION =
-  "no marker in the content names it; the reader gives every call a marker, so the content would not come back as given";
 export const MARKER_ORDER =
-  "the reader places the calls in their markers' order; this call and its marker sit out of the calls' order";
+  "the reader places the calls in their markers' order, a call no part names after them; this call and its marker sit out of the calls' order";
 export const SOURCE_BY_TEXT =
   "the rollout tells the harness's message from a person's by the role and the text's opening alone, and this step would read back as the other's";
 export const END_WITHOUT_OUTPUT =
@@ -132,6 +156,8 @@ export const DUPLICATE_RESPONSE_ID =
   "a response id another record of the document carries; the rollout indexes its usage records by it";
 export const RECORD_FAULT =
   "the retained record is not one the reader wrote, so nothing of it can go back as read";
+export const RECORD_LINE_UNSTAMPED =
+  "the retained record keeps a line Codex could not have stamped (the rollout name spells its UTC day with four digits, and resume reads a start from 1969-09-26T12:49:58.772Z on), so it is no reading of Codex's own file and goes whole";
 export const PART_RECORD_ITEM =
   "a content part's record names the item the part came from or the block it is, and this one names neither";
 export const NO_PART_RECORD = "the reader keeps no record on an output part or an action marker";
@@ -140,24 +166,19 @@ export const RECORD_KIND =
 export const ITEM_KINDS =
   "the retained record holds an item of a kind the step's kind does not keep, which would read back as a step of its own";
 export const BARE_ITEM_PLACE =
-  "the retained additional_tools or configuration_update item reads back as a bare step of the harness's, so it fits the harness's step with no content alone";
+  "the retained harness item (additional_tools, configuration_update, agent_message) reads back as a bare step of the harness's, so it fits the harness's step with no content alone";
 export const USAGE_ON_TURN =
   "the retained record carries a usage record, which the reader keeps on a response's record alone";
 export const USAGE_ATTACHES =
   "the reader gives a usage line to the response open before it while that response has none, so this kept line, placed inside a response before its usage record, would read back as that response's metrics and model, or split it";
 export const UNSPELLED =
   "holds a value JSON would give back changed (a negative zero, an integer past 2^53 - 1, a lone surrogate), and the record cannot stand without it";
-export const RESPONSE_ITEM_KINDS: readonly unknown[] = [
-  "message",
-  "reasoning",
-  "function_call",
-  "custom_tool_call",
-];
 export const TOKEN_USAGE_RECORD = "token_usage_record";
 
 /** What the rollout has a place for, per record kind; `extensions` means verbatim's namespace alone. */
 export const KEPT = {
-  trajectory: ["start_time", ...OWN_HEADER, ...DERIVED_HEADER, "agent", "extensions"],
+  trajectory: ["start_time", ...OWN_HEADER, ...DERIVED_HEADER, "error", "agent", "extensions"],
+  error: ["code", "message", "extensions"],
   agent: ["name", "version", "model", "system_instructions", "extensions"],
   agentModel: ["name", "provider", "extensions"],
   step: [
@@ -167,6 +188,7 @@ export const KEPT = {
     "content",
     "actions",
     "model",
+    "stop_reason",
     "metrics",
     "compaction",
     "extensions",
@@ -217,11 +239,26 @@ export type Out = UnsupportedField[];
 /** The faults of the records heldStep stripped, by the holder as the rules read it. */
 export type Faults = ReadonlyMap<object, string>;
 
-/** What the rules read a step by: the step held, the faults of the records stripped from it, the document's blobs. */
+/**
+ * The item ids the document writes, counted before any step is judged: `retained` how many holders carry each id
+ * as read (kept items, outputs, compaction summaries) and `first` the holder (`<step>:<item>`) that carries it
+ * first in document order, `edited` how many actions write each id the reader did not read (a web search's or
+ * a null-call_id local shell call's action id that differs from its item's), so a call whose written id another
+ * holder carries goes whole in the one pass: an edited call to any other holder, a retained one to the first.
+ */
+export interface IdCensus {
+  readonly retained: ReadonlyMap<string, number>;
+  readonly first: ReadonlyMap<string, string>;
+  readonly edited: ReadonlyMap<string, number>;
+}
+
+/** What the rules read a step by: the step held, the faults of the records stripped from it, the step's position among the trajectory's (the one key the census names its holders by), the document's blobs, and the document's id census. */
 export interface Read {
   readonly step: Step;
   readonly faults: Faults;
+  readonly position: number;
   readonly blobs: Blobs;
+  readonly ids: IdCensus;
 }
 
 /** A step as the rules read it, with the faults of the records stripped from its parts and actions. */

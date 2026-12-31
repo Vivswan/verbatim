@@ -56,10 +56,11 @@ export const EXEMPLAR = {
 /** The text agy injected as a system message, not typed by the user. */
 export const INJECTED_SYSTEM_MESSAGE = "system_message";
 
-/** The ATIF action id of the `ordinal`-th call stored under one id, the first keeping the id itself. */
-export function repeatedCallId(id: string, ordinal: number): string {
-  return `${id}#${ordinal}`;
-}
+/** The turn that compacts a conversation, as the user types it and the launcher sends it. */
+export const COMPACT_TURN = "/compact";
+
+/** How many user requests agy's checkpoint captures, measured on 1.6.5 and 1.6.6 with thirteen before a compaction. */
+const CAPTURED_REQUESTS = 10;
 
 /** The id grammar a conversation database is named by: one path segment of plain characters. */
 export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -179,10 +180,14 @@ export interface StepMetadata {
   readonly source_trajectory_step_info?: SourceStepInfo;
 }
 
-/** The user's text and the configuration snapshot agy takes with it. */
+/** The user's text, the media and review comments attached to it, and the configuration snapshot agy takes with it. */
 export interface UserInput {
   readonly user_response?: string;
   readonly items?: readonly JsonObject[];
+  readonly media?: readonly JsonObject[];
+  readonly artifact_comments?: readonly JsonObject[];
+  readonly file_diff_comments?: readonly JsonObject[];
+  readonly file_comments?: readonly JsonObject[];
   readonly user_config?: JsonObject;
   readonly last_user_config?: JsonObject;
 }
@@ -228,11 +233,17 @@ export interface ErrorMessage {
   readonly error?: ErrorDetails;
 }
 
+/** One request a checkpoint captured: its text and the media attached to it, as the store's CapturedUserRequest. */
+export interface CapturedRequest {
+  readonly text?: string;
+  readonly media?: readonly JsonObject[];
+}
+
 /** A compaction: the summary the model wrote and the user requests it stood for. */
 export interface Checkpoint {
   readonly session_summary?: string;
   readonly included_step_index_end?: number;
-  readonly captured_user_requests?: readonly { readonly text?: string }[];
+  readonly captured_user_requests?: readonly CapturedRequest[];
 }
 
 /**
@@ -364,6 +375,51 @@ export interface Conversation {
 
 /** A conversation's header, what the reader retains of it on the trajectory record: everything but the steps. */
 export type ConversationHeader = Omit<Conversation, "steps">;
+
+/** The ATIF action id of the `ordinal`-th call stored under one id, the first keeping the id itself. */
+export function repeatedCallId(id: string, ordinal: number): string {
+  return `${id}#${ordinal}`;
+}
+
+/**
+ * The entry a checkpoint captures of a user request: its text and, from a kept record, the media attached to it;
+ * none for a bare `/compact` with nothing attached (measured on 1.6.6; 1.6.5 captured it). The 1.6.6 release note
+ * keeps a bare turn with media or review comments attached; the comments have no field on the entry. Unmeasured in
+ * the fence, where headless `-p` attaches nothing.
+ */
+export function capturedEntryOf(
+  text: string,
+  record: StoredStep | undefined,
+): CapturedRequest | undefined {
+  const input = record?.payload.user_input;
+  const attached =
+    input?.media !== undefined ||
+    input?.artifact_comments !== undefined ||
+    input?.file_diff_comments !== undefined ||
+    input?.file_comments !== undefined;
+  if (text === COMPACT_TURN && !attached) return undefined;
+
+  return input?.media === undefined ? { text } : { text, media: input.media };
+}
+
+/** The requests a checkpoint captures and its context summary lists: the previous checkpoint's entries as stored, then the entries since it, the last ten (measured on 1.6.5 and 1.6.6 with thirteen requests). */
+export function capturedRequests(
+  previous: readonly CapturedRequest[],
+  since: readonly CapturedRequest[],
+): CapturedRequest[] {
+  return [...previous, ...since].slice(-CAPTURED_REQUESTS);
+}
+
+/**
+ * The text agy runs a user turn as its compact command by: the turn trimmed where that is `/compact` alone or with
+ * trailing text, nothing for any other turn (measured on 1.6.5 and 1.6.6: ` /compact ` compacts as the bare turn,
+ * stored trimmed; `/compact keep it short` compacts with the text in the turn's place).
+ */
+export function compactCommandOf(text: string): string | undefined {
+  const trimmed = text.trim();
+
+  return trimmed === COMPACT_TURN || trimmed.startsWith(`${COMPACT_TURN} `) ? trimmed : undefined;
+}
 
 /**
  * The one home agy has: it keeps its store and its app data under HOME alone, so a placement names one directory as

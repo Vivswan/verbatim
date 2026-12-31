@@ -38,8 +38,7 @@ import { expectedUnsupported } from "./expected.ts";
 // The refusals the derivation documents (request.ts); any other error is a defect and propagates.
 const KNOWN_REFUSALS = [
   /^base instructions differ/,
-  /^the stored world names the model /,
-  /call\(s\) have no recorded output of their kind/,
+  /; what Codex re-sends of a stored world under the switch is unmeasured, so use --live$/,
 ];
 // The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
 // string, and the installation id of a home Codex has not written one into (the fixture placement has none).
@@ -121,7 +120,7 @@ export async function runCase(
 ): Promise<void> {
   // Two rules may name one path (a marker on a person's step that names no action); the refusal names it once.
   // A case that states its paths holds the expectation model to them too, so the model never drifts unseen.
-  const modeled = [...new Set(expectedUnsupported(edited))].toSorted();
+  const modeled = [...new Set(await expectedUnsupported(edited))].toSorted();
   const unsupported = stated === undefined ? modeled : [...new Set(stated)];
   if (stated !== undefined) expect(modeled).toEqual([...unsupported].toSorted());
   let document = edited;

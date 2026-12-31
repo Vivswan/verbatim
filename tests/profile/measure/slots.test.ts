@@ -1,12 +1,19 @@
 // Each slot rule on hand-written prompts: a rule that marked a word inside a longer one, marked a word of prose that
 // spells a short value where the harness never printed the slot, missed a value, filled the wrong slot, or named a
 // value the machine does not have would make the derived prompt differ from the live one with nothing in the
-// two-run diff to show it.
+// two-run diff to show it. A value equal to a literal the request carries (a tag name, an item type, a piece
+// opening) marked away would lose the derive its boundary, with the build's own derivation, under the same value,
+// none the wiser.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
+import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
+import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
+import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import {
   fillProfile,
@@ -14,17 +21,28 @@ import {
   fillSlots,
   findSlots,
   localDate,
+  type MarkingValues,
+  type MeasuredFields,
+  markLive,
   markMeasured,
   profileSlots,
+  rendererOf,
   type SlotInputs,
   type SlotRenderer,
   type SlotValues,
   slotsMarkedIn,
   slotValues,
+  undeclaredSiteGap,
+  undeclaredSites,
 } from "../../../src/profile/measure/slots.ts";
-import type { SlotName, SlotSite } from "../../../src/profile/store/records.ts";
+import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+
+/** A live request of `body` under no query and `headers`, none by default. */
+function live(body: JsonObject, headers: Record<string, string> = {}): LiveRequest {
+  return { query: "", headers, body };
+}
 
 const INPUTS: SlotInputs = {
   workspace: "/tmp/probe/work",
@@ -59,6 +77,11 @@ const OPENCODE_VALUES: SlotValues = {
   os: "linux",
   git: "false",
 };
+const EMPTY_FIRST_TURN = {
+  blocks_before: [],
+  text: { prefix: "", suffix: "" },
+  blocks_after: [],
+};
 const MEASURED = {
   prompt: {
     text: "cwd {cwd}",
@@ -67,14 +90,22 @@ const MEASURED = {
   },
   tools: [{ type: "function" as const, name: "read", description: "under {cwd}" }],
   wrapping: {
-    first_turn_prefix: [{ type: "text" as const, text: "<env>{os}</env>" }],
-    first_turn_suffix: [],
+    first_turn: {
+      blocks_before: [{ type: "text" as const, text: "<env>{os}</env>" }],
+      text: { prefix: "", suffix: "" },
+      blocks_after: [],
+    },
     tool_result: { prefix: "", suffix: "" },
     compaction_prompt: "",
   },
   request: {
-    turn: { model: "{model}", messages: [{ content: [{ text: "on {date}" }] }] },
-    compact: { system: "{home}" },
+    turn: live(
+      { model: "{model}", messages: [{ content: [{ text: "on {date}" }] }] },
+      {
+        "x-example-home": "{home}",
+      },
+    ),
+    compact: live({ system: "{home}" }),
   },
 };
 
@@ -334,12 +365,13 @@ test("fillPrompt fills around the unstable spans and moves them to the filled of
 
 test("fillProfile keeps a property named __proto__ in a measured request body, as a provider body may carry one", () => {
   const extras = JSON.parse('{"__proto__": {"note": "{cwd}"}, "plain": "{cwd}"}') as JsonObject;
-  const profile = { ...MEASURED, request: { turn: { extras }, compact: null } };
+  const profile = { ...MEASURED, request: { turn: live({ extras }), compact: null } };
 
   const filled = fillProfile(profile, VALUES);
+  const filledExtras = filled.request.turn.body.extras as JsonObject;
 
-  expect(Object.keys(filled.request.turn.extras)).toEqual(["__proto__", "plain"]);
-  expect(JSON.stringify(filled.request.turn.extras)).toBe(
+  expect(Object.keys(filledExtras)).toEqual(["__proto__", "plain"]);
+  expect(JSON.stringify(filledExtras)).toBe(
     '{"__proto__":{"note":"/tmp/probe/work"},"plain":"/tmp/probe/work"}',
   );
 });
@@ -389,8 +421,8 @@ test("profileSlots is every slot marked in the prompt or anywhere in the measure
     profileSlots({
       ...MEASURED,
       tools: [],
-      wrapping: { ...MEASURED.wrapping, first_turn_prefix: [] },
-      request: { turn: {}, compact: null },
+      wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
+      request: { turn: live({}), compact: null },
     }),
   ).toEqual(["cwd"]);
 });
@@ -411,10 +443,17 @@ test("fillProfile fills every measured field, moves the prompt's spans, and leav
   expect(filled.tools).toEqual([
     { type: "function", name: "read", description: "under /tmp/probe/work" },
   ]);
-  expect(filled.wrapping.first_turn_prefix).toEqual([{ type: "text", text: "<env>linux</env>" }]);
+  expect(filled.wrapping.first_turn.blocks_before).toEqual([
+    { type: "text", text: "<env>linux</env>" },
+  ]);
   expect(filled.request).toEqual({
-    turn: { model: "probe-model-7", messages: [{ content: [{ text: "on 2026-01-02" }] }] },
-    compact: { system: "/tmp/probe/home" },
+    turn: live(
+      { model: "probe-model-7", messages: [{ content: [{ text: "on 2026-01-02" }] }] },
+      {
+        "x-example-home": "/tmp/probe/home",
+      },
+    ),
+    compact: live({ system: "/tmp/probe/home" }),
   });
 });
 
@@ -424,28 +463,577 @@ test("markMeasured marks every measured field in one pass, the prompt's text inc
     tools: [{ type: "function" as const, name: "read", description: "under /tmp/probe/work" }],
     wrapping: {
       ...MEASURED.wrapping,
-      first_turn_prefix: [{ type: "text" as const, text: "<env>linux</env>" }],
+      first_turn: {
+        ...EMPTY_FIRST_TURN,
+        blocks_before: [{ type: "text" as const, text: "<env>linux</env>" }],
+      },
     },
-    request: { turn: { model: "probe-model-7" }, compact: null },
+    request: {
+      turn: {
+        query: "",
+        headers: { "x-example-home": "/tmp/probe/home" },
+        body: { model: "probe-model-7" },
+      },
+      compact: null,
+    },
   };
 
   const marked = markMeasured(raw, VALUES);
 
   expect(marked.prompt.text).toBe("cwd {cwd}");
   expect(marked.tools[0]?.description).toBe("under {cwd}");
-  expect(marked.wrapping.first_turn_prefix[0]?.text).toBe("<env>{os}</env>");
-  expect(marked.request.turn).toEqual({ model: "{model}" });
+  expect(marked.wrapping.first_turn.blocks_before[0]?.text).toBe("<env>{os}</env>");
+  expect(marked.request.turn).toEqual({
+    query: "",
+    headers: { "x-example-home": "{home}" },
+    body: { model: "{model}" },
+  });
 });
 
 test("a measured string that already spells a marker is refused by its field path", () => {
   const raw = {
     ...MEASURED,
     prompt: { text: "plain", slots: [] as SlotName[], unstable: [] },
-    request: { turn: {}, compact: null },
-    wrapping: { ...MEASURED.wrapping, first_turn_prefix: [] },
+    request: { turn: live({}), compact: null },
+    wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
   };
 
   expect(() => markMeasured(raw, VALUES)).toThrow(
     "tools[0].description contains the literal marker {cwd}",
   );
 });
+
+// A wrapping with nothing in it, for a planted record whose slots stand in the prompt and the body alone.
+const NO_WRAPPING = {
+  first_turn: EMPTY_FIRST_TURN,
+  tool_result: { prefix: "", suffix: "" },
+  compaction_prompt: "",
+};
+// A path a planted text spells as a fixed string: no cwd value is given, so it is text like any other.
+const PLANTED_PATH = "/tmp/probe/work";
+// A plug-in declaring the model alone, printed in the body's `model` leaf, as the example spells it.
+const MODEL_ONLY = rendererOf({ slots: ["model"], slotSite: example.slotSite });
+// The model string of each control: it stands in none of the planted texts but at the declared sites.
+const CONTROL_MODEL = "probe-model-7";
+
+/** A plug-in's declaration of where it prints a slot, one site at least. */
+type Spelling = Harness["slotSite"];
+
+// One set of values for every measured field, as a build whose calls share a placement and a day has.
+function both(values: SlotValues): MarkingValues {
+  return { prompt: values, turn: values, compact: values };
+}
+
+// The stored rows of a census: the slot, its spelling, and the leaf, as the profile keeps them.
+function notes(marked: MeasuredFields, values: SlotValues, render: SlotRenderer): string[] {
+  return undeclaredSites(marked, both(values), render).map((site) => undeclaredSiteGap(site).note);
+}
+
+function planted(prompt: string, turn: JsonObject): MeasuredFields {
+  return {
+    prompt: { text: prompt, slots: [], unstable: [] },
+    tools: [],
+    wrapping: NO_WRAPPING,
+    request: { turn: live(turn), compact: null },
+  };
+}
+
+test("rendererOf refuses a bare site on a name or word slot by its slot, for the sample at once and for the value asked, since a bare spelling marks a literal the value equals; a path slot's bare site stands, its value minted at build time", () => {
+  const bare: Spelling = (_name, value) => [{ before: "", text: value }];
+  const sited: Spelling = (name, value) =>
+    name === "model"
+      ? [{ at: "body.model", before: "", text: value }]
+      : [{ before: "Zone: ", text: value }];
+  // Labelled for the sample value and bare for the other: the renderer refuses when that value is asked.
+  const bareUnderFalse: Spelling = (_name, value) =>
+    value === "true"
+      ? [{ before: "Is a git repository: ", text: value }]
+      : [{ before: "", text: value }];
+
+  expect(() => rendererOf({ slots: ["cwd", "model"], slotSite: bare })).toThrow(
+    "the model slot is declared with a bare site: a name is marked after the text before it or at a wire leaf alone",
+  );
+  expect(() => rendererOf({ slots: ["git"], slotSite: bare })).toThrow(
+    "the git slot is declared with a bare site: a word is marked after the text before it or at a wire leaf alone",
+  );
+  expect(rendererOf({ slots: ["cwd", "home"], slotSite: bare })("cwd", "/w")).toEqual([
+    { before: "", text: "/w" },
+  ]);
+  expect(rendererOf({ slots: ["model", "timezone"], slotSite: sited })("model", "m")).toEqual([
+    { at: "body.model", before: "", text: "m" },
+  ]);
+  expect(rendererOf({ slots: ["timezone"], slotSite: sited })("model", "m")).toEqual([]);
+  expect(() => rendererOf({ slots: ["git"], slotSite: bareUnderFalse })("git", "false")).toThrow(
+    "the git slot is declared with a bare site",
+  );
+  // An empty leaf pattern names no leaf: bare, not a site that matches nothing.
+  const emptyLeaf: Spelling = (_name, value) => [{ at: "", before: "", text: value }];
+  expect(() => rendererOf({ slots: ["model"], slotSite: emptyLeaf })).toThrow(
+    "the model slot is declared with a bare site",
+  );
+});
+
+test("a site at a wire leaf marks the value in that leaf of a live body alone: a model string equal to an item type marks the body's model and the metadata's, and leaves the type; a text field has no wire leaf", () => {
+  const render: SlotRenderer = (name, value) =>
+    name === "model"
+      ? [
+          { at: "body.model", before: "", text: value },
+          { at: "body.metadata.turn", before: '"model":"', text: value },
+        ]
+      : [{ before: "", text: value }];
+  const values = { model: "message", cwd: PLANTED_PATH };
+  const body = {
+    model: "message",
+    input: [
+      {
+        type: "message",
+        content: [{ type: "input_text", text: `a message from ${PLANTED_PATH}` }],
+      },
+    ],
+    metadata: { turn: '{"model":"message","kind":"message"}' },
+  };
+
+  expect(markLive(live(body), values, render, "turn")).toEqual(
+    live({
+      model: "{model}",
+      input: [{ type: "message", content: [{ type: "input_text", text: "a message from {cwd}" }] }],
+      metadata: { turn: '{"model":"{model}","kind":"message"}' },
+    }),
+  );
+  expect(findSlots("the model message", values, render)).toEqual({
+    text: "the model message",
+    slots: [],
+  });
+  expect(fillSlots({ text: "{model}", slots: ["model"] }, values, render)).toBe("message");
+});
+
+test("undeclaredSites lists a name value spelled where no site is declared, once per slot and leaf with the text around it, the stored row without it; a word in prose, a path, and the prompt's slot list are not listed", () => {
+  const render: Spelling = (name, value) => {
+    if (name === "model") return [{ at: "body.model", before: "", text: value }];
+    if (name === "git") return [{ before: "Is a git repository: ", text: value }];
+
+    return [{ before: "", text: value }];
+  };
+  const values = { model: "example", cwd: PLANTED_PATH, git: "false", date: "2026-01-02" };
+  const raw: MeasuredFields = {
+    prompt: {
+      text: `You are the example harness in ${PLANTED_PATH}. Set replace_all to false. Is a git repository: false`,
+      slots: [],
+      unstable: [],
+    },
+    tools: [
+      {
+        type: "function",
+        name: "read",
+        description: "Read a file; an example path. Dated 2026-01-02, example.",
+      },
+    ],
+    wrapping: NO_WRAPPING,
+    request: {
+      turn: live({
+        model: "example",
+        messages: [
+          { content: "the example harness again" },
+          { content: "the example harness once more" },
+        ],
+      }),
+      compact: null,
+    },
+  };
+
+  const declared = rendererOf({ slots: ["cwd", "model", "git"], slotSite: render });
+
+  const marked = markMeasured(raw, values, declared);
+  // The build lists the slots it marked, a name the census must not read as a spelling.
+  const listed = {
+    ...marked,
+    prompt: { ...marked.prompt, slots: ["cwd", "model", "git"] as SlotName[] },
+  };
+
+  expect(marked.prompt.text).toBe(
+    "You are the example harness in {cwd}. Set replace_all to false. Is a git repository: {git}",
+  );
+  expect(marked.request.turn).toEqual({
+    ...raw.request.turn,
+    body: { ...raw.request.turn.body, model: "{model}" },
+  });
+  expect(undeclaredSites(listed, both({ model: "model" }), declared)).toEqual([]);
+  expect(undeclaredSites(listed, both(values), declared)).toEqual([
+    {
+      name: "model",
+      spelling: "example",
+      leaf: "prompt.text",
+      excerpt: "You are the example harness in {cwd}. S...",
+    },
+    {
+      name: "model",
+      spelling: "example",
+      leaf: "request.turn.body.messages[*].content",
+      excerpt: "the example harness again",
+    },
+    {
+      name: "model",
+      spelling: "example",
+      leaf: "tools[*].description",
+      excerpt: "Read a file; an example path. Dated 2026-01...",
+    },
+    {
+      name: "date",
+      spelling: "2026-01-02",
+      leaf: "tools[*].description",
+      excerpt: "...example path. Dated 2026-01-02, example.",
+    },
+  ]);
+  expect(notes(listed, values, declared)).toEqual([
+    'model "example" at prompt.text',
+    'model "example" at request.turn.body.messages[*].content',
+    'model "example" at tools[*].description',
+    'date "2026-01-02" at tools[*].description',
+  ]);
+});
+
+// The neutral tool and text-part records carry the parser's `type`, whatever the wire spelled there; a body's
+// `type` leaves are the wire's own. The session a body continued is the build's placement, masked where it measured.
+test("the census reads the harness's own text: a model string equal to a neutral record's discriminator is no row, a body's wire type is, and a spelling inside the body's own session id is none", () => {
+  const declared = MODEL_ONLY;
+  const session = "0193b4c2-abcd-7000-8000-000000000001";
+  const raw: MeasuredFields = {
+    prompt: { text: "a plain prompt", slots: [], unstable: [] },
+    tools: [{ type: "function", name: "read", description: "a function that reads" }],
+    wrapping: {
+      ...NO_WRAPPING,
+      first_turn: { ...EMPTY_FIRST_TURN, blocks_before: [{ type: "text", text: "no words here" }] },
+    },
+    request: {
+      turn: live({
+        model: "function",
+        input: [{ type: "message", content: "hello" }],
+        client_metadata: { thread_id: session },
+      }),
+      compact: null,
+    },
+  };
+  const rows = (model: string, sessionId: string): string[] =>
+    undeclaredSites(markMeasured(raw, { model }, declared), both({ model }), declared, {
+      prompt: [],
+      leaves: [],
+      sessions: { turn: sessionId, compact: null },
+    }).map((site) => undeclaredSiteGap(site).note);
+
+  expect(rows("function", "")).toEqual(['model "function" at tools[*].description']);
+  expect(rows("text", "")).toEqual([]);
+  expect(rows("message", "")).toEqual(['model "message" at request.turn.body.input[*].type']);
+  expect(rows("abcd", session)).toEqual([]);
+  expect(rows("abcd", "")).toEqual(['model "abcd" at request.turn.body.client_metadata.thread_id']);
+});
+
+// Two builds of one harness differ in the tokens its grammar owns: a codex turn id in the metadata string, an
+// antigravity restart stamp in a notice, beside or inside a spelling of the model string. The stored rows must read
+// alike, or profile check reports the build's own variation as drift: a leaf the two runs disagreed in is not read,
+// and a leaf they agreed in is, whatever order its keys were walked in.
+test.each([
+  {
+    case: "a codex turn id beside the model string in the turn metadata",
+    model: "turn_id",
+    leaf: (token: string) => ({
+      client_metadata: { "x-codex-turn-metadata": `{"turn_id":"${token}","model":"turn_id"}` },
+    }),
+    tokens: ["0193b4c2-1111-7000-8000-000000000001", "0193b4c2-2222-7000-8000-000000000002"],
+    varied: ["body.client_metadata.x-codex-turn-metadata"],
+    unread: ['model "turn_id" at request.turn.body.client_metadata.x-codex-turn-metadata'],
+    rows: [],
+  },
+  {
+    case: "an antigravity restart stamp spelling the model string in its minutes",
+    model: "30",
+    leaf: (token: string) => ({
+      messages: [{ role: "system", content: `[Message] timestamp=${token} sender=system` }],
+    }),
+    tokens: ["2026-12-27T10:30:00Z", "2026-12-27T10:31:00Z"],
+    varied: ["body.messages[*].content"],
+    unread: ['model "30" at request.turn.body.messages[*].content'],
+    rows: [],
+  },
+  {
+    case: "an antigravity restart stamp beside the model string, the message's keys walked in either order",
+    model: "system",
+    leaf: (token: string) =>
+      token.startsWith("a")
+        ? { messages: [{ role: "system", content: "[Message] sender=system" }] }
+        : { messages: [{ content: "[Message] sender=system", role: "system" }] },
+    tokens: ["a", "b"],
+    varied: [],
+    unread: [],
+    rows: [
+      'model "system" at request.turn.body.messages[*].content',
+      'model "system" at request.turn.body.messages[*].role',
+    ],
+  },
+])(
+  "the stored undeclared-site rows of two builds agree across $case",
+  ({ model, leaf, tokens, varied, unread, rows }) => {
+    const declared = MODEL_ONLY;
+    const build = (token: string, leaves: readonly string[]): string[] => {
+      const marked = markMeasured(planted("", { model, ...leaf(token) }), { model }, declared);
+      const sites = undeclaredSites(marked, both({ model }), declared, {
+        prompt: [],
+        leaves,
+        sessions: { turn: "", compact: null },
+      });
+
+      return sites.map((site) => undeclaredSiteGap(site).note);
+    };
+    const [first, second] = tokens.map((token) => build(token, varied));
+    // The control: with no leaf set aside, the first build reads the spelling the runs vary in.
+    const unguarded = build(tokens[0] as string, []);
+
+    expect(first).toEqual([...rows]);
+    expect(second).toEqual([...rows]);
+    expect(unguarded).toEqual([...unread, ...rows].sort());
+  },
+);
+
+// The compaction body comes from the suite that compacts, marked under its own placement's values, whose day is
+// read from the clock again: a build across midnight marks the two bodies under two days, and the census reads each
+// against the values that marked it, or the compaction's bare day is missed.
+test("the census reads each live body against the values that marked it: a compaction body marked under its own day lists that day's bare spelling, which the turn's values alone would miss", () => {
+  const dated: Spelling = (name, value) =>
+    name === "date" ? [{ before: "day ", text: value }] : [{ before: "", text: value }];
+  const declared = rendererOf({ slots: ["date"], slotSite: dated });
+  const turn = { date: "2026-01-02" };
+  const compact = { date: "2026-01-03" };
+  const marked: MeasuredFields = {
+    ...planted("", {}),
+    request: {
+      turn: markLive(
+        live({ system: "day 2026-01-02 and 2026-01-02 again" }),
+        turn,
+        declared,
+        "turn",
+      ),
+      compact: markLive(
+        live({ system: "day 2026-01-03 and 2026-01-03 again" }),
+        compact,
+        declared,
+        "compact",
+      ),
+    },
+  };
+  const rows = (values: MarkingValues): string[] =>
+    undeclaredSites(marked, values, declared).map((site) => undeclaredSiteGap(site).note);
+
+  expect(marked.request.compact).toEqual(live({ system: "day {date} and 2026-01-03 again" }));
+  expect(rows({ prompt: turn, turn, compact })).toEqual([
+    'date "2026-01-02" at request.turn.body.system',
+    'date "2026-01-03" at request.compact.body.system',
+  ]);
+  expect(rows(both(turn))).toEqual(['date "2026-01-02" at request.turn.body.system']);
+});
+
+// A value's own edge that is no word character is a boundary itself: `# Environment` after `foo` and `claude[1m]`
+// before `x` are the value, while `linux` inside `linuxbrew` stays a word.
+test("a value whose edge is no word character is bounded by its own edge, and a word edge still needs a non-word neighbour", () => {
+  expect(findSlots("foo# Environment bar", { model: "# Environment" })).toEqual({
+    text: "foo{model} bar",
+    slots: ["model"],
+  });
+  expect(findSlots("use claude[1m]x now", { model: "claude[1m]" })).toEqual({
+    text: "use {model}x now",
+    slots: ["model"],
+  });
+  expect(findSlots("xclaude[1m] now", { model: "claude[1m]" })).toEqual({
+    text: "xclaude[1m] now",
+    slots: [],
+  });
+  expect(findSlots("linuxbrew keeps linux", { os: "linux" })).toEqual({
+    text: "linuxbrew keeps {os}",
+    slots: ["os"],
+  });
+});
+
+test("a spelling inside one of the prompt's unstable spans is no site: the build measured that text as the harness's own; the same spelling outside the spans is listed", () => {
+  const declared = MODEL_ONLY;
+  const text = "stamp 10:30:00 then 30 again";
+  const marked = markMeasured(planted(text, { model: "30" }), { model: "30" }, declared);
+  const stamp = { start: text.indexOf("10:30:00"), end: text.indexOf("10:30:00") + 8 };
+
+  expect(notes(marked, { model: "30" }, declared)).toEqual(['model "30" at prompt.text']);
+  const varying = { prompt: [stamp], leaves: [], sessions: { turn: "", compact: null } };
+
+  expect(undeclaredSites(marked, both({ model: "30" }), declared, varying)).toEqual([
+    { name: "model", spelling: "30", leaf: "prompt.text", excerpt: "stamp 10:30:00 then 30 again" },
+  ]);
+  expect(
+    undeclaredSites(
+      markMeasured(planted("stamp 10:30:00 only", { model: "30" }), { model: "30" }, declared),
+      both({ model: "30" }),
+      declared,
+      varying,
+    ),
+  ).toEqual([]);
+});
+
+// The harness prints a model it has no catalog name for as `You are powered by the model <id>.` (measured under the
+// probe name; the fixture profile carries the sentence), and a named one as `You are powered by the model named
+// <name>. The exact model ID is <id>.`: both sentences are sites, the first bounded by its period, so the word
+// `named` of the second is never read as an id.
+test("claude-code declares the unknown-model sentence beside the named one: the probe name's sentence is marked and lists nothing; the named form marks the id alone, a model string equal to `named` included", () => {
+  const render = rendererOf(claudeCode);
+  const unknown = (m: string): MeasuredFields =>
+    planted("", {
+      model: m,
+      messages: [
+        {
+          role: "system",
+          content: `# Environment\n\nYou are powered by the model ${m}.\n\nToday's date is 2026-01-02.`,
+        },
+      ],
+    });
+  const named = (id: string, display: string): MeasuredFields =>
+    planted("", {
+      model: id,
+      messages: [
+        {
+          role: "system",
+          content: `You are powered by the model named ${display}. The exact model ID is ${id}.`,
+        },
+      ],
+    });
+
+  const marked = markMeasured(unknown("probe-model"), { model: "probe-model" }, render);
+  expect(marked.request.turn.body.messages).toEqual([
+    {
+      role: "system",
+      content:
+        "# Environment\n\nYou are powered by the model {model:sentence}\n\nToday's date is 2026-01-02.",
+    },
+  ]);
+  expect(notes(marked, { model: "probe-model" }, render)).toEqual([]);
+  expect(fillProfile(marked, { model: "other-model" }, render).request.turn.body.messages).toEqual(
+    unknown("other-model").request.turn.body.messages,
+  );
+
+  const display = markMeasured(
+    named("claude-fable-5-1", "Fable 5.1"),
+    { model: "claude-fable-5-1" },
+    render,
+  );
+  expect(display.request.turn.body.messages).toEqual([
+    {
+      role: "system",
+      content: "You are powered by the model named Fable 5.1. The exact model ID is {model}.",
+    },
+  ]);
+  expect(notes(display, { model: "claude-fable-5-1" }, render)).toEqual([]);
+
+  const collision = markMeasured(named("named", "named"), { model: "named" }, render);
+  expect(collision.request.turn.body.messages).toEqual([
+    {
+      role: "system",
+      content: "You are powered by the model named {model}. The exact model ID is {model}.",
+    },
+  ]);
+});
+
+// Each shipped plug-in with a model string equal to one of its own boundary literals: the text and body a planted
+// record spells with the literal fixed and `m` at the sites the plug-in declares (`json` at a site spelled as JSON).
+// The marked record keeps the literal, marks the declared sites, and lists the literal's spellings; the control
+// string marks the same sites and lists nothing. Under a bare model site every literal here was marked away, and
+// the derive that cut on it lost its boundary (reproduced with controls in review).
+const LITERALS: readonly {
+  readonly plugin: Harness;
+  readonly literal: string;
+  readonly fields: (m: string, json: string) => MeasuredFields;
+  readonly undeclared: readonly string[];
+}[] = [
+  {
+    plugin: opencode,
+    literal: "available_skills",
+    fields: (m) => {
+      const system =
+        "You are OpenCode.\n\n<available_skills>\n  <skill>\n    <name>probe-skill</name>\n  </skill>\n</available_skills>\n\n" +
+        `# Your Model\n- Name: ${m}\n- Provider ID: anthropic\n- Model ID: ${m}\n\n<env>\n  Today's date: Sun Dec 27 2026\n</env>`;
+
+      return planted(system, { model: m, system: [{ type: "text", text: system }], messages: [] });
+    },
+    undeclared: [
+      'model "available_skills" at prompt.text',
+      'model "available_skills" at request.turn.body.system[*].text',
+    ],
+  },
+  {
+    plugin: codex,
+    literal: "message",
+    fields: (m, json) =>
+      planted("", {
+        model: m,
+        instructions: "You are Codex.",
+        input: [
+          {
+            type: "message",
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: `<environment_context>\n  <cwd>${PLANTED_PATH}</cwd>\n  <shell>bash</shell>\n</environment_context>`,
+              },
+            ],
+          },
+        ],
+        client_metadata: { "x-codex-turn-metadata": `{"model":"${json}","turn_id":"t1"}` },
+      }),
+    undeclared: ['model "message" at request.turn.body.input[*].type'],
+  },
+  {
+    plugin: claudeCode,
+    literal: "# Environment",
+    fields: (m) =>
+      planted("You are Claude Code.", {
+        model: m,
+        system: [{ type: "text", text: "You are Claude Code." }],
+        messages: [
+          { role: "user", content: "hello" },
+          {
+            role: "system",
+            content: `# Environment\n - Primary working directory: ${PLANTED_PATH}\n\nYou are powered by the model named ${m}. The exact model ID is ${m}.\n\nToday's date is 2026-01-02.`,
+          },
+        ],
+      }),
+    undeclared: ['model "# Environment" at request.turn.body.messages[*].content'],
+  },
+  {
+    plugin: antigravity,
+    literal: "skills",
+    fields: (m) => {
+      const system = `You are agy.\n\nAvailable skills:\n- probe-skill (${PLANTED_PATH}/.agents/skills/probe-skill)\n</skills>\n\n<user_rules>\nbe brief\n</user_rules>\n`;
+
+      return planted(system, {
+        model: m,
+        messages: [{ role: "system", content: [{ type: "text", text: system }] }],
+      });
+    },
+    undeclared: [
+      'model "skills" at prompt.text',
+      'model "skills" at request.turn.body.messages[*].content[*].text',
+    ],
+  },
+];
+
+test.each(LITERALS)(
+  "$plugin.name declares the model's sites so a model string equal to its literal $literal leaves the literal, marks the sites, and lists the spelling; the control marks the sites and lists nothing",
+  ({ plugin, literal, fields, undeclared }) => {
+    const render = rendererOf(plugin);
+    const expected = fields("{model}", "{model:json}");
+    const underLiteral = markMeasured(fields(literal, literal), { model: literal }, render);
+    const underControl = markMeasured(
+      fields(CONTROL_MODEL, CONTROL_MODEL),
+      { model: CONTROL_MODEL },
+      render,
+    );
+
+    expect(underLiteral).toEqual(expected);
+    expect(underControl).toEqual(expected);
+    expect(notes(underLiteral, { model: literal }, render)).toEqual([...undeclared]);
+    expect(undeclaredSites(underControl, both({ model: CONTROL_MODEL }), render)).toEqual([]);
+  },
+);

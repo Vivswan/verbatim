@@ -8,9 +8,10 @@ import { expect } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { jsonl } from "js-jsonl";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
-import { modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { markedStep, modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
   type ContentPart,
@@ -19,19 +20,24 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { turnEndOf } from "../../../../src/harnesses/codex/harness/end-state.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   PartExtension,
   StepExtension,
+  TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import { planItems } from "../../../../src/harnesses/codex/store/plan.ts";
 import {
   extensionOf,
+  freshRolloutName,
   isKeptRecord,
   keptExtension,
-  rolloutPath,
+  parseRolloutName,
+  renderRolloutName,
 } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
@@ -68,9 +74,28 @@ export const ROLLOUTS = [
   "two-answers.jsonl",
   "two-messages.jsonl",
   "lite.jsonl",
+  "legacy.jsonl",
   "openai.jsonl",
+  "local-shell.jsonl",
+  "web-search.jsonl",
+  "carried-items.jsonl",
 ];
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * The hand-authored reverted pair under FIXTURES/reverted, as Codex 0.179.0's `thread/revert` leaves one: the base
+ * holds two turns, the child names the base's first nine lines (`cut`, `offset`) as its history and carries a third
+ * turn; the base's second turn is the reverted tail, which no reading of the child reaches.
+ */
+export const REVERTED = {
+  dir: join(FIXTURES, "reverted"),
+  thread: "00000000-0000-4000-8000-000000000011",
+  rollout: "00000000-0000-7000-8000-000000000012",
+  base: "rollout-2026-03-04T12-00-00-00000000-0000-4000-8000-000000000011.jsonl",
+  child:
+    "rollout-2026-03-04T12-10-00-00000000-0000-4000-8000-000000000011_00000000-0000-7000-8000-000000000012.jsonl",
+  cut: 9,
+  offset: 5703,
+} as const;
 export const STORE = "(the store's)";
 export const NEXT_TURN = { type: "user", text: "Next." } as const;
 export const PLACEMENT = {
@@ -95,13 +120,23 @@ export const AGENTS_CHECKLIST = "# AGENTS.md instructions checklist\n\n- keep it
 export interface Line {
   readonly timestamp: string;
   readonly type: string;
-  readonly ordinal: number;
+  /** Absent on a legacy-mode rollout's lines, which Codex numbers none of. */
+  readonly ordinal?: number;
   readonly payload: Record<string, unknown>;
   readonly metadata?: Record<string, unknown>;
 }
 
+/** A paginated line's ordinal; a line without one is no line these edits were written for. */
+export function ordinalOf(line: Line): number {
+  if (line.ordinal === undefined) throw new Error(`the ${line.type} line carries no ordinal`);
+
+  return line.ordinal;
+}
+
+/** What a write left: the newest file's path, every file's oldest first, the session id, and the lines of all the files in order. */
 export interface Written {
   readonly path: string;
+  readonly paths: readonly string[];
   readonly sessionId: string;
   readonly lines: Line[];
 }
@@ -117,7 +152,7 @@ export function rolloutFileName(meta: {
   readonly timestamp: string;
   readonly payload: { readonly id?: unknown };
 }): string {
-  return basename(rolloutPath("", String(meta.payload.id), meta.timestamp));
+  return renderRolloutName(freshRolloutName(String(meta.payload.id), meta.timestamp));
 }
 
 /** The document with its kept rollout record naming `file`. */
@@ -138,7 +173,7 @@ export function writeRollout(directory: string, lines: readonly Line[]): string 
 
   const path = join(directory, rolloutFileName(meta));
   mkdirSync(directory, { recursive: true });
-  writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  writeFileSync(path, `${jsonl.stringify(lines)}\n`);
 
   return path;
 }
@@ -156,16 +191,17 @@ export async function writeInto(
   workspace = WORKSPACE,
   profile = PROFILE,
 ): Promise<Written> {
-  const files = await write(document, profile, { home, workspace });
-  const [path] = files.paths;
+  const files = await write(document, profile, { home, osHome: home, workspace, tree: workspace });
+  const path = files.paths.at(-1);
   if (path === undefined) throw new Error("nothing written");
 
-  const lines = linesOf(path);
+  // A lineage's files hold one run of lines, so the invariants are held over all of them in order.
+  const lines = files.paths.flatMap(linesOf);
   const window =
     (lines[0]?.payload.context_window as { window_id?: string } | undefined)?.window_id ?? "";
   expect(brokenInvariants(lines, window)).toEqual([]);
 
-  return { path, sessionId: files.sessionId, lines };
+  return { path, paths: files.paths, sessionId: files.sessionId, lines };
 }
 
 /** The index of the root's rollout record among the document's extension records, the one the writer reads; -1 for none. */
@@ -190,13 +226,14 @@ export function outputFailed(parts: readonly ContentPart[] | undefined): boolean
   return code !== undefined && Number(code) !== 0;
 }
 
-// The fixtures sit under descriptive names, which the reader records as the file, and `to` keeps only a name of
+// Most fixtures sit under descriptive names, which the reader records as the file, and `to` keeps only a name of
 // Codex's form (GAPS `rollout-file`), so the read document takes a valid name from the fixture's own session_meta
-// line.
+// line; a fixture already under a name of the form (the reverted pair's) keeps it.
 export async function readFixtureDocument(name: string): Promise<SessionDocument> {
   const document = await read(join(FIXTURES, name));
   const kept = keptExtension(document, rootTrajectory(document.trajectory).trajectory_id);
   if (kept === undefined) throw new Error(`${name} kept no rollout record`);
+  if (parseRolloutName(basename(name)) !== undefined) return document;
 
   return withRolloutFile(document, rolloutFileName(kept.rollout.meta));
 }
@@ -256,6 +293,20 @@ export function withRoot(
   return {
     ...document,
     trajectory: { ...document.trajectory, trajectories: [edit(root), ...rest] },
+  };
+}
+
+/** The thread under another id, as a caller moving one renames it: the root trajectory's, its session's, and its records' alike. */
+export function withThreadId(document: SessionDocument, id: string): SessionDocument {
+  const rooted = withRoot(document, (root) => ({ ...root, trajectory_id: id, session_id: id }));
+
+  return {
+    ...rooted,
+    trajectory: {
+      ...rooted.trajectory,
+      sessions: rooted.trajectory.sessions.map((record) => ({ ...record, session_id: id })),
+      extensions: rooted.trajectory.extensions.map((record) => ({ ...record, trajectory_id: id })),
+    },
   };
 }
 
@@ -505,10 +556,12 @@ export interface Lent {
  */
 export function held(side: Side, step: Step, edited: Step, lent: Lent): Record<string, unknown> {
   const { model, blobs } = lent;
+  // A call no part names comes back with its marker after the content (the store's own where the document names none).
+  const parts = side === "expected" ? markedStep(step).content : step.content;
 
   return {
     source: step.source,
-    content: step.content?.map((part) => ({
+    content: parts?.map((part) => ({
       ...bare(part, blobs),
       extensions: heldExtensions(side, part, part.type === "action" ? false : "part"),
     })),
@@ -519,7 +572,24 @@ export function held(side: Side, step: Step, edited: Step, lent: Lent): Record<s
     extensions: heldExtensions(side, step, { record: heldStepRecord(edited, model) }),
     start_time: sideValue(side, step.start_time, edited.start_time ?? STORE),
     end_time: sideValue(side, step.end_time, edited.end_time ?? STORE),
+    stop_reason: sideValue(side, step.stop_reason, edited.stop_reason ?? heldStopReason(edited)),
   };
+}
+
+// A response's stop reason where the edited step names none: the store's own when the last item the step writes
+// is a call (a call reads as tools with or without a status) or a message with a status (a kept one's, the
+// exemplar's on a fresh one); none when it is a kept message without a status, a reasoning item, or no response.
+function heldStopReason(edited: Step): string | undefined {
+  if (edited.source !== "agent" || edited.compaction !== undefined) return undefined;
+
+  const last = planItems(edited).items.at(-1);
+  if (last?.kind === "call") return STORE;
+  if (last?.kind !== "message") return undefined;
+
+  const kept =
+    last.kept === undefined ? undefined : extensionOf<StepExtension>(edited)?.items[last.kept];
+
+  return kept !== undefined && kept.item.status === undefined ? undefined : STORE;
 }
 
 export function stepsOf(document: SessionDocument): readonly Step[] {
@@ -536,8 +606,17 @@ export function heldTrajectory(
   trajectory: TrajectoryWithSteps,
   edited: TrajectoryWithSteps,
   model: string | undefined,
+  kept: TrajectoryExtension | undefined,
 ): Record<string, unknown> {
   return {
+    // The run's error as edited, else the last turn's kept end event's in the order the writer lays the lines, by
+    // ordinal (the store's own where the document names none).
+    error:
+      side === "expected"
+        ? (edited.trajectory.error ??
+          turnEndOf([...(kept?.rollout.lines ?? [])].toSorted((a, b) => a.ordinal - b.ordinal))
+            ?.error)
+        : trajectory.trajectory.error,
     trajectory_id: sideValue(
       side,
       trajectory.trajectory_id,
@@ -568,8 +647,9 @@ export function expectReadsBackAs(back: SessionDocument, edited: SessionDocument
   if (root === undefined || readRoot === undefined) throw new Error("no trajectory");
 
   const model = modelOf(edited.trajectory);
-  expect(heldTrajectory("actual", readRoot, root, model)).toEqual(
-    heldTrajectory("expected", root, root, model),
+  const kept = keptExtension(edited, root.trajectory_id);
+  expect(heldTrajectory("actual", readRoot, root, model, kept)).toEqual(
+    heldTrajectory("expected", root, root, model, kept),
   );
 
   const lent = { model, blobs: edited.blobs };
@@ -666,7 +746,7 @@ export function uncounted(step: Step): Step {
 /** The typed refusal a write gives, or the error it threw instead. */
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
   try {
-    await write(document, PROFILE, { home, workspace: WORKSPACE });
+    await write(document, PROFILE, { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE });
   } catch (error) {
     return error;
   }

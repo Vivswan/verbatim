@@ -19,16 +19,19 @@ import { dirname, join, resolve } from "node:path";
 import { blobPath, sha256Urn } from "../../../src/atif/document/blobs.ts";
 import type {
   AtifTrajectory,
+  DocumentMeta,
   Step,
   TrajectoryWithSteps,
 } from "../../../src/atif/document/records.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { readBack, writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { spelledTwice } from "../../helpers/atif/spelled_twice.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../../helpers/host/child.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 import {
   byteNamesTaken,
   listed,
@@ -133,14 +136,23 @@ const PNG = new TextEncoder().encode("example image bytes");
 // the writer holding a copy.
 const PROBE_STEPS = 320;
 const PROBE_TEXT_BYTES = 100 * 1024;
-const WRITE_PROBE = `
+// The check parses every spelled line back and held each parsed step until the last line, a second document beside
+// the first, so a document half the heap ran out of it. The budget is this test's own parameter, in megabytes, and
+// the document's text is half of it: the two copies and the runtime passed it, one copy and the runtime fit.
+const BUDGET_STEPS = 1280;
+const BUDGET_HEAP_MB = 256;
+
+// The probe's document under node, the shipped runtime: `steps` steps of `textBytes` of text each, bound to
+// `document`, the writer imported as `writeAtifFile` and `writeAtifV2`, the output path as `path`.
+function probeDocument(steps: number, textBytes: number): string {
+  return `
   const [, path] = process.argv;
   const { writeAtifFile, writeAtifV2 } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/write.ts"))});
-  const steps = Array.from({ length: ${PROBE_STEPS} }, (_, index) => ({
+  const steps = Array.from({ length: ${steps} }, (_, index) => ({
     source: "user",
     start_time: "2026-03-04T09:00:00Z",
     end_time: "2026-03-04T09:00:00Z",
-    content: [{ type: "text", text: Buffer.alloc(${PROBE_TEXT_BYTES}, 97 + (index % 26)).toString("latin1") }],
+    content: [{ type: "text", text: Buffer.alloc(${textBytes}, 97 + (index % 26)).toString("latin1") }],
   }));
   const document = {
     meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
@@ -148,6 +160,10 @@ const WRITE_PROBE = `
     trajectories: [{ type: "trajectory", trajectory_id: "root", trajectory: { agent: { name: "probe" } }, steps }],
     extensions: [],
   };
+`;
+}
+
+const WRITE_PROBE = `${probeDocument(PROBE_STEPS, PROBE_TEXT_BYTES)}
   const heapUsed = () => {
     gc();
     return process.memoryUsage().heapUsed;
@@ -160,6 +176,9 @@ const WRITE_PROBE = `
   const held = [...text].join("");
   const whole = heapUsed() - before;
   process.stdout.write(JSON.stringify({ made, written, whole, length: held.length }));
+`;
+const BUDGET_PROBE = `${probeDocument(BUDGET_STEPS, PROBE_TEXT_BYTES)}
+  await writeAtifFile(path, document);
 `;
 // A child under node, the shipped runtime, writing a document whose last record pauses on the pass that writes, so
 // a signal finds the write in flight: ready is reported, then the pause it lands in.
@@ -601,54 +620,54 @@ test("the writer gives one line per record, the same lines on a second pass, and
 // The writer spells a line as it is pulled and keeps none: what writeAtifV2 holds is the records' shells, a fraction
 // of the text, and a write to a file leaves no more behind, where the text held whole (the control) is the file's
 // size at least. Each reading follows a forced collection in a fresh process, so it is what is held and not what is
-// yet to be collected; a document past the runtime's string limit is tests/scripts/large-session.test.ts.
-test("the writer holds the records' shells, not the text: a 32 MB document spelled and written grows the heap by a fraction of the file, held whole by the file or more", () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
-  const path = join(scratch.path, "probe.atif.jsonl");
+// yet to be collected; a document past the runtime's string limit is tests/scripts/build/large-session.test.ts.
+test(
+  "the writer holds the records' shells, not the text: a 32 MB document spelled and written grows the heap by a fraction of the file, held whole by the file or more",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const path = join(scratch.path, "probe.atif.jsonl");
 
-  const growth = heapGrowth(path);
-  const { size } = statSync(path);
+    const growth = heapGrowth(path);
+    const { size } = statSync(path);
 
-  expect(size).toBeGreaterThan(PROBE_STEPS * PROBE_TEXT_BYTES);
-  expect(growth.length).toBe(size);
-  expect(growth.made).toBeLessThan(size / 4);
-  expect(growth.written).toBeLessThan(size / 4);
-  expect(growth.whole).toBeGreaterThanOrEqual(size);
-}, 60_000);
+    expect(size).toBeGreaterThan(PROBE_STEPS * PROBE_TEXT_BYTES);
+    expect(growth.length).toBe(size);
+    expect(growth.made).toBeLessThan(size / 4);
+    expect(growth.written).toBeLessThan(size / 4);
+    expect(growth.whole).toBeGreaterThanOrEqual(size);
+  },
+  scaled(60_000),
+);
+
+test(
+  "the writer checks and writes a document whose text is half the heap budget, which the check's second copy of every step ran out of",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    const path = join(scratch.path, "budget.atif.jsonl");
+
+    const child = Bun.spawnSync(
+      [
+        "node",
+        `--max-old-space-size=${BUDGET_HEAP_MB}`,
+        "--input-type=module",
+        "-e",
+        BUDGET_PROBE,
+        path,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+
+    expect([child.stderr.toString(), child.exitCode]).toEqual(["", 0]);
+    expect(statSync(path).size).toBeGreaterThan(BUDGET_HEAP_MB * 1024 * 1024 * 0.4);
+  },
+  scaled(60_000),
+);
 
 // A Delta child with no steps of its own inherits up to its parent_step_id, which may itself be derived; a
 // grandchild resolving through it needs the hydrated child, or the first write lacks the grandchild's
 // parent_step_id and the next write adds it.
 test("a Delta grandchild through an empty Delta child gets its parent step on the first write", () => {
-  const delta = (
-    id: string,
-    parent: string,
-    steps: readonly Step[],
-    firstStepId?: number,
-  ): TrajectoryWithSteps => ({
-    type: "trajectory",
-    session_id: "sess-1",
-    trajectory_id: id,
-    trajectory: {
-      parent_trajectory_id: parent,
-      parent_reason: "subagent",
-      parent_action_id: "call-1",
-      parent_steps_excluded: true,
-      ...(firstStepId === undefined ? {} : { first_step_id: firstStepId }),
-      agent: { name: "helper-agent" },
-    },
-    steps,
-  });
-  const document: AtifTrajectory = {
-    ...BARE,
-    trajectories: [
-      ...BARE.trajectories.slice(0, 1),
-      delta("child", "root", []),
-      delta("grandchild", "child", [CHILD_STEP], 3),
-    ],
-  };
-
-  const first = atifText(document);
+  const first = atifText(deltaGrandchild());
   const read = parseAtifV2(first);
   const grandchild = read.document.trajectories.find(
     (entry) => entry.trajectory_id === "grandchild",
@@ -656,6 +675,21 @@ test("a Delta grandchild through an empty Delta child gets its parent step on th
 
   expect(grandchild?.trajectory.parent_step_id).toBe(2);
   expect(atifText(read.document)).toBe(first);
+});
+
+// The writer's manifest is its own, rebuilt from the body: a manifest a caller left in the meta is replaced for a
+// file, an empty body getting none, where a document read back as given keeps it for the reader to judge.
+test("a manifest given in the meta is replaced by the writer's own, none for an empty body, and judged as given on a read back", () => {
+  const stale = { sessions: [{ type: "session", session_id: "s", session: {} }] };
+  const document: AtifTrajectory = {
+    meta: { ...META, manifest: stale } as DocumentMeta,
+    sessions: [],
+    trajectories: [],
+    extensions: [],
+  };
+
+  expect([...writeAtifV2(document)][0]).toBe(`${JSON.stringify({ type: "meta", meta: META })}\n`);
+  expect(refusal(() => readBack(document)).rule).toBe("invalid-manifest");
 });
 
 // A fraction of 320 digits is still a fraction; converting its remainder through doubles overflowed to NaN,

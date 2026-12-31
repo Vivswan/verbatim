@@ -3,7 +3,7 @@
 // `Profile.exemplars`; a trajectory from another harness is written from them, so what agy needs beside the text
 // (its configuration snapshot on a user step, its source metadata on the trajectory) comes from agy itself.
 
-import { omit, omitBy } from "es-toolkit";
+import { omit, omitBy, uniqBy } from "es-toolkit";
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import type { SessionFiles } from "../../contract/records.ts";
@@ -101,13 +101,18 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   if (path === undefined) throw new Error(`conversation ${files.sessionId} has no database path`);
 
   const conversation = readConversation(path);
-  const found = new Map<string, JsonObject>([
-    [EXEMPLAR.trajectoryMetadata, blankedTrajectory(conversation.metadata)],
-  ]);
-  for (const step of conversation.steps) {
+  const kinds = conversation.steps.flatMap((step) => {
     const kind = KIND_OF_TYPE[step.payload.type as StepKind];
-    if (kind !== undefined && !found.has(kind)) found.set(kind, blankedStep(step));
-  }
 
-  return Object.fromEntries(found);
+    return kind === undefined ? [] : [{ kind, step }];
+  });
+  const first = uniqBy(kinds, ({ kind }) => kind).map(({ kind, step }) => [
+    kind,
+    blankedStep(step),
+  ]);
+
+  return Object.fromEntries([
+    [EXEMPLAR.trajectoryMetadata, blankedTrajectory(conversation.metadata)],
+    ...first,
+  ]);
 }

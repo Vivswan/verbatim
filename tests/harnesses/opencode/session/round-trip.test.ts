@@ -1,17 +1,26 @@
-// The two round trips the writer owes: a store read and written back is the same rows (the project id aside,
-// which the harness derives by a scheme of its own), and a document written and read back is the same document
+// The two round trips the writer owes: a store read and written back is the same rows (the project id as the
+// harness resolves it, the cases at the end), and a document written and read back is the same document
 // plus verbatim's namespace and the title the harness would otherwise ask a model for; an unfinished state and a
 // key the writer did not touch come back as read. A column the writer invents or drops, or a data key it
 // reorders, shows up here as a row diff before a resume of the written session would fail. An edit's rows are
 // edited-rows.test.ts; what the writer refuses, refusals.test.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempDisposableSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { omit } from "es-toolkit";
 import {
   type Action,
+  type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -20,6 +29,10 @@ import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
+import {
+  type ProjectRoots,
+  projectIdOf,
+} from "../../../../src/harnesses/opencode/session/project.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
@@ -58,6 +71,9 @@ setDefaultTimeout(STORE_CAP);
 const A2 = "msg_example0000000000000000a2";
 const U1 = "msg_example0000000000000000u1";
 const U3 = "msg_example0000000000000000u3";
+// What git runs with in the project id cases, and the id an origin at example.com/octocat/Example resolves to.
+const PATH = process.env.PATH ?? "";
+const REMOTE_ID = createHash("sha1").update("git-remote:example.com/octocat/Example").digest("hex");
 
 test("to(from(s)) writes the fixture rows back byte for byte", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-"));
@@ -70,7 +86,12 @@ test("to(from(s)) writes the fixture rows back byte for byte", async () => {
       fixture<RowsFixture>("session.json"),
     );
     const document = await read(locate(source));
-    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     expect(files.sessionId).toBe("ses_example000000000000000000root");
     for (const [table, order] of TABLES) {
       expect(tableRows(files.paths[0] ?? "", table, order)).toEqual(
@@ -101,15 +122,20 @@ test("a destination holding the recorded project id under another worktree gets 
     buildStore(target, fixture<SchemaFixture>("schema.json"), {
       project: [{ ...project, worktree: "/home/example/clone" }],
     });
-    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const projects = tableRows(files.paths[0] ?? "", "project", "worktree");
     expect(projects.map((row) => [row.worktree, row.id])).toEqual([
       ["/home/example/clone", project.id],
-      [WORKSPACE, createHash("sha1").update(WORKSPACE).digest("hex")],
+      [WORKSPACE, createHash("sha1").update(`directory:${WORKSPACE}`).digest("hex")],
     ]);
     const sessions = tableRows(files.paths[0] ?? "", "session_v2", "id");
     expect(new Set(sessions.map((row) => row.project_id))).toEqual(
-      new Set([createHash("sha1").update(WORKSPACE).digest("hex")]),
+      new Set([createHash("sha1").update(`directory:${WORKSPACE}`).digest("hex")]),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -145,7 +171,9 @@ test("a document written to an ATIF file and parsed back, the derived fields the
 
     const files = await write({ trajectory: fromFile, blobs: stored.blobs }, PROFILE, {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await read(locate(home, files.sessionId));
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(document));
@@ -157,7 +185,12 @@ test("a document written to an ATIF file and parsed back, the derived fields the
 test("from(to(x)) is x plus verbatim's namespace, and the session title the harness would otherwise ask a model for", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-fresh-"));
   try {
-    const files = await write(FRESH, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(FRESH, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = await read(locate(home, files.sessionId));
     const [session] = FRESH_TRAJECTORY.sessions;
     const [entry] = FRESH_TRAJECTORY.trajectories;
@@ -194,6 +227,63 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
   }
 });
 
+// A caller writing ATIF from the spec alone may name no call's place: ATIF appends such a call's marker to the
+// content, the writer gives the call its part row there, and the reader gives the marker back there (GAPS
+// atif-fields, the filled bullet); a call listed before one a marker names would come back reordered, so it goes.
+test("a call no part names takes a part row after the content and reads back with its marker there; listed before a call a marker names, it goes with its marker", async () => {
+  const call = (id: string): Action => ({
+    action_id: id,
+    name: "shell",
+    arguments: { command: "printf hi" },
+    output: [{ type: "text", text: "hi" }],
+    start_time: "2026-02-01T08:00:05.200Z",
+    end_time: "2026-02-01T08:00:05.400Z",
+  });
+  const calls = [call("call_a"), call("call_b")];
+  const text: ContentPart = { type: "text", text: "Both." };
+  const marker = (id: string): ContentPart => ({ type: "action", action_id: id });
+  const appended = (content: ContentPart[]): SessionDocument => {
+    const [entry] = FRESH_TRAJECTORY.trajectories;
+    if (entry === undefined) throw new Error("the fresh document is short");
+
+    const step: Step = {
+      source: "agent",
+      agent_name: "build",
+      start_time: "2026-02-01T08:00:05.000Z",
+      model: { name: "example-model", provider: "anthropic" },
+      content,
+      actions: calls,
+      metrics: { input_tokens: 530, output_tokens: 4 },
+      end_time: "2026-02-01T08:00:06.000Z",
+      stop_reason: "tools",
+    };
+
+    return {
+      trajectory: {
+        ...FRESH_TRAJECTORY,
+        trajectories: [{ ...entry, steps: [...entry.steps, step] }],
+      },
+      blobs: new Map(),
+    };
+  };
+  for (const content of [[text], [text, marker("call_a")]]) {
+    using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-unmarked-"));
+    const files = await write(appended(content), PROFILE, {
+      home: home.path,
+      osHome: home.path,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const back = await read(locate(home.path, files.sessionId));
+    const last = withoutNamespace(back.trajectory).trajectories[0]?.steps.at(-1);
+    expect(last?.content).toEqual([text, marker("call_a"), marker("call_b")]);
+    expect(last?.actions?.map((action) => action.action_id)).toEqual(["call_a", "call_b"]);
+  }
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-reversed-"));
+  const error = await refusalOf(appended([text, marker("call_b")]), home.path);
+  expect(refusedPaths(error)).toEqual(["steps[3].actions[0]"]);
+});
+
 test("a failed call keeps the text it produced beside its error", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-failed-output-"));
   try {
@@ -207,7 +297,12 @@ test("a failed call keeps the text it produced beside its error", async () => {
           error: { code: "tool.execution", message: "exit 1" },
         })),
     );
-    const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
       (part) => part.call_id === "call_shell_1",
     );
@@ -259,7 +354,12 @@ test("a call with neither output nor error is refused with its marker, and one t
       input: { command: "printf hi" },
       metadata: {},
     });
-    const files = await write(running, PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(running, PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
       (part) => part.call_id === "call_shell_1",
     );
@@ -310,7 +410,12 @@ test("a call read while its input streamed is written back streaming with that t
     ]);
     expect(existsSync(join(home, ".local"))).toBe(false);
 
-    const files = await write(streaming(false), PROFILE, { home, workspace: WORKSPACE });
+    const files = await write(streaming(false), PROFILE, {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
       (part) => part.call_id === "call_shell_1",
     );
@@ -353,7 +458,12 @@ test("a row's usage comes back in the shape it had: none for none, a cost withou
     expect(steps[1]?.metrics).toBeUndefined();
     expect(steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
 
-    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const written = tableRows(files.paths[0] ?? "", "session_message", "seq");
     const dataOf = (id: string): Record<string, unknown> =>
       JSON.parse(String(written.find((row) => row.id === id)?.data)) as Record<string, unknown>;
@@ -395,7 +505,12 @@ test("a running compaction row is written back running without usage, its keys i
     expect(steps[compaction]?.metrics).toBeUndefined();
     expect(steps[compaction]?.compaction?.summary).toBeDefined();
 
-    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const written = tableRows(files.paths[0] ?? "", "session_message", "seq");
     const data = JSON.parse(
       String(written.find((row) => row.id === "msg_example0000000000000000c1")?.data),
@@ -488,7 +603,12 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
     );
     const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
     const document = await read(locate(source));
-    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const files = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     for (const [table, order] of TABLES) {
       expect(tableRows(files.paths[0] ?? "", table, order), table).toEqual(
         tableRows(sourceDb, table, order),
@@ -743,12 +863,16 @@ test("a session row's and its project row's null columns come back null, and a d
   const document = await read(locate(join(root.path, "source")));
   const written = await write(document, profile, {
     home: join(root.path, "target"),
+    osHome: join(root.path, "target"),
     workspace: WORKSPACE,
+    tree: WORKSPACE,
   });
   expectSameRows(source, written.paths[0] ?? "");
   const files = await write(FRESH, profile, {
     home: join(root.path, "fresh"),
+    osHome: join(root.path, "fresh"),
     workspace: WORKSPACE,
+    tree: WORKSPACE,
   });
   const [session] = tableRows(files.paths[0] ?? "", "session_v2", "id");
   const [project] = tableRows(files.paths[0] ?? "", "project", "worktree");
@@ -839,4 +963,171 @@ test("a row whose usage reads as none comes back as read, and a step read from i
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// An unchanged row keeps its finish and what the store bound to the response: a finish of stop beside tool parts
+// reads as `tools`, as tool-calls does, so the row writes back as read, its raw finish and bound fields with it.
+test("to(from(s)) of a row whose finish says stop beside its tool parts writes the row back as read", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-stop-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    const rows = withRows((row) =>
+      row.id === A1
+        ? {
+            ...row,
+            data: {
+              ...dataOf(row),
+              finish: "stop",
+              rawFinish: "end_turn",
+              credentialID: "cred_keep",
+              native: { tag: "keep-me" },
+            },
+          }
+        : row,
+    );
+    const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
+    const document = await read(locate(source));
+    expect(document.trajectory.trajectories[0]?.steps[1]?.stop_reason).toBe("tools");
+
+    const files = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    expect(tableRows(files.paths[0] ?? "", "session_message", "seq")).toEqual(
+      tableRows(sourceDb, "session_message", "seq"),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The project id the written row and the derived header name, as 2.6.7 resolves it (session/project.ts): the
+// origin's normalized URL under `git-remote:`, else the repository's cached id file, else the smallest root commit,
+// else the main worktree's directory digest; a directory under no repository takes its own digest. Each case is a
+// repository built here under a home of its own, so no global configuration reaches git.
+
+function directoryId(path: string): string {
+  return createHash("sha1").update(`directory:${path}`).digest("hex");
+}
+
+interface ProjectScratch {
+  readonly root: string;
+  /** The roots a project id is resolved at: the directory as the files' host tree and the claimed workspace both, git under the scratch home. */
+  at(directory: string): ProjectRoots;
+  git(cwd: string, ...args: string[]): string;
+  repository(name: string, commits: number): string;
+  commit(cwd: string, message: string): void;
+  [Symbol.dispose](): void;
+}
+
+// A root to build repositories under, and the home git runs with (no global configuration, no system one).
+function projectScratch(): ProjectScratch {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-project-"));
+  const env = { PATH, HOME: root };
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync("git", args, {
+      cwd,
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+      encoding: "utf8",
+    }).trim();
+  const commit = (cwd: string, message: string): void => {
+    git(cwd, "commit", "-q", "--allow-empty", "-m", message);
+  };
+  const repository = (name: string, commits: number): string => {
+    const directory = join(root, name);
+    git(root, "init", "-q", name);
+    git(directory, "config", "user.name", "example");
+    git(directory, "config", "user.email", "example-user@example.com");
+    for (let index = 0; index < commits; index++) commit(directory, `commit ${index}`);
+
+    return directory;
+  };
+
+  return {
+    root,
+    at: (directory) => ({ workspace: directory, tree: directory, osHome: root }),
+    git,
+    repository,
+    commit,
+    [Symbol.dispose]: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+test("a directory under no repository takes the digest of its own resolved path, one that does not exist included", () => {
+  using place = projectScratch();
+  const plain = join(place.root, "plain");
+  mkdirSync(plain);
+
+  expect(projectIdOf(place.at(plain))).toBe(directoryId(plain));
+  expect(projectIdOf(place.at("/home/example/absent"))).toBe(directoryId("/home/example/absent"));
+});
+
+test.each([
+  ["an https URL with a mixed-case host and .git", "https://Example.com/octocat/Example.git"],
+  ["the scp form", "git@example.com:octocat/Example.git"],
+  ["an ssh URL with a trailing slash", "ssh://git@example.com/octocat/Example/"],
+])("an origin with a host, %s, names the project by the normalized URL's digest", (_name, url) => {
+  using place = projectScratch();
+  const repository = place.repository("remote", 1);
+  place.git(repository, "remote", "add", "origin", url);
+
+  expect(projectIdOf(place.at(repository))).toBe(REMOTE_ID);
+});
+
+test("an origin that is a local path or a file URL is no remote: the root commit names the project", () => {
+  using place = projectScratch();
+  const repository = place.repository("local", 2);
+  const root = place.git(repository, "rev-list", "--max-parents=0", "HEAD");
+  place.git(repository, "remote", "add", "origin", join(place.root, "origin.git"));
+  expect(projectIdOf(place.at(repository))).toBe(root);
+
+  place.git(repository, "remote", "set-url", "origin", `file://${join(place.root, "origin.git")}`);
+  expect(projectIdOf(place.at(repository))).toBe(root);
+});
+
+test("a history with two root commits names the project by the smaller", () => {
+  using place = projectScratch();
+  const repository = place.repository("roots", 1);
+  const branch = place.git(repository, "symbolic-ref", "--short", "HEAD");
+  place.git(repository, "checkout", "-q", "--orphan", "other");
+  place.commit(repository, "other root");
+  place.git(repository, "checkout", "-q", branch);
+  place.git(repository, "merge", "-q", "--allow-unrelated-histories", "--no-edit", "other");
+  const roots = place.git(repository, "rev-list", "--max-parents=0", "HEAD").split("\n").toSorted();
+
+  expect(roots).toHaveLength(2);
+  expect(projectIdOf(place.at(repository))).toBe(roots[0] ?? "");
+});
+
+test("the repository's cached id file stands before the root commit and after the remote", () => {
+  using place = projectScratch();
+  const repository = place.repository("cached", 1);
+  writeFileSync(join(repository, ".git", "opencode"), "example-project-id-0001\n");
+  expect(projectIdOf(place.at(repository))).toBe("example-project-id-0001");
+
+  place.git(repository, "remote", "add", "origin", "https://example.com/octocat/Example");
+  expect(projectIdOf(place.at(repository))).toBe(REMOTE_ID);
+});
+
+test("an unborn repository with no remote takes the digest of its top level, from a subdirectory and from an orphan linked worktree", () => {
+  using place = projectScratch();
+  const repository = place.repository("unborn", 0);
+  const nested = join(repository, "sub", "dir");
+  mkdirSync(nested, { recursive: true });
+  place.git(repository, "worktree", "add", "--orphan", "-b", "side", join(place.root, "side"));
+
+  expect(projectIdOf(place.at(repository))).toBe(directoryId(repository));
+  expect(projectIdOf(place.at(nested))).toBe(directoryId(repository));
+  expect(projectIdOf(place.at(join(place.root, "side")))).toBe(directoryId(repository));
+});
+
+test("a .git git reads as no repository (an empty directory) leaves the directory's own digest", () => {
+  using place = projectScratch();
+  const broken = join(place.root, "broken");
+  mkdirSync(join(broken, ".git"), { recursive: true });
+
+  expect(projectIdOf(place.at(broken))).toBe(directoryId(broken));
 });

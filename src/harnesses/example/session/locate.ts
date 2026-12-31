@@ -2,10 +2,11 @@
 // which is what the harness resumes when told nothing. An id is one path segment of plain characters; the ATIF
 // schema allows any string, this store does not, so an id cannot climb out of the home or nest under it. The
 // store's identity lives here too: the id it mints, the session a home means with none named, and the files that
-// hold one.
+// hold one, and `lay`, the inverse: a session file the harness wrote, put where locate finds it.
 
 import { randomUUID } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
+import { constants, readdirSync, statSync } from "node:fs";
+import { copyFile, mkdir } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { isPresent } from "../../../shared/fs.ts";
 import { SESSION_ID_GRAMMAR, SESSION_SUFFIX, SESSIONS_DIR } from "../harness/records.ts";
@@ -96,4 +97,24 @@ export function files(home: string, id: string): readonly string[] {
   const path = locate(home, id);
 
   return isPresent(path) ? [path] : [];
+}
+
+/**
+ * Lay a session file the harness wrote, named `<id>.json`, into the sessions folder under `home`; nothing under
+ * `home` is overwritten.
+ *
+ * @throws {Error} the file is not named `<id>.json` with an id of one plain path segment, or the place is taken
+ */
+export async function lay(file: string, home: string): Promise<void> {
+  const name = basename(file);
+  const id = basename(name, SESSION_SUFFIX);
+  if (!name.endsWith(SESSION_SUFFIX) || !SESSION_ID_GRAMMAR.test(id)) {
+    throw new Error(
+      `${file}: a session file is named <id>${SESSION_SUFFIX}, the id one path segment of plain characters`,
+    );
+  }
+
+  const target = locate(home, id);
+  await mkdir(dirname(target), { recursive: true });
+  await copyFile(file, target, constants.COPYFILE_EXCL);
 }

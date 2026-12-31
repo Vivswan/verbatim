@@ -7,8 +7,7 @@ import { realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import which from "which";
 import type { Fence } from "../../../profile/store/records.ts";
-import { within } from "../../../shared/fs.ts";
-import { linkHolders } from "../../process/util.ts";
+import { linkHolders, within } from "../../../shared/fs.ts";
 import { BINDINGS, type Binding, type FenceMounts, type Rebind, type RootPlan } from "./records.ts";
 
 // What a harness launcher finds its interpreter by: `env node` through PATH, as an npm shim does.

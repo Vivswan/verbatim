@@ -5,10 +5,10 @@ import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
-import { files, pick } from "../session/locate.ts";
+import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
-import { mint, write } from "../session/write.ts";
+import { admit, mint, write } from "../session/write.ts";
 import { HARNESS_NAME, OPENCODE_VERSION } from "./records.ts";
 
 /** OpenCode: Messages dialect, one SQLite store under the home, headless through `run` and `serve`. */
@@ -17,20 +17,9 @@ export const harness: Harness = {
   verifiedVersion: OPENCODE_VERSION,
   dialect: "anthropic",
   launch,
-  session: { mint, pick, read: readSession, files, walk, write, exemplars },
+  session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
   probe: PROBE,
-  slots: [
-    "cwd",
-    "home",
-    "model",
-    "date",
-    "os",
-    "os-version",
-    "shell",
-    "git",
-    "token-budget",
-    "timezone",
-  ],
+  slots: ["cwd", "home", "model", "date", "os", "shell", "git"],
   placementPaths,
   slotSite,
   unstableSpan,

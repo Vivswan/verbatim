@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
-import { profileSlots } from "../../../src/profile/measure/slots.ts";
+import { profileSlots, rendererOf } from "../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -21,7 +21,12 @@ setDefaultTimeout(STORE_CAP);
 const WORKSPACE = "/home/example/project";
 
 /** The placement a walk is given where nothing is written: the walks read the workspace alone. */
-const PLACEMENT = { home: "/home/example/.harness", workspace: WORKSPACE };
+const PLACEMENT = {
+  home: "/home/example/.harness",
+  osHome: "/home/example/.harness",
+  workspace: WORKSPACE,
+  tree: WORKSPACE,
+};
 
 /** Every plug-in the registry ships, by name, so one added there is measured here or fails here. */
 const SHIPPED = HARNESSES.map((harness) => [harness.name, harness] as const);
@@ -36,46 +41,22 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
     "with-image": [],
     "with-subagent": [],
   },
-  // No line has a field for a stop reason, and without the last one the file derives another status; a failing
-  // call's error has no field, and its flag says what the output text does not; a compaction line holds the
-  // summary alone; a child thread is another rollout.
+  // A response's last item spells its stop reason, so the suite's `completed` and `tools` are carried and the status
+  // derives as declared; a failing call's error has no field, and its flag says what the output text does not; a
+  // compaction line holds the summary alone; a child thread is another rollout.
   codex: {
-    fresh: ["steps[1].stop_reason", "status"],
-    long: [
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "steps[3].stop_reason",
-      "steps[4].stop_reason",
-      "steps[4].actions[0].error",
-      "steps[4].actions[0].errored",
-      "steps[5].stop_reason",
-      "steps[6].stop_reason",
-      "status",
-    ],
+    fresh: [],
+    long: ["steps[4].actions[0].error", "steps[4].actions[0].errored"],
     "after-compaction": [
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "steps[3].stop_reason",
-      "steps[4].stop_reason",
       "steps[4].actions[0].error",
       "steps[4].actions[0].errored",
-      "steps[5].stop_reason",
-      "steps[6].stop_reason",
       "steps[7].content",
       "steps[7].compaction.trigger",
       "steps[7].compaction.boundary",
       "steps[7].compaction.tokens_before",
-      "steps[9].stop_reason",
-      "status",
     ],
-    "with-image": ["steps[1].stop_reason", "steps[2].stop_reason", "status"],
-    "with-subagent": [
-      "steps[1].stop_reason",
-      "steps[1].actions[0].canonical",
-      "steps[2].stop_reason",
-      "trajectories[1]",
-      "status",
-    ],
+    "with-image": [],
+    "with-subagent": ["steps[1].actions[0].canonical", "trajectories[1]"],
   },
   // A person's row carries its start alone; a result row has no error field; a boundary row writes the trigger and
   // both token counts, so a compaction short of one has no row, and without it the file derives another rollup; an
@@ -97,107 +78,45 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
       "trajectories[1].steps[0].end_time",
     ],
   },
-  // The agent's model has no home; `completed` and `tool_use` are outside agy's stop reasons, and without the last
-  // one the file derives another status; an error code must be a decimal; a checkpoint holds the summary alone; a
-  // tool output holds text alone, so one of an image alone goes whole; one conversation.
+  // The suite's `completed` and `tools` spell as agy's enum names and the status derives as declared; an error
+  // code must be a decimal; a checkpoint holds the summary alone; a tool output holds text alone, so one of an
+  // image alone goes whole; one conversation. The agent's model goes on the model steps.
   antigravity: {
-    fresh: ["agent.model", "steps[1].stop_reason", "status"],
-    long: [
-      "agent.model",
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "steps[3].stop_reason",
-      "steps[4].actions[0].error.code",
-      "steps[4].stop_reason",
-      "steps[5].stop_reason",
-      "steps[6].stop_reason",
-      "status",
-    ],
+    fresh: [],
+    long: ["steps[4].actions[0].error.code"],
     "after-compaction": [
-      "agent.model",
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "steps[3].stop_reason",
       "steps[4].actions[0].error.code",
-      "steps[4].stop_reason",
-      "steps[5].stop_reason",
-      "steps[6].stop_reason",
       "steps[7].content",
       "steps[7].compaction.trigger",
       "steps[7].compaction.boundary",
       "steps[7].compaction.tokens_before",
-      "steps[9].stop_reason",
-      "status",
     ],
-    "with-image": [
-      "agent.model",
-      "steps[1].actions[0].output",
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "status",
-    ],
-    "with-subagent": [
-      "agent.model",
-      "steps[1].actions[0].canonical",
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "trajectories[1]",
-      "status",
-    ],
+    "with-image": ["steps[1].actions[0].output"],
+    "with-subagent": ["steps[1].actions[0].canonical", "trajectories[1]"],
   },
-  // A user row and a compaction row carry one time; the store's finishes and compaction reasons are its own words,
-  // so `completed`, `tool_use`, and `compaction` go, and the status derived from the last stop reason with them; a
-  // compaction row holds no text and no boundary; a call whose result is an image alone goes with its marker; a
-  // child session carries its parent id and nothing else of the link.
+  // A user row and a compaction row carry one time; the finish spells the suite's `completed` and `tools`, and the
+  // status derives as declared; a compaction row holds no text and no boundary; a call whose result is an image
+  // alone goes with its marker; a child session carries its parent id and nothing else of the link.
   opencode: {
-    fresh: ["steps[0].end_time", "steps[1].stop_reason", "status"],
-    long: [
-      "steps[0].end_time",
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "steps[3].stop_reason",
-      "steps[4].stop_reason",
-      "steps[5].stop_reason",
-      "steps[6].stop_reason",
-      "status",
-    ],
+    fresh: ["steps[0].end_time"],
+    long: ["steps[0].end_time"],
     "after-compaction": [
       "steps[0].end_time",
-      "steps[1].stop_reason",
-      "steps[2].stop_reason",
-      "steps[3].stop_reason",
-      "steps[4].stop_reason",
-      "steps[5].stop_reason",
-      "steps[6].stop_reason",
       "steps[7].end_time",
       "steps[7].content",
       "steps[7].compaction.boundary",
       "steps[7].compaction.tokens_before",
       "steps[7].compaction.trigger",
       "steps[8].end_time",
-      "steps[9].stop_reason",
-      "status",
     ],
-    "with-image": [
-      "steps[0].end_time",
-      "steps[1].stop_reason",
-      "steps[1].content[1]",
-      "steps[1].actions",
-      "steps[2].stop_reason",
-      "status",
-    ],
+    "with-image": ["steps[0].end_time", "steps[1].content[1]", "steps[1].actions"],
     "with-subagent": [
       "steps[0].end_time",
-      "steps[1].stop_reason",
       "steps[1].actions[0].canonical",
-      "steps[2].stop_reason",
       "trajectories[1].parent_reason",
       "trajectories[1].parent_action_id",
       "trajectories[1].parent_step_id",
       "trajectories[1].steps[0].end_time",
-      "trajectories[1].steps[1].stop_reason",
-      "status",
-      "trajectories[1].status",
     ],
   },
 };
@@ -238,8 +157,18 @@ test.each(SHIPPED)(
 
     using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-suite-fields-"));
     for (const [member, pass] of passes) {
-      const target = { home: join(dir.path, member), workspace: WORKSPACE };
-      await write({ trajectory: pass.reduced, blobs: new Map() }, profile, target);
+      const target = {
+        home: join(dir.path, member),
+        osHome: join(dir.path, member),
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      };
+      await write(
+        { trajectory: pass.reduced, blobs: new Map() },
+        profile,
+        target,
+        async () => new Map(),
+      );
     }
   },
 );
@@ -261,9 +190,14 @@ test.each(SHIPPED)(
 );
 
 // The declaration is what the measurement searches for and the digest covers: a slot the fixture profile marks that
-// the plug-in does not declare would be refused at fill.
-test.each(SHIPPED)("%s declares every slot its fixture profile marks", (_name, plugin) => {
-  const profile = fixtureProfile(plugin);
+// the plug-in does not declare would be refused at fill, and a name or word slot declared with a bare site would
+// mark a literal its value equals, which the renderer refuses by slot.
+test.each(SHIPPED)(
+  "%s declares every slot its fixture profile marks, each name and word slot at a labelled or wire-leaf site",
+  (_name, plugin) => {
+    const profile = fixtureProfile(plugin);
 
-  expect(profileSlots(profile).filter((slot) => !plugin.slots.includes(slot))).toEqual([]);
-});
+    expect(profileSlots(profile).filter((slot) => !plugin.slots.includes(slot))).toEqual([]);
+    expect(() => rendererOf(plugin)).not.toThrow();
+  },
+);

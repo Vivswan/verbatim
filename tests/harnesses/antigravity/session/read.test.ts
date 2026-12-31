@@ -454,6 +454,41 @@ test("a user step whose text items say nothing reads as its response text, as a 
   });
 });
 
+// Measured on agy 1.6.5 and 1.6.6: a compact command with trailing text is stored as a slash-command item beside a
+// text item holding the remainder (" keep it short"), its response the whole turn, which the request prints and the
+// checkpoint captures; a reader that took the text item would list the remainder alone.
+test("a user step with a slash-command item reads as its response text, the trailing text item notwithstanding", async () => {
+  await withScratch(async (dir) => {
+    const shapes = readFixture(join(FIXTURES, "conversation-shapes.json"));
+    const path = join(dir, "trailing.db");
+    writeConversation(path, {
+      ...shapes,
+      steps: shapes.steps.map((step) =>
+        step.columns.idx === 6
+          ? {
+              ...step,
+              payload: {
+                ...step.payload,
+                user_input: {
+                  ...step.payload.user_input,
+                  user_response: "/compact keep it short",
+                  items: (step.payload.user_input?.items ?? []).map((item) =>
+                    item.chunk === "text" ? { ...item, text: " keep it short" } : item,
+                  ),
+                },
+              },
+            }
+          : step,
+      ),
+    });
+    const document = await readTrajectory(path);
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const command = steps.find((step) => storedRecord(step)?.columns.idx === 6);
+
+    expect(command?.content).toEqual([{ type: "text", text: "/compact keep it short" }]);
+  });
+});
+
 /** The fixture with its first model step's placeholder replaced and the generator row naming that step gone. */
 function withUnnamedStep(fixture: Conversation, placeholder: string): Conversation {
   return {
@@ -534,7 +569,7 @@ test.each([
 });
 
 // Two gateway configurations agy does not recognize may share one stored enum; the rows tell their steps apart, so
-// each keeps its own name and the trajectory's model (`modelOf`, the last named step) is the one switched to.
+// each keeps its own name, and the agent's model, lifted from the last model step, is the one switched to.
 test("two gateway names under one placeholder keep distinct names by row, the last the trajectory's model", async () => {
   const { trajectory } = await withScratch(async (dir) => {
     const path = join(dir, "two-names.db");
@@ -547,6 +582,7 @@ test("two gateway names under one placeholder keep distinct names by row, the la
     steps.find((step) => storedRecord(step)?.columns.idx === idx)?.model?.name;
 
   expect([nameAt(1), nameAt(9), nameAt(10)]).toEqual(["probe-model", "probe-model", "other-model"]);
+  expect(trajectory.trajectories[0]?.trajectory.agent.model).toEqual({ name: "other-model" });
   expect(modelOf(trajectory)).toBe("other-model");
 });
 
@@ -562,7 +598,7 @@ test("a step no row names whose placeholder the rows name twice refuses the read
     writeConversation(path, fixture);
 
     await expect(readTrajectory(path)).rejects.toThrow(
-      'step 1: no generator row names its row, and the rows give its placeholder MODEL_PLACEHOLDER_M341 2 configured names ("probe-model", "other-model"); this plug-in is verified at 1.6.5',
+      `step 1: no generator row names its row, and the rows give its placeholder MODEL_PLACEHOLDER_M341 2 configured names ("probe-model", "other-model"); this plug-in is verified at ${STORE_VERSION}`,
     );
   });
 });

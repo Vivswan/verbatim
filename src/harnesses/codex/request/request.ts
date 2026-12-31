@@ -30,9 +30,7 @@ import { createHash } from "node:crypto";
 import { type Dirent, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { partitionBy, partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
-import { XMLParser } from "fast-xml-parser";
 import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import {
@@ -45,10 +43,11 @@ import {
   visit,
   type YAMLMap,
 } from "yaml";
-import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
-import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
+import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
 import type {
+  LiveRequest,
   Profile,
   SlotName,
   SlotSite,
@@ -62,9 +61,9 @@ import {
   type Request,
   withOrigins,
 } from "../../../request/records.ts";
-import { repositoryDirectories, within } from "../../../shared/fs.ts";
+import { type RepositoryMarker, repositoryDirectories, within } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import {
   claimedPath,
   type HomePath,
@@ -72,33 +71,68 @@ import {
   type SessionDocument,
   type Turn,
 } from "../../contract/records.ts";
-import { BASE_INSTRUCTIONS, injectedOpening } from "../harness/blocks.ts";
-import type { CompactionExtension, InjectedKind } from "../harness/records.ts";
+import {
+  BASE_INSTRUCTIONS,
+  injectedOpening,
+  SKILLS_INSTRUCTIONS_CLOSE,
+  SKILLS_INSTRUCTIONS_OPEN,
+} from "../harness/blocks.ts";
+import { type InjectedKind, writtenProvider } from "../harness/records.ts";
+import { launchedProvider } from "../launch/launch.ts";
+import {
+  type CatalogUpdate,
+  catalogUpdates,
+  namespacesListing,
+  stringMap,
+} from "../resumed/catalog.ts";
+import {
+  homeDifference,
+  laidTable,
+  refuseHomeDifference,
+  refuseRestoredTools,
+  refuseSelectedRoots,
+  restoredDynamicTools,
+} from "../resumed/home.ts";
+import { replayOf } from "../resumed/laid.ts";
+import { isUserInstructionsText, type Reconstruction } from "../resumed/replay.ts";
+import {
+  headerProvenance,
+  switchedBlock,
+  withoutUpdatePlanInstructions,
+} from "../resumed/switch.ts";
+import {
+  type Block,
+  type ContextUpdate,
+  catalogContext,
+  DECLARATION_ID,
+  DECLARATION_TYPE,
+  environmentDelta,
+  type Fragment,
+  hostSkillsBlock,
+  mergeUpdates,
+  retainsFragment,
+  selectedSkillsNotice,
+  sessionsBlock,
+} from "../resumed/updates.ts";
 import { baseInstructionsOf } from "../session/assignments.ts";
-import {
-  type BuiltItem,
-  exemplarOf,
-  ItemBuilder,
-  isBaseFragmentItem,
-  retainedAcross,
-} from "../store/items.ts";
-import {
-  injectedKinds,
-  isTurnContextLine,
-  type Plan,
-  type PlannedLine,
-  planLines,
-  writesTurnContext,
-} from "../store/plan.ts";
-import { extensionOf, foldWorld, keptExtension, threadIdOf } from "../store/util.ts";
+import { exemplarOf, ItemBuilder } from "../store/items.ts";
+import { planLines } from "../store/plan.ts";
+import { keptExtension, laterHeaderOrdinals, providerOf, threadIdOf } from "../store/util.ts";
 import { fileBytes, fileText, isAbsent } from "./files.ts";
-import { checkListing } from "./listing.ts";
-import { clientMetadata, INSTALLATION_FILE, type TurnIds } from "./metadata.ts";
+import { checkListing, type ListingBudget } from "./listing.ts";
+import {
+  clientMetadata,
+  headOf,
+  INSTALLATION_FILE,
+  TURN_METADATA,
+  type TurnIds,
+  type TurnMetadata,
+  threadOriginator,
+} from "./metadata.ts";
 import {
   BLOCK_ATTRIBUTION,
   CONFIGURATION_UPDATE_TYPE,
   freshItem,
-  harnessAuthored,
   latestAdjacentUpdates,
   MESSAGE_ID,
   type Minted,
@@ -113,9 +147,9 @@ import {
   CONFIG_FILE,
   type ConfiguredSettings,
   catalogWindow,
+  configuredHomePaths,
   configuredSettings,
   homeConfig,
-  isUserTurn,
   projectTrust,
   resumeState,
   type SettingsRecord,
@@ -161,22 +195,11 @@ const UNSTABLE_RULES: readonly UnstableRule[] = [
   { pattern: /(?<="turn_started_at_unix_ms":)\d+/g, kind: "turn-start" },
   { pattern: /^\d+(?:\.\d+)?$/g, kind: "create-time" },
 ];
-// The tools declaration item of the Responses Lite route, and the prefix of its id.
-const DECLARATION_TYPE = "additional_tools";
-const DECLARATION_ID = "at";
 
 // How Codex hashes a world-state fragment (`WorldStateHash::from_fragment` in `context/world_state/mod.rs`): a
 // salt, then the role and the text, each as its byte count and its bytes, a CRLF folded to LF first.
 const FRAGMENT_SALT = "codex-world-state-fragment-v1\0";
 const FRAGMENT_ROLE = "developer";
-
-// The item kinds that name a call by `call_id`: the call itself and its output, in both of Codex's tool shapes.
-const CALL_ITEM_TYPES: ReadonlySet<string> = new Set([
-  "function_call",
-  "custom_tool_call",
-  "function_call_output",
-  "custom_tool_call_output",
-]);
 
 // The OID namespace under which Codex derives the ids of the items it rebuilds on every request (`thread-context-ids`).
 const NAMESPACE_OID = "6ba7b812-9dad-11d1-80b4-00c04fd430c8";
@@ -211,27 +234,24 @@ const AGENTS_REMOVED = "The previously provided AGENTS.md instructions no longer
 const SKILLS_HEADING = "## Skills";
 const ROOTS_HEADING = "### Skill roots";
 const LIST_HEADING = "### Available skills";
-const SKILLS_OPEN = injectedOpening("skills_instructions");
-const SKILLS_CLOSE = "</skills_instructions>";
 const SKILL_ENTRY = /^- (?<name>.+?): \(file: (?<root>r\d+)\/(?<directory>.+)\/SKILL\.md\)$/;
 const SKILL_ROOT = /^- `(?<alias>r\d+)` = `(?<path>.*)`$/;
 
-// What re-sends the environment block (`environment.rs`): the cwd and the shell under the local environment, the
-// date and the zone at the top.
-const ENVIRONMENT_TRIGGERS = ["cwd", "shell", "current_date", "timezone"];
+// The tag the environment context opens each of these slots with; the cwd's is a path, marked wherever it stands.
+const ENVIRONMENT_TAGS = {
+  shell: "<shell>",
+  date: "<current_date>",
+  timezone: "<timezone>",
+} as const;
+// The form the turn metadata spells the model under: the string as Codex's ASCII JSON writes it.
+const JSON_FORM = "json";
+// A UTF-16 code unit outside ASCII, which that JSON escapes.
+const NON_ASCII = /[\u0080-\uffff]/g;
 
 // The tags Codex XML-escapes the workspace path inside (`push_xml_escaped_text` in `environment.rs` and
 // `environment_context.rs`): the cwd line, and each root of the filesystem line; everywhere else the path is raw.
 const XML_PATH_TAGS = ["<cwd>", "<root>"] as const;
 const XML_FORM = "xml";
-// The environment block's elements as Codex writes them, read back as written: no value coerced or trimmed, the
-// five XML entities decoded.
-const ENVIRONMENT_PARSER = new XMLParser({
-  ignoreAttributes: true,
-  parseTagValue: false,
-  trimValues: false,
-});
-
 /**
  * One skill as the listing names it: under the directory that holds its SKILL.md, relative to its root, and the
  * SKILL.md's path with symlinks resolved, by which Codex tells one skill reached twice.
@@ -258,24 +278,15 @@ interface Walk {
   readonly directChildren: boolean;
 }
 
-/** One block Codex injects at a turn: its text and its kind. */
-interface Block {
-  readonly kind: InjectedKind;
-  readonly text: string;
-}
-
-/** The blocks Codex injects at a turn: the developer sections, the AGENTS.md section's render, the environment block, and the deferred namespaces block. */
+/** What Codex injects at a turn: the command sessions block, the developer sections, the AGENTS.md section's render, the environment block, the deferred namespaces block, and the tool catalog's updates. */
 interface Delta {
   readonly developer: readonly Block[];
   readonly agents: AgentsDelta;
   readonly environment: Block | undefined;
   readonly tools: Block | undefined;
-}
-
-/** One block as Codex's world state renders it, under its role. */
-interface Fragment {
-  readonly role: "developer" | "user";
-  readonly block: Block;
+  readonly selectedSkills: Block | undefined;
+  readonly sessions: Block | undefined;
+  readonly catalog: readonly CatalogUpdate[];
 }
 
 /** The window the turn runs in, as Codex opens it (`current_window_uses_incremental_tools`): no history yet, a history holding the tools declaration, or one without it. */
@@ -332,18 +343,6 @@ interface Scan {
   readonly queue: Level[];
 }
 
-// The environment block's elements by name, from one parse: each value whole, its entities decoded.
-function environmentValues(block: string): Record<string, string> {
-  const parsed: unknown = ENVIRONMENT_PARSER.parse(block);
-  const context = isJsonObject(parsed) ? parsed.environment_context : undefined;
-
-  return Object.fromEntries(
-    Object.entries(isJsonObject(context) ? context : {}).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string",
-    ),
-  );
-}
-
 function textParts(item: JsonValue): string[] {
   if (!isJsonObject(item) || item.type !== "message" || !Array.isArray(item.content)) return [];
 
@@ -354,10 +353,23 @@ function textParts(item: JsonValue): string[] {
 
 // The live request carries the block of each kind the probe's first turn injected; it is the exemplar of the
 // block's text, filled by the profile for this placement, and the derivation recomputes only what the files decide.
-function exemplarBlock(profile: Profile, kind: Exclude<InjectedKind, "base_instructions">): string {
+function findExemplarBlock(
+  profile: Profile,
+  kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
+): string | undefined {
   const opening = injectedOpening(kind);
-  const input = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
-  const found = input.flatMap(textParts).find((text) => text.startsWith(opening));
+  const input = Array.isArray(profile.request.turn.body.input)
+    ? profile.request.turn.body.input
+    : [];
+
+  return input.flatMap(textParts).find((text) => text.startsWith(opening));
+}
+
+function exemplarBlock(
+  profile: Profile,
+  kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
+): string {
+  const found = findExemplarBlock(profile, kind);
   if (found === undefined) {
     throw new Error(
       `the profile of ${profile.harness.name}@${profile.harness.version} holds no ${kind} block to derive from`,
@@ -571,11 +583,6 @@ function listed(directory: string): boolean {
   return policy?.allow_implicit_invocation !== false;
 }
 
-// UTF-8 byte order, as Codex compares the names and the paths.
-function byBytes(a: string, b: string): number {
-  return Buffer.compare(Buffer.from(a), Buffer.from(b));
-}
-
 // What a directory entry is to the walk: a directory, through a symlink when the walk follows them, or a file
 // that is no symlink; anything else (a file symlink, a socket, a dangling link) is passed over.
 function entryKind(
@@ -596,7 +603,7 @@ function entryKind(
 // A directory's entries in byte order of their names, the order the walk reads them in.
 function sortedEntries(directory: string): Dirent[] {
   return readdirSync(directory, { withFileTypes: true }).toSorted((a, b) =>
-    byBytes(a.name, b.name),
+    byUtf8Bytes(a.name, b.name),
   );
 }
 
@@ -703,7 +710,11 @@ function exemplarSystemSkills(exemplar: string): Skill[] {
 // system root it installs under the home, then `.agents/skills` from the project root down to the workspace, each
 // path once; a skill reached under two roots is listed under the first (`host_merge.rs`), and a root with no skill
 // to list has no alias. The system root of a home Codex has not run in lists what it installs on its first run.
-function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
+function skillRoots(
+  placement: Placement,
+  exemplar: string,
+  markers: readonly string[],
+): SkillRoot[] {
   const canonical = (configured: string): string => resolvedPath(configured) ?? configured;
   const host = (path: string, rank: number, named = path): SkillRoot => ({
     path,
@@ -730,7 +741,7 @@ function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
       rank: SYSTEM_RANK,
       skills: skillsUnder(system, SYSTEM_WALK) ?? exemplarSystemSkills(exemplar),
     },
-    ...repositoryDirectories(placement.tree).map(repository),
+    ...repositoryDirectories(placement.tree, rootMarkersOf(markers)).map(repository),
   ];
   const seen = new Set<string>();
   const once = uniqBy(roots, (root) => root.path).map((root) => ({
@@ -749,11 +760,14 @@ function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
 /** What bounds the skills listing beside the files: Codex's token budget for it, and the project's trust. */
 interface ListingBounds {
   /** The token budget, from `skillsBudget`. */
-  readonly budget: bigint;
+  readonly budget: ListingBudget;
 
   /** Whether the `projects` table marks the project untrusted, and the path of the config.toml that does. */
   readonly untrusted: boolean;
   readonly path: string;
+
+  /** The project root markers, from `rootMarkers`. */
+  readonly markers: readonly string[];
 }
 
 /**
@@ -770,7 +784,7 @@ function skillsBlock(profile: Profile, placement: Placement, bounds: ListingBoun
   if (intro === undefined)
     throw new Error("the profile's skills block has no line after its heading");
 
-  const roots = skillRoots(placement, exemplar);
+  const roots = skillRoots(placement, exemplar, bounds.markers);
   const repository = roots.find((root) => root.rank === REPO_RANK);
   if (bounds.untrusted && repository !== undefined) {
     throw new Error(
@@ -793,7 +807,8 @@ function skillsBlock(profile: Profile, placement: Placement, bounds: ListingBoun
       }),
     )
     .toSorted(
-      (a, b) => a.rank - b.rank || byBytes(a.name, b.name) || byBytes(a.canonical, b.canonical),
+      (a, b) =>
+        a.rank - b.rank || byUtf8Bytes(a.name, b.name) || byUtf8Bytes(a.canonical, b.canonical),
     );
   const table = roots.map((root, index) => `- \`r${index}\` = \`${root.named}\``);
   checkListing(intro, table, entries, bounds.budget);
@@ -806,7 +821,7 @@ function skillsBlock(profile: Profile, placement: Placement, bounds: ListingBoun
     ...entries.map((entry) => entry.aliased),
   ];
 
-  return `${SKILLS_OPEN}\n${body.join("\n")}\n${SKILLS_CLOSE}`;
+  return `${SKILLS_INSTRUCTIONS_OPEN}\n${body.join("\n")}\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 }
 
 // The first candidate name in a directory that is a regular file, as Codex selects a project document; a name
@@ -824,15 +839,21 @@ function regularFile(directory: string, names: readonly string[]): string | unde
   return undefined;
 }
 
+// Codex's root markers (`project_root_markers`) are entry names: a directory holding one, as a file or a directory,
+// is the project root.
+function rootMarkersOf(names: readonly string[]): RepositoryMarker[] {
+  return names.map((name) => ({ name }));
+}
+
 // The project documents from the project root down to the workspace, the first candidate file of each directory,
 // under the home's byte budget (`project_doc_max_bytes`, `agents_md.rs`), shared root first: a document past the
 // remainder is cut at the byte (a cut character reads as U+FFFD, as Codex's lossy decode has it), and nothing is
 // read once the budget is spent, a budget of zero reading none. The budget is a `usize`, so it stays a bigint
 // until a document's own length bounds it.
-function projectDocuments(workspace: string, budget: bigint): string[] {
+function projectDocuments(workspace: string, budget: bigint, markers: readonly string[]): string[] {
   const documents: string[] = [];
   let remaining = budget;
-  for (const directory of repositoryDirectories(workspace)) {
+  for (const directory of repositoryDirectories(workspace, rootMarkersOf(markers))) {
     if (remaining === 0n) break;
 
     const path = regularFile(directory, AGENTS_FILES);
@@ -869,8 +890,12 @@ function homeInstructions(home: string): string | undefined {
 
 // The home's instructions, then the project documents, the first of which the project-doc marker introduces;
 // nothing for a placement without any.
-function agentsText(placement: Placement, budget: bigint): AgentsText | undefined {
-  const documents = projectDocuments(placement.tree, budget);
+function agentsText(
+  placement: Placement,
+  budget: bigint,
+  markers: readonly string[],
+): AgentsText | undefined {
+  const documents = projectDocuments(placement.tree, budget, markers);
   let text = homeInstructions(placement.home);
   for (const [index, document] of documents.entries()) {
     if (text === undefined) {
@@ -898,7 +923,7 @@ function agentsBlock(directory: string | undefined, text: string): string {
 // block in the history means it saw some text it can no longer compare, and nothing means it saw none. A window
 // Codex opens anew behind a written compaction saw none (measured: no notice, the history's block notwithstanding).
 function previousAgents(
-  trajectory: TrajectoryWithSteps,
+  history: readonly OriginatedItem[],
   stored: JsonObject | undefined,
   opened: boolean,
 ): PreviousAgents {
@@ -913,9 +938,9 @@ function previousAgents(
     };
   }
 
-  const inHistory = trajectory.steps.some((step) => injectedKinds(step).includes("agents_md"));
-
-  return { kind: inHistory ? "unknown" : "absent" };
+  return {
+    kind: retainsFragment(history, "user", isUserInstructionsText) ? "unknown" : "absent",
+  };
 }
 
 /** The AGENTS.md section's render for a turn: nothing, the text loaded (first or replaced), or the removal notice. */
@@ -928,8 +953,13 @@ type AgentsDelta =
 // text, announced as a replacement when the model had seen another; the removal notice when it had seen text and
 // there is none. The heading names the workspace only when a project document is in the text
 // (`single_project_cwd`); the home's instructions alone name none.
-function agentsDelta(previous: PreviousAgents, placement: Placement, budget: bigint): AgentsDelta {
-  const agents = agentsText(placement, budget);
+function agentsDelta(
+  previous: PreviousAgents,
+  placement: Placement,
+  budget: bigint,
+  markers: readonly string[],
+): AgentsDelta {
+  const agents = agentsText(placement, budget, markers);
   const directory = agents?.project === true ? placement.workspace : undefined;
   if (
     previous.kind === "known" &&
@@ -952,25 +982,6 @@ function agentsDelta(previous: PreviousAgents, placement: Placement, budget: big
   return { kind: "loaded", block: agentsBlock(directory, text) };
 }
 
-// The environment block Codex sends: the filled exemplar, when the rollout kept no environment or one of the
-// triggers moved since; the stored values sit beside the cwd under `environments.local`, raw, where the block
-// spells them XML-escaped.
-function environmentDelta(stored: JsonObject | undefined, block: string): string | undefined {
-  const was = stored?.environments;
-  if (!isJsonObject(was)) return block;
-
-  const local =
-    isJsonObject(was.environments) && isJsonObject(was.environments.local)
-      ? was.environments.local
-      : {};
-  const spelled = environmentValues(block);
-  const same = ENVIRONMENT_TRIGGERS.every(
-    (tag) => (tag === "shell" || tag === "cwd" ? local[tag] : was[tag]) === spelled[tag],
-  );
-
-  return same ? undefined : block;
-}
-
 // The world the probe's first run recorded, as the profile keeps it: the state every block is compared against.
 function profileWorld(profile: Profile): JsonObject {
   const payload = profile.exemplars.world_state?.payload;
@@ -978,220 +989,72 @@ function profileWorld(profile: Profile): JsonObject {
   return isJsonObject(payload) && isJsonObject(payload.state) ? payload.state : {};
 }
 
-// The stored namespace state as Codex reads it: a map of strings, or none where the world keeps no such state or
-// anything its section fails to deserialize, which it reads as unknown (`world_state/mod.rs` L255-274).
-function knownNamespaces(stored: JsonObject | undefined): JsonObject | undefined {
-  const kept = stored?.tools;
-
-  return isJsonObject(kept) && Object.values(kept).every((value) => typeof value === "string")
-    ? kept
-    : undefined;
-}
-
-// The deferred tool namespaces block (`tools.rs` L194-199): the exemplar's where the stored world keeps no
-// namespace state Codex can read, none where it names the profile's. Another set, an empty one, or a profile
-// naming none against a stored set draws a listing of the added and removed namespaces, which the derivation
-// has no copy of, so it is refused by name.
+// The deferred tool namespaces block (`tools.rs`), rendered by the port on every turn: at a first one it must be
+// the block the profile's live body carries, or the port does not hold for this profile.
 function toolsDelta(stored: JsonObject | undefined, profile: Profile): Block | undefined {
-  const namespaces = profileWorld(profile).tools;
-  const known = knownNamespaces(stored);
-  if (known === undefined) {
-    return namespaces === undefined
-      ? undefined
-      : { kind: "tools", text: exemplarBlock(profile, "tools") };
-  }
-  if (isDeepStrictEqual(known, namespaces)) return undefined;
-  if (namespaces === undefined && Object.keys(known).length === 0) return undefined;
-  // A stored empty set is a known state to Codex (`Known({})`), whose block announces the added namespaces
-  // under another heading than the first turn's; the derivation has no copy of it.
-  if (Object.keys(known).length === 0) {
+  const known = stringMap(stored?.tools);
+  const text = namespacesListing(known, stringMap(profileWorld(profile).tools) ?? {});
+  if (known === undefined && text !== findExemplarBlock(profile, "tools")) {
     throw new Error(
-      "the stored world names an empty set of deferred tool namespaces; Codex announces the added namespaces in a block the derivation has no copy of, so use --live",
+      "the deferred namespaces listing the derivation renders from the profile's world differs from the block its live body carries, so the port of Codex's listing does not hold for this profile; use --live",
     );
   }
 
-  throw new Error(
-    "the stored world names deferred tool namespaces that differ from the profile's; Codex lists the added and removed namespaces in a block the derivation has no copy of, so use --live",
-  );
+  return text === undefined ? undefined : { kind: "tools", text };
 }
 
-// The model a stored world names: the plain string of an ordinary window, the `model` key beside the
-// instructions hash of an incremental one (`model.rs`, `ModelInstructionsSnapshot`).
-function storedModel(stored: JsonObject | undefined): string | undefined {
-  const model = stored?.model;
-  if (typeof model === "string") return model;
-
-  return isJsonObject(model) && typeof model.model === "string" ? model.model : undefined;
-}
-
-/** The turn the blocks are compared for: the lite route's incremental window or not, what the file holds behind the turn, the model asked for, and the live body's opening. */
+/** The turn the blocks are compared for: the lite route's incremental window or not, what the file holds behind the turn, the model asked for, the live body's opening, and the text an incremental window hashes. */
 interface ComparedTurn {
   readonly carried: boolean;
-  readonly behind: Behind;
+  readonly behind: Pick<Reconstruction, "reference" | "world">;
   readonly model: string;
   readonly opening: Opening;
+  readonly incremental: string;
 }
 
-/** The document the blocks are derived from, with the profile and the placement they are rendered under, and the home's config.toml as read. */
+/** The document the blocks are derived from, with the profile and the placement they are rendered under, the home's config.toml as read, and the history as sent. */
 interface DerivedFrom {
   readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
+  readonly history: readonly OriginatedItem[];
   readonly profile: Profile;
   readonly placement: Placement;
   readonly configured: ConfiguredSettings;
 }
 
-/** What the file holds after its last compaction: the world its latest full snapshot and later patches fold to, and whether Codex restores a turn reference. */
-interface Behind {
-  readonly world: JsonObject | undefined;
-  readonly reference: boolean;
-}
-
 // The blocks of an ordinary turn, once the stored world is held to what the derivation can render. With no turn
 // reference Codex opens the window anew and renders every block as at a first turn. With one but no snapshot the
 // baseline is gone: the history's difference against none, which on an incremental window re-sends the catalog in
-// items the derivation has no measured copy of. Otherwise an incremental window compares its stored catalog.
+// items the derivation has no measured copy of. Otherwise an incremental window compares its stored catalog and
+// its stored base hash, and renders what the catalog comparison draws.
 function checkedDelta(
   stored: JsonObject | undefined,
   from: DerivedFrom,
   turn: ComparedTurn,
 ): Delta {
+  const uncompared = { catalog: [] };
   if (!turn.behind.reference) {
-    return deltaBlocks(undefined, from, true);
+    return { ...deltaBlocks(undefined, from, true), ...uncompared };
   }
   if (turn.carried && turn.behind.world === undefined) {
     throw new Error(
       "an incremental window with a turn reference and no world baseline; Codex re-sends its tools declaration and base instructions there in items the derivation has no measured copy of, so use --live",
     );
   }
-  if (turn.carried) {
-    checkStoredCatalog(
-      stored,
-      from.profile,
-      turn.model,
-      incrementalInstructions(from.document, from.trajectory, turn.opening),
-    );
+  if (!turn.carried || turn.opening.declaration === undefined) {
+    return { ...deltaBlocks(stored, from), ...uncompared };
   }
 
-  return deltaBlocks(stored, from);
-}
-
-// The model the thread resumes under (`previous_turn_settings`, from the last turn context): the document's,
-// which the writer puts on every turn context it writes and settles the kept one to; none for a thread written
-// with no turn context, which Codex opens under the configured model.
-function previousTurnModel(
-  plan: Pick<Plan, "lines">,
-  document: SessionDocument,
-  readModel: string | undefined,
-): string | undefined {
-  return writesTurnContext(plan) ? (modelOf(document.trajectory) ?? readModel) : undefined;
-}
-
-// A call of the active history no output of its own kind answers: Codex normalizes the reconstructed history
-// with an aborted output for it, a `function_call_output` or a `custom_tool_call_output` by the call's kind
-// (`ensure_call_outputs_present` in `normalize.rs`, run by `normalize_history` in `history.rs`), which the
-// derivation does not render, so the thread is served by the live path; a call a compaction dropped is gone with
-// its turn.
-function refuseDanglingCalls(history: readonly OriginatedItem[]): void {
-  const called = new Set<string>();
-  const answered = new Set<string>();
-  for (const { item } of history) {
-    const type = String(item.type);
-    if (!CALL_ITEM_TYPES.has(type) || typeof item.call_id !== "string") continue;
-    const output = type.endsWith("_output");
-    (output ? answered : called).add(
-      `${output ? type.slice(0, -"_output".length) : type}:${item.call_id}`,
-    );
-  }
-  const dangling = [...called].filter((key) => !answered.has(key));
-  if (dangling.length > 0) {
-    throw new Error(
-      `${dangling.length} call(s) have no recorded output of their kind; Codex inserts an aborted output for each on resume, which the derivation has no copy of, so use --live`,
-    );
-  }
-}
-
-// Codex's turn-start event (`EventMsg::TurnStarted`, `task_started` on the wire, `protocol.rs`), the boundary of a
-// replay segment; its rollback event (`ThreadRolledBack`), which drops user turns the derivation keeps.
-const TURN_STARTED = "task_started";
-const THREAD_ROLLED_BACK = "thread_rolled_back";
-
-function isFullSnapshot(line: PlannedLine): boolean {
-  return line.kind === "context" && line.line.type === "world_state" && line.line.payload.full;
-}
-
-function isTurnStart(line: PlannedLine): boolean {
-  return (
-    line.kind === "context" &&
-    line.line.type === "event_msg" &&
-    line.line.payload.type === TURN_STARTED
+  checkStoredBase(stored, turn.model, turn.incremental);
+  const world = profileWorld(from.profile);
+  const catalog = catalogUpdates(
+    turn.opening.declaration,
+    world.top_level_tools,
+    stored?.top_level_tools,
+    new Set(Object.keys(stringMap(world.tools) ?? {})),
   );
-}
 
-// The replay segments of the lines, newest first: each turn-start event opens one (`rollout_reconstruction.rs`
-// finalizes the active segment at the next older `TurnStarted`), the lines before the first standing as one.
-function segmentsOf(lines: readonly PlannedLine[]): PlannedLine[][] {
-  return [...partitionWhen(isTurnStart, lines)].reverse();
-}
-
-// What the writer lays after the last compaction, read as Codex replays it (`rollout_reconstruction.rs`): the
-// compaction's replacement history bounds the replay, so the lines after it are cut into segments at each
-// turn-start event and finalized newest first; a segment holds a context baseline when it has a user turn
-// boundary or a full snapshot, and the newest such segment restores the turn reference when it holds a turn
-// context. Without the reference Codex opens the window anew: measured on the lite route, it re-sends the tools
-// declaration and the base item under fresh ids behind the history, then every block as at a first turn. The
-// world is the latest full snapshot of the suffix with the patches after it, the lines before dropped unread.
-// A baseline segment without a turn context leaves Codex's reference unset rather than cleared, so an older
-// segment's may stand: that state is refused by name (GAPS `reconstruction`), as is a rollback event after the
-// last compaction, which drops user turns the derivation keeps.
-function behindTheTurn(lines: readonly PlannedLine[], steps: readonly Step[]): Behind {
-  const after = lines.slice(lines.findLastIndex((line) => line.kind === "compacted") + 1);
-  if (
-    after.some(
-      (line) =>
-        line.kind === "context" &&
-        line.line.type === "event_msg" &&
-        line.line.payload.type === THREAD_ROLLED_BACK,
-    )
-  ) {
-    throw new Error(
-      "the rollout holds a thread_rolled_back event after its last compaction; Codex drops the rolled-back turns on resume, which the derivation does not model, so use --live",
-    );
-  }
-  const hasBaseline = (segment: readonly PlannedLine[]): boolean =>
-    segment.some(isFullSnapshot) ||
-    segment.some(
-      (line) =>
-        line.kind === "item" &&
-        line.slot.kind === "message" &&
-        isUserTurn(steps[line.step] ?? { source: "system" }),
-    );
-  const segments = segmentsOf(after);
-  const newest = segments.findIndex(hasBaseline);
-  const baseline = newest < 0 ? undefined : segments[newest];
-  const reference = baseline?.some(isTurnContextLine) === true;
-  if (
-    baseline !== undefined &&
-    !reference &&
-    segments
-      .slice(newest + 1)
-      .some((segment) => hasBaseline(segment) && segment.some(isTurnContextLine))
-  ) {
-    throw new Error(
-      "a newer context baseline holds no turn context while an older one does; which reference Codex restores there is unmeasured, so use --live",
-    );
-  }
-  const latest = after.findLastIndex(isFullSnapshot);
-
-  return {
-    reference,
-    world:
-      latest < 0
-        ? undefined
-        : foldWorld(
-            after.slice(latest).flatMap((line) => (line.kind === "context" ? [line.line] : [])),
-          ),
-  };
+  return { ...deltaBlocks(stored, from), catalog };
 }
 
 // The prefix items around the history: the window's at the front, and behind the history the fresh pair of a
@@ -1213,13 +1076,13 @@ function windowPrefix(
       (entry) => entry.baseFragment || entry.item.type === DECLARATION_TYPE,
     )
       ? []
-      : prefixItems(opening, kind, threadId, text.inherited, turn, minted);
+      : prefixItems(opening, kind, threadId, text.prompt, turn, minted);
 
     return { front, behind: [] };
   }
   if (!anew || opening.declaration === undefined) {
     return {
-      front: prefixItems(opening, kind, threadId, text.inherited, turn, minted),
+      front: prefixItems(opening, kind, threadId, text.prompt, turn, minted),
       behind: [],
     };
   }
@@ -1231,27 +1094,36 @@ function windowPrefix(
 }
 
 /** What Codex injects at this turn: each block whose state differs from the stored world, every block without one. */
-function deltaBlocks(stored: JsonObject | undefined, from: DerivedFrom, opened = false): Delta {
-  const { trajectory, profile, placement, configured } = from;
+function deltaBlocks(
+  stored: JsonObject | undefined,
+  from: DerivedFrom,
+  opened = false,
+): Omit<Delta, "catalog"> {
+  const { profile, placement, configured, history } = from;
   // A project the `projects` table marks untrusted loads no project document (`load_project_instructions` returns
   // before reading), whatever the budget.
   const untrusted = projectTrust(configured.projects, trustLookup(placement)) === "untrusted";
-  const skills = skillsBlock(profile, placement, {
-    budget: skillsBudget(configured, catalogWindow(profile)),
-    untrusted,
-    path: configured.path,
-  });
-  // The skills state holds a flag beside its body; the body is the text the block carries, so it decides.
-  const storedBody = isJsonObject(stored?.host_skills) ? stored.host_skills.body : undefined;
+  const skills = configured.skillsListing
+    ? skillsBlock(profile, placement, {
+        budget: skillsBudget(configured, catalogWindow(profile)),
+        untrusted,
+        path: configured.path,
+        markers: configured.rootMarkers,
+      })
+    : undefined;
   const permissions = profileWorld(profile).permissions;
   const samePermissions =
     stored !== undefined &&
     permissions !== undefined &&
     isDeepStrictEqual(stored.permissions, permissions);
+  // A window opened anew takes the home's developer instructions as its first developer fragment
+  // (`assemble_initial_context`, measured inert on a resumed window).
+  const instructions = configured.developerInstructions;
   const developer: Block[] = [
-    ...(storedBody === skills.slice(SKILLS_OPEN.length, -SKILLS_CLOSE.length)
-      ? []
-      : [{ kind: "skills_instructions" as const, text: skills }]),
+    ...(opened && instructions !== undefined
+      ? [{ kind: "developer_instructions" as const, text: instructions }]
+      : []),
+    ...hostSkillsBlock(stored, skills),
     ...(samePermissions
       ? []
       : [
@@ -1262,11 +1134,14 @@ function deltaBlocks(stored: JsonObject | undefined, from: DerivedFrom, opened =
         ]),
   ];
   const agents = agentsDelta(
-    previousAgents(trajectory, stored, opened),
+    previousAgents(history, stored, opened),
     placement,
     untrusted ? 0n : configured.budget,
+    configured.rootMarkers,
   );
-  const environment = environmentDelta(stored, exemplarBlock(profile, "environment_context"));
+  const environment = configured.environment
+    ? environmentDelta(configured, stored, exemplarBlock(profile, "environment_context"))
+    : undefined;
 
   return {
     developer,
@@ -1274,6 +1149,11 @@ function deltaBlocks(stored: JsonObject | undefined, from: DerivedFrom, opened =
     environment:
       environment === undefined ? undefined : { kind: "environment_context", text: environment },
     tools: toolsDelta(stored, profile),
+    // A window opened anew renders the full context, every section absent, so no notice (`render_full`).
+    selectedSkills: opened
+      ? undefined
+      : selectedSkillsNotice(stored, history, configured.skillsListing),
+    sessions: opened ? undefined : sessionsBlock(history, profile),
   };
 }
 
@@ -1288,7 +1168,7 @@ function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
   const under = (role: Fragment["role"], blocks: readonly (Block | undefined)[]): Fragment[] =>
     blocks.flatMap((block) => (block === undefined ? [] : [{ role, block }]));
   const developer = under("developer", delta.developer);
-  const tools = under("developer", [delta.tools]);
+  const tools = under("developer", [delta.tools, delta.selectedSkills]);
   const agents = under("user", [
     delta.agents.kind === "none" ? undefined : { kind: "agents_md", text: delta.agents.block },
   ]);
@@ -1299,29 +1179,67 @@ function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
     : [...agents, ...developer, ...environment, ...tools];
 }
 
-// The items the blocks ride in (`merge_world_state_updates`): a run of blocks under one role is one item.
-// Measured: the first context's developer item before its user item; on a session moved to another workspace the
-// removal notice first, the developer item, then the environment in a user item of its own.
+// The items the blocks ride in: the command sessions block first (its section renders before every other), then
+// the tool catalog's updates, then the model switch, then the blocks in their order, each run of blocks under one
+// role an item. Measured: the first context's developer item before its user item; on a session moved to another
+// workspace the removal notice first, the developer item, then the environment in a user item of its own; the
+// catalog's items before them all; the sessions block before the catalog's items; the switch an item of its own
+// behind a context reference (`model.rs` renders it standalone) and the head of the first context's developer
+// item (the full render merges it).
 function injectedItems(
   profile: Profile,
   delta: Delta,
   first: boolean,
   minted: Minted,
+  switched: Block | undefined,
 ): OriginatedItem[] {
-  const runs = partitionBy((fragment: Fragment) => fragment.role, fragmentsOf(delta, first));
-
-  return [...runs].flatMap((run) => {
-    const [first] = run;
-
-    return first === undefined
+  const mergeable = (fragment: Fragment): ContextUpdate => ({ placement: "mergeable", fragment });
+  // The sessions fragment's section renders before the catalog's, the blocks' sections after.
+  const sessions =
+    delta.sessions === undefined ? [] : [mergeable({ role: "developer", block: delta.sessions })];
+  const blocks = fragmentsOf(delta, first).map(mergeable);
+  const catalog = catalogContext(delta.catalog, minted);
+  const model: ContextUpdate[] =
+    switched === undefined
       ? []
-      : injectedItem(
-          profile,
-          first.role,
-          run.map((fragment) => fragment.block),
-          minted,
-        );
-  });
+      : [
+          {
+            placement: first ? "mergeable" : "standalone",
+            fragment: { role: "developer", block: switched },
+          },
+        ];
+
+  return mergeUpdates([...sessions, ...catalog, ...model, ...blocks]).flatMap((run) =>
+    "item" in run ? [run.item] : injectedItem(profile, run.role, run.blocks, minted),
+  );
+}
+
+// A compaction that fires before the turn runs before the context updates are recorded (`run_pre_sampling_compact`
+// in `turn.rs`), so its request carries the history and the prompt alone, no world compared and no switch
+// announced (measured: the pre-turn compaction above the limit carried none, the turn after it did).
+function turnInjected(
+  asked: Turn,
+  profile: Profile,
+  minted: Minted,
+  switched: Block | undefined,
+  first: boolean,
+  delta: () => Delta,
+): OriginatedItem[] {
+  return asked.type === "compact" ? [] : injectedItems(profile, delta(), first, minted, switched);
+}
+
+// The passthrough a harness block carries under the built-in provider; a catalog block never reaches here under
+// one, catalogContext having refused the turn.
+function blockAttribution(
+  kind: Block["kind"],
+): (typeof BLOCK_ATTRIBUTION)[keyof typeof BLOCK_ATTRIBUTION] {
+  if (!(kind in BLOCK_ATTRIBUTION)) {
+    throw new Error(
+      `the ${kind} block's passthrough under the built-in provider is unmeasured, so use --live`,
+    );
+  }
+
+  return BLOCK_ATTRIBUTION[kind as keyof typeof BLOCK_ATTRIBUTION];
 }
 
 // An injected item takes the exemplar's keys, under an id minted as Codex mints it at the turn and the passthrough
@@ -1347,7 +1265,7 @@ function injectedItem(
     },
     minted,
     true,
-    blocks.map((block) => BLOCK_ATTRIBUTION[block.kind]),
+    minted.shape.attributed ? blocks.map((block) => blockAttribution(block.kind)) : [],
   );
 
   return [
@@ -1440,62 +1358,65 @@ function fragmentHash(text: string): string {
   return hash.digest("hex");
 }
 
-// The instructions the thread inherits (`get_prompt_base_instructions`, `session/mod.rs`): the text the writer
-// puts in the header, the trajectory's own, else the current model's, which the profile's live base item carries
-// (the writer then writes no header and Codex renders its own). An ordinary or legacy prefix carries this text.
-function inheritedInstructions(trajectory: TrajectoryWithSteps, opening: Opening): string {
-  return baseInstructionsOf(trajectory) ?? textParts(opening.base)[0] ?? "";
+// Whether Codex reads the thread's base instructions as the model's own (`base_instructions_provenance`,
+// `session.rs` L926-945): a kept header's provenance says; a header without one is the model's where its text
+// equals the bundled template, else nobody's; no header text at all is the model's. A profile carries the template
+// only as the prompt copy (its live base item, the template without the checklist-tool guidance), so a text that
+// strips to the copy without equalling it may or may not be the template, and refuses by name.
+function modelsOwnText(
+  document: SessionDocument,
+  trajectory: TrajectoryWithSteps,
+  own: string | undefined,
+  rendered: string,
+): boolean {
+  const kept = headerProvenance(document, trajectory.trajectory_id);
+  if (kept !== undefined) return kept.type === "model";
+  if (own === undefined) return true;
+  if (own === rendered || withoutUpdatePlanInstructions(own) !== rendered) return false;
+
+  throw new Error(
+    "the header carries no provenance and its text differs from the model's rendered instructions by the checklist-tool guidance alone; whether it is the bundled template, which Codex then reads as the model's own, no profile tells, so use --live",
+  );
 }
 
-/** The thread's instructions as an ordinary or legacy prefix carries them, and as an incremental window renders and hashes them. */
+/** The thread's instructions as the request carries them: the prompt copy an ordinary or legacy prefix and a compaction's base carry, and the text an incremental window renders and hashes. */
 interface Instructions {
-  readonly inherited: string;
+  readonly prompt: string;
   readonly incremental: string;
 }
 
+// The thread inherits the header's text, the trajectory's own, else the current model's, which the profile's live
+// base item carries (the writer then writes no header and Codex renders its own; `get_base_instructions`,
+// `session/mod.rs`). The prompt copy (`get_prompt_base_instructions`) is that text without the checklist-tool
+// guidance where the model's own, whole otherwise; Codex's two other conditions hold on every derived request, since
+// `tools` and `model_catalog_json` in config.toml refuse by name as unmeasured (settings.ts). An incremental window
+// renders and hashes the current model's own text instead where the model's (`world_state.rs`), the inherited text
+// otherwise (measured: a header carrying the guidance went without it in the prefix under the model provenance,
+// whole under the custom one).
 function instructionsOf(
   document: SessionDocument,
   trajectory: TrajectoryWithSteps,
   opening: Opening,
 ): Instructions {
+  const own = baseInstructionsOf(trajectory);
+  const rendered = textParts(opening.base)[0] ?? "";
+  const inherited = own ?? rendered;
+  const model = modelsOwnText(document, trajectory, own, rendered);
+
   return {
-    inherited: inheritedInstructions(trajectory, opening),
-    incremental: incrementalInstructions(document, trajectory, opening),
+    prompt: model ? withoutUpdatePlanInstructions(inherited) : inherited,
+    incremental: model ? rendered : inherited,
   };
 }
 
-// The instructions an incremental window renders and hashes (`world_state.rs`): the current model's own under the
-// kept header's model provenance, else the inherited text (a header without a provenance counts as the model's
-// only when its text equals the rendered instructions, `session.rs`, where the two readings agree). The pair of a
-// window opened anew carries this text.
-function incrementalInstructions(
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
-  opening: Opening,
-): string {
-  const provenance = keptExtension(document, trajectory.trajectory_id)?.rollout.meta.payload
-    .base_instructions?.provenance;
-
-  return provenance?.type === "model"
-    ? (textParts(opening.base)[0] ?? "")
-    : inheritedInstructions(trajectory, opening);
-}
-
-// An incremental window compares its stored tool catalog (`top_level_tools`, each declaration by its hash) and
-// its stored model and base hash (`model`) with the current ones (`top_level_tools.rs`, `model.rs`), and sends what
-// moved as items the derivation has no copy of (changed declarations, removal notices, replacement
-// instructions), so a stored world that disagrees with the profile's is refused by name.
-function checkStoredCatalog(
+// An incremental window compares its stored model and base hash (`model`) with the current ones (`model.rs`), and
+// sends replacement instructions the derivation has no copy of where they moved, so a stored world that disagrees
+// with this turn's is refused by name.
+function checkStoredBase(
   stored: JsonObject | undefined,
-  profile: Profile,
   model: string,
   instructions: string,
 ): void {
-  if (!isDeepStrictEqual(stored?.top_level_tools, profileWorld(profile).top_level_tools)) {
-    throw new Error(
-      "the stored world's tool catalog differs from the profile's; Codex declares the changed tools and withdraws the missing ones in items the derivation has no copy of, so use --live",
-    );
-  }
   if (!isDeepStrictEqual(stored?.model, { model, instructions: fragmentHash(instructions) })) {
     throw new Error(
       "the stored world's model and base instructions hash differ from this turn's; Codex re-sends its instructions in an item the derivation has no copy of, so use --live",
@@ -1503,29 +1424,13 @@ function checkStoredCatalog(
   }
 }
 
-// An ordinary window announces a model other than the one its turns ran under in a `<model_switch>` developer
-// item (`model.rs`, `ModelSwitchInstructions`), which the derivation has no copy of, so the switch is refused by
-// name. That model is the stored world's, else the previous turn's, which Codex restores from the newest surviving
-// context baseline (`rollout_reconstruction.rs`): the last turn context's model as the writer writes it.
-function checkStoredModel(
-  stored: JsonObject | undefined,
-  model: string,
-  previousTurn: string | undefined,
-): void {
-  const previous = storedModel(stored) ?? previousTurn;
-  if (previous !== undefined && previous !== model) {
-    throw new Error(
-      `the stored world names the model ${previous} and this turn ${model}; Codex announces the switch in a developer item the derivation has no copy of, so use --live`,
-    );
-  }
-}
-
-// The live body of the turn's kind. Under the built-in provider the compaction goes through the provider's own
+// The live request of the turn's kind, head and body. Under the built-in provider the compaction goes through the
+// provider's own
 // route (`compact_remote_v2`), which the recorder cannot answer, so the profile built there holds no compaction
 // body and a fenced live run fails the turn before sampling: a thread past its limit refuses by name there.
-function liveBody(profile: Profile, turn: Turn): JsonObject {
-  const body = turn.type === "compact" ? profile.request.compact : profile.request.turn;
-  if (body === null) {
+function liveRequest(profile: Profile, turn: Turn): LiveRequest {
+  const live = turn.type === "compact" ? profile.request.compact : profile.request.turn;
+  if (live === null) {
     const ref = `${profile.harness.name}@${profile.harness.version}`;
     const route =
       profile.provider === undefined
@@ -1534,140 +1439,13 @@ function liveBody(profile: Profile, turn: Turn): JsonObject {
     throw new Error(`the profile of ${ref} holds no live compaction request; ${route}`);
   }
 
-  return body;
+  return live;
 }
 
-// What an item of a step renders: a call or an output the action it names, anything else the step whole.
-function itemOrigin(item: JsonObject, stepId: number): Origin {
-  if (CALL_ITEM_TYPES.has(String(item.type)) && typeof item.call_id === "string") {
-    return { from: "action", step: stepId, action: item.call_id };
-  }
-
-  return { from: "step", step: stepId };
-}
-
-/** The step id of each step of the trajectory, read once for the whole walk. */
-type StepIds = ReadonlyMap<Step, number>;
-
-function stepIdsOf(trajectory: TrajectoryWithSteps): StepIds {
-  return new Map(trajectory.steps.map((step, index) => [step, stepIdAt(trajectory, index)]));
-}
-
-function stepIdOf(ids: StepIds, step: Step): number {
-  const id = ids.get(step);
-  if (id === undefined) throw new Error("a step outside the trajectory was asked for its id");
-
-  return id;
-}
-
-// The origin of each block of a stored step's message item at its own index, by the one rule the writer reads
-// the blocks by, whatever the step's source: a block the harness put in names its kind, as a fresh block does;
-// an ordinary block names nothing and takes its message's place.
-function storedPartOrigins(step: Step): (Origin | undefined)[] {
-  const rendered = (step.content ?? []).map(
-    (part) => part.type === "text" || part.type === "image",
-  );
-
-  return injectedKinds(step)
-    .filter((_kind, index) => rendered[index])
-    .map((kind): Origin | undefined =>
-      kind === undefined ? undefined : { from: "injected", kind },
-    );
-}
-
-// A step's built items, each with the step it renders; the message item of a step the harness wrote carries the
-// kind of each block, as a fresh item does.
-function originatedItems(ids: StepIds, step: Step, items: readonly BuiltItem[]): OriginatedItem[] {
-  const stepId = stepIdOf(ids, step);
-  const blocks = storedPartOrigins(step);
-  const message = items.findIndex(({ item }) => item.type === "message");
-
-  return items.flatMap(({ item, line }, index) => {
-    if (item.type === CONFIGURATION_UPDATE_TYPE && !harnessAuthored(line?.metadata)) {
-      return [];
-    }
-
-    return [
-      {
-        item,
-        origin: itemOrigin(item, stepId),
-        parts: index === message ? blocks : [],
-        baseFragment: isBaseFragmentItem(item),
-      },
-    ];
-  });
-}
-
-// A step's items, then the outputs of its calls. A base step's go like any other's: Codex replays a stored base
-// item beside the prefix it rebuilds (measured on 0.179.0 under the probe name, the text twice in the request).
-function stepItems(ids: StepIds, step: Step, builder: ItemBuilder): OriginatedItem[] {
-  const built = builder.items(step);
-
-  return originatedItems(ids, step, [...built.items, ...built.outputs]);
-}
-
-// The replacement history's items with the steps and blocks they render: the retained steps' items in order, then
-// the summary, the compaction's own; a kept history stands item for item with the rebuilt one, so the places hold.
-function historyOf(
-  ids: StepIds,
-  compaction: Step,
-  since: readonly Step[],
-  builder: ItemBuilder,
-): OriginatedItem[] {
-  const summary: Origin = { from: "step", step: stepIdOf(ids, compaction) };
-  const retained = retainedAcross(since).flatMap((step) =>
-    originatedItems(ids, step, builder.items(step).items),
-  );
-  const { items, rebuilt } = builder.history(compaction, since);
-  if (items.length !== retained.length + 1) {
-    throw new Error(
-      `the replacement history holds ${items.length} items for ${retained.length} retained and one summary`,
-    );
-  }
-
-  // A kept history's effort update carries its flag in the history's own metadata list, at the same index.
-  const metadata = rebuilt
-    ? []
-    : (extensionOf<CompactionExtension>(compaction)?.compacted?.payload
-        .replacement_history_metadata ?? []);
-
-  return items.flatMap((item, index) => {
-    if (item.type === CONFIGURATION_UPDATE_TYPE && !harnessAuthored(metadata[index])) return [];
-
-    return [
-      {
-        item,
-        origin: retained[index]?.origin ?? summary,
-        parts: retained[index]?.parts ?? [],
-        baseFragment: isBaseFragmentItem(item),
-      },
-    ];
-  });
-}
-
-// The rollout's items: at each compaction its replacement history in place of all before it; each as the provider
-// receives it, a stored effort update among them only where the model takes effort updates
-// (`build_responses_request_base` filters them out otherwise).
-function historyItems(
-  trajectory: TrajectoryWithSteps,
-  builder: ItemBuilder,
-  shape: WireShape,
-): OriginatedItem[] {
-  const ids = stepIdsOf(trajectory);
-  let items: OriginatedItem[] = [];
-  let since: Step[] = [];
-  for (const step of trajectory.steps) {
-    if (step.compaction !== undefined) {
-      items = historyOf(ids, step, since, builder);
-      since = [...retainedAcross(since), step];
-      continue;
-    }
-
-    items.push(...stepItems(ids, step, builder));
-    since.push(step);
-  }
-
-  return items
+// The history as the provider receives it: a stored effort update only where the model takes effort updates
+// (`build_responses_request_base` filters them out otherwise), each item in the wire's shape.
+function sentHistory(history: readonly OriginatedItem[], shape: WireShape): OriginatedItem[] {
+  return history
     .filter(
       (entry) => shape.effortUpdate !== undefined || entry.item.type !== CONFIGURATION_UPDATE_TYPE,
     )
@@ -1682,49 +1460,30 @@ function windowOf(trajectory: TrajectoryWithSteps, history: readonly OriginatedI
   return history.some((entry) => entry.item.type === DECLARATION_TYPE) ? "incremental" : "legacy";
 }
 
-// The context window Codex is in: the newest compaction's, else the thread's first from session_meta, else one
-// minted here as Codex mints one for a thread with neither (`restore_auto_compact_window`).
-function contextWindowId(document: SessionDocument, trajectory: TrajectoryWithSteps): string {
-  const compactions = trajectory.steps.flatMap(
-    (step) => extensionOf<CompactionExtension>(step)?.compacted?.payload.window_id ?? [],
-  );
-  const newest = compactions.at(-1);
-  if (newest !== undefined && newest !== "") return newest;
-
-  const meta = keptExtension(document, trajectory.trajectory_id)?.rollout.meta.payload as
-    | JsonObject
-    | undefined;
-  const first = isJsonObject(meta?.context_window) ? meta.context_window.window_id : undefined;
-
-  return typeof first === "string" && first !== "" ? first : v7();
-}
-
 // The live body with this turn's input and model, the thread's cache key, and the metadata minted for the turn, an
 // ordinary turn's effort among it: a compaction's carries none (`compaction_responses_metadata_for_window` applies
 // no execution metadata; measured on the recorded pair), so the caller passes none for one.
 function requestBody(
   wire: JsonObject,
   input: readonly OriginatedItem[],
-  model: string,
-  home: string,
-  ids: TurnIds,
-  effort: string | undefined,
+  turn: TurnMetadata,
 ): JsonObject {
   const body: Record<string, JsonValue> = {
     ...wire,
-    model,
+    model: turn.model,
     input: input.map((entry) => entry.item),
   };
-  if (wire.prompt_cache_key !== undefined) body.prompt_cache_key = ids.threadId;
+  if (wire.prompt_cache_key !== undefined) body.prompt_cache_key = turn.ids.threadId;
   if (isJsonObject(wire.client_metadata)) {
-    body.client_metadata = clientMetadata(wire.client_metadata, ids, home, model, effort);
+    body.client_metadata = clientMetadata(wire.client_metadata, turn);
   }
 
   return body;
 }
 
-/** The profile's live input of the turn's kind, and the body and items' shape as the thread's settings leave them. */
+/** The profile's live request of the turn's kind, its input, and the body and items' shape as the thread's settings leave them. */
 interface SettledLive {
+  readonly live: LiveRequest;
   readonly liveInput: JsonValue[];
   readonly settled: SettledRequest;
 }
@@ -1737,23 +1496,114 @@ function settledLive(
   configured: ConfiguredSettings,
   record: SettingsRecord | undefined,
 ): SettledLive {
-  const live = liveBody(profile, asked);
-  const liveInput = Array.isArray(live.input) ? live.input : [];
-  const turnInput = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
+  const live = liveRequest(profile, asked);
+  const liveInput = Array.isArray(live.body.input) ? live.body.input : [];
+  const turnInput = Array.isArray(profile.request.turn.body.input)
+    ? profile.request.turn.body.input
+    : [];
   const settled = settleRequest(
     configured,
     record,
-    structuredClone(live),
+    structuredClone(live.body),
     wireShape(liveInput, turnInput),
     profile.provider !== undefined,
   );
 
-  return { liveInput, settled };
+  return { live, liveInput, settled };
+}
+
+// The provider the launcher lays for the thread: the one the written thread resumes under (`writtenProvider`: the
+// trajectory's provider on the header where it names one, that value on every settings event), under the
+// launcher's rule on a built-in (`launchedProvider`); the kept header's own is rewritten, so it is not read.
+function laidProvider(trajectory: TrajectoryWithSteps): string {
+  return launchedProvider(writtenProvider(trajectory.trajectory));
+}
+
+// What the resumed home and thread bring that the fence's never did stops every turn kind, a compaction too: the
+// dynamic tools and the capability roots the thread restores, and one of the launcher's own config.toml keys set
+// away from the laid value.
+function refuseUnmeasuredResume(
+  trajectory: TrajectoryWithSteps,
+  kept: ReturnType<typeof keptExtension>,
+  profile: Profile,
+  config: ReturnType<typeof homeConfig>,
+  model: string,
+): void {
+  refuseRestoredTools(
+    restoredDynamicTools(trajectory.steps, kept, profile, trajectory.trajectory_id),
+  );
+  refuseSelectedRoots(kept);
+  // The thread records a provider where the trajectory names one (the writer puts it in the header of the rollout
+  // it produces) or where the kept rollout names one as Codex's startup backfill reads it (`providerOf`: the
+  // header's, displaced by each decodable settings event's).
+  const recorded =
+    trajectory.trajectory.agent.model?.provider !== undefined ||
+    (kept !== undefined && providerOf(kept.rollout.meta.payload, kept.rollout.lines) !== undefined);
+  refuseHomeDifference(
+    homeDifference(config, laidTable(model, laidProvider(trajectory)), recorded),
+  );
+}
+
+/** What the switch is judged against at a turn: the replay, the window's kind, the live body's opening, the history as sent, and the prompt copy of the thread's instructions. */
+interface SwitchTurn {
+  readonly replay: Reconstruction;
+  readonly window: Window;
+  readonly opening: Opening;
+  readonly history: readonly OriginatedItem[];
+  readonly prompt: string;
+}
+
+// The switch block of the turn (switchedBlock) under the mode the model section renders in
+// (`build_world_state_for_step`, `current_window_uses_incremental_tools`): a window opened anew or a stepless
+// thread takes the lite route's incremental tools, an existing one keeps them only while its history holds the
+// declaration (measured: a legacy window under the lite route announces, a window opened anew there reasserts its
+// base); the settings the replay restored are the thread's previous turn's.
+function switchFor(
+  document: SessionDocument,
+  trajectory: TrajectoryWithSteps,
+  profile: Profile,
+  turn: SwitchTurn,
+  model: string,
+  asked: Turn,
+): Block | undefined {
+  const { replay, opening } = turn;
+  const incremental =
+    opening.declaration !== undefined && (turn.window !== "legacy" || !replay.reference);
+
+  return switchedBlock(
+    document,
+    trajectory,
+    profile,
+    {
+      incremental,
+      stored: replay.world,
+      reference: replay.reference,
+      history: turn.history,
+      settings: replay.previousTurnSettings,
+      prompt: turn.prompt,
+      base: textParts(opening.base)[0] ?? "",
+    },
+    model,
+    asked,
+  );
+}
+
+// The ids the turn's metadata carries: the thread's, the turn's minted here, and the replay's window count and
+// window id; no window id from the replay has the session mint one (`apply_rollout_reconstruction`), masked as
+// every minted id.
+function turnIds(threadId: string, minted: Minted, replay: Reconstruction): TurnIds {
+  return {
+    threadId,
+    turnId: minted.turnId,
+    windows: replay.windowNumber,
+    contextWindow: replay.windowId ?? v7(),
+  };
 }
 
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
- * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest.
+ * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
+ * the head names the thread as the body's client metadata does.
  *
  * @param slots - the caller's fixed slot values; `model` defaults to the trajectory's, then the last kept turn
  * context's (the model in effect when the trajectory names none), then the live request's
@@ -1770,67 +1620,62 @@ export function deriveRequest(
   slots: SlotValues,
 ): Request {
   const trajectory = rootTrajectory(document.trajectory);
-  const configured = configuredSettings(homeConfig(placement.home));
+  const config = homeConfig(placement);
+  const configured = configuredSettings(config);
   const threadId = threadIdOf(trajectory.trajectory_id);
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
-  const plan = planLines(trajectory.steps, context);
+  const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
+  const builder = new ItemBuilder(profile, document.blobs, {
+    id: threadId,
+    steps: trajectory.steps,
+    context,
+  });
+  const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
+  const settledModel = modelOf(document.trajectory) ?? readModel;
+  // The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
+  // `last_token_info_from_rollout`, session/mod.rs L2033-2060), so a rolled-back turn's reasoning counts for nothing.
+  const replay = replayOf({ plan, trajectory, builder, kept, profile, model: settledModel });
   const recordedUnder = kept?.rollout.meta.payload.id;
   const resumed = resumeState(
     trajectory,
     plan.lines,
     typeof recordedUnder === "string" ? [threadId, recordedUnder] : [threadId],
     profile,
+    replay.retainedReasoning,
   );
   const asked = askedTurn(turn, resumed, configured);
-  const { liveInput, settled } = settledLive(profile, asked, configured, resumed.record);
+  const { live, liveInput, settled } = settledLive(profile, asked, configured, resumed.record);
   // The turn's id and its creation time are minted once: the metadata and every fresh item's passthrough carry them.
   const minted: Minted = { shape: settled.shape, turnId: v7(), createTime: Date.now() / 1000 };
   const opening = openingOf(liveInput);
-  const builder = new ItemBuilder(profile, document.blobs, {
-    id: threadId,
-    steps: trajectory.steps,
-    context,
-  });
-  const history = historyItems(trajectory, builder, minted.shape);
-  refuseDanglingCalls(history);
+  const model = slots.model ?? settledModel ?? String(settled.wire.model ?? "");
+  const history = sentHistory(replay.history, minted.shape);
   const window = windowOf(trajectory, history);
   // An incremental window of the lite route carries the persisted pair as history and compares its stored
   // catalog; every other window takes the prefix.
   const carried = opening.declaration !== undefined && window === "incremental";
   const text = instructionsOf(document, trajectory, opening);
-  const windows = trajectory.steps.filter((step) => step.compaction !== undefined).length;
-  const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
-  const model =
-    slots.model ?? modelOf(document.trajectory) ?? readModel ?? String(settled.wire.model ?? "");
-  const behind = behindTheTurn(plan.lines, trajectory.steps);
-  const stored = behind.world;
-  // The model the thread resumes under is checked on every turn, since Codex restores the persisted one and a
-  // `--model` naming another announces the switch.
-  checkStoredModel(stored, model, previousTurnModel(plan, document, readModel));
-  // A compaction that fires before the turn runs before the context updates are recorded (`run_pre_sampling_compact`
-  // in `turn.rs`), so its request carries the history and the prompt alone, and no world is compared for it.
-  const injected =
-    asked.type === "compact"
-      ? []
-      : injectedItems(
-          profile,
-          checkedDelta(
-            stored,
-            { document, trajectory, profile, placement, configured },
-            {
-              carried,
-              behind,
-              model,
-              opening,
-            },
-          ),
-          !behind.reference,
-          minted,
-        );
+  const stored = replay.world;
+  refuseUnmeasuredResume(trajectory, kept, profile, config, model);
+  const switched = switchFor(
+    document,
+    trajectory,
+    profile,
+    { replay, window, opening, history, prompt: text.prompt },
+    model,
+    asked,
+  );
+  const injected = turnInjected(asked, profile, minted, switched, !replay.reference, () =>
+    checkedDelta(
+      stored,
+      { document, trajectory, history, profile, placement, configured },
+      { carried, behind: replay, model, opening, incremental: text.incremental },
+    ),
+  );
   const prefix = windowPrefix(
     opening,
-    { kind: window, anew: !behind.reference, threadId },
+    { kind: window, anew: !replay.reference, threadId },
     text,
     { ...asked, history },
     minted,
@@ -1840,23 +1685,21 @@ export function deriveRequest(
     ...history,
     ...prefix.behind,
     ...injected,
-    ...turnEntries(asked, liveInput, minted),
+    ...turnEntries(asked, liveInput, minted, configured.compactPrompt),
   ]);
-  const body = requestBody(
-    settled.wire,
-    input,
+  const body = requestBody(settled.wire, input, {
+    ids: turnIds(threadId, minted, replay),
+    originator: threadOriginator(kept, profile),
+    home: placement.home,
     model,
-    placement.home,
-    {
-      threadId,
-      turnId: minted.turnId,
-      windows,
-      contextWindow: contextWindowId(document, trajectory),
-    },
-    asked.type === "compact" ? undefined : settled.effort,
-  );
+    compaction: asked.type === "compact",
+    effort: asked.type === "compact" ? undefined : settled.effort,
+    extras: configured.metadata,
+  });
 
-  return originated(openaiResponses.parse(body, profile.harness), input);
+  const head = headOf(live, body.client_metadata, threadId);
+
+  return originated(openaiResponses.parse(body, profile.harness, head), input);
 }
 
 // The parsed request with each message's origin and each part's, in input order.
@@ -1872,13 +1715,37 @@ function originated(parsed: Request, input: readonly OriginatedItem[]): Request 
   });
 }
 
+// A string as Codex's ASCII JSON spells it inside the turn metadata (`utils/string/src/json.rs` at rust-v0.179.0):
+// serde_json's escapes, which JSON.stringify shares, and every non-ASCII UTF-16 code unit as a lowercase `\uXXXX`;
+// measured on the binary for an accented, an astral, and a DEL character, the last kept raw.
+function asciiJsonText(value: string): string {
+  return JSON.stringify(value)
+    .slice(1, -1)
+    .replace(NON_ASCII, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /**
- * Where Codex prints a slot: nowhere for git state and a token budget at this version (`environment.rs` writes
- * neither), so a literal `false` or a count in its prose is never marked as one; the workspace path XML-escaped
- * inside the `<cwd>` and `<root>` tags (the escaped sites first, so a plain path marks those sites by their form
- * too); every other value wherever it stands.
+ * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
+ * the shell, the date, and the zone after their environment context tags; the workspace path XML-escaped inside
+ * the `<cwd>` and `<root>` tags (the escaped sites first, so a plain path marks those sites by their form too) and
+ * as it is wherever else it refers to it; the home as it is wherever it stands.
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
+  if (name === "model") {
+    return [
+      { at: "body.model", before: "", text: value },
+      {
+        at: `body.client_metadata.${TURN_METADATA}`,
+        before: '"model":"',
+        text: asciiJsonText(value),
+        form: JSON_FORM,
+      },
+    ];
+  }
+  if (name === "shell" || name === "date" || name === "timezone") {
+    return [{ before: ENVIRONMENT_TAGS[name], text: value }];
+  }
+
   const raw: SlotSite = { before: "", text: value };
   if (name !== "cwd") return [raw];
 
@@ -1894,15 +1761,19 @@ export function slotSite(name: SlotName, value: string): SlotSites {
 
 /**
  * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
- * installation id, and its config.toml under the harness home, and the `.agents/skills` host root under the OS home.
+ * installation id, and its config.toml under the harness home, the `.agents/skills` host root under the OS home,
+ * and the files that config.toml names under either home (`configuredHomePaths`).
+ *
+ * @throws {Error} the home's config.toml is not TOML, or names a relative path that walks out of its home or a directory
  */
-export function placementPaths(): readonly HomePath[] {
+export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
     { root: "home", path: USER_SKILLS },
     ...AGENTS_FILES.map((path) => ({ root: "home", path }) as const),
     { root: "home", path: INSTALLATION_FILE },
     { root: "home", path: CONFIG_FILE },
     { root: "osHome", path: AGENTS_SKILLS },
+    ...configuredHomePaths(homeConfig(placement)),
   ];
 }
 

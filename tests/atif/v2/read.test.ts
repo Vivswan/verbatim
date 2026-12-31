@@ -19,6 +19,7 @@ import type { AtifTrajectory, RuleSlug, Step } from "../../../src/atif/document/
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const V2_FIXTURES = readdirSync(FIXTURES)
@@ -443,7 +444,7 @@ const CROSS_LINE_RULES: readonly CrossLineRule[] = [
       records[0].meta.manifest.trajectories = [entry, entry];
     },
     control: (records) => {
-      records[0].meta.manifest.trajectories[0].trajectory = { status: "running" };
+      records[0].meta.manifest.trajectories[0].trajectory = { status: "completed" };
     },
   },
   {
@@ -921,44 +922,48 @@ test.each(CROSS_LINE_RULES)("$rule: $name", (row) => {
 // The reader walks a file line by line, so its memory follows the records, not the file: a 50 MB file of records
 // padded with whitespace outside their strings peaks a process below the file, where the whole-file read (the
 // control) peaks at the file or more. Each read runs in its own process, so the measure is the read's and not this
-// suite's; a file past the runtime's string limit is tests/scripts/large-session.test.ts.
-test("the reader's memory follows the records, not the file: a 50 MB padded file read line by line peaks below the file, read whole at the file or more", () => {
-  const step: Step = {
-    source: "user",
-    start_time: "2026-03-04T09:00:00Z",
-    end_time: "2026-03-04T09:00:00Z",
-    content: [{ type: "text", text: "x" }],
-  };
-  const document: AtifTrajectory = {
-    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
-    sessions: [],
-    trajectories: [
-      {
-        type: "trajectory",
-        trajectory_id: "root",
-        trajectory: { agent: { name: "probe" } },
-        steps: Array.from({ length: PADDED_RECORDS }, () => step),
-      },
-    ],
-    extensions: [],
-  };
-  const lines = atifText(document)
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => (line.startsWith('{"type":"step"') ? padded(line, PADDED_LINE_BYTES) : line));
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-read-"));
-  const path = join(scratch.path, "padded.atif.jsonl");
-  writeFileSync(path, `${lines.join("\n")}\n`);
-  const { size } = statSync(path);
+// suite's; a file past the runtime's string limit is tests/scripts/build/large-session.test.ts.
+test(
+  "the reader's memory follows the records, not the file: a 50 MB padded file read line by line peaks below the file, read whole at the file or more",
+  () => {
+    const step: Step = {
+      source: "user",
+      start_time: "2026-03-04T09:00:00Z",
+      end_time: "2026-03-04T09:00:00Z",
+      content: [{ type: "text", text: "x" }],
+    };
+    const document: AtifTrajectory = {
+      meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+      sessions: [],
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: "root",
+          trajectory: { agent: { name: "probe" } },
+          steps: Array.from({ length: PADDED_RECORDS }, () => step),
+        },
+      ],
+      extensions: [],
+    };
+    const lines = atifText(document)
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => (line.startsWith('{"type":"step"') ? padded(line, PADDED_LINE_BYTES) : line));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-read-"));
+    const path = join(scratch.path, "padded.atif.jsonl");
+    writeFileSync(path, `${lines.join("\n")}\n`);
+    const { size } = statSync(path);
 
-  const whole = peakGrowth(path, "whole");
-  const streamed = peakGrowth(path, "reader");
+    const whole = peakGrowth(path, "whole");
+    const streamed = peakGrowth(path, "reader");
 
-  expect(size).toBeGreaterThan(PADDED_RECORDS * PADDED_LINE_BYTES);
-  expect(whole.growth).toBeGreaterThanOrEqual(size);
-  expect(streamed.steps).toBe(PADDED_RECORDS);
-  expect(streamed.growth).toBeLessThan(size);
-}, 60_000);
+    expect(size).toBeGreaterThan(PADDED_RECORDS * PADDED_LINE_BYTES);
+    expect(whole.growth).toBeGreaterThanOrEqual(size);
+    expect(streamed.steps).toBe(PADDED_RECORDS);
+    expect(streamed.growth).toBeLessThan(size);
+  },
+  scaled(60_000),
+);
 
 // JSON leaves U+2028 and U+2029 unescaped inside a string, and a splitter that takes them for line endings (node's
 // readline does) cuts the record in two; the file holds them raw, which the control checks.

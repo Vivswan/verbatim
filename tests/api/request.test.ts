@@ -1,25 +1,28 @@
 // `request` through the library: the model defaults to the trajectory's and a caller's wins, the body is the request
 // rendered through the plug-in's dialect, `requestCheck` names the version beside the remainder, every path refuses
-// what the store refuses as `to` does or drops and lists it when asked, and a date exists only as `calendarDay`
-// parses it.
+// what the store refuses as `to` does or drops and lists it when asked, a document in memory gives its file's
+// request on every path, and a date exists only as `calendarDay` parses it.
 import {
   afterAll,
   beforeAll,
   expect,
   onTestFinished,
   setDefaultTimeout,
+  setSystemTime,
   spyOn,
   test,
   vi,
 } from "bun:test";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import {
   calendarDay,
+  from,
   InexactProfileError,
   MissingModelError,
   NoFenceError,
+  prefetch,
   type ResolvedHarness,
   renderRequest,
   request,
@@ -30,36 +33,48 @@ import {
   to,
   UnsupportedFieldsError,
   UnwritableDocumentError,
+  writeAtif,
 } from "../../src/api/index.ts";
 import { callerAlignmentOf, callerOrigin, callerRefusal } from "../../src/api/request.ts";
 import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
 import type { AtifTrajectory, ContentPart } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
-import { stripFields, withoutFields } from "../../src/harnesses/contract/paths.ts";
+
+import { pathUnder, stripFields, withoutFields } from "../../src/harnesses/contract/paths.ts";
 import { droppedBefore } from "../../src/harnesses/contract/records.ts";
+import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
+
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
+import { buildProfile } from "../../src/profile/build/build.ts";
+import { localDate } from "../../src/profile/measure/slots.ts";
 import {
   agentStep,
   childTrajectory,
   document,
   toolAction,
+  underModel,
   userStep,
 } from "../../src/profile/probe/suite/util.ts";
-import type { Profile } from "../../src/profile/store/records.ts";
+import { binaryDir, type Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
-import type { Origin, Request } from "../../src/request/records.ts";
+import { type Origin, type Request, systemText } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
+import { messageOf } from "../../src/shared/error.ts";
+import * as temp from "../../src/shared/temp.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
-import { STORE_CAP } from "../helpers/host/constants.ts";
+import { STORE_CAP, scaled } from "../helpers/host/constants.ts";
+import { tmpdirScope } from "../helpers/host/env.ts";
 import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import {
+  buildInput,
   builtExample,
   builtProfile,
+  datedBinary,
   EXAMPLE_KEY,
   exampleBinary,
   exampleProfile,
@@ -82,6 +97,31 @@ const OPENCODE: ResolvedHarness = { ...OPENCODE_PROFILE.harness, binary: undefin
 // Most cases plant a profile in a cache of their own or write a session, so the file, its in-memory tests included,
 // runs under the store cap.
 setDefaultTimeout(STORE_CAP);
+
+// The last second of the day before `now`'s in this process's zone, the zone the sandbox hands the harness as TZ.
+function lastSecondOfDayBefore(now: Date): Date {
+  const instant = new Date(now);
+  instant.setDate(instant.getDate() - 1);
+  instant.setHours(23, 59, 59, 0);
+  if (localDate(instant) === localDate(now)) throw new Error("the day before is this day");
+
+  return instant;
+}
+
+// The dated example's line under its prompt, the one leaf of its request a day moves.
+function dayLine(day: string): string {
+  return `\nToday: ${day}`;
+}
+
+// `request` with its prompt's date line moved from the day `from` to the day `to`.
+function withDayLine(request: Request, from: string, to: string): Request {
+  const system = request.system?.map((block) => ({
+    ...block,
+    text: block.text.replace(dayLine(from), dayLine(to)),
+  }));
+
+  return system === undefined ? request : { ...request, system };
+}
 
 // Every compaction count a document holds, in step order.
 function tokenCounts(document: AtifTrajectory): number[] {
@@ -146,6 +186,43 @@ test(
   BUILD_CAP,
 );
 
+// A gate's check that started before midnight UTC and got the harness's call after it read the date line as its one
+// remainder. The case rests on bun's setSystemTime freezing this process's clock alone, so the fence, the dated
+// example and the recorder keep the real day.
+test(
+  "requestCheck compares under the day the live call arrived: started at the last second of the day before, the dated example's check reads no remainder, where that start's day differs from the live day at the prompt's date line alone",
+  async () => {
+    using cache = cacheScope();
+    const dated = await datedBinary();
+    await writeProfile(cache.root, await buildProfile(buildInput(exampleHarness, dated)));
+    const inputs = { harness: { ...example, binary: dated }, atif: fx.atif("fresh"), turn: TURN };
+    const now = new Date();
+    const started = lastSecondOfDayBefore(now);
+    const before = calendarDay(localDate(started));
+    const today = calendarDay(localDate(now));
+    // The control: placed alike, the request derived under the day before is the one derived today once its date
+    // line reads today, so that line is where a day moves and nowhere else.
+    const work = join(fx.work, "day-check");
+    const roots = {
+      home: join(work, "home"),
+      osHome: join(work, "os-home"),
+      workspace: join(work, "workspace"),
+    };
+    await Promise.all(Object.values(roots).map((dir) => mkdir(dir, { recursive: true })));
+    const underStart = await request({ ...inputs, ...roots, date: before });
+    const underLive = await request({ ...inputs, ...roots, date: today });
+    expect(systemText(underStart.request)).toContain(dayLine(before));
+    expect(withDayLine(underStart.request, before, today)).toEqual(underLive.request);
+
+    setSystemTime(started);
+    onTestFinished(() => setSystemTime());
+    const checked = await requestCheck(inputs);
+
+    expect(checked).toMatchObject({ entries: [], report: "" });
+  },
+  BUILD_CAP,
+);
+
 test("requestMap names the version beside the typed alignment and the printed rows: the derived request's last message is the turn", async () => {
   const mapped = await requestMap({ harness: example, atif: fx.atif("fresh"), turn: TURN });
   const derived = await request({ harness: example, atif: fx.atif("fresh"), turn: TURN });
@@ -155,6 +232,35 @@ test("requestMap names the version beside the typed alignment and the printed ro
   expect(mapped.alignment.messages.at(-1)).toEqual({ from: "turn" });
   expect(mapped.report.trimEnd().split("\n").at(-1)).toMatch(/^messages\[\d+\] +the turn$/);
 });
+
+test(
+  "a document in memory gives its file's request, remainder, and map",
+  async () => {
+    const workspace = join(fx.work, "in-memory-workspace");
+    await mkdir(workspace);
+    // The document as `from` gives it, off the session `to` wrote, and the file `writeAtif` writes from it.
+    const home = join(fx.work, "in-memory-home");
+    await to({ harness: example, atif: fx.atif("fresh"), home, workspace });
+    const object = await from({ harness: { name: "example" }, home });
+    const file = join(fx.work, "in-memory.atif.jsonl");
+    await writeAtif({ document: object, path: file });
+    const inputs = { harness: example, turn: TURN };
+    // The derived paths read the one workspace, so the two requests spell the same cwd; the live check takes no
+    // workspace, since a directory named is a claim the fence must show, and its remainder names no path.
+    const derived = { ...inputs, workspace, date: calendarDay("2026-01-02") };
+
+    expect(await request({ ...derived, atif: object })).toEqual(
+      await request({ ...derived, atif: file }),
+    );
+    expect(await requestMap({ ...derived, atif: object })).toEqual(
+      await requestMap({ ...derived, atif: file }),
+    );
+    expect(await requestCheck({ ...inputs, atif: object })).toEqual(
+      await requestCheck({ ...inputs, atif: file }),
+    );
+  },
+  BUILD_CAP,
+);
 
 test("calendarDay, the one source of a request's date, takes a leap day and refuses a day the calendar lacks", () => {
   expect<string>(calendarDay("2024-02-29")).toBe("2024-02-29");
@@ -229,6 +335,46 @@ test("a trajectory naming a declared provider reads the profile built under it; 
   expect(own.request.model).toBe("probe-model");
 });
 
+// A live run of a version that is not installed once fetched the binary into a temp directory per run; the cache's
+// fetched binary, which prefetch placed, serves every run after, so the plug-in's fetch runs once across the three
+// and the folder is the same inode. The cached launcher is made to name its own model once prefetch has built from
+// it, so the live request shows which executable ran: the installed example would send the trajectory's model.
+test(
+  "a live run of a version that is not installed runs the launcher prefetch fetched into the cache, twice, fetching nothing more",
+  async () => {
+    using cache = cacheScope();
+    using fetches = spyOn(exampleHarness.launch, "fetch");
+    const version = "9.9.2";
+    const folder = binaryDir(cache.root, { name: "example", version });
+    const settled = await resolveHarness({ harness: { name: "example", version } });
+    expect(settled.binary).toBeUndefined();
+
+    const [built] = await prefetch({ harness: { name: "example", version } });
+    const launcher = (await readProfile(cache.root, built.key)).binary;
+    await writeFile(
+      launcher,
+      `process.env.EXAMPLE_MODEL = "cached-launcher";\n${await readFile(launcher, "utf8")}`,
+    );
+    const placed = await stat(folder);
+    const inputs = { harness: settled, atif: fx.atif("fresh"), turn: TURN, live: true } as const;
+    const first = await request(inputs);
+    const second = await request(inputs);
+    const after = await stat(folder);
+
+    expect(built.built ? built.fetched : undefined).toBe(folder);
+    expect(dirname(launcher)).toBe(await realpath(folder));
+    expect([first.request.model, second.request.model]).toEqual([
+      "cached-launcher",
+      "cached-launcher",
+    ]);
+    expect(first.request.harness).toEqual({ name: "example", version });
+    expect(first.harness).toEqual({ name: "example", version });
+    expect([after.ino, after.mtimeMs]).toEqual([placed.ino, placed.mtimeMs]);
+    expect(fetches.mock.calls.map(([asked]) => asked)).toEqual([version]);
+  },
+  BUILD_CAP,
+);
+
 test("a profile whose derivation is inexact rejects a derived request with InexactProfileError", async () => {
   using cache = cacheScope();
   await writeProfile(cache.root, exampleProfile(exact, ["system"]));
@@ -236,6 +382,55 @@ test("a profile whose derivation is inexact rejects a derived request with Inexa
   await expect(
     request({ harness: example, atif: fx.atif("fresh"), turn: TURN }),
   ).rejects.toBeInstanceOf(InexactProfileError);
+});
+
+// The benchmark's bar in miniature: one trajectory file, its model on `agent.model` alone, goes to every shipped
+// harness unchanged (the registry's list less the example, so a new harness joins by itself), and `--model` names
+// the model under test. Every writer keeps the recorded model as its session's history (no `agent.model` path
+// among the dropped), and the derive renders the switch as its harness does (each harness's `model-switch` row).
+test("one trajectory naming its model on agent.model alone serves every planted harness profile under --model, the recorded model kept by every writer (the benchmark's bar in miniature)", async () => {
+  using cache = cacheScope();
+  const recorded = underModel(
+    document("one-model", [userStep("Say hello."), agentStep("Hello.")]),
+    "recorded-model",
+  );
+  const path = join(fx.work, "one-model.atif.jsonl");
+  await writeFile(path, atifText(recorded));
+  // The claude-code fixture profile fills a shell slot from SHELL, as the test above names one for its span.
+  vi.stubEnv("SHELL", "/bin/bash");
+  onTestFinished(() => vi.unstubAllEnvs());
+
+  const shipped = HARNESSES.filter((plugin) => plugin !== exampleHarness);
+  const served: Record<string, unknown> = {};
+  for (const plugin of shipped) {
+    const profile = fixtureProfile(plugin);
+    await writeProfile(cache.root, profile);
+    const harness: ResolvedHarness = { ...profile.harness, binary: undefined };
+    try {
+      const derived = await request({
+        harness,
+        atif: path,
+        turn: TURN,
+        model: "probe-model",
+        dropUnsupported: true,
+      });
+      served[plugin.name] = {
+        model: derived.request.model,
+        dropped: derived.dropped
+          .map((field) => field.path)
+          .filter((dropped) => pathUnder(dropped, "agent.model")),
+      };
+    } catch (error) {
+      served[plugin.name] = messageOf(error);
+    }
+  }
+
+  expect(shipped.length).toBeGreaterThanOrEqual(4);
+  expect(served).toEqual(
+    Object.fromEntries(
+      shipped.map((plugin) => [plugin.name, { model: "probe-model", dropped: [] }]),
+    ),
+  );
 });
 
 // The example store carries no compaction token count, so the after-compaction member is the planted refusal. Every
@@ -283,6 +478,53 @@ test(
   },
   BUILD_CAP,
 );
+
+// A derived request learns the document through the store's admission, so under a cached profile with every root
+// given it writes no session and opens no temp root. The controls share the spies: roots omitted, the temp root spy
+// sees the placement's one allocation; `to` under the drop, the write spy sees its two writes. The scope's leftovers
+// alone cannot tell a root made and removed from none made.
+test("a derived request writes no session: with every root given it opens no temp root, with roots omitted the placement's alone; to writes one", async () => {
+  using cache = cacheScope();
+  await writeProfile(cache.root, exact);
+  const roots = {
+    home: join(fx.work, "derived-home"),
+    osHome: join(fx.work, "derived-os-home"),
+    workspace: join(fx.work, "derived-workspace"),
+  };
+  for (const dir of Object.values(roots)) await mkdir(dir, { recursive: true });
+  const atif = fx.atif("after-compaction");
+  using write = spyOn(exampleHarness.session, "write");
+  using opened = spyOn(temp, "tempRoot");
+  using root = tmpdirScope("verbatim-request-derived-");
+
+  const derived = await request({
+    harness: example,
+    atif,
+    turn: TURN,
+    dropUnsupported: true,
+    ...roots,
+  });
+
+  expect(derived.dropped.map((field) => field.path)).toEqual([COMPACTION_COUNT]);
+  expect(write).not.toHaveBeenCalled();
+  expect(opened).not.toHaveBeenCalled();
+  expect(root.leftovers()).toEqual([]);
+
+  const placed = await request({ harness: example, atif, turn: TURN, dropUnsupported: true });
+  expect(placed.dropped).toEqual(derived.dropped);
+  expect(write).not.toHaveBeenCalled();
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(root.leftovers()).toEqual([]);
+
+  const written = await to({
+    harness: example,
+    atif,
+    home: join(fx.work, "to-home-control"),
+    dropUnsupported: true,
+  });
+  expect(written.dropped.map((field) => field.path)).toEqual([COMPACTION_COUNT]);
+  expect(write).toHaveBeenCalledTimes(2);
+});
 
 // claude-code's writer refuses the after-compaction member's compaction step whole (a boundary row needs both token
 // counts), so the document as written has one step fewer and the derive numbers steps on it; every id a caller reads
@@ -353,6 +595,8 @@ test("callerAlignmentOf places a live request's text and call on the caller's st
   const request: Request = {
     harness: { name: "example", version: "1.0.0" },
     dialect: "anthropic",
+    query: "",
+    headers: {},
     model: "probe-model",
     params: {},
     messages: [
@@ -388,34 +632,45 @@ test("callerAlignmentOf places a live request's text and call on the caller's st
 });
 
 // `--as` another provider's shape is the request respelled in that provider's words: a key only the harness's
-// dialect has is refused by path with the request named, as the store's refusal names the trajectory, and dropped
-// and listed under the same flag; the harness's own shape renders the request as it is, extras and all.
-test("renderRequest in another dialect refuses a key only the harness's dialect has, drops and lists it when asked, and renders the own dialect as is", () => {
+// dialect has, or a header under its provider's prefix, is refused by path with the request named, as the store's
+// refusal names the trajectory, and dropped and listed under the same flag; the harness's own shape renders the
+// request as it is, extras, query, and headers and all, under its own path.
+test("renderRequest in another dialect refuses a key and a header only the harness's provider has, drops and lists them when asked, and renders the own dialect as is", () => {
   const own: Request = {
     harness: { name: "example", version: "1.0.0" },
     dialect: "anthropic",
+    query: "beta=true",
+    headers: { "anthropic-beta": "example-beta-2026-01-01", "user-agent": "example-cli/1.0.0" },
     model: "m",
     messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }],
     params: { max_tokens: 1, extras: { top_k: 3 } },
   };
+  const foreignKey =
+    "a key of the anthropic shape, which no rule carries into the openai-chat shape";
+  const foreignHeader =
+    "a header of the anthropic shape, which no rule carries into the openai-chat shape";
 
   expect(() => renderRequest({ request: own, dialect: "openai-chat" })).toThrow(
     UnsupportedFieldsError,
   );
   expect(() => renderRequest({ request: own, dialect: "openai-chat" })).toThrow(
-    "the openai-chat shape has no place for one field of the request:\n  params.extras.top_k: a key of the anthropic shape, which no rule carries into the openai-chat shape",
+    `the openai-chat shape has no place for 2 fields of the request:\n  params.extras.top_k: ${foreignKey}\n  headers["anthropic-beta"]: ${foreignHeader}`,
   );
   expect(renderRequest({ request: own, dialect: "openai-chat", dropUnsupported: true })).toEqual({
+    path: "/v1/chat/completions",
+    query: "beta=true",
+    headers: { "user-agent": "example-cli/1.0.0" },
     body: { model: "m", max_completion_tokens: 1, messages: [{ role: "user", content: "hi" }] },
     dropped: [
-      {
-        path: "params.extras.top_k",
-        why: "a key of the anthropic shape, which no rule carries into the openai-chat shape",
-      },
+      { path: "params.extras.top_k", why: foreignKey },
+      { path: 'headers["anthropic-beta"]', why: foreignHeader },
     ],
     mapped: [],
   });
   expect(renderRequest({ request: own, dialect: "anthropic" })).toEqual({
+    path: "/v1/messages",
+    query: "beta=true",
+    headers: own.headers,
     body: { model: "m", max_tokens: 1, top_k: 3, messages: [{ role: "user", content: "hi" }] },
     dropped: [],
     mapped: [],
@@ -565,23 +820,27 @@ test("a derive refusal after a drop names the caller's path: opencode names the 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
 // drop the failure carries the dropped fields, as the write's own failure would, its type kept; with nothing dropped
 // (fresh, the control) it carries none.
-test("a live turn that exits non-zero rejects with TurnExitError, carrying what the write dropped before it", async () => {
-  const failing = (name: string) =>
-    request({
-      harness: example,
-      atif: fx.atif(name),
-      turn: { type: "user", text: "" },
-      dropUnsupported: true,
-      live: true,
-    });
+test(
+  "a live turn that exits non-zero rejects with TurnExitError, carrying what the write dropped before it",
+  async () => {
+    const failing = (name: string) =>
+      request({
+        harness: example,
+        atif: fx.atif(name),
+        turn: { type: "user", text: "" },
+        dropUnsupported: true,
+        live: true,
+      });
 
-  await expect(failing("fresh")).rejects.toBeInstanceOf(TurnExitError);
-  await expect(failing("fresh")).rejects.not.toHaveProperty("dropped");
-  await expect(failing("after-compaction")).rejects.toBeInstanceOf(TurnExitError);
-  await expect(failing("after-compaction")).rejects.toMatchObject({
-    dropped: [{ path: COMPACTION_COUNT }],
-  });
-}, 120_000);
+    await expect(failing("fresh")).rejects.toBeInstanceOf(TurnExitError);
+    await expect(failing("fresh")).rejects.not.toHaveProperty("dropped");
+    await expect(failing("after-compaction")).rejects.toBeInstanceOf(TurnExitError);
+    await expect(failing("after-compaction")).rejects.toMatchObject({
+      dropped: [{ path: COMPACTION_COUNT }],
+    });
+  },
+  scaled(120_000),
+);
 
 // A trajectory that records a cwd has the live run claim it: the fence shows the laid workspace there, so every
 // session write targets the recorded cwd and a store that holds the cwd against its target, as claude-code's

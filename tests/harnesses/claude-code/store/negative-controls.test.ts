@@ -62,46 +62,49 @@ function replace(rows: Row[], index: number, patch: Partial<Row>): Row[] {
 }
 
 const CONTROLS: Control[] = [
+  // A chain link hangs backward, onto the chain the harness resumes or onto a branch it left behind; a link onto a
+  // row after it, or onto no row of the file, is out of any chain.
   {
-    name: "a user row whose parent is not the row before it",
+    name: "a chain row whose parent is a row after it",
     corrupt: (rows) =>
       replace(
         rows,
         at(rows, (row) => row.type === "user", 1),
-        { parentUuid: rows[0]?.uuid },
+        { parentUuid: rows[at(rows, (row) => row.type === "assistant", 3)]?.uuid },
       ),
-    names: /parentUuid is not the row before it/,
-  },
-  // The checker lets a row hang past a notice only where the notice's own parent is named (the store's skip); a
-  // row reaching past that parent, or past a row that is no notice, is still out of the chain.
-  {
-    name: "a row after a notice hanging past the notice's parent",
-    corrupt: (rows) => {
-      const index = at(rows, (row) => row.subtype === "local_command");
-      const noticeParent = rows.find((row) => row.uuid === rows[index - 1]?.parentUuid);
-
-      return replace(rows, index, { parentUuid: noticeParent?.parentUuid });
-    },
-    names: /parentUuid is not the row before it/,
+    names: /parentUuid names a row after it/,
   },
   {
-    name: "a result row hanging past its call's row, which is no notice",
-    corrupt: (rows) => {
-      const index = at(rows, isResult);
-
-      return replace(rows, index, { parentUuid: rows[index - 1]?.parentUuid });
-    },
-    names: /parentUuid is not the row before it/,
+    name: "a chain row whose parent names no row of the file",
+    corrupt: (rows) =>
+      replace(
+        rows,
+        at(rows, (row) => row.type === "user", 1),
+        { parentUuid: "00000000-0000-4000-8000-00000000dead" },
+      ),
+    names: /parentUuid names no row/,
   },
   {
-    name: "a boundary whose logical parent is not the row before it",
+    name: "a boundary hanging from a row",
     corrupt: (rows) =>
       replace(
         rows,
         at(rows, (row) => row.type === "system"),
-        { logicalParentUuid: rows[0]?.uuid },
+        { parentUuid: rows[at(rows, (row) => row.type === "user")]?.uuid },
       ),
-    names: /logicalParentUuid is not the row before it/,
+    names: /boundary parentUuid is not null/,
+  },
+  // The boundary stays the chain's root only while the file's leaf is the last chain row: the fixture's trailing
+  // last-prompt row names a row before the boundary, which the corrupted link no longer bridges, so it goes too.
+  {
+    name: "a boundary whose logical parent is a row after it",
+    corrupt: (rows) =>
+      replace(
+        rows,
+        at(rows, (row) => row.type === "system"),
+        { logicalParentUuid: rows[at(rows, (row) => row.type === "system", 1)]?.uuid },
+      ).filter((row) => row.type !== "last-prompt"),
+    names: /logicalParentUuid names a row after it/,
   },
   {
     name: "a boundary preserving a row that no longer exists",
@@ -222,7 +225,9 @@ test.each(CONTROLS.map((control) => [control.name, control] as const))(
     await withScratch(async (home) => {
       const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
         home,
+        osHome: home,
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const path = written.paths[0] ?? "";
       await writeRows(path, control.corrupt(await rowsOf<Row>(path)));
@@ -237,7 +242,9 @@ test("the checker names a blank line between two rows", async () => {
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const path = written.paths[0] ?? "";
     const lines = readFileSync(path, "utf8").split("\n");
@@ -258,7 +265,9 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
@@ -287,13 +296,15 @@ test("a response regenerated without relinking the next row is named by the chec
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
     await writeRows(path, replace(rows, index, { uuid: "00000000-0000-4000-8000-00000000f1e5" }));
-    expect(violationsOf(path).join("\n")).toMatch(/parentUuid is not the row before it/);
+    expect(violationsOf(path).join("\n")).toMatch(/parentUuid names no row/);
   });
 });
 
@@ -317,7 +328,12 @@ test("a usage count written from the record while the step speaks is named again
     },
   };
   await withScratch(async (home) => {
-    const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(edited, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
@@ -336,7 +352,12 @@ test("a usage count written from the record while the step speaks is named again
 test("a text block written from its block's old text instead of the part is named against the document", async () => {
   const read = await readSession(FULL_SESSION);
   await withScratch(async (home) => {
-    const written = await writeChecked(read, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(read, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
@@ -382,7 +403,12 @@ test("a tool input carrying reference-shaped keys and uuid-shaped values is writ
     },
   };
   await withScratch(async (home) => {
-    const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(edited, profile(), {
+      home,
+      osHome: home,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const back = (await readSession(written.paths[0] ?? "")).trajectory.trajectories[0]?.steps[6];
     expect(back?.actions?.[0]?.arguments).toEqual(input);
   });
@@ -392,7 +418,9 @@ test("the checker names a sidechain meta whose call the main session does not ma
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
+      osHome: home,
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const [main, sidechain, meta] = written.paths;
     if (main === undefined || sidechain === undefined || meta === undefined) {
@@ -405,5 +433,18 @@ test("the checker names a sidechain meta whose call the main session does not ma
       /meta: toolUseId toolu_nobody names no call of the session/,
     );
     expect(violationsOf(sidechain)).toEqual([]);
+
+    // The key of another type is named, as is a file that is no object; one lacking the key is unlinked and holds.
+    writeFileSync(meta, JSON.stringify({ ...parsed, toolUseId: 7 }));
+    expect(violationsOf(sidechain, main)).toEqual(["meta: toolUseId is no string"]);
+    for (const text of ["[]", "7", "null"]) {
+      writeFileSync(meta, text);
+      expect(violationsOf(sidechain, main), text).toEqual(["meta: not a JSON object"]);
+    }
+    writeFileSync(meta, "{");
+    expect(violationsOf(sidechain, main)).toEqual(["meta: not JSON"]);
+    const { toolUseId: _named, ...unlinked } = parsed;
+    writeFileSync(meta, JSON.stringify(unlinked));
+    expect(violationsOf(sidechain, main)).toEqual([]);
   });
 });

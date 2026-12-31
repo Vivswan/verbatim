@@ -2,22 +2,47 @@
 // read as text, an image without its bytes, a sidechain detached from the call that spawned it) would still produce
 // a valid document.
 import { expect, test } from "bun:test";
-import type { Step } from "../../../../src/atif/document/records.ts";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { readBack } from "../../../../src/atif/v2/write.ts";
+import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { lay, locate } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { blockOfPart, partsOfContent } from "../../../../src/harnesses/claude-code/store/parts.ts";
+import {
+  blockOfPart,
+  injectedKindOf,
+  partsOfContent,
+} from "../../../../src/harnesses/claude-code/store/parts.ts";
+import {
+  recordOf,
+  recordOfAction,
+  recordOfTrajectory,
+} from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
+import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
+  FORKED_SESSION,
+  FORKED_SKILL_AGENT_ID,
   FULL_SESSION,
+  fullHomeWith,
+  OWN_ROWS_SESSION,
   oneBlockSession,
   SESSION_ID,
   SEVERAL_BLOCK_SESSION,
+  TEAMMATE_AGENT_ID,
+  UNLINKED_HOME,
+  UNLINKED_SESSION,
+  UNLINKED_SESSION_ID,
+  UNLINKED_SIDECHAINS,
   WORKSPACE,
   withScratch,
 } from "../harness/fixtures.ts";
@@ -33,14 +58,6 @@ function step(index: number): Step {
   if (found === undefined) throw new Error(`no step ${index}`);
 
   return found;
-}
-
-function injectedKind(
-  part: Step["content"] extends readonly (infer P)[] | undefined ? P : never,
-): string | undefined {
-  return (
-    part.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as { injected?: { kind: string } } | undefined
-  )?.injected?.kind;
 }
 
 test("the document is valid ATIF v2 with one session, the main trajectory, and the sidechain", () => {
@@ -80,7 +97,9 @@ test("a user text row is a user step with its text as one bare part", () => {
 });
 
 test("each attachment row is a system step whose parts name the injected kind; an unrendered one has no parts", () => {
-  const kinds = [2, 3, 4, 5].map((index) => injectedKind((step(index).content ?? [])[0] as never));
+  const kinds = [2, 3, 4, 5].map((index) =>
+    injectedKindOf((step(index).content ?? [])[0] as ContentPart),
+  );
   expect(kinds).toEqual(["environment", "model", "instructions", "date"]);
   expect(step(2).content?.[0]).toMatchObject({
     type: "text",
@@ -124,7 +143,7 @@ test("the rows of one response fold into one agent step, in block order, with th
   ]);
   expect(agent).toMatchObject({
     model: { name: "example-model" },
-    stop_reason: "tool_use",
+    stop_reason: "tools",
     end_time: "2026-03-04T09:00:02.000Z",
   });
   expect(agent.metrics).toEqual({ input_tokens: 120, output_tokens: 8, response_id: "msg_001" });
@@ -180,7 +199,7 @@ test("a compaction boundary and its summary row are one system step with the com
     source: "system",
     content: [{ type: "text", text: expect.stringContaining("local-command-caveat") }],
   });
-  expect(injectedKind((step(16).content ?? [])[0] as never)).toBe("meta");
+  expect(injectedKindOf((step(16).content ?? [])[0] as ContentPart)).toBe("meta");
   expect(steps).toHaveLength(18);
 });
 
@@ -209,6 +228,19 @@ test("a sidechain is a sibling trajectory under the call that spawned it, with i
   expect(record?.record).toMatchObject({
     file: `${SESSION_ID}/subagents/agent-${AGENT_ID}.jsonl`,
     meta: { toolUseId: "toolu_004" },
+  });
+});
+
+// A sidechain whose transcript holds no rows is a trajectory with no steps; one declaring first_step_id would be
+// refused by the reader's own rule once read back as given, where the writer leaves the field off a file.
+test("a sidechain with no rows is a trajectory with no steps and no first step id, and the document reads back as given", async () => {
+  await withScratch(async (home) => {
+    const read = await readSession(await fullHomeWith(home, "sidechain", []));
+    const empty = read.trajectory.trajectories[1];
+
+    expect(empty?.steps).toEqual([]);
+    expect(empty?.trajectory.first_step_id).toBeUndefined();
+    expect(readBack(read.trajectory).document.trajectories[1]?.steps).toEqual([]);
   });
 });
 
@@ -373,6 +405,108 @@ test("a row of several blocks, a response's or a result's, reads as the one-bloc
   });
 });
 
+// The harness writes an assistant row of its own when a request fails (`isApiErrorMessage`, model `<synthetic>`)
+// or a turn is interrupted (the model alone), text no model wrote: the field tier saw the trajectory's model read
+// as `<synthetic>` off such a row standing last. The control is the same session's real responses, read as ever.
+test("an assistant row the harness wrote itself, flagged or by the synthetic model, is a system step marked synthetic, its row retained whole, and the trajectory's model is the last real response's", async () => {
+  const { trajectory } = await readSession(OWN_ROWS_SESSION);
+  const [main] = trajectory.trajectories;
+  const steps = main?.steps ?? [];
+  expect(steps.map((step) => step.source)).toEqual([
+    "user",
+    "agent",
+    "user",
+    "system",
+    "user",
+    "system",
+    "system",
+    "system",
+    "agent",
+    "user",
+    "system",
+  ]);
+  expect(main?.trajectory.agent.model).toEqual({ name: "example-model" });
+
+  const own = (index: number) => {
+    const step = steps[index] as Step;
+
+    return {
+      kind: injectedKindOf((step.content ?? [])[0] as ContentPart),
+      text: step.content?.map((part) => (part.type === "text" ? part.text : part.type)),
+      keys: Object.keys(step).sort(),
+      row: recordOf(step)?.entries.map((entry) => [
+        entry.row.type,
+        entry.row.isApiErrorMessage,
+        entry.row.message,
+      ]),
+    };
+  };
+  expect(own(3)).toEqual({
+    kind: "synthetic",
+    text: [
+      'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}',
+    ],
+    keys: ["content", "extensions", "source", "start_time"],
+    row: [
+      [
+        "assistant",
+        true,
+        expect.objectContaining({ model: "<synthetic>", content: [{ type: "text" }] }),
+      ],
+    ],
+  });
+  expect(own(10)).toEqual({
+    kind: "synthetic",
+    text: ["[Request interrupted by user]"],
+    keys: ["content", "extensions", "source", "start_time"],
+    row: [["assistant", undefined, expect.objectContaining({ model: "<synthetic>" })]],
+  });
+  // The real responses read as ever, the control.
+  expect(steps[1]).toMatchObject({
+    source: "agent",
+    model: { name: "example-model" },
+    metrics: { input_tokens: 30, output_tokens: 3, response_id: "msg_501" },
+  });
+  expect(steps[8]?.metrics?.response_id).toBe("msg_509");
+});
+
+test("an attachment row's nested isMeta changes nothing of the step: a rendered queued command reads its fragment, not its prompt, marked by the attachment's kind; an unrendered one has no parts; the flag rides under the record", async () => {
+  const { trajectory } = await readSession(OWN_ROWS_SESSION);
+  const steps = trajectory.trajectories[0]?.steps ?? [];
+  const attachmentOf = (index: number) =>
+    recordOf(steps[index] as Step)?.entries[0]?.row.attachment;
+  expect(steps[5]).toEqual({
+    source: "system",
+    start_time: "2026-03-05T09:00:04.000Z",
+    content: [
+      {
+        type: "text",
+        text: "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nAlso note the time, as rendered.",
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "queued_command" } },
+        },
+      },
+    ],
+    extensions: expect.anything(),
+  });
+  expect(attachmentOf(5)).toEqual({
+    type: "queued_command",
+    prompt: "Also note the time.",
+    isMeta: true,
+  });
+  for (const index of [6, 7]) {
+    expect(steps[index]).toEqual({
+      source: "system",
+      start_time: "2026-03-05T09:00:04.000Z",
+      extensions: expect.anything(),
+    });
+  }
+  expect([attachmentOf(6), attachmentOf(7)]).toEqual([
+    { type: "queued_command", prompt: "And keep it short.", isMeta: false },
+    { type: "queued_command", prompt: "The notes changed on disk.", isMeta: true },
+  ]);
+});
+
 test("a text part's own text and kind win over the keys its block carried", () => {
   const part = {
     type: "text" as const,
@@ -387,5 +521,152 @@ test("a text part's own text and kind win over the keys its block carried", () =
     type: "text",
     text: "edited",
     cache_control: { type: "ephemeral" },
+  });
+});
+
+// A dropped session file may carry any name: its place is the projects folder of the cwd its first chain row
+// records and its session id, and the folder of subagents beside it travels with it, so the document read from the
+// laid home is the fixture's own.
+test("lay puts a raw session file under the projects folder of its first chain row's cwd, named by its session id, with the sibling folder of subagents, and read gives the full fixture back; a file with no chain row is refused", async () => {
+  await withScratch(async (dir) => {
+    const drop = join(dir, "drop");
+    mkdirSync(drop);
+    const dropped = join(drop, "renamed.jsonl");
+    copyFileSync(FULL_SESSION, dropped);
+    cpSync(join(dirname(FULL_SESSION), SESSION_ID), join(drop, SESSION_ID), { recursive: true });
+    const home = join(dir, "home");
+
+    await lay(dropped, home);
+
+    expect(locate(home)).toBe(
+      join(home, "projects", "-home-example-project", `${SESSION_ID}.jsonl`),
+    );
+    expect(await readById(home, SESSION_ID)).toEqual(await readSession(FULL_SESSION));
+
+    const sideOnly = join(drop, "side-only.jsonl");
+    writeFileSync(sideOnly, '{"type":"api-request-shape","shapeHash":"x","shape":{}}\n');
+    await expect(lay(sideOnly, join(dir, "other"))).rejects.toThrow("chain row");
+  });
+});
+
+// The forked home holds the harness's own fork shapes (GAPS forked-chain): a parallel call whose result rows each
+// hang from their own call's row, and a denied call run again, the denial's branch (a reply, a prompt, its date
+// attachment, a side row, a notice) left in the file. The reader takes the chain the harness resumes: both results of the parallel call,
+// the rerun's result, and the denial's branch carried on the rerun's record in file order; the request the chain
+// composes carries no row of the branch.
+test("the forked home reads as the last row's chain, the parallel call's first result pulled onto it, and the denied branch carried on the rerun's record", async () => {
+  const { trajectory: forked, blobs: forkedBlobs } = await readSession(FORKED_SESSION);
+  const [session] = forked.trajectories;
+  const own = session?.steps ?? [];
+  expect(own.map((step) => step.source)).toEqual(["user", "agent", "agent", "agent"]);
+  expect(
+    own.map((step) =>
+      step.actions?.map((action) => [action.action_id, action.errored, action.output]),
+    ),
+  ).toEqual([
+    undefined,
+    [
+      ["toolu_701", undefined, [{ type: "text", text: "build\nnotes.txt" }]],
+      [
+        "toolu_702",
+        undefined,
+        [{ type: "text", text: "1\tkeep the build folder until the release\n" }],
+      ],
+    ],
+    [["toolu_703", undefined, [{ type: "text", text: "removed build" }]]],
+    undefined,
+  ]);
+  expect(own.map((step) => step.end_time)).toEqual([
+    undefined,
+    "2026-03-04T09:00:02.000Z",
+    "2026-03-04T09:01:14.000Z",
+    "2026-03-04T09:01:15.000Z",
+  ]);
+  const rows = readFileSync(FORKED_SESSION, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as StoreRow);
+  const rerun = own[2]?.actions?.[0];
+  expect(
+    (rerun === undefined ? undefined : recordOfAction(rerun))?.entries.map(
+      ({ line, before, row }) => [line, before, row.uuid],
+    ),
+  ).toEqual([[14, rows.slice(7, 13), "00000000-0000-4000-8000-000000000713"]]);
+  expect(session === undefined ? undefined : recordOfTrajectory(session.trajectory)?.after).toEqual(
+    rows.slice(15),
+  );
+  expect(unsupportedFields(forked, WORKSPACE, forkedBlobs)).toEqual([]);
+  if (session === undefined) throw new Error("no session trajectory");
+
+  const { messages } = composeMessages(session, forkedBlobs, "system-turns", "all");
+  expect(
+    messages.map((message) => [
+      message.role,
+      message.content.map((block) =>
+        block.type === "tool_result" ? `result ${String(block.tool_use_id)}` : block.type,
+      ),
+    ]),
+  ).toEqual([
+    ["user", ["text"]],
+    ["assistant", ["text", "tool_use", "tool_use"]],
+    ["user", ["result toolu_701", "result toolu_702"]],
+    ["assistant", ["tool_use"]],
+    ["user", ["result toolu_703"]],
+    ["assistant", ["text"]],
+  ]);
+  expect(JSON.stringify(messages)).not.toMatch(/Understood|Go ahead|permission this time/);
+});
+
+// An in-process teammate's and a forked skill's meta files name no call, as the harness writes them at 2.1.353
+// (GAPS `unlinked-sidechain`); a reader refusing such a file, or deriving a link from the Skill call's result row,
+// would break on the harness's own sessions.
+test("a sidechain whose meta names no call is a sibling trajectory with its parent and no action link, the meta retained as read", async () => {
+  const read = await readSession(UNLINKED_SESSION);
+  const [session, ...sidechains] = read.trajectory.trajectories;
+  expect(read.trajectory.trajectories.map((item) => item.trajectory_id)).toEqual([
+    UNLINKED_SESSION_ID,
+    TEAMMATE_AGENT_ID,
+    FORKED_SKILL_AGENT_ID,
+  ]);
+  expect(session?.steps.flatMap((item) => item.actions ?? []).map((action) => action.name)).toEqual(
+    ["Agent", "Skill"],
+  );
+  for (const [index, sidechain] of sidechains.entries()) {
+    const file = UNLINKED_SIDECHAINS[index] ?? "";
+    expect(sidechain.trajectory, file).toMatchObject({
+      parent_trajectory_id: UNLINKED_SESSION_ID,
+      parent_reason: "subagent",
+    });
+    expect(sidechain.trajectory.parent_action_id, file).toBeUndefined();
+    expect(sidechain.trajectory.parent_step_id, file).toBeUndefined();
+    expect(recordOfTrajectory(sidechain.trajectory)?.meta, file).toEqual(
+      JSON.parse(readFileSync(metaPathOf(file), "utf8")),
+    );
+  }
+  expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+});
+
+// The meta file's one typed key, held at the boundary by the schema's rule: the key absent is an unlinked meta,
+// which reads; a file that is no object, or names the key as anything but a string, refuses by name.
+test.each([
+  ["an array", "[]", "subagent meta must be object"],
+  [
+    "a number for its toolUseId",
+    '{"agentType":"general-purpose","toolUseId":7}',
+    "subagent meta toolUseId: must be string",
+  ],
+  [
+    "a null toolUseId",
+    '{"agentType":"general-purpose","toolUseId":null}',
+    "subagent meta toolUseId: must be string",
+  ],
+])("a meta file holding %s refuses by name", async (_name, text, reason) => {
+  await withScratch(async (home) => {
+    cpSync(UNLINKED_HOME, home, { recursive: true });
+    const sidechain = join(home, relative(UNLINKED_HOME, UNLINKED_SIDECHAINS[1] ?? ""));
+    writeFileSync(metaPathOf(sidechain), text);
+    await expect(
+      readSession(join(home, relative(UNLINKED_HOME, UNLINKED_SESSION))),
+    ).rejects.toThrow(reason);
   });
 });

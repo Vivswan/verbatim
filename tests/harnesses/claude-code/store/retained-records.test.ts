@@ -128,7 +128,7 @@ const BLOCK_ATTACHMENT = { step: 3 } as const;
 const RESULT = { action: [6, 0] } as const;
 const SIDECHAIN = { sidechain: 1 } as const;
 const ROW_KINDS = JSON.stringify([...CHAIN_KINDS]);
-const SIDE_ROW_KINDS = JSON.stringify([...SIDE_KINDS]);
+const ALL_ROW_KINDS = JSON.stringify([...CHAIN_KINDS, ...SIDE_KINDS]);
 
 // One case per field the writer reads off a record: the record and its entries, each entry's line, the whole rows
 // before it, its digest, its own row's kind and chain fields, and per kind the fields the writer rewrites.
@@ -169,12 +169,14 @@ const RECORD_CASES: RecordCase[] = [
     change: (record) => withEntry(record, (entry) => ({ ...entry, before: [5] })),
     fault: "entries[0].before[0]: must be object",
   },
+  // A chain row before an entry is a row off the chain (GAPS forked-chain), carried whole: a record's own row,
+  // which leaves its content to the step, is short of one.
   {
-    name: "a chain row among the rows before an entry",
+    name: "a chain row among the rows before an entry, short of its content",
     owner: PERSON,
     change: (record) =>
       withEntry(record, (entry) => ({ ...entry, before: [entry.row as JsonObject] })),
-    fault: `entries[0].before[0].type: must be one of ${SIDE_ROW_KINDS}`,
+    fault: "entries[0].before[0].message.content: a required property",
   },
   {
     name: "a shape row before an entry whose tools are no objects",
@@ -518,13 +520,13 @@ const RECORD_CASES: RecordCase[] = [
     name: "a sidechain record whose trailing row is no row",
     owner: SIDECHAIN,
     change: (record) => ({ ...record, after: [{ type: "note" }] }),
-    fault: `after[0].type: must be one of ${SIDE_ROW_KINDS}`,
+    fault: `after[0].type: must be one of ${ALL_ROW_KINDS}`,
   },
   {
-    name: "a sidechain record whose trailing row is a chain row",
+    name: "a sidechain record whose trailing row is a chain row short of its fields",
     owner: SIDECHAIN,
     change: (record) => ({ ...record, after: [{ type: "user" }] }),
-    fault: `after[0].type: must be one of ${SIDE_ROW_KINDS}`,
+    fault: "after[0].uuid: a required property",
   },
   {
     name: "a sidechain record whose meta is no object",

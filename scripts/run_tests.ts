@@ -1,33 +1,47 @@
 // Every test run goes through here, with HOME, the temp directory, and the XDG directories under a scratch directory
 // removed when it ends.
 // The unit tier's PATH is one scratch bin, so no unit test can reach a harness installed on the machine.
-// A run killed outright never reaches its cleanup, so each run starts by sweeping the homes of runs that are gone.
+// A run killed outright never reaches its cleanup, so each run starts by sweeping the homes of runs that are gone:
+// the launcher's pid gone, and the lock it held beside its home for the run's whole life takeable. A sweep in a PID
+// namespace of its own reads every pid as gone; a lock refreshed within its window it still reads as held.
 // The unit tier runs in CI as groups, one per prefix GROUP_PATH_PREFIXES names (a harness's folder, or one whose builds
 // would hold the gate alone) and core for every other file; a group's files go to `bun test` as a list, so each file
 // runs in exactly one group.
+// Under VERBATIM_TEST_CAP_SCALE, bun's default per-test cap is raised by the same scale as the files' own caps. The
+// variable is read once here (tests/helpers/host/constants.ts, which refuses an invalid value) and the resolved scale
+// goes to the test process under the same name, so an env file bun loads for that process cannot split the two.
 
+import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
+  lstatSync,
   mkdirSync,
-  mkdtempDisposableSync,
   readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { Subprocess } from "bun";
+import { lockSync } from "proper-lockfile";
 import which from "which";
 import { HARNESSES } from "../src/harnesses/contract/registry.ts";
+import { CAP_SCALE, SCALE_VARIABLE, scaled } from "../tests/helpers/host/constants.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";
 const TIER_MARK = "VERBATIM_TEST_TIER";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
+// bun's own per-test cap, which --timeout replaces for the files that set none; a file's setDefaultTimeout wins over both.
+const BUN_DEFAULT_TIMEOUT = 5_000;
+// At 1 bun keeps its own default.
+const TIMEOUT_ARGS: readonly string[] =
+  CAP_SCALE === 1 ? [] : ["--timeout", String(scaled(BUN_DEFAULT_TIMEOUT))];
 // The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
 // rmdir through the same PATH, so a host that can mount shows it in the unit tier. mkfifo makes the FIFO destination
-// the staged write's tests hand to a reader.
+// the staged write's tests hand to a reader. taskset pins the CLI to one host thread for the one-permit build.
 const UNIT_TOOLS = [
   "node",
   "git",
@@ -44,9 +58,20 @@ const UNIT_TOOLS = [
   "umount",
   "rmdir",
   "mkfifo",
+  "taskset",
 ];
 const HOME_PREFIX = "verbatim-test-home-";
-const HOME_NAME = new RegExp(`^${HOME_PREFIX}([1-9]\\d*)-[A-Za-z0-9]{6}$`);
+
+// A home's name: the prefix, the owning launcher's pid, a dash, and the six hex characters drawn at the launch.
+const HOME_NAME = new RegExp(`^${HOME_PREFIX}[1-9]\\d*-[0-9a-f]{6}$`);
+
+// proper-lockfile's default lock path is the locked path with this suffix, so a home's lock stands beside it.
+const LOCK_SUFFIX = ".lock";
+
+// The hold on a home for its run, its window wide enough for a launcher starved of its event loop under load.
+const HOME_LOCK = { realpath: false, stale: 60_000, update: 15_000 };
+
+const SEPARATOR = Buffer.from(sep);
 const GROUP_FLAG = "--group";
 const TESTS_FOLDER = "tests";
 const E2E_FOLDER = "tests/e2e/";
@@ -151,15 +176,81 @@ function isGone(pid: number): boolean {
   }
 }
 
-// A home's name carries the pid of the launcher that owns it, in the exact shape mkdtemp makes of HOME_PREFIX:
-// the pid, a dash, and six random characters. A pid reused by an unrelated process keeps that one home until the
-// run after it.
-function sweepStaleHomes(root: string): void {
+/** The lock on `home`, held until disposed; throws ELOCKED when another launcher holds it fresh. */
+function heldHome(home: string): Disposable {
+  const release = lockSync(home, HOME_LOCK);
+
+  return { [Symbol.dispose]: release };
+}
+
+// The homes under root whose owners read as gone, named once each whether the home, its lock, or both stand there.
+// A pid reused by an unrelated process keeps that one home until the run after it.
+function staleHomes(root: string): string[] {
+  const homes = new Set<string>();
   for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const owner = HOME_NAME.exec(entry.name)?.[1];
-    if (owner === undefined || !entry.isDirectory() || !isGone(Number(owner))) continue;
-    rmSync(join(root, entry.name), { recursive: true, force: true });
+    const name = entry.name;
+    const home = name.endsWith(LOCK_SUFFIX) ? name.slice(0, -LOCK_SUFFIX.length) : name;
+    if (!HOME_NAME.test(home) || !entry.isDirectory()) continue;
+    if (isGone(Number.parseInt(home.slice(HOME_PREFIX.length), 10))) homes.add(join(root, home));
   }
+
+  return [...homes];
+}
+
+// rmSync refuses a directory that lost its owner's write or execute bit (a read-only-sandbox test that died
+// mid-run leaves one), so every directory under a stale home gets u+rwx on the way down, each before it is read.
+// Names stay the bytes the kernel has: one outside UTF-8 read as text is another name, of a path that is not there.
+// Not rimraf, whose POSIX removal changes no mode, nor chmodr, which reads a directory before it changes its mode:
+// each throws EACCES on a mode-000 subdirectory.
+function makeRemovable(dir: Buffer): void {
+  chmodSync(dir, 0o700);
+  for (const name of readdirSync(dir, { encoding: "buffer" })) {
+    const path = Buffer.concat([dir, SEPARATOR, name]);
+    if (lstatSync(path).isDirectory()) makeRemovable(path);
+  }
+}
+
+// Whether a home is there: ENOENT alone says it is not. A lookup refused for another reason (a parent without the
+// owner's search bit) says nothing, and the home's own error stands; existsSync would answer false to both.
+function isThere(home: string): boolean {
+  try {
+    return lstatSync(home, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+// A home that will not go is named on stderr and left, a lone lock the same, and the run goes on. ELOCKED is a live
+// launcher's lock, held fresh where its pid read as gone, and nothing is said. ENOENT under a home this launcher
+// listed, or a home and its lock both gone by the time the error is read, is another launcher sweeping the same
+// home at once: that one names what it leaves. A lock with no home beside it is a launcher killed between the two;
+// the release takes it.
+function removeStaleHome(home: string): void {
+  try {
+    using _held = heldHome(home);
+    if (!isThere(home)) return;
+    makeRemovable(Buffer.from(home));
+    rmSync(home, { recursive: true, force: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const gone = !isThere(home) && !isThere(`${home}${LOCK_SUFFIX}`);
+    if (code === "ELOCKED" || code === "ENOENT" || gone) return;
+
+    process.stderr.write(`stale home ${home} left behind: ${String(error)}\n`);
+  }
+}
+
+/** Removes every home under `root` whose launcher is gone; one that stays is named on stderr with its error. */
+export function sweepStaleHomes(root: string): void {
+  for (const home of staleHomes(root)) removeStaleHome(home);
+}
+
+// The home at `path`, removed on dispose. Not mkdtemp, which names a home only once it stands: the lock is taken on
+// the name first, so no sweep reads a home without its lock.
+function madeHome(path: string): Disposable {
+  mkdirSync(path, { mode: 0o700 });
+
+  return { [Symbol.dispose]: () => rmSync(path, { recursive: true, force: true }) };
 }
 
 /** The unit tier's whole PATH: one scratch bin holding the running bun and the UNIT_TOOLS found on the host. */
@@ -195,13 +286,17 @@ function launcherEnv(home: string, tier: "unit" | "e2e"): Record<string, string>
     PATH: tier === "unit" ? unitPath(home) : (process.env.PATH ?? ""),
     [LAUNCHER_MARK]: "1",
     [TIER_MARK]: tier,
+    // The scale as resolved here wins over any env file bun loads for the test process.
+    [SCALE_VARIABLE]: String(CAP_SCALE),
   });
 }
 
 async function runTests(run: Run): Promise<number> {
   sweepStaleHomes(tmpdir());
-  using home = mkdtempDisposableSync(join(tmpdir(), `${HOME_PREFIX}${process.pid}-`));
-  const files = run.group === undefined ? [] : groupArgs(run.group, home.path);
+  const home = join(tmpdir(), `${HOME_PREFIX}${process.pid}-${randomBytes(3).toString("hex")}`);
+  using _held = heldHome(home);
+  using _made = madeHome(home);
+  const files = run.group === undefined ? [] : groupArgs(run.group, home);
   let child: Subprocess | undefined;
   const forward = (signal: NodeJS.Signals): void => {
     child?.kill(signal);
@@ -210,9 +305,9 @@ async function runTests(run: Run): Promise<number> {
   process.on("SIGINT", forward);
   process.on("SIGTERM", forward);
   try {
-    child = Bun.spawn([...run.command, ...run.args, ...files], {
+    child = Bun.spawn([...run.command, ...TIMEOUT_ARGS, ...run.args, ...files], {
       cwd: REPO_ROOT,
-      env: launcherEnv(home.path, run.tier),
+      env: launcherEnv(home, run.tier),
       stdio: ["inherit", "inherit", "inherit"],
     });
     return await child.exited;

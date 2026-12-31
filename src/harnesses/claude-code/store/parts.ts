@@ -5,8 +5,9 @@
 // forms they had.
 
 import { isDeepStrictEqual } from "node:util";
-import { differenceBy, isEmptyObject, omit, pickBy } from "es-toolkit";
+import { isEmptyObject, omit, pickBy, takeWhile } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
+import { markedContent } from "../../../atif/document/model.ts";
 import {
   type Action,
   type ContentPart,
@@ -317,14 +318,15 @@ export function blockOfPart(part: ContentPart, actions: readonly Action[], blobs
         );
       }
 
-      const block = {
+      // The harness fills a call block's `input` last, from the stream's deltas, so a key beside the four it
+      // builds (`caller` at 2.1.353) sits before it (GAPS store-fields).
+      return {
         type: "tool_use",
         id: action.action_id,
         name: action.name,
+        ...omit(payload.extras ?? {}, BUILT_KEYS.action),
         input: action.arguments ?? {},
-      };
-
-      return { ...payload.extras, ...block } as Block;
+      } as Block;
     }
     case "data":
       return part.data as Block;
@@ -363,20 +365,19 @@ export function injectedOf(step: Step): string | undefined {
     .find((kind) => kind !== undefined);
 }
 
-/** The blocks of one response: the parts in order, then a tool_use for every action no action part named. */
+/** The blocks of one response: the parts in order, then a tool_use for every call no part names (markedContent). */
 export function responseBlocks(step: Step, blobs: Blobs): Block[] {
   const actions = step.actions ?? [];
-  const parts = step.content ?? [];
-  const unnamed = differenceBy(
-    actions,
-    parts.filter((part) => part.type === "action"),
-    (item) => item.action_id,
-  );
 
-  return [
-    ...parts.map((part) => blockOfPart(part, actions, blobs)),
-    ...unnamed.map((action) =>
-      blockOfPart({ type: "action", action_id: action.action_id }, actions, blobs),
-    ),
-  ];
+  return markedContent(step).map((part) => blockOfPart(part, actions, blobs));
+}
+
+/**
+ * The head run of `tool_result` blocks of a user content opening with one: the results the reader folds into
+ * their calls, the one shape of a result row; none for a string, or a content opening with another block.
+ */
+export function headResultsOf(content: string | readonly Block[]): Block[] {
+  return typeof content === "string"
+    ? []
+    : takeWhile(content, (block) => block.type === "tool_result");
 }

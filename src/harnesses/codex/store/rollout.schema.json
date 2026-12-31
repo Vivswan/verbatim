@@ -1,18 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "codex-cli 0.179.0 rollout line",
-  "description": "One line of a rollout file as codex-cli 0.179.0 writes it: the census of the fields each line kind carries, the ones a conversion reads marked required; a line kind or an item kind outside the discriminators is one this plug-in has no shape for.",
+  "description": "One line of a rollout file as codex-cli 0.179.0 writes it: the census of the fields each line kind carries, the ones a conversion reads marked required; the item kinds are the sixteen rollout/src/policy.rs persists (should_persist_response_item at rust-v0.179.0); a line kind or an item kind outside the discriminators is one this plug-in has no shape for.",
   "$ref": "#/$defs/line",
   "$defs": {
     "line": {
       "type": "object",
-      "required": ["timestamp", "ordinal", "type", "payload"],
+      "required": ["timestamp", "type", "payload"],
       "properties": {
         "timestamp": {
           "type": "string"
         },
         "ordinal": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "type": {
           "type": "string"
@@ -206,7 +207,27 @@
               "type": "string"
             },
             "history_mode": {
-              "type": "string"
+              "type": "string",
+              "enum": ["legacy", "paginated"]
+            },
+            "history_base": {
+              "description": "Where the history continues from (Codex's HistoryPosition): the retained rollout's id, the first ordinal not retained, and the retained bytes; the reader follows it, the writer derives it.",
+              "type": "object",
+              "required": ["thread_id", "end_ordinal_exclusive", "end_byte_offset"],
+              "properties": {
+                "thread_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "end_ordinal_exclusive": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "end_byte_offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
             },
             "account_scoped": {
               "type": "boolean"
@@ -541,20 +562,103 @@
               "type": "string"
             }
           },
-          "if": {
-            "properties": {
-              "type": {
-                "const": "token_count"
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "token_count"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "$ref": "#/$defs/tokenCountEvent"
               }
             },
-            "required": ["type"]
-          },
-          "then": {
-            "$ref": "#/$defs/tokenCountEvent"
-          }
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": ["task_started", "turn_started", "task_complete", "turn_complete"]
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["turn_id"],
+                "properties": {
+                  "turn_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "turn_aborted"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["reason"],
+                "properties": {
+                  "turn_id": {
+                    "type": ["string", "null"]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": ["interrupted", "replaced", "review_ended", "budget_limited"]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "user_message"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["message"],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "thread_rolled_back"
+                  }
+                },
+                "required": ["type"]
+              },
+              "then": {
+                "required": ["num_turns"],
+                "properties": {
+                  "num_turns": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  }
+                }
+              }
+            }
+          ]
         },
         "metadata": false
-      }
+      },
+      "description": "An event the harness showed its UI; the events the replay reads (resumed/replay.ts) are held to their Rust structs' fields (protocol.rs): the turn events' ids in both spellings the decoder takes, an abort's reason, a user message's text, a rollback's u32 count."
     },
     "tokenUsageLine": {
       "type": "object",
@@ -835,13 +939,20 @@
           }
         },
         "content": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/reasoningTextPart"
-          }
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reasoningTextPart"
+              }
+            }
+          ]
         },
         "encrypted_content": {
-          "type": "string"
+          "type": ["string", "null"]
         }
       }
     },
@@ -914,7 +1025,31 @@
           "$ref": "#/$defs/additionalToolsItem"
         },
         {
+          "$ref": "#/$defs/localShellCallItem"
+        },
+        {
+          "$ref": "#/$defs/webSearchCallItem"
+        },
+        {
+          "$ref": "#/$defs/toolSearchCallItem"
+        },
+        {
+          "$ref": "#/$defs/toolSearchOutputItem"
+        },
+        {
+          "$ref": "#/$defs/imageGenerationCallItem"
+        },
+        {
+          "$ref": "#/$defs/compactionItem"
+        },
+        {
+          "$ref": "#/$defs/contextCompactionItem"
+        },
+        {
           "$ref": "#/$defs/configurationUpdateItem"
+        },
+        {
+          "$ref": "#/$defs/agentMessageItem"
         }
       ],
       "properties": {
@@ -1057,6 +1192,317 @@
         },
         "rate_limits": {
           "type": ["object", "null"]
+        }
+      }
+    },
+    "localShellCallItem": {
+      "type": "object",
+      "required": ["call_id", "status", "action"],
+      "properties": {
+        "type": {
+          "const": "local_shell_call"
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": ["string", "null"]
+        },
+        "status": {
+          "enum": ["completed", "in_progress", "incomplete"]
+        },
+        "encrypted_content": {
+          "type": "string"
+        },
+        "action": {
+          "$ref": "#/$defs/localShellAction"
+        }
+      }
+    },
+    "localShellAction": {
+      "type": "object",
+      "required": ["type", "command"],
+      "properties": {
+        "type": {
+          "const": "exec"
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "working_directory": {
+          "type": ["string", "null"]
+        },
+        "env": {
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "user": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "webSearchCallItem": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "web_search_call"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "encrypted_content": {
+          "type": "string"
+        },
+        "action": {
+          "$ref": "#/$defs/webSearchAction"
+        }
+      }
+    },
+    "webSearchAction": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "search"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "queries": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "open_page"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "find_in_page"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "toolSearchCallItem": {
+      "type": "object",
+      "required": ["execution", "arguments"],
+      "properties": {
+        "type": {
+          "const": "tool_search_call"
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": ["string", "null"]
+        },
+        "status": {
+          "type": "string"
+        },
+        "encrypted_content": {
+          "type": "string"
+        },
+        "execution": {
+          "type": "string"
+        },
+        "arguments": {}
+      }
+    },
+    "toolSearchOutputItem": {
+      "type": "object",
+      "required": ["status", "execution", "tools"],
+      "properties": {
+        "type": {
+          "const": "tool_search_output"
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": ["string", "null"]
+        },
+        "status": {
+          "type": "string"
+        },
+        "execution": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {}
+        }
+      }
+    },
+    "imageGenerationCallItem": {
+      "type": "object",
+      "required": ["status", "result"],
+      "properties": {
+        "type": {
+          "const": "image_generation_call"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "encrypted_content": {
+          "type": "string"
+        },
+        "revised_prompt": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        }
+      }
+    },
+    "compactionItem": {
+      "type": "object",
+      "required": ["encrypted_content"],
+      "properties": {
+        "type": {
+          "const": "compaction"
+        },
+        "id": {
+          "type": "string"
+        },
+        "encrypted_content": {
+          "type": "string"
+        }
+      }
+    },
+    "contextCompactionItem": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "context_compaction"
+        },
+        "id": {
+          "type": "string"
+        },
+        "encrypted_content": {
+          "type": "string"
+        }
+      }
+    },
+    "agentMessageItem": {
+      "type": "object",
+      "required": ["author", "recipient", "content"],
+      "properties": {
+        "type": {
+          "const": "agent_message"
+        },
+        "id": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "recipient": {
+          "type": "string"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/agentMessagePart"
+          }
+        }
+      }
+    },
+    "agentMessagePart": {
+      "type": "object",
+      "required": ["type"],
+      "discriminator": {
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "type": {
+              "const": "input_text"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["encrypted_content"],
+          "properties": {
+            "type": {
+              "const": "encrypted_content"
+            },
+            "encrypted_content": {
+              "type": "string"
+            }
+          }
+        }
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
         }
       }
     }

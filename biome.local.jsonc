@@ -38,9 +38,21 @@
       "path": "./biome/no_readline.grit",
       "includes": ["src/**"],
       "resolutionKind": "config"
+    },
+    {
+      "path": "./biome/no_literal_timeout.ts",
+      "includes": ["tests/**"],
+      "resolutionKind": "config"
     }
   ],
   "overrides": [
+    {
+      // A sidechain's meta fixture holds the harness's bytes, one line, which the store's round trip compares raw.
+      "includes": [
+        "tests/fixtures/sessions/claude-code/unlinked-sidechains/**/subagents/*.meta.json"
+      ],
+      "formatter": { "enabled": false }
+    },
     {
       "includes": ["src/**"],
       "linter": {

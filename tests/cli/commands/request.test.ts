@@ -6,14 +6,16 @@
 // from in silence would hand a caller a request built from more than the harness ever sees, so every mode refuses
 // as `to` does and the one flag drops and lists.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { existsSync, mkdtempDisposableSync } from "node:fs";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
+  EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
   READ_FILE_TOOL,
 } from "../../../src/harnesses/example/harness/records.ts";
@@ -40,8 +42,8 @@ import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { builtProfile, exampleBinary, exampleProfile } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { CLAIM, claimingAtif, measuredClaim } from "../../sandbox/process/fixtures.ts";
+import { fixture, nestedRootFile } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
-import { fixture, nestedRootFile } from "./commands.ts";
 
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
 // test's own cache: a real store whose refusal the with-image suite member meets, at the image's path.
@@ -497,8 +499,9 @@ test("--as neutral and --as anthropic print the same request in the two shapes; 
     messages: expect.any(Array),
   });
   expect(JSON.parse(anthropic.stdout)).toMatchObject({
-    model: "cli-other-model",
-    max_tokens: 1024,
+    path: "/v1/messages",
+    ...EXAMPLE_HEAD,
+    body: { model: "cli-other-model", max_tokens: 1024 },
   });
   expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
     role: "user",
@@ -570,7 +573,7 @@ test("--check with a planted difference in a message names the step beside it: t
 
   expect(check.code).toBe(1);
   expect(check.stdout).toContain(
-    "--- messages[2].content (the turn)\tderived\n+++ messages[2].content (the turn)\tlive\n",
+    "--- body.messages[2].content (the turn)\tderived\n+++ body.messages[2].content (the turn)\tlive\n",
   );
   expect(check.stdout).toContain("-Summarize everything.");
 });
@@ -610,12 +613,65 @@ test("an inexact profile refuses the derived request, names the open gap kinds, 
 
   expect(derived.code).toBe(2);
   expect(derived.stderr).toBe(
-    "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools; run with --live\n",
+    "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools (system: system differs; tools: tools differs); run with --live\n",
   );
   expect(live.code).toBe(0);
   // A dated line cannot take --live as it stands, so the way out names the flag to leave behind.
   expect(dated.code).toBe(2);
-  expect(dated.stderr).toEndWith("open gaps system, tools; run with --live, without --date\n");
+  expect(dated.stderr).toEndWith(
+    "open gaps system, tools (system: system differs; tools: tools differs); run with --live, without --date\n",
+  );
+});
+
+// The refusal at a version other than the verified one is where a caller went to GAPS.md for the version that
+// serves: it names the verified version after the open kinds, before the way out; the case above, at the verified
+// version itself, is the control that names none.
+test("an inexact profile of another version than the verified one refuses naming the verified version", async () => {
+  using cache = cacheScope();
+  await writeProfile(
+    cache.root,
+    exampleProfile({ ...exact, harness: { name: "example", version: "2.0.0" } }, ["system"]),
+  );
+
+  const derived = await verbatim(
+    "request",
+    "example@2.0.0",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+  );
+
+  expect(derived.code).toBe(2);
+  expect(derived.stderr).toBe(
+    "verbatim request: the derived request is off for example@2.0.0: open gaps system (system: system differs); the verified version is example@1.0.0; run with --live\n",
+  );
+});
+
+// With no binary and no version named, the settle refuses before anything is read: the line names the reference
+// form and the verified version, so the next command needs no page. The PATH holds the launcher alone, so no
+// shipped harness's binary is found, and the trajectory path is never opened.
+test("request with no version and no binary refuses naming the reference form and the verified version, before reading anything", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-request-no-binary-"));
+  const bin = join(scratch.path, "bin");
+  await mkdir(bin);
+  await symlink(process.execPath, join(bin, "bun"));
+  const plugin = claudeCodeHarness;
+
+  const outcome = await verbatimWith(
+    { PATH: bin },
+    "request",
+    plugin.name,
+    "--atif",
+    join(scratch.path, "absent.atif.jsonl"),
+    "--turn",
+    "Next.",
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toBe(
+    `verbatim request: no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.verifiedVersion}\n`,
+  );
 });
 
 test("--check on a profile forced inexact still runs both paths and prints the remainder, exit 1, where plain request refuses", async () => {
@@ -648,11 +704,11 @@ test("--check on a profile forced inexact still runs both paths and prints the r
 
   expect(check.code).toBe(1);
   expect(check.stdout).toContain(
-    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+    "--- body.system (the profile's prompt)\tderived\n+++ body.system (the profile's prompt)\tlive\n",
   );
   expect(check.stdout).toContain("Be brief.");
   expect(derived.code).toBe(2);
-  expect(derived.stderr).toContain("open gaps system; run with --live");
+  expect(derived.stderr).toContain("open gaps system (system: ");
 });
 
 test("a turn the harness answers with no model call: --live and --check refuse by name, and the derive refuses by name too, so the two agree", async () => {
@@ -692,7 +748,7 @@ test("--check with a derive that disagrees prints the wire diff, the prompt name
 
   expect(check.code).toBe(1);
   expect(check.stdout).toContain(
-    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+    "--- body.system (the profile's prompt)\tderived\n+++ body.system (the profile's prompt)\tlive\n",
   );
   expect(check.stdout).toContain("Be brief.");
 });
@@ -866,7 +922,7 @@ test.for(MODES)(
     expect(control.code).toBe(1);
     expect(refusedPaths(control.stderr)).toEqual([COMPACTION_COUNT]);
     expect(control.stderr).toEndWith(
-      "verbatim to: --drop-unsupported drops them and lists each dropped path\n",
+      "verbatim to: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
     );
     expect([outcome.code, outcome.stdout]).toEqual([1, ""]);
     expect(ownLines(outcome.stderr)).toBe(
@@ -916,9 +972,9 @@ test.for([
 );
 
 // A real plug-in's own words in another provider's shape: claude-code's derived request carries keys of the
-// Anthropic shape alone (cache_control among them), so `--as openai-chat` refuses them by path as `to` refuses a
-// field, and --drop-unsupported drops and lists them, the chat body carrying none; the live request takes the same
-// path through the same flag.
+// Anthropic shape alone (cache_control among them) and headers of its provider (anthropic-beta), so `--as
+// openai-chat` refuses them by path as `to` refuses a field, and --drop-unsupported drops and lists them, the chat
+// body and head carrying none; the live request takes the same path through the same flag.
 test("request claude-code --as openai-chat refuses the harness's own keys by path and, with --drop-unsupported, drops and lists them", async () => {
   // The profile under the model the foreign fixture names, the one a request on it reads.
   using cache = cacheScope();
@@ -939,36 +995,40 @@ test("request claude-code --as openai-chat refuses the harness's own keys by pat
   );
   expect(refusedPaths(refused.stderr).length).toBeGreaterThan(0);
   expect(refused.stderr).toEndWith(
-    "verbatim request: --drop-unsupported drops them and lists each dropped path\n",
+    "verbatim request: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
   );
   expect(dropped.code).toBe(0);
   expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(refused.stderr));
   expect(dropped.stdout).not.toContain("cache_control");
+  expect(dropped.stdout).not.toContain("anthropic-beta");
   expect(JSON.parse(dropped.stdout)).toMatchObject({
-    model: expect.any(String),
-    messages: expect.any(Array),
+    path: "/v1/chat/completions",
+    body: { model: expect.any(String), messages: expect.any(Array) },
   });
 });
 
 // The example's own request names nothing beyond the neutral fields, so its live request respelled for chat
 // carries the chat keys alone (its system prompt a system turn, its token limit max_completion_tokens, its tools
-// under function) and drops nothing, with no flag.
-test("request --live --as openai-chat prints the example's live request in the chat shape alone, dropping nothing", async () => {
-  const outcome = await verbatim(
-    "request",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--turn",
-    "Next.",
-    "--live",
-    "--as",
-    "openai-chat",
-  );
-  const body = JSON.parse(outcome.stdout);
+// under function); its head carries the API version header of its own provider, which the chat shape has no place
+// for, so that one header is refused by path and, with the flag, dropped and listed, the rest of the head kept.
+test("request --live --as openai-chat prints the example's live request in the chat shape alone, its provider's one header refused by path and dropped under the flag", async () => {
+  const line = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next.", "--live"];
+  const refused = await verbatim(...line, "--as", "openai-chat");
+  const outcome = await verbatim(...line, "--as", "openai-chat", "--drop-unsupported");
+  const printed = JSON.parse(outcome.stdout);
+  const { body } = printed;
 
-  expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([0, []]);
-  expect(outcome.stderr).not.toContain("--drop-unsupported");
+  expect([refused.code, refused.stdout]).toEqual([1, ""]);
+  expect(refusedPaths(refused.stderr)).toEqual(['headers["anthropic-version"]']);
+  expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([
+    0,
+    ['headers["anthropic-version"]'],
+  ]);
+  expect(printed).toMatchObject({
+    path: "/v1/chat/completions",
+    query: "",
+    headers: { "content-type": "application/json" },
+  });
   expect(Object.keys(body).sort()).toEqual(["max_completion_tokens", "messages", "model", "tools"]);
   expect(body.max_completion_tokens).toBe(EXAMPLE_MAX_TOKENS);
   expect(body.messages[0]).toEqual({ role: "system", content: expect.any(String) });
@@ -1005,7 +1065,7 @@ test("request claude-code --as openai-chat --drop-unsupported lists the store's 
     "--drop-unsupported",
   );
   const paths = droppedPaths(outcome.stderr);
-  const body = JSON.parse(outcome.stdout);
+  const { body } = JSON.parse(outcome.stdout);
 
   const stores = paths.filter((path) => path.startsWith("steps["));
 
@@ -1073,7 +1133,7 @@ test("request claude-code on the with-image member refuses the image's path as `
   expect([refused.code, refused.stdout]).toEqual([1, ""]);
   expect(refusedPaths(refused.stderr)).toEqual(refusedPaths(control.stderr));
   expect(refused.stderr).toEndWith(
-    "verbatim request: --drop-unsupported drops them and lists each dropped path\n",
+    "verbatim request: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
   );
   expect([dropped.code, dropped.stderr.includes("verbatim request: dropped")]).toEqual([0, true]);
   expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(control.stderr));

@@ -22,6 +22,7 @@ import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
 import { isPresent } from "../../src/shared/fs.ts";
 import { isRunning, type TempRoot, tempRoot } from "../../src/shared/temp.ts";
+import { scaled } from "../helpers/host/constants.ts";
 import {
   byteNamesTaken,
   listed,
@@ -42,7 +43,9 @@ const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 // outside execa's own cleanup, so only the module's stop ends it; no root but a registered inner process of this
 // module's own, with execa's cleanup on, holding a root of its own, as the sandbox's driver holds its harness.
 const STATES = ["idle", "subprocess", "driver"] as const;
-const POLL = { interval: 20, timeout: 2000 };
+// A wait on a child's own event: a pid file left, a stopped process gone. A loaded box schedules the child late, so
+// the deadline scales with the run's caps.
+const POLL = { interval: 20, timeout: scaled(2000) };
 const PIDFILE = "grandchild.pid";
 // What a TMPDIR of each spelling gives: a root under the directory as the kernel resolves it, or a refusal, since a
 // resolved name outside UTF-8 has no text for the consumers that join a root's path.
@@ -193,14 +196,15 @@ for (const runtime of RUNTIMES) {
     await expect.poll(() => !isRunning(grandchild), POLL).toBe(true);
   });
 
-  // A descendant that outlived its command would write on after the command's writer is forgotten.
+  // A descendant that outlived its command would write on after the command's writer is forgotten. The stop's
+  // signal lands when the grandchild is next scheduled, so its death is polled.
   test(`under ${runtime}, a grandchild that outlived its command is stopped when the command settles, so a signal before the root's disposal still removes the root`, async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
     await using child = start(runtime, scratch.path, "outlived");
     const root = await firstLine(child.stdout);
     const grandchild = await grandchildPid(scratch.path);
     expect(existsSync(root)).toBe(true);
-    expect(isRunning(grandchild)).toBe(false);
+    await expect.poll(() => !isRunning(grandchild), POLL).toBe(true);
 
     child.kill("SIGTERM");
     await child.exited;

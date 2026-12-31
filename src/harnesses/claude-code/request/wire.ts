@@ -3,13 +3,19 @@
 // adjacent user pieces merge into one message with a newline between touching texts and the tool results first,
 // one assistant message per response, and after a compaction the summary with what the boundary preserved spliced
 // at its anchor. Where a system-side reminder goes depends on the model the harness runs under (the profile's turn
-// body shows which): under one layout it stands apart and the system turn goes after the user message; under the
-// other a turn's reminders of both sides form one list of wrapped blocks before the row's text, with no newline
-// among them, and one after a tool result rides inside that result's content. Each message names the step it
-// renders, and a block another step or the derive holds names that step and part. A trajectory that came from this
-// store also carries the harness's own request index, read here for the system blocks and tools its last request named.
+// body shows which): under the system turns it stands apart and the system turn goes after the user message, its
+// pieces bare or each in a reminder; under the reminders layout a turn's reminders of both sides form one list of
+// wrapped blocks before the row's text, with no newline among them, and one after a tool result rides inside that
+// result's content. A tool result holding tool references goes with the references the run has and the harness's
+// loaded text after the message's results, a reminder after it then a block of its own after the text. A tool result
+// the harness's own run left pending under an uncommitted max-turns stop takes the next turn into its message, the
+// turn's reminder rows inside the result's content. Each message names the step it renders, and a block another
+// step or the derive holds names that step and part. Under the system turns the per-turn control rides on the system message after a
+// user message where a turn's effort begins or changes (GAPS `per-turn-control`), placed here so the derive's
+// request and the writer's answerable forms carry it alike.
 
 import { constants } from "node:buffer";
+import { createHash } from "node:crypto";
 import { partition } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
@@ -22,16 +28,14 @@ import type {
 import { callsOrigin, type Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
-  type ApiRequestRow,
-  type ApiRequestShapeRow,
   type Block,
   HARNESS_NAME,
   NOTICE_KIND,
   type RenderedRole,
-  type StoreRow,
+  SYNTHETIC_KIND,
 } from "../harness/records.ts";
-import { sideRowsOf } from "../session/unsupported.ts";
 import { resultBlock } from "../session/write.ts";
+import type { HashedMessage } from "../store/hash.ts";
 import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
 import {
   isNoticeStep,
@@ -45,22 +49,54 @@ import {
   tailOf,
   turnRowOf,
 } from "../store/retained.ts";
-import { autoModeRulesText, reminder, unwrapped } from "./blocks.ts";
+import { autoModeRulesText, opensReminder, reminder, unwrapped } from "./blocks.ts";
+import {
+  cappedEffort,
+  exceedsCap,
+  isMaxEffort,
+  type RequestSettings,
+  refusedBy,
+} from "./settings.ts";
 
 const TEXT = "text";
 const TOOL_RESULT = "tool_result";
 const TOOL_USE = "tool_use";
 const SYSTEM_TURN_JOINER = "\n\n";
 
+// The billing header's version suffix: a sha256 over this salt, which the 2.1.353 binary carries, three characters
+// of the conversation's first message, and the version, cut to three hex digits (GAPS `billing-suffix`).
+const BILLING_SALT = "59cf53e54c78";
+const BILLING_CHARS = [4, 7, 20] as const;
+const BILLING_PAD = "0";
+const BILLING_SUFFIX_LENGTH = 3;
+const BILLING_VERSION = /(cc_version=)(\d+\.\d+\.\d+)\.[0-9a-f]+;/;
+
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
+
+/** The per-turn control's key on a system message, an object with the turn's `effort`, under the 5-5 strings and fable. */
+export const CONTROL_KEY = "output_config";
+
+const CONTROL_ORIGIN: Origin = { from: "injected", kind: "output-config" };
 const NO_RESPONSE = "No response requested.";
-// The one attachment row the harness keeps unrendered in the file and renders when it sends the row's message.
+// An attachment row the harness keeps unrendered in the file and renders when it sends the row's message
+// (renderedAtRequest); the queued command below is the other.
 const AUTO_MODE_RULES_KIND = "auto_mode_rules";
+// The reminder the harness sends once (GAPS `batching-reminder`): its row follows the budget row after a tool
+// result's, rendering nothing, and its text went out as the last block of that system turn in the one request made
+// right after those results; a later request, a resume included, sends the turn without it.
+const BATCHING_REMINDER_KIND = "batching_reminder_sent";
 // The note a compaction leaves per file read before it: the one reminder the harness joins to a note before it with
 // the seam newline (the after-compaction suite; a session with two such rows before a session_context row).
 const FILE_REFERENCE_KIND = "compact_file_reference";
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
+// A queued command the harness kept unrendered renders at request time under the heading its nested flag picks: a
+// command the harness queued itself, or one the person typed while the model worked (GAPS attachment-meta).
+const QUEUED_COMMAND_KIND = "queued_command";
+const QUEUED_META_HEADING = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n";
+const QUEUED_PERSON_HEADING = "The user sent a new message while you were working:\n";
+const QUEUED_PERSON_TRAILER =
+  "\n\nThis is how Claude Code surfaces messages the user sends mid-turn \u2014 within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.";
 // The rows the harness writes around a slash command in the user's voice, each a sequence of wrapped elements and
 // nothing else (measured on /compact: the caveat, the command with its message and args, the output); its resume
 // never answers them.
@@ -69,24 +105,59 @@ const COMMAND_ROWS = [
   rowPattern(["command-name", "command-message", "command-args"]),
   rowPattern(["local-command-stdout"]),
 ];
+// A tool result holding tool references (ToolSearch's), as the harness sends it (GAPS `tool-reference-result`): a
+// reference naming a tool the run lacks goes, a result emptied that way says so in one text, and the loaded text
+// follows the message's results, one per result still referencing a tool.
+const TOOL_REFERENCE = "tool_reference";
+const TOOL_LOADED = "Tool loaded.";
+const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
+const TOOL_LOADED_ORIGIN: Origin = { from: "injected", kind: "tool-loaded" };
+// The row the harness writes when its `-p` run hits its turn limit, and the flag that tells an exit it committed
+// from one it did not: under the latter the results before the row never went out, so the resume joins the next
+// turn to their message with no response of its own between (GAPS `max-turns-stop`).
+const MAX_TURNS_KIND = "max_turns_reached";
+const EXIT_COMMITTED = "exitCommitted";
 
 /**
- * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it as a
- * `system` message after the user message; `reminders` sends it as a wrapped block of the user message, the way
- * the harness announces context to a model it sends no system turns to.
+ * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it bare in a
+ * `system` message after the user message; `wrapped-system-turns` sends it there inside a reminder wrapper, as
+ * claude-sonnet-5 draws it; `reminders` sends it as a wrapped block of the user message, the way the harness
+ * announces context to a model it sends no system turns to.
  */
-export const LAYOUTS = ["system-turns", "reminders"] as const;
+const LAYOUTS = ["system-turns", "wrapped-system-turns", "reminders"] as const;
 
-/** One of the two layouts, the roster above being the one list a reader covering both walks. */
+/** One of the three layouts; `layoutOf` reads a body's, and every composition is under the one its profile shows. */
 export type Layout = (typeof LAYOUTS)[number];
 
-/** The layout a captured turn body shows: a `system` message among its messages means the harness sends system turns under that model. */
-export function layoutOf(body: JsonObject): Layout {
-  const messages = Array.isArray(body.messages) ? body.messages : [];
+/**
+ * The tools the harness has when it composes, which a result's tool references are held to: the names a resume
+ * has under the model string and the settings, or `all`, every tool the session's results reference, which its own
+ * run had when it wrote its request index.
+ */
+export type Tools = ReadonlySet<string> | "all";
 
-  return messages.some((message) => isJsonObject(message) && message.role === SYSTEM_ROLE)
-    ? "system-turns"
-    : "reminders";
+/** The messages a captured body holds, a bare string content lifted to one text block as the Messages API reads it. */
+export function bodyMessages(body: JsonObject): WireMessage[] {
+  if (!Array.isArray(body.messages)) return [];
+
+  return body.messages.filter(isJsonObject).map((message) => ({
+    role: message.role as WireMessage["role"],
+    content:
+      typeof message.content === "string"
+        ? [{ type: TEXT, text: message.content }]
+        : ((message.content ?? []) as Block[]),
+  }));
+}
+
+/** The layout a captured turn body's messages show: a `system` message among them means the harness sends system turns under that model, and the first one's first text opening as a reminder means it wraps each piece there. */
+export function layoutOf(messages: readonly WireMessage[]): Layout {
+  const systemTurn = messages.find((message) => message.role === SYSTEM_ROLE);
+  if (systemTurn === undefined) return "reminders";
+  const first = systemTurn.content[0]?.text;
+
+  return typeof first === "string" && opensReminder(first)
+    ? "wrapped-system-turns"
+    : "system-turns";
 }
 
 /** One message as the Messages API takes it; `role` may be `system` under the beta the harness sends with. */
@@ -102,17 +173,21 @@ export interface WireMessage {
 export interface ComposedMessage extends WireMessage {
   readonly origin: Origin;
   readonly blockOrigins: readonly (Origin | undefined)[];
+
+  /** The blocks the harness appended to the message in the one request made right after its rows and sends on no later request (the batching reminder's text); absent where it sent none. */
+  readonly sentOnce?: readonly [Block, ...Block[]];
+
+  /** The per-turn control the harness put on the message under `CONTROL_KEY`, where its profile shows one and the turn's effort begins or changes; absent otherwise. */
+  readonly control?: JsonValue;
 }
 
-/** The harness's request index as a trajectory carries it: every request and shape row, in file order. */
-export interface RequestIndex {
-  readonly requests: readonly ApiRequestRow[];
-  readonly shapes: ReadonlyMap<string, ApiRequestShapeRow>;
-}
-
-/** One reminder row the harness attaches to a turn: the fragments it renders, on the side the row would name, each naming the kind the derive put in. */
+/**
+ * One reminder the harness attaches to a turn: the fragments it renders, each naming the kind the derive put in,
+ * and where the harness puts them: a row of its own on the user or the system side, or `prompt`, a block of the
+ * turn's own message (the attribution, the probe's other reminders), which never folds into a pending result.
+ */
 export interface TurnAttachment {
-  readonly side: "user" | "system";
+  readonly side: Exclude<PieceSide, null>;
   readonly blocks: readonly Block[];
   readonly origins: readonly Origin[];
 }
@@ -124,12 +199,13 @@ export interface TurnItems {
   readonly attachments: readonly TurnAttachment[];
 }
 
-/** One piece of the conversation in chain order: a row's message, an attachment, or a response. */
-interface Item {
-  readonly kind: "user" | "results" | "assistant" | "attachment";
+/** Where a piece goes: the user or the system side, `prompt` for a block of the turn's own message, `null` for one the harness does not send. */
+type PieceSide = RenderedRole | "prompt";
 
-  /** An attachment's side; `null` for one the harness did not send. */
-  readonly side: RenderedRole;
+/** What every piece of the conversation carries, in chain order: a row's message, an attachment, or a response. */
+interface ItemFields {
+  /** An attachment's side, `prompt` for a block of the turn's own message, `null` for one the harness did not send. */
+  readonly side: PieceSide;
   readonly blocks: readonly Block[];
 
   /** What the piece renders, the message's origin where the piece owns the message it ends up in. */
@@ -151,19 +227,43 @@ interface Item {
   /** A response that made a call, answered or not, which a compaction's request counts its rounds by. */
   readonly called: boolean;
 
+  /** A turn read from the blocks after a result row's results, which a boundary keeps or leaves behind with the result. */
+  readonly tail: boolean;
+
+  /** An uncommitted max-turns stop row, under which the results before it never went out. */
+  readonly stop: boolean;
+}
+
+/** A row's message or a response, which the harness normalizes into the messages. */
+interface MessageItem extends ItemFields {
+  readonly kind: "user" | "results" | "assistant";
+}
+
+/** An attachment on its row's side, with what only an attachment can be. */
+interface AttachmentItem extends ItemFields {
+  readonly kind: "attachment";
+
   /** A compaction's file-reference note, which takes the seam newline from a note before it. */
   readonly reference: boolean;
 
-  /** A turn read from the blocks after a result row's results, which a boundary keeps or leaves behind with the result. */
-  readonly tail: boolean;
+  /** A piece the harness sent in the one request made right after its row and sends on no later request: the batching reminder's text. */
+  readonly sentOnce: boolean;
 }
+
+/** One piece of the conversation in chain order. */
+type Item = MessageItem | AttachmentItem;
 
 /** One message as the harness normalized it, with the rows behind it. */
 interface Composed {
   readonly message: ComposedMessage;
   readonly rows: ReadonlySet<string>;
   readonly owner: boolean;
-  readonly awaited: boolean;
+
+  /** How many of the message's leading blocks are reminder rows' texts, which the harness folds into a tool result they join; a row's message, the turn's, a block of the turn's own, and a reminder carrying more than text never fold. */
+  readonly folds: number;
+
+  /** Whether the seam newline a text put on the last of those blocks is there, which a fold takes back with them. */
+  readonly seamedPrefix: boolean;
 
   /** Whether the message opens with a piece that takes the seam newline from a text before it: a row's text or the turn's, never a reminder. */
   readonly seamed: boolean;
@@ -230,28 +330,46 @@ function mergedOrigin(origin: Origin, blocks: readonly Block[]): Origin {
   return origin.from === "action" ? responseOrigin(origin.step, blocks) : origin;
 }
 
-// Two user contents meet with a newline on the earlier side where text touches text, so neither's opening changes.
+// Whether two user contents meet text to text, where the seam newline goes on the earlier side.
+function meetAsText(a: readonly Originated[], b: readonly Originated[]): boolean {
+  const last = a.at(-1);
+
+  return (
+    last?.block.type === TEXT && b[0]?.block.type === TEXT && typeof last.block.text === "string"
+  );
+}
+
+// Two user contents joined with the seam newline on the earlier side, so neither's opening changes.
 function joinedAtSeam(a: readonly Originated[], b: readonly Originated[]): Originated[] {
   const last = a.at(-1);
-  const first = b[0];
-  if (
-    last?.block.type === TEXT &&
-    first?.block.type === TEXT &&
-    typeof last.block.text === "string"
-  ) {
-    return [
-      ...a.slice(0, -1),
-      { ...last, block: { ...last.block, text: `${last.block.text}\n` } },
-      ...b,
-    ];
-  }
+  if (last === undefined) return [...b];
 
-  return [...a, ...b];
+  return [
+    ...a.slice(0, -1),
+    { ...last, block: { ...last.block, text: `${last.block.text}\n` } },
+    ...b,
+  ];
 }
 
 // Tool results go first in a user message, as the API wants them right after their calls.
 function hoisted(blocks: readonly Originated[]): Originated[] {
   return partition(blocks, (entry) => entry.block.type === TOOL_RESULT).flat();
+}
+
+// A response's tool_use blocks go after its other blocks, each group in block order, as the harness renders a
+// stored response on resume, from one row or one per row (GAPS response-block-order); the file keeps block order.
+function callsLast(blocks: readonly Block[]): Block[] {
+  return partition(blocks, (block) => block.type !== TOOL_USE).flat();
+}
+
+// A reminder row's piece of texts alone, which the harness folds into a tool result it joins; a block of the turn's
+// own message, and a reminder carrying an image, merge as blocks (the latter unmeasured, kept as before).
+function isFoldable(item: Item): boolean {
+  return (
+    item.kind === "attachment" &&
+    item.side !== "prompt" &&
+    item.blocks.every((block) => block.type === TEXT && typeof block.text === "string")
+  );
 }
 
 // The message `b` merged onto `a`, as the harness merges two adjacent user messages: the first row of the two
@@ -265,9 +383,15 @@ function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
     originated(item.message).map((entry) =>
       item === named ? entry : { ...entry, origin: entry.origin ?? item.message.origin },
     );
-  const met = seam ? joinedAtSeam(blocksOf(a), blocksOf(b)) : [...blocksOf(a), ...blocksOf(b)];
+  const seamed = seam && meetAsText(blocksOf(a), blocksOf(b));
+  const met = seamed ? joinedAtSeam(blocksOf(a), blocksOf(b)) : [...blocksOf(a), ...blocksOf(b)];
   const blocks = hoisted(met);
   const content = blocks.map((entry) => entry.block);
+  // The foldable prefix grows while `a` is reminder rows alone; a seam put on its last block then is the fold's to
+  // take back, one `b` carries stays `b`'s.
+  const whole = a.folds === a.message.content.length;
+  let seamedPrefix = a.seamedPrefix;
+  if (whole) seamedPrefix = b.folds === 0 ? seamed : b.seamedPrefix;
 
   return {
     message: {
@@ -278,20 +402,29 @@ function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
     },
     rows: new Set([...a.rows, ...b.rows]),
     owner: a.owner || b.owner,
-    awaited: b.owner ? b.awaited : a.awaited,
+    folds: whole ? a.folds + b.folds : a.folds,
+    seamedPrefix,
     seamed: a.seamed,
     tailReference: b.tailReference,
   };
 }
 
+// A sent-once piece composes to no content, since no later request carries it, its blocks held for the one that did.
 function composedOf(item: Item, role: WireMessage["role"]): Composed {
+  const [first, ...rest] = item.blocks;
+  const message: ComposedMessage =
+    item.kind === "attachment" && item.sentOnce && first !== undefined
+      ? { role, content: [], origin: item.origin, blockOrigins: [], sentOnce: [first, ...rest] }
+      : { role, content: item.blocks, origin: item.origin, blockOrigins: item.blockOrigins };
+
   return {
-    message: { role, content: item.blocks, origin: item.origin, blockOrigins: item.blockOrigins },
+    message,
     rows: new Set(item.rows),
     owner: item.owner,
-    awaited: item.awaited,
+    folds: isFoldable(item) ? item.blocks.length : 0,
+    seamedPrefix: false,
     seamed: item.kind !== "attachment",
-    tailReference: item.reference,
+    tailReference: item.kind === "attachment" && item.reference,
   };
 }
 
@@ -322,16 +455,23 @@ function wrappedBlock(block: Block): Block {
     : block;
 }
 
-// A system-side piece, its blocks already wrapped, folded into the tool result it follows, as the reminders layout
-// sends a budget reminder: its text after a blank line at the end of the last result's content, the content's
-// trailing whitespace gone; a result with block content takes a text block.
-function foldedIntoResult(last: Composed, item: Item): Composed {
+// The piece's leading reminder texts, already wrapped, folded into the tool result it joins, as the harness sends a
+// budget reminder under the reminders layout and a turn's rows joining a pending result under either (GAPS
+// `max-turns-stop`): each after a blank line at the end of the last result's content, the content's trailing
+// whitespace gone; a result with block content takes a text block. What follows them (the turn's own blocks) merges
+// after the result as blocks, where no text precedes it to take a seam newline.
+function foldedIntoResult(last: Composed, piece: Composed): Composed {
   const blocks = originated(last.message);
   const result = blocks.at(-1);
   if (result === undefined) return last;
-  const text = joined(
-    item.blocks.flatMap((block) => (typeof block.text === "string" ? [block.text] : [])),
-  );
+  const texts = piece.message.content
+    .slice(0, piece.folds)
+    .flatMap((block) => (typeof block.text === "string" ? [block.text] : []));
+  // The seam newline the turn's text put on the last reminder before it goes with the fold: the text then follows
+  // the result, which takes none (measured under fable with the notice alone before the text).
+  const seam = texts.at(-1);
+  if (piece.seamedPrefix && seam !== undefined) texts[texts.length - 1] = seam.slice(0, -1);
+  const text = joined(texts);
   const content = result.block.content;
   const folded: Block =
     typeof content === "string"
@@ -341,16 +481,40 @@ function foldedIntoResult(last: Composed, item: Item): Composed {
           content: [...((content ?? []) as Block[]), { type: TEXT, text }] as unknown as JsonValue,
         };
   const kept = [...blocks.slice(0, -1), { ...result, block: folded }];
-
-  return {
+  const whole: Composed = {
     ...last,
     message: {
       ...last.message,
       content: kept.map((entry) => entry.block),
       blockOrigins: kept.map((entry) => entry.origin),
     },
-    rows: new Set([...last.rows, ...item.rows]),
+    rows: new Set([...last.rows, ...piece.rows]),
   };
+  if (piece.folds === piece.message.content.length) return whole;
+
+  const rest: Composed = {
+    ...piece,
+    message: {
+      ...piece.message,
+      content: piece.message.content.slice(piece.folds),
+      blockOrigins: piece.message.blockOrigins.slice(piece.folds),
+    },
+    folds: 0,
+    seamedPrefix: false,
+  };
+
+  return mergedUser(whole, rest, false);
+}
+
+// A user piece joined to the user message before it: one opening with reminder rows onto a message ending in a
+// tool result puts them inside that result's content; anything else merges as blocks, with the seam newline where
+// `seam`.
+function joinedUser(last: Composed, piece: Composed, seam: boolean): Composed {
+  if (piece.folds > 0 && last.message.content.at(-1)?.type === TOOL_RESULT) {
+    return foldedIntoResult(last, piece);
+  }
+
+  return mergedUser(last, piece, seam);
 }
 
 // A piece as the reminders layout sends it: a system-side reminder's blocks wrapped, anything else as it is.
@@ -360,23 +524,16 @@ function asReminderPiece(item: Item): Item {
     : item;
 }
 
-// How a piece joins the user message before it under the reminders layout: a reminder of either side as blocks
-// with no newline, a system-side one after a tool result inside that result, a row's text with the newline at the seam.
-function joinedAsReminder(last: Composed, piece: Item): Composed {
-  if (piece.kind !== "attachment") return mergedUser(last, composedOf(piece, "user"), true);
-  if (piece.side === "system" && last.message.content.at(-1)?.type === TOOL_RESULT) {
-    return foldedIntoResult(last, piece);
-  }
-
-  return mergedUser(last, composedOf(piece, "user"), false);
-}
-
-// The walk under the reminders layout: every piece but a response joins the user message before it, and a
-// response stands on its own.
+// The walk under the reminders layout: every piece but a response joins the user message before it (a reminder of
+// either side as blocks with no newline, after a tool result inside that result, after a result's loaded text a
+// block of its own, the budget under sonnet-4-5; a row's text with the newline at the seam), and a response stands
+// on its own.
+// A sent-once piece joins nothing: no string under this layout drew one (GAPS `batching-reminder`), so where it
+// would have gone is unmeasured.
 function walkedAsReminders(items: readonly Item[]): Composed[] {
   const out: Composed[] = [];
   for (const item of items) {
-    if (sendsNothing(item)) continue;
+    if (sendsNothing(item) || (item.kind === "attachment" && item.sentOnce)) continue;
 
     const piece = asReminderPiece(item);
     const last = out.at(-1);
@@ -385,7 +542,7 @@ function walkedAsReminders(items: readonly Item[]): Composed[] {
       continue;
     }
 
-    out[out.length - 1] = joinedAsReminder(last, piece);
+    out[out.length - 1] = joinedUser(last, composedOf(piece, "user"), piece.kind !== "attachment");
   }
 
   return out;
@@ -412,7 +569,7 @@ function walked(items: readonly Item[]): Composed[] {
     const last = out.at(-1);
     if (role === "user" && last?.message.role === "user") {
       const seam = item.kind !== "attachment" || (item.reference && last.tailReference);
-      out[out.length - 1] = mergedUser(last, composedOf(item, role), seam);
+      out[out.length - 1] = joinedUser(last, composedOf(item, role), seam);
       continue;
     }
 
@@ -424,33 +581,41 @@ function walked(items: readonly Item[]): Composed[] {
 
 // What the walk leaves as a run of user and system messages goes to the model as one user message, the pieces
 // concatenated with the seam newline where a message opening with a row's or the turn's text joins, and one system
-// turn after it, which names the first piece that gave it a text.
-function collapsed(walk: readonly Composed[]): Composed[] {
+// turn after it, its pieces bare or each in a reminder as the layout says, which names the first piece that gave it
+// a text. The turn's sent-once blocks ride beside its content, as the request right after their rows appended them
+// to the joined text; sent-once pieces with no text beside them compose nothing, a system turn of theirs alone
+// being unmeasured.
+function collapsed(walk: readonly Composed[], wrapped: boolean): Composed[] {
   const out: Composed[] = [];
   let users: Composed[] = [];
   let systems: Composed[] = [];
   const close = (): void => {
     const [firstUser, ...otherUsers] = users;
     if (firstUser !== undefined) {
-      out.push(otherUsers.reduce((whole, item) => mergedUser(whole, item, item.seamed), firstUser));
+      out.push(otherUsers.reduce((whole, item) => joinedUser(whole, item, item.seamed), firstUser));
     }
-    const [firstSystem] = systems;
+    const replayed = systems.filter((item) => item.message.content.length > 0);
+    const [firstSystem] = replayed;
     if (firstSystem !== undefined) {
       const text = joined(
-        systems
+        replayed
           .flatMap((item) => item.message.content)
-          .flatMap((block) => (typeof block.text === "string" ? [unwrapped(block.text)] : [])),
+          .flatMap((block) => (typeof block.text === "string" ? [unwrapped(block.text)] : []))
+          .map((piece) => (wrapped ? reminder(piece) : piece)),
       );
+      const [firstOnce, ...restOnce] = systems.flatMap((item) => item.message.sentOnce ?? []);
       out.push({
         message: {
           role: "system",
           content: [{ type: TEXT, text }],
           origin: firstSystem.message.origin,
           blockOrigins: [undefined],
+          ...(firstOnce === undefined ? {} : { sentOnce: [firstOnce, ...restOnce] as const }),
         },
         rows: new Set(systems.flatMap((item) => [...item.rows])),
         owner: true,
-        awaited: false,
+        folds: 0,
+        seamedPrefix: false,
         seamed: false,
         tailReference: false,
       });
@@ -506,10 +671,69 @@ function paired(items: readonly Item[]): Item[] {
   });
 }
 
-function compose(items: readonly Item[], layout: Layout): Composed[] {
-  const ordered = reordered(paired(items));
+function isReference(part: unknown): part is JsonObject {
+  return isJsonObject(part) && part.type === TOOL_REFERENCE;
+}
 
-  return layout === "reminders" ? walkedAsReminders(ordered) : collapsed(walked(ordered));
+/** A result block as the harness sends it, and whether a tool reference still stands in it. */
+interface LoadedResult {
+  readonly block: Block;
+  readonly loaded: boolean;
+}
+
+// A result's block with the references naming a tool the run lacks gone (measured: an unknown name, and a tool
+// another string lists); the removal text stands in for a content left with no block at all, a text beside the
+// references keeping the content as it is.
+function loadedResult(block: Block, tools: Tools): LoadedResult {
+  const { content } = block;
+  if (!Array.isArray(content)) return { block, loaded: false };
+
+  const kept = content.filter(
+    (part) =>
+      !isReference(part) ||
+      tools === "all" ||
+      (typeof part.tool_name === "string" && tools.has(part.tool_name)),
+  );
+  const loaded = kept.some(isReference);
+  if (kept.length === content.length) return { block, loaded };
+
+  const replaced = kept.length === 0 ? [{ type: TEXT, text: REFERENCES_REMOVED }] : kept;
+
+  return { block: { ...block, content: replaced }, loaded };
+}
+
+// A results piece as the harness sends it: each result's references resolved against the run's tools, and the
+// loaded text after the results, one per result still referencing a tool (two searches in one batch drew two,
+// after both results; a batch with a Read drew the text last). The pairing comes first, so a result it dropped
+// draws no text.
+function withLoadedReferences(items: readonly Item[], tools: Tools): Item[] {
+  return items.map((item) => {
+    if (item.kind !== "results") return item;
+
+    const results = item.blocks.map((block) => loadedResult(block, tools));
+    const loaded = results.filter((result) => result.loaded);
+    const unchanged = results.every((result, at) => result.block === item.blocks[at]);
+    if (loaded.length === 0 && unchanged) return item;
+
+    const blocks = [
+      ...results.map((result) => result.block),
+      ...loaded.map((): Block => ({ type: TEXT, text: TOOL_LOADED })),
+    ];
+
+    return {
+      ...item,
+      blocks,
+      blockOrigins: [...item.blockOrigins, ...loaded.map(() => TOOL_LOADED_ORIGIN)],
+      origin: "step" in item.origin ? responseOrigin(item.origin.step, blocks) : item.origin,
+    };
+  });
+}
+
+function compose(items: readonly Item[], layout: Layout, tools: Tools): Composed[] {
+  const ordered = reordered(withLoadedReferences(paired(items), tools));
+  if (layout === "reminders") return walkedAsReminders(ordered);
+
+  return collapsed(walked(ordered), layout === "wrapped-system-turns");
 }
 
 // The conversation's first message as the harness reads it for the billing header: the first user row it did not
@@ -546,44 +770,190 @@ function syntheticResponse(): WireMessage {
   return { role: "assistant", content: [{ type: TEXT, text: NO_RESPONSE }] };
 }
 
-// The attachment the step's retained row carries, where it is one.
-function attachmentOf(step: Step): JsonObject | undefined {
+/** The attachment the step's retained row carries, where that row is an attachment row. */
+export function attachmentOf(step: Step): JsonObject | undefined {
   const row = recordOf(step)?.entries[0]?.row;
 
-  return isJsonObject(row?.attachment) ? row.attachment : undefined;
+  return row?.type === "attachment" && isJsonObject(row.attachment) ? row.attachment : undefined;
 }
 
 function attachmentKindOf(step: Step): unknown {
   return attachmentOf(step)?.type;
 }
 
-// The blocks of a row the harness keeps unrendered in the file and renders when it sends the row's message: the
-// auto-mode rules, from the row's own text, under their heading; none for any other row.
-function renderedAtRequest(step: Step): Block[] | undefined {
+// The harness's stop row with its exit not committed, measured in the fence at 2.1.353 under fable, sonnet-5-5,
+// and sonnet-4-5: the results before it never went out, and the resume joins the next turn to their message; with
+// the exit committed the row changes nothing, and the results draw the harness's own response.
+function isUncommittedStop(step: Step): boolean {
   const attachment = attachmentOf(step);
-  if (attachment?.type !== AUTO_MODE_RULES_KIND || typeof attachment.text !== "string") {
-    return undefined;
+
+  return attachment?.type === MAX_TURNS_KIND && attachment[EXIT_COMMITTED] === false;
+}
+
+/** What a row the harness renders at request time sends: its blocks, on the side they go, and whether it sent them once. */
+interface RenderedAtRequest {
+  readonly side: Exclude<RenderedRole, null>;
+  readonly blocks: readonly Block[];
+  readonly sentOnce: boolean;
+}
+
+// The blocks of a row the harness keeps unrendered in the file and renders when it sends the row's message, on the
+// side it sends them: the auto-mode rules, from the row's own text under their heading, on the user's side; a
+// queued command's prompt under the heading its nested flag picks, on the system side in its row's order among the
+// turn's pieces (fenced resumes of planted rows under claude-fable-5-1, GAPS attachment-meta); the batching
+// reminder's text, system-side, bare, sent once; none for any other row.
+function renderedAtRequest(step: Step): RenderedAtRequest | undefined {
+  const attachment = attachmentOf(step);
+  if (attachment?.type === AUTO_MODE_RULES_KIND && typeof attachment.text === "string") {
+    return {
+      side: "user",
+      blocks: [{ type: TEXT, text: autoModeRulesText(attachment.text) }],
+      sentOnce: false,
+    };
+  }
+  if (attachment?.type === QUEUED_COMMAND_KIND && typeof attachment.prompt === "string") {
+    const text =
+      attachment.isMeta === true
+        ? `${QUEUED_META_HEADING}${attachment.prompt}`
+        : `${QUEUED_PERSON_HEADING}${attachment.prompt}${QUEUED_PERSON_TRAILER}`;
+
+    return { side: "system", blocks: [{ type: TEXT, text }], sentOnce: false };
+  }
+  if (attachment?.type === BATCHING_REMINDER_KIND && typeof attachment.text === "string") {
+    return { side: "system", blocks: [{ type: TEXT, text: attachment.text }], sentOnce: true };
   }
 
-  return [{ type: TEXT, text: autoModeRulesText(attachment.text) }];
+  return undefined;
+}
+
+/** The `perTurnEffort` the written rows of each step carry, one entry per step in trajectory order, the last row's where several; none for a step that writes no response row, read off the rows as the writer plans them (session/write.ts). */
+export type StepEfforts = readonly (string | undefined)[];
+
+/** What places the per-turn control on the composed messages: the profile's control object, each step's stored effort, and the effort of a turn whose rows carry none (the session's own, else the profile's). */
+export interface TurnControls {
+  readonly control: JsonObject;
+  readonly efforts: StepEfforts;
+  readonly fallback: JsonValue | undefined;
+}
+
+/** The per-turn control as a captured turn body shows it on its own second message, where that one is a system message carrying the key as an object (`effort` inside, measured); none otherwise, and then nothing places one. */
+export function turnControlOf(body: JsonObject): JsonObject | undefined {
+  const second = Array.isArray(body.messages) ? body.messages[1] : undefined;
+  const control =
+    isJsonObject(second) && second.role === SYSTEM_ROLE ? second[CONTROL_KEY] : undefined;
+
+  return isJsonObject(control) ? control : undefined;
+}
+
+// A response's stored `perTurnEffort`, off the rows the step the message renders would be written with: the field
+// the harness reads a turn's effort back from (hand-authored sessions at xhigh under the fence's high drew it at the
+// first system message; a session with the field only on the request index drew nothing); none for a response the
+// derive puts in or rows without it.
+function storedEffort(
+  trajectory: TrajectoryWithSteps,
+  origin: Origin,
+  efforts: StepEfforts,
+): string | undefined {
+  if (!("step" in origin)) return undefined;
+
+  return efforts[origin.step - stepIdAt(trajectory, 0)];
+}
+
+// The effort of the turn the user message at `at` opens: its response's stored one, where a stored response is the
+// next message past a system message, else the fallback: the session's own setting (the new turn's, and a turn
+// whose rows carry none), the profile's where the session has none.
+function turnEffortAt(
+  messages: readonly ComposedMessage[],
+  at: number,
+  trajectory: TrajectoryWithSteps,
+  controls: TurnControls,
+): JsonValue | undefined {
+  let next = at + 1;
+  while (messages[next]?.role === SYSTEM_ROLE) next += 1;
+  const response = messages[next];
+  const stored =
+    response?.role === "assistant"
+      ? storedEffort(trajectory, response.origin, controls.efforts)
+      : undefined;
+
+  return stored ?? controls.fallback;
+}
+
+function controlMessage(control: JsonObject): ComposedMessage {
+  return { role: SYSTEM_ROLE, content: [], control, origin: CONTROL_ORIGIN, blockOrigins: [] };
+}
+
+// The harness puts the control, the profile's with the turn's effort, on the system message right after the first
+// message and after any later user message whose turn's effort differs from the turn's before; where none follows
+// (a history verbatim wrote, the summary after the harness's own compaction, a prompt a response follows at once) a
+// system message with no content stands there to carry it, which neither body the profile keeps shows and every
+// live check did. The derive marks its cache breakpoint on a message with blocks, so the inserted one never carries it.
+function withTurnControls(
+  messages: readonly ComposedMessage[],
+  controls: TurnControls | undefined,
+  trajectory: TrajectoryWithSteps,
+): ComposedMessage[] {
+  if (controls === undefined) return [...messages];
+
+  const sent: ComposedMessage[] = [];
+  let placed = false;
+  let previous: JsonValue | undefined;
+  let pending: JsonObject | undefined;
+  for (const [at, message] of messages.entries()) {
+    if (pending !== undefined && message.role === SYSTEM_ROLE) {
+      sent.push({ ...message, control: pending });
+      pending = undefined;
+      continue;
+    }
+    if (pending !== undefined) {
+      sent.push(controlMessage(pending));
+      pending = undefined;
+    }
+
+    sent.push(message);
+    if (message.role !== "user") continue;
+
+    const effort = turnEffortAt(messages, at, trajectory, controls);
+    if (placed && effort === previous) continue;
+
+    placed = true;
+    previous = effort;
+    pending = { ...controls.control, ...(effort === undefined ? {} : { effort }) };
+  }
+  if (pending !== undefined) sent.push(controlMessage(pending));
+
+  return sent;
 }
 
 /**
  * The composition in progress: the pieces of the conversation in the chain order the harness reads them, a
  * compaction restarting the list with the summary and what the boundary preserved spliced at its anchor, then
- * composed as the harness normalizes them for the API.
+ * composed as the harness normalizes them for the API, the per-turn control placed where the layout sends one.
  */
 class Composer {
   readonly #blobs: Blobs;
   readonly #trajectory: TrajectoryWithSteps;
   readonly #layout: Layout;
-  #dropped: Composed[] = [];
+  readonly #tools: Tools;
+  readonly #answers: ReadonlyMap<string, Block>;
+  readonly #controls: TurnControls | undefined;
+  #dropped: ComposedMessage[] = [];
   #items: Item[] = [];
 
-  constructor(blobs: Blobs, trajectory: TrajectoryWithSteps, layout: Layout) {
+  constructor(
+    blobs: Blobs,
+    trajectory: TrajectoryWithSteps,
+    layout: Layout,
+    tools: Tools,
+    answers: ReadonlyMap<string, Block>,
+    controls: TurnControls | undefined,
+  ) {
     this.#blobs = blobs;
     this.#trajectory = trajectory;
     this.#layout = layout;
+    this.#tools = tools;
+    this.#answers = answers;
+    this.#controls = controls;
   }
 
   add(step: Step, index: number): void {
@@ -607,23 +977,51 @@ class Composer {
     return this.#items.filter((item) => item.kind === "user" && !item.meta).length;
   }
 
+  // Whether the history's tail awaits a response: the last row that sends as a user message after the last
+  // response row decides, as the merged message's last row does (mergedUser): a person's prompt or a tool result
+  // awaits one, the harness's own text does not. The harness's own response row counts as a response though an
+  // API error's sends nothing. A tool result under an uncommitted stop row awaits none: the harness never sent it,
+  // so the turn joins its message.
+  get #awaited(): boolean {
+    const items = paired(this.#items);
+    const response = items.findLastIndex((item) => item.kind === "assistant");
+    const last = items.slice(response + 1).findLast((item) => item.owner && !sendsNothing(item));
+
+    return (last?.awaited ?? false) && !this.#stopped();
+  }
+
+  // Whether the conversation's pieces end in a results piece and then an uncommitted stop row, the rows the harness
+  // keeps unrendered between them aside (the budget it persisted after the result); a stop after a response, or
+  // one a row of the conversation follows, is not that shape (GAPS `max-turns-stop`).
+  #stopped(): boolean {
+    const pieces = this.#items.filter((item) => item.kind !== "attachment" || item.stop);
+    const [previous, last] = pieces.slice(-2);
+
+    return last?.stop === true && previous?.kind === "results";
+  }
+
   /** What the steps compose, with `turn` added as the harness adds it: the messages, every message seen on the way, whether the history's tail awaited a response, and the first message's text. */
   finish(turn: TurnItems | undefined): Composition {
-    const history = compose(this.#items, this.#layout);
-    // A prompt or tool result after the last response awaits one, whether or not a system turn follows it.
-    const tail = history.slice(
-      history.findLastIndex((item) => item.message.role === "assistant") + 1,
-    );
-    const awaited = tail.some((item) => item.message.role === "user" && item.awaited);
+    const awaited = this.#awaited;
     const items = turn === undefined ? this.#items : this.#withTurn(turn, awaited);
-    const composed = turn === undefined ? history : compose(items, this.#layout);
+    const messages = this.#controlled(compose(items, this.#layout, this.#tools));
 
     return {
-      messages: composed.map((item) => item.message),
-      seen: [...this.#dropped, ...composed].map((item) => item.message),
+      messages,
+      seen: [...this.#dropped, ...messages],
       awaited,
       firstText: firstTextOf(items),
     };
+  }
+
+  // The composed messages with the per-turn control where the layout sends system turns; no string under the
+  // reminders layout drew one (GAPS `per-turn-control`), so there the messages stand as composed.
+  #controlled(composed: readonly Composed[]): ComposedMessage[] {
+    const messages = composed.map((item) => item.message);
+
+    return this.#layout === "reminders"
+      ? messages
+      : withTurnControls(messages, this.#controls, this.#trajectory);
   }
 
   // The turn's pieces as the harness writes them: the text row, then its attachments; a prompt or tool result the
@@ -631,7 +1029,7 @@ class Composer {
   // message of its own: it is the turn's block of the message it joins.
   #withTurn(turn: TurnItems, awaited: boolean): Item[] {
     const attachments = turn.attachments.map(
-      ({ side, blocks, origins }): Item => ({
+      ({ side, blocks, origins }): AttachmentItem => ({
         kind: "attachment",
         side,
         blocks,
@@ -644,9 +1042,11 @@ class Composer {
         called: false,
         reference: false,
         tail: false,
+        stop: false,
+        sentOnce: false,
       }),
     );
-    const text: Item = {
+    const text: MessageItem = {
       kind: "user",
       side: null,
       blocks: [{ type: TEXT, text: turn.text }],
@@ -657,10 +1057,10 @@ class Composer {
       awaited: turn.kind === "user",
       meta: false,
       called: false,
-      reference: false,
       tail: false,
+      stop: false,
     };
-    const response: Item[] =
+    const response: MessageItem[] =
       awaited && turn.kind === "user"
         ? [
             {
@@ -674,8 +1074,8 @@ class Composer {
               awaited: false,
               meta: false,
               called: false,
-              reference: false,
               tail: false,
+              stop: false,
             },
           ]
         : [];
@@ -698,6 +1098,24 @@ class Composer {
     return this.#items.toSpliced(lastCall + 1 + response, 1);
   }
 
+  // A piece of step `step`: an attachment with its blocks' part origins and the flags only an attachment carries,
+  // else a message piece; `blocks` are the step's parts unless given.
+  #item(
+    kind: "attachment",
+    side: RenderedRole,
+    step: Step,
+    stepId: number,
+    awaited: boolean,
+    blocks?: readonly Block[],
+  ): AttachmentItem;
+  #item(
+    kind: MessageItem["kind"],
+    side: RenderedRole,
+    step: Step,
+    stepId: number,
+    awaited: boolean,
+    blocks?: readonly Block[],
+  ): MessageItem;
   #item(
     kind: Item["kind"],
     side: RenderedRole,
@@ -706,13 +1124,10 @@ class Composer {
     awaited: boolean,
     blocks: readonly Block[] = blocksOf(step.content ?? [], this.#blobs),
   ): Item {
-    const own: Origin = { from: "step", step: stepId };
-
-    return {
-      kind,
+    const fields: ItemFields = {
       side,
       blocks,
-      origin: own,
+      origin: { from: "step", step: stepId },
       blockOrigins:
         kind === "attachment"
           ? blocks.map((_block, part): Origin => ({ from: "part", step: stepId, part }))
@@ -722,15 +1137,23 @@ class Composer {
       awaited,
       meta: false,
       called: false,
-      reference: kind === "attachment" && attachmentKindOf(step) === FILE_REFERENCE_KIND,
       tail: kind === "user" && tailOf(step) !== undefined,
+      stop: false,
+    };
+    if (kind !== "attachment") return { ...fields, kind };
+
+    return {
+      ...fields,
+      kind,
+      reference: attachmentKindOf(step) === FILE_REFERENCE_KIND,
+      sentOnce: false,
     };
   }
 
   #addAgent(step: Step, stepId: number): void {
     const plan = resultPlanOf(step);
     const answered = inRowOrder(plan);
-    const blocks = responseBlocks(step, this.#blobs);
+    const blocks = callsLast(responseBlocks(step, this.#blobs));
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
       origin: responseOrigin(stepId, blocks),
@@ -738,9 +1161,12 @@ class Composer {
     });
     if (answered.length === 0) return;
 
-    // Each result over the block its row's record kept for it, the plan the writer writes by (resultPlanOf).
-    const results = answered.map((action) =>
-      resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
+    // Each result as the harness answers its call on resume, the first result row in the written file for it, else
+    // over the block its row's record kept for it, the plan the writer writes by (resultPlanOf).
+    const results = answered.map(
+      (action) =>
+        this.#answers.get(action.action_id) ??
+        resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
     );
     this.#items.push({
       kind: "results",
@@ -753,26 +1179,41 @@ class Composer {
       awaited: true,
       meta: false,
       called: false,
-      reference: false,
       tail: false,
+      stop: false,
     });
   }
 
   // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction
   // summary, neither of which the harness's resume answers, and a meta row is never the conversation's first
   // message; a reminder is an attachment on its row's side, a row the harness renders at request time on the
-  // user's side with the blocks it renders.
+  // side it renders them with the blocks it renders (one it sent once marked so), and an uncommitted stop row a
+  // piece that sends nothing and marks the results before it pending; the harness's own response row goes as a
+  // response of its own.
   #addSystem(step: Step, stepId: number): void {
+    if (turnKindOf(step) === SYNTHETIC_KIND) {
+      this.#addSynthetic(step, stepId);
+      return;
+    }
+
     const record = recordOf(step);
     const notice = isNoticeStep(step, record) ? noticeText(step, record) : undefined;
     const content = step.content ?? [];
     const placement = placementOf(step);
     if (content.length === 0 && notice === undefined) {
+      if (isUncommittedStop(step)) {
+        this.#items.push({
+          ...this.#item("attachment", null, step, stepId, false, []),
+          stop: true,
+        });
+        return;
+      }
       const rendered = renderedAtRequest(step);
       if (rendered !== undefined) {
         this.#items.push({
-          ...this.#item("attachment", "user", step, stepId, false, rendered),
-          blockOrigins: rendered.map(() => undefined),
+          ...this.#item("attachment", rendered.side, step, stepId, false, rendered.blocks),
+          blockOrigins: rendered.blocks.map(() => undefined),
+          sentOnce: rendered.sentOnce,
         });
       }
       return;
@@ -793,11 +1234,24 @@ class Composer {
     this.#items.push(this.#item("attachment", placement, step, stepId, false));
   }
 
+  // The harness's own response row closes the turn before it as any response does, and goes out by its flag
+  // (fenced resumes of planted rows under claude-fable-5-1, GAPS synthetic-row): one flagged as an API error's
+  // sends nothing, so the user turn before it merges into the next user message; one under the synthetic model
+  // alone (an interrupt's) is sent as the assistant message it stores.
+  #addSynthetic(step: Step, stepId: number): void {
+    const row = recordOf(step)?.entries[0]?.row;
+    const blocks = row?.isApiErrorMessage === true ? [] : blocksOf(step.content ?? [], this.#blobs);
+    this.#items.push({
+      ...this.#item("assistant", null, step, stepId, false, blocks),
+      origin: responseOrigin(stepId, blocks),
+    });
+  }
+
   // The list restarts with the summary; the rows the boundary preserved come back right after its anchor (the
   // summary, else before it), and the turn the harness had not answered yet after them.
   #addCompaction(step: Step, stepId: number): void {
     const { preserved, anchor } = compactMetadataOf(step);
-    this.#dropped.push(...compose(this.#items, this.#layout));
+    this.#dropped.push(...this.#controlled(compose(this.#items, this.#layout, this.#tools)));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
     const kept = this.#items.filter((item) => item.rows.some((uuid) => preserved.has(uuid)));
     // A result the boundary did not keep stays behind with its response, and the turn read from its row's other
@@ -832,9 +1286,12 @@ function rowUuids(owner: Step | Action): string[] {
   ];
 }
 
-// Results go to the model in the order the harness wrote their rows, the order the calls finished (the build's two
-// runs once had the probe's two reads swapped): where the writer places them, the plan's order (resultPlanOf).
-function inRowOrder(plan: ResultPlan): Action[] {
+/**
+ * A response's answered calls in the order the harness wrote their result rows, the order the calls finished (the
+ * build's two runs once had the probe's two reads swapped): where the writer places them, the plan's order
+ * (resultPlanOf). The results go to the model in it, and a ToolSearch result's references count in it.
+ */
+export function inRowOrder(plan: ResultPlan): Action[] {
   return plan.results.map((group) => group.action);
 }
 
@@ -906,31 +1363,109 @@ export interface HistoryFacts {
   readonly prompts: number;
 }
 
-/** The messages a trajectory's steps compose under `layout`, with the turn `turnOf` builds from what the history shows, added as the harness adds a turn; the history alone without it. */
+/**
+ * The messages a trajectory's steps compose under `layout` with `tools` at hand, with the turn `turnOf` builds from
+ * what the history shows, added as the harness adds a turn; the history alone without it. `answers` holds, by call
+ * id, the block the harness answers a call with on resume, the first result row in the written file for it (GAPS
+ * forked-chain); the derive alone has any, and the writer composes each step's own. `controls` places the per-turn
+ * control where the layout sends one; none without.
+ */
 export function composeMessages(
   trajectory: TrajectoryWithSteps,
   blobs: Blobs,
   layout: Layout,
+  tools: Tools,
   turnOf?: (history: HistoryFacts) => TurnItems,
+  answers: ReadonlyMap<string, Block> = new Map(),
+  controls?: TurnControls,
 ): Composition {
-  const composer = new Composer(blobs, trajectory, layout);
+  const composer = new Composer(blobs, trajectory, layout, tools, answers, controls);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(turnOf?.({ prompts: composer.prompts }));
 }
 
-/** The harness's request index carried by a trajectory read from this store, its rows in file order; empty for any other. */
-export function requestIndexOf(trajectory: TrajectoryWithSteps): RequestIndex {
-  const requests: ApiRequestRow[] = [];
-  const shapes = new Map<string, ApiRequestShapeRow>();
-  const take = (row: StoreRow): void => {
-    if (row.type === "api-request") {
-      requests.push(row as ApiRequestRow);
-    } else if (row.type === "api-request-shape") {
-      shapes.set((row as ApiRequestShapeRow).shapeHash, row as ApiRequestShapeRow);
-    }
+/** The forms the harness sent a composed message in, as its request index hashes them: as a later request sends it, its control under `CONTROL_KEY`, and, where it appended blocks once (the batching reminder's text), with them after the content. */
+export function sentForms(message: ComposedMessage): HashedMessage[] {
+  const later: HashedMessage = {
+    role: message.role,
+    content: message.content,
+    [CONTROL_KEY]: message.control,
   };
-  for (const row of sideRowsOf(trajectory)) take(row);
+  if (message.sentOnce === undefined) return [later];
 
-  return { requests, shapes };
+  return [later, { ...later, content: [...message.content, ...message.sentOnce] }];
+}
+
+/** The effort the new turn runs at, for the body's own control, and the fallback for a turn whose rows carry none. */
+export interface TurnEffort {
+  readonly body: string | undefined;
+  readonly fallback: JsonValue | undefined;
+}
+
+// A character the first message lacks hashes as the pad, so a three-letter message has its suffix too (measured).
+function billingSuffix(firstText: string, version: string): string {
+  const picked = BILLING_CHARS.map((at) => firstText[at] ?? BILLING_PAD).join("");
+
+  return createHash("sha256")
+    .update(`${BILLING_SALT}${picked}${version}`)
+    .digest("hex")
+    .slice(0, BILLING_SUFFIX_LENGTH);
+}
+
+// The clone's header carries the probe's suffix; the derived request's follows its own first message.
+export function withBillingSuffix(
+  system: JsonValue | undefined,
+  firstText: string,
+): JsonValue | undefined {
+  const [header, ...rest] = Array.isArray(system) ? system : [];
+  if (!isJsonObject(header) || typeof header.text !== "string") return system;
+
+  const text = header.text.replace(
+    BILLING_VERSION,
+    (_match: string, key: string, version: string) =>
+      `${key}${version}.${billingSuffix(firstText, version)};`,
+  );
+
+  return [{ ...header, text }, ...rest];
+}
+
+// The effort of the new turn: the settings' variable over the session's own (rows at xhigh beside a `low` variable
+// drew low on the body and the new turn, xhigh on the first turn's own control), the body's own where neither names
+// one; `maxEffortLevel` caps it, the default included (a cap of low alone drew low), and a stored turn above the
+// cap is refused, its control under a cap being unmeasured, as is `max`, the level no capture sent as given.
+export function effectiveEffort(
+  settings: RequestSettings,
+  efforts: StepEfforts,
+  session: string | undefined,
+  body: JsonObject,
+  control: JsonObject | undefined,
+): TurnEffort {
+  const requested = settings.effort?.value ?? session;
+  const { cap } = settings;
+  if (cap === undefined) {
+    if (settings.effort !== undefined && isMaxEffort(settings.effort.value)) {
+      throw new Error(
+        `${refusedBy(settings.effort)} to ${settings.effort.value}, the level no capture sent as given (GAPS settings-files); run with --live`,
+      );
+    }
+
+    return { body: requested, fallback: requested ?? control?.effort };
+  }
+
+  const above = efforts.find((stored) => stored !== undefined && exceedsCap(stored, cap));
+  if (above !== undefined) {
+    throw new Error(
+      `${refusedBy(cap)} to ${cap.value} under a stored turn at ${above}, whose control under a cap is unmeasured (GAPS settings-files); run with --live`,
+    );
+  }
+
+  const own = isJsonObject(body[CONTROL_KEY]) ? body[CONTROL_KEY].effort : undefined;
+  const bodyEffort = requested ?? (typeof own === "string" ? own : undefined);
+  const fallback = requested ?? (typeof control?.effort === "string" ? control.effort : undefined);
+
+  return {
+    body: bodyEffort === undefined ? undefined : cappedEffort(bodyEffort, cap),
+    fallback: fallback === undefined ? undefined : cappedEffort(fallback, cap),
+  };
 }

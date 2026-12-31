@@ -5,6 +5,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
+import { markedStep } from "../../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
   ContentPart,
@@ -449,20 +450,27 @@ const CASES: readonly Case[] = [
     }),
     refused: ["steps[1].content[3]"],
   },
+  // A call no part names takes its place after the content, where agy's reader gives its marker back.
   {
-    name: "the one call with no marker left leaves the actions whole",
+    name: "the one call with no marker left stands after the content",
     step: CALL,
     edit: (step) => ({
       ...step,
       content: (step.content ?? []).filter((part) => part.type !== "action"),
     }),
-    refused: ["steps[1].actions"],
+    refused: [],
   },
   {
-    name: "one of two calls with no marker goes alone",
+    name: "the second of two calls with no marker stands after the first's",
     step: CALLS,
     edit: (step) => ({ ...step, content: (step.content ?? []).slice(0, 2) }),
-    refused: ["steps[8].actions[1]"],
+    refused: [],
+  },
+  {
+    name: "the first of two calls with no marker, listed before the second's marker, goes",
+    step: CALLS,
+    edit: (step) => ({ ...step, content: (step.content ?? []).filter((_part, at) => at !== 1) }),
+    refused: ["steps[8].actions[0]"],
   },
   {
     name: "a marker before an earlier call's goes with its call",
@@ -691,15 +699,15 @@ const CASES: readonly Case[] = [
   },
   // A record under an owner the rules refuse whole goes with the owner: nothing is named under it.
   {
-    name: "a call no marker names goes whole, its malformed record with it, named once",
+    name: "a call listed out of its place goes whole, its malformed record with it, named once",
     step: CALLS,
     edit: (step) =>
       setInUnsafe(
-        { ...step, content: (step.content ?? []).slice(0, 2) },
-        ["actions", 1, "extensions"],
+        { ...step, content: (step.content ?? []).filter((_part, at) => at !== 1) },
+        ["actions", 0, "extensions"],
         { [VERBATIM]: { record: { payload: "nope" } } },
       ) as Step,
-    refused: ["steps[8].actions[1]"],
+    refused: ["steps[8].actions[0]"],
   },
   // What agy's encodings cannot carry is refused by path, never rewritten: JSON spells no negative zero, and
   // the wire's UTF-8 has no bytes for a lone surrogate.
@@ -808,6 +816,19 @@ const CASES: readonly Case[] = [
   },
 ];
 
+// The steps as the store gives them back: a model step naming no model carries the agent's, the store's own where
+// the document names none (GAPS `atif-fields`). Every model step of the conversation fixture is a planner response,
+// so each one takes it.
+function withAgentModel(entry: TrajectoryWithSteps | undefined): Step[] {
+  const model = entry?.trajectory.agent.model?.name;
+
+  return (entry?.steps ?? []).map((step) =>
+    model !== undefined && step.source === "agent" && step.model === undefined
+      ? { ...step, model: { name: model } }
+      : step,
+  );
+}
+
 function withStep(
   document: SessionDocument,
   index: number,
@@ -833,11 +854,14 @@ test.each(CASES.map((item) => [item.name, item] as const))(
       const { reduced } = expectOnePass(unsupportedFields, document.trajectory, _name);
       const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
         home: join(dir, "written"),
+        osHome: join(dir, "written"),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = await readTrajectory(written.paths[0] as string);
+      // A call no part names comes back with its marker after the content (markedStep, the store's own fill).
       expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
-        withoutNamespace(reduced.trajectories[0]?.steps, ["steps"]),
+        withoutNamespace(withAgentModel(reduced.trajectories[0]).map(markedStep), ["steps"]),
       );
     });
   },
@@ -891,7 +915,9 @@ test("a checkpoint's empty summary takes the compaction with it in one pass, and
     expect(reduced.trajectories[0]?.steps[6]?.compaction).toBeUndefined();
     const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
       home: join(dir, "written"),
+      osHome: join(dir, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await readTrajectory(written.paths[0] as string);
     const plain = omit(original, ["compaction"]);
@@ -908,7 +934,9 @@ test("a checkpoint's empty summary takes the compaction with it in one pass, and
     expect(unsupportedFields(keyless.trajectory)).toEqual([]);
     const kept = await writeTrajectory(keyless, profile, {
       home: join(dir, "keyless"),
+      osHome: join(dir, "keyless"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     expect(kinds(kept.paths[0] as string)).toEqual(kinds(path));
     const keptBack = await readTrajectory(kept.paths[0] as string);
@@ -938,7 +966,9 @@ test("a checkpoint's empty summary beside a text takes the compaction alone, and
     const { reduced } = expectOnePass(unsupportedFields, document.trajectory, "text kept");
     const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
       home: join(dir, "written"),
+      osHome: join(dir, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await readTrajectory(written.paths[0] as string);
     const plain = omit(original, ["compaction"]);
@@ -991,7 +1021,9 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
     const { reduced } = expectOnePass(unsupportedFields, document.trajectory, "empty map");
     const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
       home: join(dir, "written"),
+      osHome: join(dir, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await readTrajectory(written.paths[0] as string);
     const plain = omit(original, ["compaction"]);
@@ -1013,7 +1045,9 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
     const plainStep = expectOnePass(unsupportedFields, mapOnly.trajectory, "map alone").reduced;
     const kept = await writeTrajectory({ ...mapOnly, trajectory: plainStep }, profile, {
       home: join(dir, "map-alone"),
+      osHome: join(dir, "map-alone"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const keptBack = await readTrajectory(kept.paths[0] as string);
     expect(withoutNamespace(keptBack.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
@@ -1054,7 +1088,9 @@ test("a compaction's extensions are refused by path: with the summary gone the c
     const { reduced } = expectOnePass(unsupportedFields, kept.trajectory, "kept");
     const written = await writeTrajectory({ ...kept, trajectory: reduced }, profile, {
       home: join(dir, "written"),
+      osHome: join(dir, "written"),
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     });
     const back = await readTrajectory(written.paths[0] as string);
     expect(back.trajectory.trajectories[0]?.steps[6]?.compaction).toEqual({ summary: "kept" });
@@ -1109,7 +1145,9 @@ test("a header record the store could not take back is refused whole, and the he
       const { reduced } = expectOnePass(unsupportedFields, edited, name);
       const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
         home: join(dir, name),
+        osHome: join(dir, name),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = await readTrajectory(written.paths[0] as string);
       const header = back.trajectory.trajectories[0]?.trajectory;
@@ -1244,7 +1282,9 @@ test("a first workspace entry naming another URI than the first workspace URI is
       const { reduced } = expectOnePass(unsupportedFields, edited, name);
       const out = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
         home: join(dir, name.replaceAll(/[^a-z]+/g, "-")),
+        osHome: join(dir, name.replaceAll(/[^a-z]+/g, "-")),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       expect([name, readConversation(out.paths[0] as string).metadata.workspaces]).toEqual([
         name,
@@ -1371,7 +1411,9 @@ test.each([
       const { reduced } = expectOnePass(unsupportedFields, document, name);
       const written = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
         home: join(dir, "written"),
+        osHome: join(dir, "written"),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = await readTrajectory(written.paths[0] as string);
       const marks = own(back.trajectory.trajectories[0] as TrajectoryWithSteps);
@@ -1394,7 +1436,9 @@ test.each(PAYLOADS)(
       const { reduced } = expectOnePass(unsupportedFields, document, name);
       const written = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
         home: join(dir, "written"),
+        osHome: join(dir, "written"),
         workspace: WORKSPACE,
+        tree: WORKSPACE,
       });
       const back = await readTrajectory(written.paths[0] as string);
       expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
@@ -1545,7 +1589,8 @@ test("an empty extensions map under a modified_fields entry named arguments is c
 
 // A name agy does not recognize takes a placeholder two names may share, so a conversation's rows may give it two
 // names; a step added with that placeholder as its name has no row, and the reader would refuse it unnamed. The
-// writer puts the name in the record's model info, so the walk names nothing and the step reads back as given.
+// writer puts the name in the record's model info, so the walk names nothing and the step reads back as given. The
+// agent's model is the last model step's, so the step appended last carries it along.
 test("a fresh model step named by a placeholder the rows name twice passes the walk and reads back under that name", async () => {
   const profile = profileFixture();
   await withScratch(async (dir) => {
@@ -1560,16 +1605,28 @@ test("a fresh model step named by a placeholder the rows name twice passes the w
       model: { name: "MODEL_PLACEHOLDER_M341" },
       content: [{ type: "text", text: "A fresh reply." }],
     };
+    const header = trajectory.trajectory;
     const appended: SessionDocument = {
       ...document,
       trajectory: {
         ...document.trajectory,
-        trajectories: [{ ...trajectory, steps: [...trajectory.steps, fresh] }],
+        trajectories: [
+          {
+            ...trajectory,
+            trajectory: { ...header, agent: { ...header.agent, model: fresh.model } },
+            steps: [...trajectory.steps, fresh],
+          },
+        ],
       },
     };
     expect(unsupportedFields(appended.trajectory)).toEqual([]);
 
-    const written = await writeTrajectory(appended, profile, { home: dir, workspace: WORKSPACE });
+    const written = await writeTrajectory(appended, profile, {
+      home: dir,
+      osHome: dir,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
     const conversation = readConversation(written.paths[0] as string);
     expect(conversation.steps.at(-1)?.payload.metadata).toMatchObject({
       model_info: { model_name: "MODEL_PLACEHOLDER_M341" },

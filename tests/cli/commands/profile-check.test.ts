@@ -6,8 +6,8 @@ import { writeProfile } from "../../../src/profile/store/store.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
+import { fixture } from "../app/fixture.ts";
 import { verbatim } from "../app/run.ts";
-import { fixture } from "./commands.ts";
 
 let fx: SuiteFixture;
 let exact: Profile;
@@ -67,6 +67,16 @@ test.each([
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(stderr);
+});
+
+// The rebuild draws on the same pool as a build, so the check takes the same flag with the same parser.
+test("--concurrency on profile check refuses a value that is no whole number, before any rebuild", async () => {
+  const outcome = await verbatim("profile", "check", "example", "--concurrency", "x");
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toContain(
+    "option '--concurrency <n>' argument 'x' is invalid. a whole number of sandboxes, 1 or more",
+  );
 });
 
 test("a version with no profile is refused naming the prefetch command", async () => {

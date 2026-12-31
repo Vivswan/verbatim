@@ -3,24 +3,38 @@
 // id or response id another holder carries. Apart from differential.test.ts, which holds the differential over
 // every edit, and write.test.ts, the rollout's shape, so that each file stays readable at its size.
 import { expect, test } from "bun:test";
-import { join, relative } from "node:path";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { jsonl } from "js-jsonl";
+import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   ActionExtension,
   CompactionExtension,
   PartExtension,
   StepExtension,
+  TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { pathsUnder } from "../../../helpers/host/fs.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
   baseTextOf,
@@ -29,12 +43,16 @@ import {
   type Line,
   linesOf,
   MIRROR_PATH,
+  PROFILE,
+  REVERTED,
   readFixtureDocument,
   replacing,
   stepsOf,
+  WORKSPACE,
   withHome,
   withRolloutFile,
   withSteps,
+  withThreadId,
   writeInto,
   writeRollout,
 } from "../harness/fixtures.ts";
@@ -109,12 +127,13 @@ function withCompacted(step: Step, edit: (payload: JsonObject) => JsonObject): S
   };
 }
 
-// Codex finds a thread's rollout by the thread id in its file name and lists it by the name's stamp read as a
-// calendar time (rollout_file_name.rs, list.rs at the tag; GAPS `rollout-file`), so a retained name is written
-// back while it is of that form and names this thread or the thread the rollout was recorded under; any other
-// is refused by its path, and dropped, a fresh name follows from the start.
+// Codex finds a thread's rollout by the thread id in its file name, a reverted thread's `_<rollout id>` suffix
+// behind it, and lists it by the name's stamp read as a calendar time (rollout_file_name.rs, list.rs at the tag;
+// GAPS `rollout-file`), so a retained name is written back while it is of either form and names this thread or
+// the thread the rollout was recorded under; any other is refused by its path, and dropped, a fresh name follows
+// from the start.
 
-test("a retained rollout name off the grammar, on a stamp Codex cannot parse, or naming a third thread is refused by its path and a fresh name follows; one of the form naming the thread is kept", async () => {
+test("a retained rollout name off the grammar, on a stamp Codex cannot parse, or naming a third thread is refused by its path and a fresh name follows; one of either form naming the thread is kept", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const id = rootTrajectory(document.trajectory).trajectory_id;
   const other = "00000000-0000-4000-8000-00000000eeee";
@@ -125,8 +144,8 @@ test("a retained rollout name off the grammar, on a stamp Codex cannot parse, or
     ["hour", `rollout-2016-12-31T24-00-00-${id}.jsonl`],
     ["descriptive", "text-turn.jsonl"],
     ["suffix", `rollout-2016-12-31T23-59-59-${id}.json`],
-    ["reverted", `rollout-2016-12-31T23-59-59-${id}_${other}.jsonl`],
     ["third-thread", `rollout-2016-12-31T23-59-59-${other}.jsonl`],
+    ["reverted-of-another", `rollout-2016-12-31T23-59-59-${other}_${id}.jsonl`],
   ];
   await withHome(async (home) => {
     for (const [label, file] of refused) {
@@ -147,6 +166,14 @@ test("a retained rollout name off the grammar, on a stamp Codex cannot parse, or
     const kept = await writeInto(join(home, "kept-again"), stamped);
     expect(relative(join(home, "kept-again"), kept.path)).toBe(
       `sessions/2016/12/31/rollout-2016-12-31T23-59-59-${id}.jsonl`,
+    );
+    // A reverted thread's name is kept with its rollout id: a thread Codex reverted before its first turn has
+    // one and no history base.
+    const reverted = withRolloutFile(document, `rollout-2016-12-31T23-59-59-${id}_${other}.jsonl`);
+    await runCase(join(home, "reverted"), reverted, []);
+    const twoId = await writeInto(join(home, "reverted-again"), reverted);
+    expect(relative(join(home, "reverted-again"), twoId.path)).toBe(
+      `sessions/2016/12/31/rollout-2016-12-31T23-59-59-${id}_${other}.jsonl`,
     );
   });
 });
@@ -1518,3 +1545,457 @@ test("a thread_spawn source with a parent that is no UUID, or a depth past i32, 
     );
   });
 });
+
+// The reader writes a lineage record one way (the ancestors oldest first, each named as Codex lists it, the leaf's
+// header naming a history base iff there are ancestors); the writer reads it through that shape, so one edited past
+// it goes whole, a leaf name not after its base's by its path (a fresh name follows from the header's time), and
+// a leaf whose header's time would name it before its base is refused outright, since Codex would resume the base.
+test("a kept lineage edited past the reader's shape goes whole, a leaf name not after its base's by its path, and a successor its header's time cannot name is refused", async () => {
+  const document = await readFixtureDocument(join("reverted", REVERTED.child));
+  const index = keptRecordIndex(document.trajectory);
+  const rollout = ["extensions", index, "extension", "data", "rollout"] as const;
+  const whole = `extensions[${index}]`;
+  const file = `extensions[${index}].extension.data.rollout.file`;
+  const earlier = REVERTED.child.replace("T12-10-00", "T11-00-00");
+  await withHome(async (home) => {
+    await runCase(join(home, "no-ancestors"), without(document, [...rollout, "ancestors"]), [
+      whole,
+    ]);
+    await runCase(
+      join(home, "no-base"),
+      without(document, [...rollout, "meta", "payload", "history_base"]),
+      [whole],
+    );
+    // A successor's header takes the first ordinal its predecessor does not keep (ordinal.rs): a leaf header at
+    // the base's ordinal would be planned before it and the two files' metadata exchanged, so the record goes whole.
+    await runCase(
+      join(home, "leaf-behind"),
+      planted(document, [...rollout, "meta", "ordinal"], 0),
+      [whole],
+    );
+    // A fork's base belongs to another thread, which the reader does not follow (checkBase): an ancestor under
+    // another thread's id and name is none the reader wrote, so the record goes whole, never renamed in silence.
+    const fork = "00000000-0000-4000-8000-000000000066";
+    const forked = planted(
+      planted(document, [...rollout, "ancestors", 0, "meta", "payload", "id"], fork),
+      [...rollout, "ancestors", 0, "file"],
+      REVERTED.base.replace(REVERTED.thread, fork),
+    );
+    await runCase(join(home, "fork-ancestor"), forked, [whole]);
+    await runCase(
+      join(home, "ancestor-off-grammar"),
+      planted(document, [...rollout, "ancestors", 0, "file"], "base.jsonl"),
+      [whole],
+    );
+    await runCase(join(home, "leaf-before-base"), withRolloutFile(document, earlier), [file]);
+    // A leaf renamed to the one-id form would carry the base's rollout id, and the written child would name
+    // itself as its base; a fresh two-id name follows.
+    const oneId = REVERTED.child.slice(0, REVERTED.child.indexOf("_")).concat(".jsonl");
+    await runCase(join(home, "leaf-same-id"), withRolloutFile(document, oneId), [file]);
+    for (const header of [
+      [...rollout, "meta"],
+      [...rollout, "ancestors", 0, "meta"],
+    ] as const) {
+      await runCase(
+        join(home, `legacy-${header.length}`),
+        planted(document, [...header, "payload", "history_mode"], "legacy"),
+        [whole],
+      );
+    }
+    // A provider the agent no longer names goes from every header the lineage keeps, each named.
+    const unprovided = without(document, [
+      "trajectories",
+      0,
+      "trajectory",
+      "agent",
+      "model",
+      "provider",
+    ]);
+    await runCase(join(home, "no-provider"), unprovided, [
+      `extensions[${index}].extension.data.rollout.meta.payload.model_provider`,
+      `extensions[${index}].extension.data.rollout.ancestors[0].meta.payload.model_provider`,
+    ]);
+    // Each header is named with its own path: the ancestor alone carries the provider, the leaf alone the base
+    // instructions, so a check pairing the headers in one order and the paths in another names an absent field.
+    const unevenly = without(
+      without(without(unprovided, [...rollout, "meta", "payload", "model_provider"]), [
+        ...rollout,
+        "ancestors",
+        0,
+        "meta",
+        "payload",
+        "base_instructions",
+      ]),
+      ["trajectories", 0, "trajectory", "agent", "system_instructions"],
+    );
+    await runCase(join(home, "uneven-headers"), unevenly, [
+      `extensions[${index}].extension.data.rollout.ancestors[0].meta.payload.model_provider`,
+      `extensions[${index}].extension.data.rollout.meta.payload.base_instructions`,
+    ]);
+    const renamed = await writeInto(
+      join(home, "fresh"),
+      without(withRolloutFile(document, earlier), [...rollout, "file"]),
+    );
+    expect(relative(join(home, "fresh"), renamed.path)).toMatch(
+      new RegExp(
+        `^sessions/2026/03/04/rollout-2026-03-04T12-10-00-${REVERTED.thread}_[0-9a-f-]{36}\\.jsonl$`,
+      ),
+    );
+    expect(renamed.paths).toHaveLength(2);
+
+    const early = planted(
+      without(document, [...rollout, "file"]),
+      [...rollout, "meta", "payload", "timestamp"],
+      "2026-03-04T11:00:00.000Z",
+    );
+    await expect(
+      write(early, PROFILE, {
+        home: join(home, "early"),
+        osHome: join(home, "early"),
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
+    ).rejects.toThrow(UnwritableDocumentError);
+
+    // The oldest header names no base and every later one names one, across the whole lineage: a middle
+    // header without its base, or an oldest one with one (the former middle after its ancestor went), takes the
+    // record whole rather than a base rewritten in silence.
+    const triple = await read(layThreeSegments(join(home, "triple")).leaf);
+    const tripleIndex = keptRecordIndex(triple.trajectory);
+    const tripleRollout = ["extensions", tripleIndex, "extension", "data", "rollout"] as const;
+    const kept = triple.trajectory.extensions[tripleIndex]?.extension.data as unknown as
+      | TrajectoryExtension
+      | undefined;
+    const ancestors = kept?.rollout.ancestors ?? [];
+    await runCase(
+      join(home, "middle-without-base"),
+      without(triple, [...tripleRollout, "ancestors", 1, "meta", "payload", "history_base"]),
+      [`extensions[${tripleIndex}]`],
+    );
+    await runCase(
+      join(home, "oldest-with-base"),
+      planted(triple, [...tripleRollout, "ancestors"], ancestors.slice(1)),
+      [`extensions[${tripleIndex}]`],
+    );
+  });
+});
+
+// A lineage copied under another thread id into the home that holds the original: Codex finds a base by the
+// rollout id in a file name across the home, so a copy keeping its ancestors' rollout ids would make both
+// threads' bases ambiguous; the copy's successors take rollout ids derived from the new identity, and a rollout
+// id the home already holds under another file is refused by name before anything is written.
+test("a lineage copied under another thread id keeps both threads readable in one home; a rollout id the home holds under another file refuses the write", async () => {
+  await withHome(async (home) => {
+    const laid = layThreeSegments(join(home, "source"));
+    const document = await read(laid.leaf);
+    const target = join(home, "target");
+    const original = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const other = "00000000-0000-4000-8000-000000000077";
+    const renamed = withThreadId(document, other);
+    const copy = await write(renamed, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+
+    expect(original.paths).toHaveLength(3);
+    expect(copy.paths).toHaveLength(3);
+    const suffixes = (paths: readonly string[]) =>
+      paths.map((path) => basename(path).split("_")[1] ?? "");
+    expect(new Set([...suffixes(original.paths), ...suffixes(copy.paths)]).size).toBe(5);
+    const back = await harness.session.read(target, REVERTED.thread);
+    const backCopy = await harness.session.read(target, other);
+    expect(stepsOf(backCopy as SessionDocument).flatMap(textsOf)).toEqual(
+      stepsOf(back as SessionDocument).flatMap(textsOf),
+    );
+    expect(stepsOf(back as SessionDocument).flatMap(textsOf)).toContain("Fifth question.");
+
+    // A stray file under a third thread carrying the copy's middle rollout id: a write with other first-segment
+    // content refuses by the stray's name and leaves every file's bytes as they were.
+    const [, middle = ""] = copy.paths;
+    const stray = join(
+      dirname(middle),
+      basename(middle).replace(other, "00000000-0000-4000-8000-000000000088"),
+    );
+    writeFileSync(stray, readFileSync(middle));
+    const bytesBefore = snapshot(target);
+    const attempt = replacing(renamed, 2, (step) => ({
+      ...step,
+      content: [{ type: "text", text: "First question, asked otherwise." }],
+    }));
+    await expect(
+      write(attempt, PROFILE, {
+        home: target,
+        osHome: target,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
+    ).rejects.toThrow(basename(stray));
+    expect(snapshot(target)).toEqual(bytesBefore);
+  });
+});
+
+// Codex resumes a thread at its newest file by name, so a write whose newest file an existing file of the thread
+// would outrank leaves another history active under the returned id, and a rewrite of a middle file would void
+// the retained byte offset a later file names: such a home is refused by that file's name before anything is
+// written.
+test("a write into a home holding a later rollout of the thread is refused by that file's name, the home untouched", async () => {
+  await withHome(async (home) => {
+    const laid = layThreeSegments(join(home, "source"));
+    const target = join(home, "target");
+    await write(await read(laid.leaf), PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const pair = await read(join(REVERTED.dir, REVERTED.child));
+    const bytesBefore = snapshot(target);
+    const third = [...bytesBefore.keys()].find((path) => path.includes("T12-20-00")) ?? "";
+
+    await expect(
+      write(pair, PROFILE, { home: target, osHome: target, workspace: WORKSPACE, tree: WORKSPACE }),
+    ).rejects.toThrow(basename(third));
+    expect(snapshot(target)).toEqual(bytesBefore);
+    const back = await harness.session.read(target, REVERTED.thread);
+    expect(stepsOf(back as SessionDocument).flatMap(textsOf)).toContain("Fifth question.");
+  });
+});
+
+// Codex resolves a thread's rollout among the active sessions first and consults archived storage only on a miss
+// (thread_rollout_resolver.rs), so a later rollout of the thread under archived_sessions blocks no write into
+// sessions, while a rollout id it carries still counts for the base lookup, which spans both roots.
+test("a later rollout of the thread under archived_sessions does not block a write into sessions; its rollout id still counts", async () => {
+  await withHome(async (home) => {
+    const laid = layThreeSegments(join(home, "source"));
+    const target = join(home, "target");
+    const written = await write(await read(laid.leaf), PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const [, , third = ""] = written.paths;
+    const archived = third.replace(`${sep}sessions${sep}`, `${sep}archived_sessions${sep}`);
+    mkdirSync(dirname(archived), { recursive: true });
+    renameSync(third, archived);
+    const pair = await read(join(REVERTED.dir, REVERTED.child));
+
+    const files = await write(pair, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    expect(files.paths).toHaveLength(2);
+    expect(readFileSync(archived, "utf8")).toContain("Fifth question.");
+
+    // The archived file's rollout id still counts: the lineage whole, whose third file carries it, is refused by
+    // the archived file's name, since Codex's base lookup by rollout id spans both roots.
+    await expect(
+      write(await read(laid.leaf), PROFILE, {
+        home: target,
+        osHome: target,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
+    ).rejects.toThrow(basename(archived));
+  });
+});
+
+// Every file of a lineage is staged before any is replaced: a write that fails on the child (a file this process
+// may not write) leaves the base as it was, so the child never names a base that changed under it; a loop writing
+// the base first left exactly that.
+test("a lineage write refused at its child leaves the base as it was", async () => {
+  await withHome(async (home) => {
+    const document = await read(join(REVERTED.dir, REVERTED.child));
+    const target = join(home, "target");
+    const first = await write(document, PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const [base = "", child = ""] = first.paths;
+    const baseBefore = readFileSync(base);
+    chmodSync(child, 0o444);
+    const edited = planted(
+      document,
+      ["trajectories", 0, "trajectory", "agent", "model", "provider"],
+      "changed-provider",
+    );
+
+    try {
+      await expect(
+        write(edited, PROFILE, {
+          home: target,
+          osHome: target,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      ).rejects.toThrow();
+      expect(readFileSync(base)).toEqual(baseBefore);
+      expect(readdirSync(dirname(base)).filter((name) => name.endsWith(".part"))).toEqual([]);
+    } finally {
+      chmodSync(child, 0o644);
+    }
+  });
+});
+
+// A copy of a lineage whose files share one second keeps its order: Codex ranks same-second files by the rollout
+// id, so the copy's successor takes the thread's id counted up by its position, after the base's id, and the
+// copy's newest file stays the leaf.
+test("a lineage whose two files share one second copies under another thread id with its order kept", async () => {
+  await withHome(async (home) => {
+    const day = join(home, "source", "sessions", "2026", "03", "04");
+    mkdirSync(day, { recursive: true });
+    copyFileSync(join(REVERTED.dir, REVERTED.base), join(day, REVERTED.base));
+    const sameSecond = REVERTED.child.replace("T12-10-00", "T12-00-00");
+    copyFileSync(join(REVERTED.dir, REVERTED.child), join(day, sameSecond));
+    const document = await read(join(day, sameSecond));
+    const other = "00000000-0000-4000-8000-000000000077";
+    const target = join(home, "target");
+
+    const copy = await write(withThreadId(document, other), PROFILE, {
+      home: target,
+      osHome: target,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    expect(copy.paths.map((path) => basename(path))).toEqual([
+      `rollout-2026-03-04T12-00-00-${other}.jsonl`,
+      `rollout-2026-03-04T12-00-00-${other}_00000000-0000-4000-8000-000000000078.jsonl`,
+    ]);
+    const back = await harness.session.read(target, other);
+    expect(stepsOf(back as SessionDocument).flatMap(textsOf)).toContain("Third question.");
+  });
+});
+
+/** Every file under `home`'s sessions tree with its bytes, by its path under the tree. */
+function snapshot(home: string): Map<string, string> {
+  const root = join(home, "sessions");
+
+  return new Map(
+    pathsUnder(root, (entry) => entry.isFile()).map((path) => [
+      path,
+      readFileSync(join(root, path), "hex"),
+    ]),
+  );
+}
+
+function textsOf(step: Step): string[] {
+  return (step.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : []));
+}
+
+// The pair as a three-segment lineage: the child continued once more by a hand-authored third file naming the
+// child's rollout id, its header at the child's next ordinal, one more turn behind it.
+function layThreeSegments(home: string): { readonly leaf: string } {
+  const day = join(home, "sessions", "2026", "03", "04");
+  mkdirSync(day, { recursive: true });
+  for (const name of [REVERTED.base, REVERTED.child]) {
+    copyFileSync(join(REVERTED.dir, name), join(day, name));
+  }
+  const child = readFileSync(join(REVERTED.dir, REVERTED.child), "utf8");
+  const childLines = jsonl.parse<Line>(child);
+  const header = childLines[0];
+  if (header === undefined) throw new Error("the child has a header");
+
+  const cut = childLines.length + REVERTED.cut;
+  const thirdRollout = "00000000-0000-7000-8000-000000000013";
+  const turn = "00000000-0000-4000-8000-0000000000c5";
+  const metadata = (sequence: number, sampled: number, item: string, role: string) => ({
+    history_sequence: sequence,
+    sampled_through_sequence: sampled,
+    retained_source: {
+      id: { message_id: item, turn_id: turn, role },
+      revision: `retained_000${sequence}`,
+      complete: true,
+    },
+    client_authored: false,
+    user_input_order: role === "user" ? 0 : 1,
+  });
+  const usage = {
+    input_tokens: 90,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    output_tokens: 3,
+    reasoning_output_tokens: 0,
+    total_tokens: 93,
+  };
+  const context = childLines.find((line) => line.type === "turn_context");
+  if (context === undefined) throw new Error("the child has a turn context");
+
+  const lines: Line[] = [
+    {
+      timestamp: "2026-03-04T12:20:00.000Z",
+      ordinal: cut,
+      type: "session_meta",
+      payload: {
+        ...header.payload,
+        timestamp: "2026-03-04T12:20:00.000Z",
+        history_base: {
+          thread_id: REVERTED.rollout,
+          end_ordinal_exclusive: cut,
+          end_byte_offset: Buffer.byteLength(child),
+        },
+      },
+    },
+    {
+      timestamp: "2026-03-04T12:20:00.000Z",
+      ordinal: cut + 1,
+      type: "turn_context",
+      payload: { ...context.payload, turn_id: turn, root_turn_id: turn },
+    },
+    {
+      timestamp: "2026-03-04T12:20:00.100Z",
+      ordinal: cut + 2,
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "msg_user_5",
+        role: "user",
+        content: [{ type: "input_text", text: "Fifth question." }],
+      },
+      metadata: metadata(7, 6, "msg_user_5", "user"),
+    },
+    {
+      timestamp: "2026-03-04T12:20:01.000Z",
+      ordinal: cut + 3,
+      type: "response_item",
+      payload: {
+        type: "message",
+        status: "completed",
+        id: "msg_asst_5",
+        role: "assistant",
+        content: [{ type: "output_text", text: "Fifth answer.", annotations: [] }],
+      },
+      metadata: metadata(8, 7, "msg_asst_5", "assistant"),
+    },
+    {
+      timestamp: "2026-03-04T12:20:01.100Z",
+      ordinal: cut + 4,
+      type: "token_usage_record",
+      payload: {
+        thread_id: REVERTED.thread,
+        turn_id: turn,
+        session_id: REVERTED.thread,
+        root_turn_id: turn,
+        response_id: "resp_0005",
+        model: "example-model",
+        usage,
+        turn_token_usage: usage,
+        thread_token_usage: { ...usage, input_tokens: 210, output_tokens: 9, total_tokens: 219 },
+      },
+    },
+  ];
+  const leaf = join(day, `rollout-2026-03-04T12-20-00-${REVERTED.thread}_${thirdRollout}.jsonl`);
+  writeFileSync(leaf, `${jsonl.stringify(lines)}\n`);
+
+  return { leaf };
+}

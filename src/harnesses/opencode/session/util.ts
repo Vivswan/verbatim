@@ -6,13 +6,12 @@ import { copyFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { isPresent } from "../../../shared/fs.ts";
+import { isPresent, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { tempRoot } from "../../../shared/temp.ts";
 import { verifiedAt } from "../../contract/records.ts";
 import {
   DATA_DIR,
   DATABASE_FILE,
-  DATABASE_SIDECARS,
   type MessageModel,
   OPENCODE_VERSION,
   TABLE_COLUMNS,
@@ -111,7 +110,7 @@ export function openStoreCopy(database: string): StoreCopy {
   const dir = stack.use(tempRoot("verbatim-opencode-")).path;
   const copy = join(dir, basename(database));
   copyFileSync(database, copy);
-  for (const suffix of DATABASE_SIDECARS) {
+  for (const suffix of SQLITE_SIDECARS) {
     if (isPresent(database + suffix)) copyFileSync(database + suffix, copy + suffix);
   }
 

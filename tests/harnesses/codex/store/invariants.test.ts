@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
 import type { Mutable } from "../../../../src/atif/document/util.ts";
-import { linesOf, type Line as Written } from "../harness/fixtures.ts";
+import { linesOf, ordinalOf, type Line as Written } from "../harness/fixtures.ts";
 import { brokenInvariants, RELATIONS } from "./invariants.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
@@ -39,14 +39,17 @@ function entriesOf(line: Line): Record<string, unknown>[] {
   return line.payload.replacement_history_metadata as Record<string, unknown>[];
 }
 
-test.each(["text-turn.jsonl", "tool-calls.jsonl", "compaction.jsonl", "two-answers.jsonl"])(
-  "%s holds every invariant as written",
-  (name) => {
-    const lines = controlLines(name);
+test.each([
+  "text-turn.jsonl",
+  "tool-calls.jsonl",
+  "compaction.jsonl",
+  "two-answers.jsonl",
+  "legacy.jsonl",
+])("%s holds every invariant as written", (name) => {
+  const lines = controlLines(name);
 
-    expect(brokenInvariants(lines, firstWindowOf(lines))).toEqual([]);
-  },
-);
+  expect(brokenInvariants(lines, firstWindowOf(lines))).toEqual([]);
+});
 
 // Each control: the relation it breaks, the fixture, the one edit, and the detail the checker must give.
 const CONTROLS: readonly {
@@ -61,9 +64,19 @@ const CONTROLS: readonly {
     edit: "ordinals contiguous",
     fixture: "text-turn.jsonl",
     breakIt: (lines) => {
-      at(lines, "turn_context").ordinal += 1;
+      const turn = at(lines, "turn_context");
+      turn.ordinal = ordinalOf(turn) + 1;
     },
     named: /^\d+ at position \d+$/,
+  },
+  {
+    relation: "ordinal",
+    edit: "no ordinal on a legacy-mode line",
+    fixture: "legacy.jsonl",
+    breakIt: (lines) => {
+      at(lines, "turn_context").ordinal = 2;
+    },
+    named: /^2 on a legacy-mode line at position 2$/,
   },
   {
     relation: "history-number",

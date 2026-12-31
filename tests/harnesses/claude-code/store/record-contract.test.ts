@@ -6,18 +6,25 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
-import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import type {
+  ApiRequestBlobRow,
+  ApiRequestRow,
+  StoreRow,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import {
-  composeMessages,
-  requestIndexOf,
-} from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { composeMessages, sentForms } from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import {
+  type HashedMessage,
+  messageHash,
+} from "../../../../src/harnesses/claude-code/store/hash.ts";
+import { sideRowsOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import {
   at,
   edited,
@@ -33,6 +40,8 @@ import {
   FULL_SESSION,
   filledProfile,
   foreignDocument,
+  PER_TURN_CONTROL_SESSION,
+  PER_TURN_CONTROL_SESSION_ID,
   profile,
   rowsOf,
   SESSION_ID,
@@ -63,7 +72,9 @@ const LOCAL_COMMAND = 17;
 
 const LAST_RESPONSE_TEXT = "The folder is missing; the count is delegated.";
 
-// The third request row of the fixture, one an edit of the second prompt prunes.
+// The second request row of the fixture, whose tail names the first call's result message, and the third, one an
+// edit of the second prompt prunes.
+const SECOND_REQUEST = "rrrrrrrr-0000-4000-8000-000000000002";
 const THIRD_REQUEST = "rrrrrrrr-0000-4000-8000-000000000003";
 
 // A leaf the writer owns on read back: a valid value planted there conflicts with what the writer derives, passes
@@ -164,7 +175,12 @@ async function roundTrip(
   document: SessionDocument,
   home: string,
 ): Promise<{ readonly back: SessionDocument; readonly rows: StoreRow[]; readonly path: string }> {
-  const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+  const written = await writeChecked(document, profile(), {
+    home,
+    osHome: home,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
   const path = written.paths[0] ?? "";
 
   return { back: await readSession(path), rows: await rowsOf<StoreRow>(path), path };
@@ -372,24 +388,62 @@ test("main-record-file: the main record's file is ignored unnamed: the written f
     expect(at(back, keys)).toBe(`${SESSION_ID}.jsonl`);
   });
 });
+// The harness hashes a ToolSearch result's message with the `Tool loaded.` text it appends after the result (GAPS
+// `tool-reference-result`), so a request row naming that message by hash stays only while the writer composes the
+// session's own run with every reference standing; the second request's tail is that one message.
+test("a request row whose tail names a ToolSearch result's message, its loaded text included, survives the write", async () => {
+  const reference = { type: "tool_reference", tool_name: "WebFetch" };
+  const searched = withStep(fixture(), FIRST_CALL, (step) => ({
+    ...step,
+    actions: (step.actions ?? []).map((action) => ({
+      ...action,
+      name: "ToolSearch",
+      arguments: { query: "select:WebFetch" },
+      output: [{ type: "data", data: reference }],
+    })),
+  }));
+  const named = messageHash({
+    role: "user",
+    content: [
+      { tool_use_id: "toolu_001", type: "tool_result", content: [reference] },
+      { type: "text", text: "Tool loaded." },
+    ],
+  });
+  const second = stepKeys(RESPONSE, "entries", 0, "before", 0);
+  expect((at(searched, second) as ApiRequestRow).id).toBe(SECOND_REQUEST);
+  const document = planted(searched, [...second, "tail"], [named]);
+
+  await withScratch(async (home) => {
+    const { rows } = await roundTrip(document, home);
+    const kept = rowsOfKind(rows, "api-request").map((row) => String(row.id));
+    expect(kept).toContain(SECOND_REQUEST);
+  });
+});
+
 // A request row the written conversation can no longer answer for, hash by hash or through its base, is
 // dropped; every kept row still resolves against the written session.
 test("pruned-requests: an edited prompt drops exactly the request rows the edited conversation cannot answer, and every kept row still resolves", async () => {
   await withScratch(async (home) => {
     const { back, kept, dropped } = await prunedByPromptEdit(home);
     const main = rootTrajectory(back.trajectory);
-    const seen = new Set(composeMessages(main, back.blobs, "system-turns").seen.map(messageHash));
+    const seen = new Set(
+      composeMessages(main, back.blobs, "system-turns", "all")
+        .seen.flatMap(sentForms)
+        .map(messageHash),
+    );
     const was = rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "api-request");
 
     expect([kept.length, dropped.length]).toEqual([2, 4]);
     // Each kept row is the fixture's own, base, keep, and tail included, before its answers are judged.
-    const index = requestIndexOf(main);
-    expect(index.requests as unknown as StoreRow[]).toEqual(
+    const requests = sideRowsOf(main).filter(
+      (row): row is ApiRequestRow => row.type === "api-request",
+    );
+    expect(requests as unknown as StoreRow[]).toEqual(
       was.filter((row) => kept.includes(String(row.id))),
     );
 
     const accepted = new Set<string>();
-    for (const request of index.requests) {
+    for (const request of requests) {
       const answerable =
         request.tail.every((hash) => seen.has(hash)) &&
         (request.base === undefined || accepted.has(request.base));
@@ -405,6 +459,35 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
     }
   });
 });
+// The writer composes each request row's index under the profile of the string its params name (GAPS
+// `per-turn-control`), so a request row naming no model string, or an empty one no store keys a profile by, has
+// nothing to compose under and is refused at its row; the harness writes the body's `model` into every request
+// row's params.
+test.each([
+  [
+    "no model string",
+    ({ model: _dropped, ...params }: JsonObject) => params,
+    "a required property",
+  ],
+  [
+    "an empty model string",
+    (params: JsonObject) => ({ ...params, model: "" }),
+    "must NOT have fewer than 1 characters",
+  ],
+])("a request row whose params name %s is refused at its row", async (_case, edit, fault) => {
+  const rows = await rowsOf<StoreRow>(PER_TURN_CONTROL_SESSION);
+  const at = rows.findIndex((row) => row.type === "api-request");
+  const params = edit((rows[at] as ApiRequestRow).params);
+  const edited = rows.with(at, { ...rows[at], params } as StoreRow);
+  await withScratch(async (home) => {
+    const path = sessionPath(home, WORKSPACE, PER_TURN_CONTROL_SESSION_ID);
+    await writeRows(path, edited);
+    await expect(readSession(path)).rejects.toThrow(
+      `:7: row type api-request lacks a valid params.model: ${fault}`,
+    );
+  });
+});
+
 // A response's reference to a pruned request goes with it, and one to a kept request stays as it was: the
 // deletion is selective, row by row (round-trip.test.ts holds the whole index going, the first prompt edited).
 test("pruned-request-ref: a response row referencing a pruned request loses the reference; every other response row keeps its own", async () => {
@@ -424,6 +507,48 @@ test("pruned-request-ref: a response row referencing a pruned request loses the 
     expect(new Map(responses.map((row) => [row.uuid, row.requestRef]))).toEqual(
       new Map([...originals].map(([uuid, ref]) => [uuid, uuid === plantedUuid ? undefined : ref])),
     );
+  });
+});
+// The writer keeps a request whose tail names the system turn as sent once (the budget's text, then the batching
+// reminder's) once its base is answerable: the per-turn-control home with its opening blob's control taken off,
+// so the opening request answers by content alone (the control's own form is `per-turn-control`'s).
+test("pruned-requests: a request naming the system turn as sent once, the batching reminder appended, is kept with its base and every response's requestRef", async () => {
+  const rows = await rowsOf<StoreRow>(PER_TURN_CONTROL_SESSION);
+  const opening = rows.find(
+    (row) =>
+      row.type === "api-request-blob" &&
+      isJsonObject(row.message) &&
+      "output_config" in row.message,
+  ) as ApiRequestBlobRow | undefined;
+  if (opening === undefined) throw new Error("the fixture lost its control blob");
+  const { output_config: _control, ...bare } = opening.message as JsonObject;
+  const rehashed = messageHash(bare as HashedMessage);
+  const edited = rows.map((row): StoreRow => {
+    if (row === opening) return { ...row, hash: rehashed, message: bare };
+    if (row.type !== "api-request") return row;
+
+    const { tail } = row as ApiRequestRow;
+
+    return { ...row, tail: tail.map((hash) => (hash === opening.hash ? rehashed : hash)) };
+  });
+  const ids = (list: readonly StoreRow[]) => rowsOfKind(list, "api-request").map((row) => row.id);
+  const refs = (list: readonly StoreRow[]) =>
+    rowsOfKind(list, "assistant").map((row) => row.requestRef);
+  expect(ids(edited)).toHaveLength(4);
+
+  await withScratch(async (scratch) => {
+    const source = sessionPath(join(scratch, "source"), WORKSPACE, PER_TURN_CONTROL_SESSION_ID);
+    await writeRows(source, edited);
+    const written = await writeChecked(await readSession(source), profile(), {
+      home: join(scratch, "written"),
+      osHome: join(scratch, "written"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const back = await rowsOf<StoreRow>(written.paths[0] ?? "");
+
+    expect(ids(back)).toEqual(ids(edited));
+    expect(refs(back)).toEqual(refs(edited));
   });
 });
 // A call-started row names its call, and goes once no written row holds that call.
@@ -539,7 +664,7 @@ test("a summary, the user row after it, and a local command's notice compose as 
   const output = textOf(main.steps[LOCAL_COMMAND]?.content?.[0]);
   expect(output).toStartWith("<local-command-stdout>");
 
-  const { messages } = composeMessages(main, document.blobs, "system-turns");
+  const { messages } = composeMessages(main, document.blobs, "system-turns", "all");
   const from = messages.findIndex((message) => message.content[0]?.text === `${summary}\n`);
   expect(from).toBeGreaterThan(-1);
   expect(messages.slice(from).map(({ role, content }) => ({ role, content }))).toEqual([

@@ -6,8 +6,11 @@
 // 9007199254740992 and 0.1234567890123456789 to 0.12345678901234568 before any reader sees them, so a wire body
 // carrying either rendered changed; which spellings the double holds is lossless-json's judgement, pinned per
 // spelling so a change in its reading, or in the platform's source text and raw JSON, shows here.
+// The byte-order comparator: JS sorts strings by UTF-16 code unit, which puts an astral character before U+FF5E,
+// where Go's encoding/json and serde_json, writing keys in UTF-8 byte order, put it after.
 import { expect, test } from "bun:test";
 import {
+  byUtf8Bytes,
   isJsonObject,
   isNumberLiteral,
   type JsonKeys,
@@ -117,4 +120,16 @@ test("an own __proto__ key survives the reader as an own key, the prototype unto
 
   expect(Object.hasOwn(value as object, "__proto__")).toBe(true);
   expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
+});
+
+// U+10000 is the surrogate pair D800 DC00 and the bytes F0 90 80 80; U+FF5E is the code unit FF5E and the bytes
+// EF BD 9E. The default sort is the control: it puts the pair first, and the byte order puts it last.
+test("byUtf8Bytes orders strings as UTF-8 bytes where JS's code unit order disagrees, an astral character against one at U+E000 or above", () => {
+  const astral = "\u{10000}";
+  const bmp = "\uFF5E";
+
+  expect([astral, bmp].sort()).toEqual([astral, bmp]);
+  expect([astral, bmp].sort(byUtf8Bytes)).toEqual([bmp, astral]);
+  expect([bmp, astral].sort(byUtf8Bytes)).toEqual([bmp, astral]);
+  expect(byUtf8Bytes("a", "a")).toBe(0);
 });

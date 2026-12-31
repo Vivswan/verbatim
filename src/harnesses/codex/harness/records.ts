@@ -1,10 +1,13 @@
 // Codex's rollout store as the verified codex-cli writes it, a rollout of another version read through the same
-// shapes: one JSONL file per thread under `sessions/YYYY/MM/DD/`,
-// every line `{timestamp, ordinal, type, payload}`, and a response_item line carrying a Responses API item verbatim
-// plus the thread's own `metadata`. The named keys are the ones a conversion reads; the harness adds more by
-// configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
+// shapes: one JSONL file per thread under `sessions/YYYY/MM/DD/`, one more per revert, each later one naming the
+// retained prefix of the one before it; every line `{timestamp, ordinal, type, payload}` (the ordinal under a
+// paginated history_mode alone), and a response_item
+// line carrying a Responses API item verbatim plus the thread's own `metadata`. The named keys are the ones a
+// conversion reads; the harness adds more by configuration (git state, reasoning effort, collaboration mode), and
+// the reader carries a line whole.
 
-import type { JsonObject } from "../../../shared/json.ts";
+import type { Trajectory } from "../../../atif/document/records.ts";
+import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import type { EncodingLimits } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
@@ -31,9 +34,35 @@ export const AUTO_COMPACT_TOKEN_LIMIT = 20000;
 /** The directory under `CODEX_HOME` that holds the rollouts, one subtree per day. */
 export const SESSIONS_DIR = "sessions";
 
-/** The rollout file name: a local-time stamp and the thread's UUID. */
+/** The directory under `CODEX_HOME` an archived thread's rollouts move to, one flat directory (`ThreadListLayout::Flat`). */
+export const ARCHIVED_SESSIONS_DIR = "archived_sessions";
+
+/**
+ * The rollout file name (`rollout_file_name.rs`, `compression.rs`): a local-time stamp, the thread's UUID, on a
+ * rollout `thread/revert` wrote an underscore and the rollout's own UUID (without one the rollout id is the thread
+ * id), and on a rollout Codex compressed a `.zst` suffix, which this plug-in names and does not read. The two
+ * ids are any text without an underscore here, held to the UUID spellings Codex's parser takes where the name
+ * is taken apart (store/util.ts).
+ */
 export const ROLLOUT_FILE_NAME =
-  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[^_./]+)(?:_(?<rollout>[^_./]+))?\.jsonl(?<zst>\.zst)?$/;
+
+/** The one `history_mode` under which Codex numbers lines and follows a `history_base` (`ordinal.rs`, `model_context.rs`). */
+export const PAGINATED = "paginated";
+
+/**
+ * The provider a written thread resumes under, one value for the writer and the derivation: the trajectory's
+ * agent provider, else the launcher's own name. The writer puts the trajectory's provider on the header when it
+ * names one and this value on every settings event, since Codex resumes under the newest file's header displaced
+ * by each later settings event, any thread's (`providerOf`, measured), and the config's provider where no line
+ * names one (`extract.rs` in the state crate).
+ */
+export function writtenProvider(trajectory: Pick<Trajectory, "agent">): string {
+  return trajectory.agent.model?.provider ?? MODEL_PROVIDER;
+}
+
+/** The two history modes Codex's `ThreadHistoryMode` spells; a header naming none is legacy, its default. */
+export type HistoryMode = "legacy" | typeof PAGINATED;
 
 /** Where a thread's base instructions came from, as Codex's `BaseInstructionsProvenance` serializes it. */
 export type BaseInstructionsProvenance =
@@ -64,6 +93,17 @@ export type SessionSource =
   | { readonly subagent: SubAgentSource };
 
 /**
+ * Where a rollout's history continues from, as Codex's `HistoryPosition` serializes it: the rollout id of the
+ * retained file (named `thread_id` since the struct predates `thread/revert`; an original rollout's is its thread
+ * id), the first ordinal not retained, and the byte count of the retained lines, the header's included.
+ */
+export interface HistoryPosition {
+  readonly thread_id: string;
+  readonly end_ordinal_exclusive: number;
+  readonly end_byte_offset: number;
+}
+
+/**
  * The first line of every rollout: the thread's identity, its cwd, and the binary that wrote it. A thread Codex
  * started on its ordinary route records its base instructions here alone, rebuilding the developer item on each
  * request where the text it sends is non-empty (an incremental-tools window records a fragment item too, GAPS `seed`); a
@@ -80,9 +120,10 @@ export interface SessionMeta {
   readonly source: SessionSource;
   readonly thread_source: string;
   readonly model_provider: string;
-  readonly history_mode: string;
+  readonly history_mode?: HistoryMode;
+  readonly history_base?: HistoryPosition;
   readonly account_scoped: boolean;
-  readonly context_window: JsonObject;
+  readonly context_window?: JsonObject;
   readonly base_instructions?: BaseInstructions;
 }
 
@@ -109,6 +150,8 @@ export interface TurnContext {
   readonly sandbox_policy: JsonObject;
   readonly permission_profile: JsonObject;
   readonly summary: string;
+  /** The compaction compatibility hash of the model the turn ran under (`comp_hash`), absent where its catalog entry names none. */
+  readonly comp_hash?: string | null;
 }
 
 /** The key of the metadata Codex attaches to a message item it stored, describing the content as it was. */
@@ -209,12 +252,110 @@ export interface ReasoningTextPart {
   readonly text: string;
 }
 
-/** The model's reasoning: its summary, its text when given, and the provider's encrypted form. */
+/**
+ * The model's reasoning: its summary, its text when given, and the provider's encrypted form. The serializer
+ * writes `content` three ways (`should_serialize_reasoning_content` in `protocol/src/models.rs`): `null` for
+ * none, nothing for a list without a `reasoning_text` element, the list otherwise; the reader takes all three.
+ */
 export interface ReasoningItem extends ItemBase {
   readonly type: "reasoning";
   readonly summary: readonly ReasoningSummaryPart[];
-  readonly content?: readonly ReasoningTextPart[];
+  readonly content?: readonly ReasoningTextPart[] | null;
+  /** Written `null` when the provider gave none (`Option<String>` with no skip on the reasoning variant). */
+  readonly encrypted_content?: string | null;
+}
+
+/** The exec action of a local shell call, as `LocalShellExecAction` serializes it: every option written, `null` when unset. */
+export interface LocalShellAction {
+  readonly type: "exec";
+  readonly command: readonly string[];
+  readonly timeout_ms?: number | null;
+  readonly working_directory?: string | null;
+  readonly env?: Readonly<Record<string, string>> | null;
+  readonly user?: string | null;
+}
+
+/**
+ * The model's call of the local shell tool. Its `call_id` is written `null` when the provider gave none, and
+ * its output, when one exists, is a `function_call_output` under that id (`normalize.rs`: a local shell call
+ * uses a function output); the 0.179.0 tool router makes no tool call of it, so the item stands as recorded.
+ */
+export interface LocalShellCallItem extends ItemBase {
+  readonly type: "local_shell_call";
+  readonly call_id: string | null;
+  readonly status: LocalShellStatus;
+  readonly action: LocalShellAction;
   readonly encrypted_content?: string;
+}
+
+/** The status of a local shell call, the one field of the item Codex requires an enum for (`LocalShellStatus`). */
+export type LocalShellStatus = "completed" | "in_progress" | "incomplete";
+
+/** The three web search actions `WebSearchAction` names at the tag, each option written only when set; the reader reads an action into the arguments on these keys (WEB_SEARCH_KEYS_BY_TYPE), a type past the three on its `type` alone. */
+export type KnownWebSearchAction =
+  | { readonly type: "search"; readonly query?: string; readonly queries?: readonly string[] }
+  | { readonly type: "open_page"; readonly url?: string }
+  | { readonly type: "find_in_page"; readonly url?: string; readonly pattern?: string };
+
+/** The model's web search, a Responses item with no output item of its own: the result reaches the model inside the response. Its `action` is the wire object as written, a `KnownWebSearchAction` where the type is one the tag names. */
+export interface WebSearchCallItem extends ItemBase {
+  readonly type: "web_search_call";
+  readonly status?: string;
+  readonly action?: JsonObject;
+  readonly encrypted_content?: string;
+}
+
+/** The model's search for a deferred tool, which Codex answers with a `tool_search_output` under the call id. */
+export interface ToolSearchCallItem extends ItemBase {
+  readonly type: "tool_search_call";
+  readonly call_id: string | null;
+  readonly status?: string;
+  readonly execution: string;
+  readonly arguments: JsonValue;
+  readonly encrypted_content?: string;
+}
+
+/** The tools a tool search found, as Codex declares them to the model (`Vec<serde_json::Value>`: any JSON value each). */
+export interface ToolSearchOutputItem extends ItemBase {
+  readonly type: "tool_search_output";
+  readonly call_id: string | null;
+  readonly status: string;
+  readonly execution: string;
+  readonly tools: readonly JsonValue[];
+}
+
+/** The model's image generation: the image as base64 in `result`, its format not in the item. */
+export interface ImageGenerationCallItem extends ItemBase {
+  readonly type: "image_generation_call";
+  readonly status: string;
+  readonly revised_prompt?: string;
+  readonly result: string;
+  readonly encrypted_content?: string;
+}
+
+/** The model's encrypted compaction output (the remote compaction route; `compaction_summary` is its serde alias on read). */
+export interface CompactionItem extends ItemBase {
+  readonly type: "compaction";
+  readonly encrypted_content: string;
+}
+
+/** The model's encrypted context compaction output. */
+export interface ContextCompactionItem extends ItemBase {
+  readonly type: "context_compaction";
+  readonly encrypted_content?: string;
+}
+
+/** One part of an agent message: a text, or the provider's encrypted form. */
+export type AgentMessagePart =
+  | { readonly type: "input_text"; readonly text: string }
+  | { readonly type: "encrypted_content"; readonly encrypted_content: string };
+
+/** A message from one agent to another (the multi-agent route), written into the recipient's history. */
+export interface AgentMessageItem extends ItemBase {
+  readonly type: "agent_message";
+  readonly author: string;
+  readonly recipient: string;
+  readonly content: readonly AgentMessagePart[];
 }
 
 /**
@@ -237,7 +378,11 @@ export interface ConfigurationUpdateItem {
   readonly reasoning: { readonly effort: string };
 }
 
-/** A Responses API item as the rollout stores it. */
+/**
+ * A Responses API item as the rollout stores it: the sixteen kinds `rollout/src/policy.rs` persists at the
+ * pinned version (`should_persist_response_item`); `compaction_trigger` and the serializer's catch-all are
+ * never written, so they have no shape here.
+ */
 export type ResponseItem =
   | MessageItem
   | FunctionCallItem
@@ -246,7 +391,102 @@ export type ResponseItem =
   | CustomToolCallOutputItem
   | ReasoningItem
   | AdditionalToolsItem
-  | ConfigurationUpdateItem;
+  | LocalShellCallItem
+  | WebSearchCallItem
+  | ToolSearchCallItem
+  | ToolSearchOutputItem
+  | ImageGenerationCallItem
+  | CompactionItem
+  | ContextCompactionItem
+  | ConfigurationUpdateItem
+  | AgentMessageItem;
+
+/** The model's call kinds the reader makes an action of: the two tool shapes, the local shell, and the web search. */
+export type CallItem =
+  FunctionCallItem | CustomToolCallItem | LocalShellCallItem | WebSearchCallItem;
+
+/** The pairing of a call with its output, as `PairKey` in `normalize.rs` keys it: a function output answers a function call or a local shell call, a custom output a custom call, a search output a tool search call. */
+export type PairKind = "function" | "custom" | "search";
+
+/** The field an action's id is read from. */
+export type ActionIdField = "call_id" | "id";
+
+/**
+ * How the reader and the writer treat one item kind, the one table they share (ITEM_KINDS): a `message` is a step
+ * by its role; a `control` of the harness's is a bare step; a `response` item joins the model's open response (a
+ * new one after an output or a usage record) and becomes a reasoning `part`, an `action` (named by the first of
+ * its `actionId` fields holding a string, as the tool's name or the `actionName` the kind spells), or an item
+ * `carried` with no part; an `output` answers the call of its pairing.
+ */
+export type ItemKindRule =
+  | { readonly side: "message"; readonly form?: undefined; readonly pairs?: undefined }
+  | { readonly side: "control"; readonly form?: undefined; readonly pairs?: undefined }
+  | { readonly side: "response"; readonly form: "part"; readonly pairs?: undefined }
+  | { readonly side: "response"; readonly form: "carried"; readonly pairs?: PairKind }
+  | ActionRule
+  | { readonly side: "output"; readonly form?: undefined; readonly pairs: PairKind };
+
+/** The rule of a kind the reader makes an action of (ItemKindRule): the fields its action id is read from and, for a kind no field names, the action's name. */
+export interface ActionRule {
+  readonly side: "response";
+  readonly form: "action";
+  readonly pairs?: PairKind;
+  readonly actionId: readonly ActionIdField[];
+  readonly actionName?: string;
+}
+
+/** Every item kind the pinned Codex persists, with how it reads and writes; the compiler holds the table to the kinds `ResponseItem` names. */
+export const ITEM_KINDS: Readonly<Record<ResponseItem["type"], ItemKindRule>> = {
+  message: { side: "message" },
+  reasoning: { side: "response", form: "part" },
+  function_call: { side: "response", form: "action", pairs: "function", actionId: ["call_id"] },
+  custom_tool_call: { side: "response", form: "action", pairs: "custom", actionId: ["call_id"] },
+  local_shell_call: {
+    side: "response",
+    form: "action",
+    pairs: "function",
+    actionId: ["call_id", "id"],
+    actionName: "local_shell",
+  },
+  web_search_call: { side: "response", form: "action", actionId: ["id"], actionName: "web_search" },
+  tool_search_call: { side: "response", form: "carried", pairs: "search" },
+  image_generation_call: { side: "response", form: "carried" },
+  compaction: { side: "response", form: "carried" },
+  context_compaction: { side: "response", form: "carried" },
+  function_call_output: { side: "output", pairs: "function" },
+  custom_tool_call_output: { side: "output", pairs: "custom" },
+  tool_search_output: { side: "output", pairs: "search" },
+  additional_tools: { side: "control" },
+  configuration_update: { side: "control" },
+  agent_message: { side: "control" },
+};
+
+/** The output item kind that answers through each pairing, read off the output rules of ITEM_KINDS (each pairing has one). */
+export const OUTPUT_KIND_BY_PAIR: Readonly<Record<PairKind, ResponseItem["type"]>> =
+  Object.fromEntries(
+    Object.entries(ITEM_KINDS).flatMap(([type, rule]) =>
+      rule.side === "output" ? [[rule.pairs, type]] : [],
+    ),
+  ) as Readonly<Record<PairKind, ResponseItem["type"]>>;
+
+/** The keys of a local shell call's action the reader reads into the ATIF arguments, as `LocalShellExecAction` declares them; a key past them stays in the kept item and comes back with it. */
+export const LOCAL_SHELL_ACTION_KEYS: readonly string[] = [
+  "type",
+  "command",
+  "timeout_ms",
+  "working_directory",
+  "env",
+  "user",
+];
+
+/** The keys of a web search's action the reader reads into the ATIF arguments, by the action's type as `WebSearchAction` declares each variant; a type past the three carries its type alone. */
+export const WEB_SEARCH_KEYS_BY_TYPE: Readonly<
+  Record<KnownWebSearchAction["type"], readonly string[]>
+> = {
+  search: ["type", "query", "queries"],
+  open_page: ["type", "url"],
+  find_in_page: ["type", "url", "pattern"],
+};
 
 /**
  * The thread's bookkeeping on a response_item line: its place in the history, who authored it, and for an item
@@ -306,9 +546,12 @@ export interface Compacted {
   readonly window_number: number;
 }
 
-/** What every rollout line carries. */
+/** What every rollout line carries: when it was written, and its place in the run of lines. */
 interface LineBase {
+  /** When the line was written, as the text Codex wrote. */
   readonly timestamp: string;
+
+  /** The line's place: the ordinal Codex numbers a paginated rollout's lines with (`ordinal.rs`), else the place after the line before it, which the reader gives a legacy-mode line (store/rollout.ts); written under a paginated header alone. */
   readonly ordinal: number;
 }
 
@@ -366,10 +609,18 @@ export type RolloutLine =
   | TokenUsageLine
   | CompactedLine;
 
+/** The kind of the command sessions block (`command_sessions.rs`), which a retained fragment draws anew on resume. */
+export const COMMAND_SESSIONS_KIND = "command_sessions";
+
+/** The block an ordinary window announces another model with (`model.rs`, `ModelSwitchInstructions`), outside the injected kinds whose passthrough the built-in provider's profile measured. */
+export const MODEL_SWITCH_KIND = "model_switch";
+
 /** A block the harness wrote into the conversation, named by the text it opens with; `tools` is the deferred namespaces block of the Responses Lite route. */
 export type InjectedKind =
   | "base_instructions"
+  | "developer_instructions"
   | "skills_instructions"
+  | "selected_skills"
   | "permissions_instructions"
   | "tools"
   | "agents_md"
@@ -434,7 +685,18 @@ export interface CompactionExtension {
 /** A rollout line that is neither an item nor a compaction; these ride on the trajectory in file order. */
 export type ContextLine = TurnContextLine | WorldStateLine | EventMsgLine | TokenUsageLine;
 
-/** What the trajectory keeps: which harness wrote the file, its name, its first line, and every context line. */
+/** A rollout the thread's history continues from: its file name, which its successor's `history_base` names by the rollout id, and its first line. */
+export interface AncestorRollout {
+  readonly file: string;
+  readonly meta: SessionMetaLine;
+}
+
+/**
+ * What the trajectory keeps: which harness wrote the file, its name, its first line, every context line of the
+ * lineage in file order, and the rollouts the history continues from. The ordinals of the kept lines run on
+ * across the lineage (a successor's header takes the first ordinal not retained), which is how the writer tells
+ * each file's lines apart.
+ */
 export interface TrajectoryExtension {
   readonly harness: { readonly name: string; readonly version: string };
   readonly rollout: {
@@ -442,6 +704,8 @@ export interface TrajectoryExtension {
     readonly file?: string;
     readonly meta: SessionMetaLine;
     readonly lines: readonly ContextLine[];
+    /** The rollouts the history continues from, oldest first; absent for a rollout with no `history_base`. */
+    readonly ancestors?: readonly AncestorRollout[];
   };
 }
 

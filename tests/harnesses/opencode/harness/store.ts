@@ -209,7 +209,9 @@ export async function rewritten(
   const document = await read(locate(join(root, "source")));
   const files = await write(edit(document), PROFILE, {
     home: join(root, "target"),
+    osHome: join(root, "target"),
     workspace: WORKSPACE,
+    tree: WORKSPACE,
   });
 
   return { source, target: files.paths[0] ?? "" };

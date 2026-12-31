@@ -2,9 +2,20 @@
 // served another version's profile or a corrupt one, or a missing-profile message that did not name the command
 // that builds it would each let a conversion run with the wrong prompt.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { count } from "neotraverse";
 import {
   type CacheRoot,
   cacheRoot,
@@ -93,7 +104,10 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     "a profile whose compaction body has no session",
     JSON.stringify({
       ...exampleProfile(),
-      request: { ...exampleProfile().request, compact: { model: "{model}" } },
+      request: {
+        ...exampleProfile().request,
+        compact: { ...exampleProfile().request.turn, body: { model: "{model}" } },
+      },
     }),
     /is not a profile at \/sessions\/compact/,
   ],
@@ -299,4 +313,93 @@ test("the listings read the reference grammar, the model file name, and the entr
   expect(
     await storedProfiles(cacheRoot({ XDG_CACHE_HOME: join(scratch, "missing") }), "example"),
   ).toEqual([]);
+});
+
+// What another process's build leaves at the path: the profile written through the store under a cache root of its
+// own and renamed over the file, so the test never spells the store's serialization itself.
+async function replaceFrom(other: CacheRoot, profile: Profile, path: string): Promise<void> {
+  await rename(await writeProfile(other, profile), path);
+}
+
+// How many objects and lists under a value are not frozen; a primitive reads as frozen, so the count is of containers.
+function unfrozenIn(value: unknown): number {
+  return count(value, (_, node) => !Object.isFrozen(node));
+}
+
+// A read is served from memory on the file's path, mtime, and size alone, never its bytes, so the steps move one
+// of the three at a time: the bytes under a held stat (still served from memory), the mtime, the size, and a write
+// through the store under a held stat, which the store itself must see. The stat read after each step is the
+// control that the step moved what it says and nothing else.
+test("a read is served from memory while the file's mtime and size hold, and reads the file again when either moves or the store writes it", async () => {
+  const path = profilePath(root, KEY);
+  const other = cacheRoot({ XDG_CACHE_HOME: join(scratch, "other") });
+  const at = new Date("2026-01-02T10:00:00Z");
+  const later = new Date("2026-01-02T10:00:01Z");
+  const first = exampleProfile();
+  const sameSize = exampleProfile({ os: "macos" });
+  const longer = exampleProfile({ os: "freebsd" });
+  const written = exampleProfile({ os: "openbsd" });
+
+  await writeProfile(root, first);
+  await utimes(path, at, at);
+  const held = await stat(path);
+  expect(await readProfile(root, KEY)).toEqual(first);
+
+  await replaceFrom(other, sameSize, path);
+  await utimes(path, at, at);
+  expect(await stat(path)).toMatchObject({ size: held.size, mtimeMs: held.mtimeMs });
+  expect(await readProfile(root, KEY)).toEqual(first);
+
+  await utimes(path, later, later);
+  const moved = await stat(path);
+  expect(moved.mtimeMs).not.toBe(held.mtimeMs);
+  expect(await readProfile(root, KEY)).toEqual(sameSize);
+
+  await replaceFrom(other, longer, path);
+  await utimes(path, later, later);
+  const grown = await stat(path);
+  expect(grown.mtimeMs).toBe(moved.mtimeMs);
+  expect(grown.size).not.toBe(moved.size);
+  expect(await readProfile(root, KEY)).toEqual(longer);
+
+  await writeProfile(root, written);
+  await utimes(path, later, later);
+  expect(await stat(path)).toMatchObject({ size: grown.size, mtimeMs: grown.mtimeMs });
+  expect(await readProfile(root, KEY)).toEqual(written);
+});
+
+// The path is the cache's key and two keys can name one path, so a read under the other key must refuse on a hit
+// as it does from the file; the first cache served the held profile under any key with that path.
+test("a key naming the cached file's path under another version is refused on a hit as on a cold read", async () => {
+  const slashed = { harness: { name: "example", version: "1.0.0/" }, model: "probe-model" };
+  expect(profilePath(root, slashed)).toBe(profilePath(root, KEY));
+  await writeProfile(root, exampleProfile());
+  expect(await readProfile(root, KEY)).toEqual(exampleProfile());
+
+  const refusal = readProfile(root, slashed);
+
+  await expect(refusal).rejects.toThrow(/another harness version/);
+  await expect(refusal).rejects.toThrow(
+    "verbatim prefetch example@1.0.0/ --model probe-model --rebuild",
+  );
+});
+
+// The object in memory is shared by every read of the path, so a caller that could change it would change what
+// every later read is served; the control is the fixture, which is not frozen.
+test("a read returns a profile frozen through, so a caller cannot change what the next read is served", async () => {
+  await writeProfile(root, exampleProfile());
+  const profile = await readProfile(root, KEY);
+
+  expect(unfrozenIn(exampleProfile())).toBeGreaterThan(0);
+  expect(unfrozenIn(profile)).toBe(0);
+  expect(() => {
+    (profile as { prompt: unknown }).prompt = {};
+  }).toThrow(TypeError);
+  expect(() => {
+    (profile.tools as unknown[]).push("tool");
+  }).toThrow(TypeError);
+  expect(() => {
+    (profile.request.turn as Record<string, unknown>).model = "other";
+  }).toThrow(TypeError);
+  expect(await readProfile(root, KEY)).toEqual(exampleProfile());
 });

@@ -11,7 +11,7 @@ import { constants, type Stats } from "node:fs";
 import { access, chmod, lstat, open, rename, writeFile } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { beside, hasLastComponent, isMissing } from "./fs.ts";
-import { stagedFile } from "./temp.ts";
+import { stagedPath } from "./temp.ts";
 
 /**
  * The JSON Lines frame of `values`: each spelled by `spell` with its newline, one chunk per value. No JSON Lines
@@ -72,18 +72,54 @@ export async function writeStaged(
   path: string,
   chunks: Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>,
 ): Promise<void> {
+  const staged = await stageWrite(path, chunks);
+  try {
+    await staged.commit();
+  } finally {
+    staged.discard();
+  }
+}
+
+/** A write staged and not yet in place: `commit` puts it there, `discard` removes what staging left, after a commit nothing. */
+export interface StagedWrite {
+  readonly commit: () => Promise<void>;
+  readonly discard: () => void;
+}
+
+/**
+ * Stages `chunks` for `path` as writeStaged would, without the final step: a regular file, or none yet, is written
+ * beside its destination and renamed into place at `commit`; a link, a FIFO, a device, or a socket has nothing to
+ * stage and is written through at `commit`. Several destinations staged first and committed after leave every one
+ * as it was when any staging fails. Not a library: write-file-atomic, steno and their kind take the whole data in
+ * memory, stage one file alone with no commit step to hold across a set, and write through no link or FIFO; the
+ * stream, the two-phase commit across several files, and the direct passthrough are this function's.
+ *
+ * @throws {Error} as writeStaged throws, at staging
+ */
+export async function stageWrite(
+  path: string,
+  chunks: Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>,
+): Promise<StagedWrite> {
   const destination = await destinationOf(path);
   if (destination.kind === "direct") {
-    await writeFile(destination.path, chunks);
-    return;
+    return { commit: () => writeFile(destination.path, chunks), discard: () => {} };
   }
 
   const staged = beside(destination.path, `.${randomBytes(6).toString("hex")}.part`);
-  using _sibling = stagedFile(staged);
-  // Not write-file-atomic: it takes the whole data in memory, the limit the stream removes.
-  await writeFile(staged, chunks, { mode: destination.mode });
-  if (destination.mode !== undefined) await chmod(staged, destination.mode);
-  await rename(staged, destination.path);
+  const sibling = stagedPath(staged);
+  try {
+    // Not write-file-atomic: it takes the whole data in memory, the limit the stream removes.
+    await writeFile(staged, chunks, { mode: destination.mode });
+    if (destination.mode !== undefined) await chmod(staged, destination.mode);
+  } catch (error) {
+    sibling[Symbol.dispose]();
+    throw error;
+  }
+
+  return {
+    commit: () => rename(staged, destination.path),
+    discard: () => sibling[Symbol.dispose](),
+  };
 }
 
 /**

@@ -60,7 +60,12 @@ async function takeTurn(
   model: string | null = MODEL,
 ): Promise<{ readonly session: string; readonly log: string }> {
   const { home, workspace, log } = layout(root, files);
-  const written = await write(sessionWith([], model), exampleProfile(), { home, workspace });
+  const written = await write(sessionWith([], model), exampleProfile(), {
+    home,
+    osHome: home,
+    workspace,
+    tree: workspace,
+  });
   const session = written.paths[0] ?? "";
   {
     await using recorder = await startRecorder({
@@ -269,7 +274,12 @@ test("a file the tool cannot read comes back as an errored result and the turn s
 test("a refused post leaves the session file as it was", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([]), exampleProfile(), { home, workspace });
+  const written = await write(sessionWith([]), exampleProfile(), {
+    home,
+    osHome: home,
+    workspace,
+    tree: workspace,
+  });
   const session = written.paths[0] ?? "";
   const before = readFileSync(session, "utf8");
 
@@ -314,7 +324,12 @@ test.each(EMPTY_VALUES)(
 test("an empty EXAMPLE_MODEL counts as unset, so a session naming no model is refused before any post", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([], null), exampleProfile(), { home, workspace });
+  const written = await write(sessionWith([], null), exampleProfile(), {
+    home,
+    osHome: home,
+    workspace,
+    tree: workspace,
+  });
 
   await expect(
     main([`--session=${written.paths[0]}`, "--text=hi"], { ...ENV, EXAMPLE_MODEL: "" }, workspace),
@@ -324,7 +339,12 @@ test("an empty EXAMPLE_MODEL counts as unset, so a session naming no model is re
 test("a user text opening with a slash is answered by the script itself: no call reaches the endpoint, and the session is left as it was", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([]), exampleProfile(), { home, workspace });
+  const written = await write(sessionWith([]), exampleProfile(), {
+    home,
+    osHome: home,
+    workspace,
+    tree: workspace,
+  });
   const session = written.paths[0] ?? "";
   const before = readFileSync(session, "utf8");
 

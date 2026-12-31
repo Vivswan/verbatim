@@ -3,6 +3,7 @@
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   type Gap,
+  type LiveRequest,
   type Profile,
   parseHarnessRef,
   printHarnessRef,
@@ -16,10 +17,20 @@ import {
 import { EXIT_OK } from "../app/records.ts";
 import { action, type FlagsOf, harnessArgument, modelOption, providerOption } from "../app/util.ts";
 
-const LABEL_WIDTH = 18;
+// The first turn's framing rows carry the longest fixed labels, so the label column fits them.
+const BLOCKS_BEFORE_LABEL = "first_turn.blocks_before";
+const BLOCKS_AFTER_LABEL = "first_turn.blocks_after";
+const LABEL_WIDTH = BLOCKS_BEFORE_LABEL.length + 2;
 
 function row(label: string, value: string): string {
   return `  ${label.padEnd(LABEL_WIDTH - 1)} ${value}\n`;
+}
+
+// One live request as a line: the body's top-level keys counted, the head apart (its headers counted, its query as sent).
+function liveLine(live: LiveRequest): string {
+  const query = live.query === "" ? "no query" : `query ${live.query}`;
+
+  return `${Object.keys(live.body).length} body keys, ${Object.keys(live.headers).length} headers, ${query}`;
 }
 
 function toolLine(tool: Tool): string {
@@ -78,18 +89,14 @@ export function renderProfile(profile: Profile): string {
     `\ntools (${profile.tools.length})\n`,
     ...profile.tools.map(toolLine),
     "\nwrapping\n",
-    row("first_turn_prefix", blocks(wrapping.first_turn_prefix)),
-    row("first_turn_suffix", blocks(wrapping.first_turn_suffix)),
+    row(BLOCKS_BEFORE_LABEL, blocks(wrapping.first_turn.blocks_before)),
+    row("first_turn.text", JSON.stringify(wrapping.first_turn.text)),
+    row(BLOCKS_AFTER_LABEL, blocks(wrapping.first_turn.blocks_after)),
     row("tool_result", JSON.stringify(wrapping.tool_result)),
     row("compaction_prompt", JSON.stringify(wrapping.compaction_prompt)),
     "\nrequest\n",
-    row("turn", `${Object.keys(profile.request.turn).length} wire keys`),
-    row(
-      "compact",
-      profile.request.compact === null
-        ? "none"
-        : `${Object.keys(profile.request.compact).length} wire keys`,
-    ),
+    row("turn", liveLine(profile.request.turn)),
+    row("compact", profile.request.compact === null ? "none" : liveLine(profile.request.compact)),
     "\nexemplars\n",
     row("kinds", Object.keys(profile.exemplars).join(", ") || "-"),
     `\nside_calls (${profile.side_calls.length})\n`,

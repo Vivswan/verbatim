@@ -2,7 +2,7 @@
 // extracted into a scratch consumer where only TypeScript and Node's types sit beside it, imported under node with
 // the expected values, typed and declaration-emitted under tsc (so a result type the entry forgot to export, or a
 // type taken from any other package, fails there), and run on a fixture against the source's own answer.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
   mkdirSync,
@@ -15,6 +15,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { extract } from "tar";
 import * as api from "../../src/api/index.ts";
+import { scaled } from "../helpers/host/constants.ts";
+
+setDefaultTimeout(scaled(180_000));
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const BUILD = join(REPO_ROOT, "scripts", "build.ts");
@@ -30,19 +33,25 @@ const CONSUMER_DEPENDENCIES = ["typescript", join("@types", "node")];
 const SURFACE = [
   "AtifError",
   "CalendarDayError",
+  "ConcurrencyError",
+  "DEFAULT_TURN",
   "InexactProfileError",
   "MismatchedHarnessError",
   "MissingModelError",
   "MissingProfileError",
+  "NoFenceError",
   "PROBE_MODEL",
   "StaleProfileError",
   "TurnExitError",
   "UnsupportedFieldsError",
   "UnwritableDocumentError",
+  "VERIFY_STEPS",
   "WriteAfterDropError",
   "calendarDay",
+  "concurrencyOf",
   "droppedBefore",
   "from",
+  "gapKinds",
   "harnesses",
   "inventory",
   "parseHarnessRef",
@@ -61,26 +70,36 @@ const SURFACE = [
   "resolveHarness",
   "serializeAtif",
   "to",
+  "verifiedClause",
+  "verifiedClauseFor",
+  "verify",
   "withDropped",
   "writeAtif",
 ];
 const TURN = { type: "user", text: "continue" } as const;
 
-// The consumer's one module, typed by tsc with declaration emit and run on the built entry: a wrapper per
-// operation naming its options type, helpers returning nested fields (the profile's prompt, tool-result framing,
-// and live requests; a request's reasoning params and a message's role; a document's meta and a step; a field of
-// each error type), helpers naming every exported result record directly, so a type the entry forgot to export on one
-// of those paths fails the emit, and one request on the fixture and placement named on its command line, the result
-// printed for the comparison. The run is node's, the one a consumer has, which the unit job installs at the
-// engines floor.
+// The consumer's one module, typed by tsc with declaration emit and run on the built entry.
+//
+// Typed, so a type the entry forgot to export on one of these paths fails the emit: a wrapper per operation naming
+// its options type, helpers returning nested fields (the profile's prompt, tool-result framing, and live requests;
+// a request's reasoning params and a message's role; a document's meta and a step; a field of each error type).
+//
+// Typed too: helpers naming every exported result record directly, each arm of a union a consumer narrows (a
+// prefetch outcome on `built`), and the four operations that take a document in memory as `atif` given one.
+//
+// Run: one request on the fixture and placement named on its command line, the result printed for the comparison.
+// The run is node's, the one a consumer has, which the unit job installs at the engines floor.
 const CONSUMER_MODULE = `
 import {
   type AtifError,
   type Binary,
   type CalendarDayError,
   type BinaryState,
+  type ConcurrencyError,
+  type DerivedRequestOptions,
   type DiffEntry,
   type Drift,
+  type FirstTurnFraming,
   from,
   type FromOptions,
   harnesses,
@@ -90,8 +109,11 @@ import {
   inventory,
   type MissingModelError,
   prefetch,
+  type BuiltOutcome,
   type PrefetchOptions,
+  type PrefetchOutcome,
   type PrefetchOutcomes,
+  type StandingOutcome,
   profileCheck,
   type ProfileCheckOptions,
   profileShow,
@@ -107,16 +129,24 @@ import {
   type RequestMapOptions,
   type RequestMapResult,
   type RequestOptions,
+  type RequestResult,
   type ResolvedHarness,
   resolveHarness,
   type ResolveHarnessOptions,
   serializeAtif,
   type SerializeAtifOptions,
+  type SessionDocument,
   to,
   type ToOptions,
   type ToResult,
   type TurnExitError,
   type UnsupportedField,
+  verify,
+  type VerifyLayout,
+  type Verdict,
+  type VerifyOptions,
+  type VerifyResult,
+  type VerifySteps,
   type Workspace,
   writeAtif,
   type WriteAtifOptions,
@@ -137,6 +167,7 @@ export const wrapped = {
   inventory: () => inventory(),
   serializeAtif: (options: SerializeAtifOptions) => serializeAtif(options),
   writeAtif: (options: WriteAtifOptions) => writeAtif(options),
+  verify: (options: VerifyOptions) => verify(options),
 };
 
 export const nested = {
@@ -151,6 +182,7 @@ export const nested = {
   text: (error: CalendarDayError) => error.text,
   nameless: (error: MissingModelError) => error.name,
   inexact: (error: InexactProfileError) => error.message,
+  refused: (error: ConcurrencyError) => error.message,
   detail: (error: TurnExitError) => error.detail,
 };
 
@@ -159,6 +191,8 @@ export const records = {
   binary: async (options: ResolveHarnessOptions): Promise<Binary | undefined> =>
     (await resolveHarness(options)).binary,
   drift: (options: ProfileCheckOptions): Promise<Drift> => profileCheck(options),
+  firstTurn: async (options: ProfileShowOptions): Promise<FirstTurnFraming> =>
+    (await profileShow(options)).wrapping.first_turn,
   entry: async (options: ProfileCheckOptions): Promise<DiffEntry | undefined> =>
     (await profileCheck(options)).entries[0],
   remainder: (options: RequestCheckOptions): Promise<Remainder> => requestCheck(options),
@@ -166,6 +200,10 @@ export const records = {
   alignment: async (options: RequestMapOptions): Promise<Alignment> =>
     (await requestMap(options)).alignment,
   outcome: (options: PrefetchOptions): Promise<PrefetchOutcomes> => prefetch(options),
+  built: (outcome: PrefetchOutcome): BuiltOutcome | undefined => (outcome.built ? outcome : undefined),
+  standing: (outcome: PrefetchOutcome): StandingOutcome | undefined =>
+    outcome.built ? undefined : outcome,
+  kept: (outcome: PrefetchOutcome): string | undefined => (outcome.built ? outcome.kept : undefined),
   statuses: (): Promise<readonly HarnessStatus[]> => harnesses(),
   state: async (): Promise<BinaryState | undefined> => (await harnesses())[0]?.binary,
   cache: (): Promise<Inventory> => inventory(),
@@ -173,6 +211,21 @@ export const records = {
   workspace: async (options: ToOptions): Promise<Workspace> => (await to(options)).workspace,
   dropped: async (options: ToOptions): Promise<UnsupportedField | undefined> =>
     (await to(options)).dropped[0],
+  verified: (options: VerifyOptions): Promise<VerifyResult> => verify(options),
+  verdict: async (options: VerifyOptions): Promise<Verdict<"lay">> => (await verify(options)).steps.lay,
+  verdicts: async (options: VerifyOptions): Promise<VerifySteps> => (await verify(options)).steps,
+  layout: async (options: VerifyOptions): Promise<VerifyLayout> => (await verify(options)).layout,
+};
+
+export const inMemory = {
+  written: (document: SessionDocument, options: ToOptions): Promise<ToResult> =>
+    to({ ...options, atif: document }),
+  derived: (document: SessionDocument, options: DerivedRequestOptions): Promise<RequestResult> =>
+    request({ ...options, atif: document }),
+  checked: async (read: FromOptions, options: RequestCheckOptions): Promise<Remainder> =>
+    requestCheck({ ...options, atif: await from(read) }),
+  mapped: (document: SessionDocument, options: RequestMapOptions): Promise<RequestMapResult> =>
+    requestMap({ ...options, atif: document }),
 };
 
 const [atif, home, workspace] = process.argv.slice(2) as [string, string, string];
@@ -307,4 +360,4 @@ test("from a package outside the repository, the built entry imports under node 
     if (previous === undefined) delete process.env.XDG_CACHE_HOME;
     else process.env.XDG_CACHE_HOME = previous;
   }
-}, 180_000);
+});

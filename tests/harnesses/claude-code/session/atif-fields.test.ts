@@ -172,6 +172,8 @@ const FILLED_FIELDS = [
   "step.action.end_time",
   "step.part.source.size_bytes",
   "step.action.part.source.size_bytes",
+  "step.part.type",
+  "step.part.action_id",
   ...SIDECHAIN_FILLED,
 ];
 

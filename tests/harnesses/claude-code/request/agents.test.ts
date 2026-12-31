@@ -6,9 +6,9 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  agentListingOf,
   agentOfText,
   placementAgents,
-  withAgentListing,
 } from "../../../../src/harnesses/claude-code/request/agents.ts";
 import { withScratch } from "../harness/fixtures.ts";
 
@@ -71,15 +71,50 @@ test("the placement's agents come workspace first, then config directory, a name
     const placement = { home, osHome: home, workspace, tree: workspace };
 
     expect(placementAgents(placement).map((entry) => entry.name)).toEqual(["both", "homeagent"]);
-    expect(withAgentListing(CLONED, placement)).toBe(
-      [
+    expect(agentListingOf(CLONED, placement)).toEqual({
+      text: [
         "# Environment",
         "Available agent types for the Agent tool:\n- both: The workspace copy (Tools: All tools)\n" +
           "- claude: Catch-all for any task. (Tools: *)\n- Explore: Read-only search agent. (Tools: All tools except Agent, Edit)\n" +
           "- general-purpose: General-purpose agent. (Tools: *)\n- homeagent: Under the config directory (Tools: All tools)",
         "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe",
       ].join("\n\n"),
+      types: ["both", "claude", "Explore", "general-purpose", "homeagent"],
+    });
+    expect(agentListingOf("No listing here.", placement)).toEqual({
+      text: "No listing here.",
+      types: [],
+    });
+  });
+});
+
+// The types come from the merged entries, never from a reparse of the rendered listing: a description holding a
+// blank line would end the reparse at that line and lose every type after it (a continuing turn would then
+// withdraw a type that stands).
+test("an agent whose description holds a blank line keeps every type after it in the listing's types", async () => {
+  await withScratch((home) => {
+    agent(
+      join(home, "agents"),
+      "alpha.md",
+      "name: alpha\ndescription: |\n  First line.\n\n  Second line.",
     );
-    expect(withAgentListing("No listing here.", placement)).toBe("No listing here.");
+    const placement = { home, osHome: home, workspace: home, tree: home };
+
+    const listing = agentListingOf(CLONED, placement);
+    expect(listing.types).toEqual(["alpha", "claude", "Explore", "general-purpose"]);
+    expect(listing.text).toContain("- alpha: First line.\n\nSecond line.\n (Tools: All tools)");
+  });
+});
+
+// A regular file where an agents folder would be is no folder: the reader lists nothing there, as for a missing
+// folder, instead of throwing ENOTDIR when a continuing turn reads the types for its withdrawals.
+test("a regular file at an agents folder's path lists no agents", async () => {
+  await withScratch((home) => {
+    const workspace = join(home, "work");
+    mkdirSync(join(workspace, ".claude"), { recursive: true });
+    writeFileSync(join(workspace, ".claude", "agents"), "not a folder\n");
+    writeFileSync(join(home, "agents"), "not a folder\n");
+
+    expect(placementAgents({ home, osHome: home, workspace, tree: workspace })).toEqual([]);
   });
 });

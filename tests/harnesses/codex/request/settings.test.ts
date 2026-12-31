@@ -9,6 +9,7 @@ import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { omit, pick } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
@@ -17,10 +18,12 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
+import { structuralDiff } from "../../../../src/profile/measure/diff.ts";
+import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { planted } from "../../census/record-contract.ts";
-import { PROFILE, withSteps } from "../harness/fixtures.ts";
+import { planted, without } from "../../census/record-contract.ts";
+import { PROFILE, readFixtureDocument, withSteps } from "../harness/fixtures.ts";
 import {
   bodyOf,
   FIXTURES,
@@ -36,6 +39,7 @@ import {
   RECORDED,
   texts,
   withPlacement,
+  worldStatePath,
 } from "./helpers.ts";
 
 // Codex compacts before any turn once the count reaches the limit (`run_pre_sampling_compact` runs before the
@@ -326,6 +330,65 @@ test("retained encrypted reasoning before the last user turn is added to a count
     expect(lastText(eventless, laid.home)).toBe("Go on.");
   });
 });
+
+// Hand-authored examples of the measured inert cases, one per forwarded key; an empty `[tools.update_plan]` is
+// the switch at its default, off.
+const INERT_CONFIG = [
+  'developer_instructions = "Prefer short answers."',
+  "include_permissions_instructions = true",
+  "include_apps_instructions = false",
+  "include_collaboration_mode_instructions = false",
+  "experimental_use_unified_exec_tool = false",
+  'personality = "friendly"',
+  "daybreak = true",
+  "model_post_turn_compact_threshold_percent = 50",
+  "tool_output_token_limit = 100",
+  'oss_provider = "ollama"',
+  "[tools]",
+  "web_search = true",
+  "[tools.update_plan]",
+  "[tools.experimental_request_user_input]",
+  "enabled = true",
+  "[agents]",
+  "max_concurrent_threads_per_session = 4",
+  "max_depth = 2",
+  'default_subagent_model = "gpt-5.5"',
+  "interrupt_message = false",
+  "[memories]",
+  "use_memories = false",
+  "dedicated_tools = true",
+  "[tool_suggest]",
+  'discoverables = [{ type = "plugin", id = "example" }]',
+  "[code_mode]",
+  "heartbeat_interval_s = 5",
+  "[goals]",
+  "max_goal_token_budget = 1000",
+  "[marketplaces.local]",
+  'source_type = "local"',
+  "[browser_use]",
+  "allow_history_access = false",
+  "[responses]",
+  'process_mode = "after_complete_response"',
+  "[orchestrator.mcp]",
+  "enabled = false",
+  "[cloud.skills]",
+  "enabled = false",
+  "",
+].join("\n");
+
+// The texts of the blocks the derivation injected at this turn under `kind`: the items it minted, whose origin is
+// the injection itself, the history's recorded blocks (a step's) aside.
+function injectedTexts(request: ReturnType<typeof deriveRequest>, kind: string): string[] {
+  return (request.messages ?? [])
+    .filter((message) => message.origin?.from === "injected")
+    .flatMap((message) =>
+      message.parts.flatMap((part) =>
+        part.type === "text" && part.origin?.from === "injected" && part.origin.kind === kind
+          ? [part.text]
+          : [],
+      ),
+    );
+}
 
 /** The keys of a body the thread's settings shape, read off a derived request. */
 function settingsOf(request: ReturnType<typeof deriveRequest>): JsonObject {
@@ -748,11 +811,180 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       'instructions = "Be brief."\n',
-      "sets instructions, which shapes the request and no fenced run measured, so use --live",
+      "sets instructions; Codex then announces the new base instructions in a <model_instructions> developer item and re-sends the history in its own item shape, which the derivation has no copy of (measured)",
+    ],
+    [
+      'model_instructions_file = "/home/example/instructions.md"\n',
+      "sets model_instructions_file; Codex then announces the new base instructions in a <model_instructions> developer item",
     ],
     [
       '[mcp_servers.docs]\ncommand = "docs-server"\n',
-      "sets mcp_servers, which shapes the request and no fenced run measured, so use --live",
+      "sets mcp_servers; Codex starts each enabled server and adds its namespace to the deferred tool namespaces after a handshake no derivation performs (measured: a <tools> block adding mcp__<name>)",
+    ],
+    [
+      '[mcp_servers.docs]\ncommand = "docs-server"\nenabled = false\n',
+      "sets mcp_servers; Codex starts each enabled server",
+    ],
+    [
+      "[apps._default]\nenabled = false\n",
+      "sets apps; its loader shape (AppsConfigToml, a table of typed app entries) is not encoded here, so use --live",
+    ],
+    [
+      '[plugins."example@local"]\nenabled = false\n',
+      "sets plugins; its loader shape (PluginsConfigToml, a table of typed plugin entries) is not encoded here, so use --live",
+    ],
+    [
+      '[computer_use]\ndefault_app_access = "deny"\n',
+      "sets computer_use; its loader shape (ComputerUseConfigToml, typed per platform) is not encoded here, so use --live",
+    ],
+    [
+      "[hooks.state.example]\nenabled = false\n",
+      "sets hooks; its loader shape (HooksToml, fourteen event tables of a handler union) is not encoded here, so use --live",
+    ],
+    [
+      "[agents]\nmax_threads = 2\nmax_concurrent_threads_per_session = 2\n",
+      "sets agents.max_concurrent_threads_per_session and agents.max_threads, two names of one field, which Codex's loader refuses as a duplicate",
+    ],
+    [
+      "[agents]\nmax_depth = 2147483648\n",
+      "sets agents.max_depth to 2147483648; Codex's loader reads a value between -2147483648n and 2147483647n there",
+    ],
+    [
+      "[code_mode]\nheartbeat_interval_s = 4294967296\n",
+      "sets code_mode.heartbeat_interval_s to 4294967296; Codex's loader reads a value between 0n and 4294967295n there",
+    ],
+    [
+      "[tools.update_plan]\nenabled = true\n",
+      "sets tools.update_plan.enabled = true; Codex then declares update_plan in an incremental tools update item and re-sends the history in its own item shape, which the derivation has no copy of (measured), so use --live",
+    ],
+    [
+      "[tools.experimental_request_user_input]\nenabled = false\n",
+      "sets tools.experimental_request_user_input.enabled = false; Codex then withdraws request_user_input_async in a developer item",
+    ],
+    [
+      "[tools.update_plan]\nenabled = 1\n",
+      "sets tools.update_plan.enabled to 1; Codex's loader reads boolean there",
+    ],
+    ["[tools]\nfuture = true\n", "sets tools.future, which no fenced run measured, so use --live"],
+    ["tools = 1\n", "sets tools to 1; Codex's loader reads a table there"],
+    [
+      "[tools]\nweb_search = 1\n",
+      "sets tools.web_search to 1; Codex's loader reads a boolean or a table there",
+    ],
+    [
+      "[tools]\nweb_search = 2026-01-01\n",
+      'sets tools.web_search to "2026-01-01"; Codex\'s loader reads a boolean or a table there',
+    ],
+    [
+      "[agents]\nenabled = false\n",
+      "sets agents.enabled = false; Codex then withdraws the multi_agent_v1 namespace in a <tools> block behind an incremental tools update item",
+    ],
+    ["[agents]\nenabled = 1\n", "sets agents.enabled to 1; Codex's loader reads boolean there"],
+    [
+      "[agents]\nmax_concurrent_threads_per_session = 0\n",
+      "sets agents.max_concurrent_threads_per_session to 0; Codex's loader reads a value between 1n and 18446744073709551615n there",
+    ],
+    [
+      'personality = "invalid"\n',
+      'sets personality to "invalid"; Codex\'s loader reads "none" | "friendly" | "pragmatic" there',
+    ],
+    [
+      "[goals]\nmax_goal_token_budget = 0\n",
+      "sets goals.max_goal_token_budget to 0; Codex's loader reads a value between 1n and 9223372036854775807n there",
+    ],
+    [
+      "[goals]\nmax_goal_token_budget = 9223372036854775808\n",
+      "sets goals.max_goal_token_budget to 9223372036854775808; Codex's loader reads a value between 1n and 9223372036854775807n there",
+    ],
+    [
+      "[tools]\nupdate_plan = false\n",
+      "sets tools.update_plan to false; Codex's loader reads a table there",
+    ],
+    [
+      "include_permissions_instructions = { enabled = true }\n",
+      'sets include_permissions_instructions to {"enabled":true}; Codex\'s loader reads boolean there',
+    ],
+    [
+      "model_post_turn_compact_threshold_percent = 101\n",
+      "sets model_post_turn_compact_threshold_percent to 101; Codex's loader reads a value between 0n and 100n there",
+    ],
+
+    [
+      '[agents.researcher]\ndescription = "Research-focused role."\n',
+      "sets agents.researcher, which no fenced run measured, so use --live",
+    ],
+    [
+      "[agents]\nconstructor = 1\n",
+      "sets agents.constructor, which no fenced run measured, so use --live",
+    ],
+    [
+      '[skills]\ncatalog_layout = "descriptions"\n',
+      'sets skills.catalog_layout = "descriptions"; Codex then renders the skills listing in that catalog layout (measured: a grouped listing with other prose and entries), which the derivation renders in the legacy layout alone, so use --live',
+    ],
+    [
+      "[skills.bundled]\nenabled = false\n",
+      'sets skills.bundled; Codex then seeds its bundled skills or not by the switch and lists what remains (measured: a "No host skills are currently available" notice with none)',
+    ],
+    [
+      "[skills]\nmax_context_tokens = 0\n",
+      "sets skills.max_context_tokens to 0; Codex's loader reads a value between 1n and 18446744073709551615n there",
+    ],
+    [
+      "[skills]\ninclude_instructions = 1\n",
+      "sets skills.include_instructions to 1; Codex's loader reads boolean there",
+    ],
+    [
+      '[memories]\nversion = "v2"\n',
+      "sets memories.version, which no fenced run measured, so use --live",
+    ],
+    [
+      'model_catalog_json = "/home/example/catalog.json"\n',
+      "sets model_catalog_json; Codex then takes the model's catalog entry from that file, which decides the request's shape (the route, the tools, the context window)",
+    ],
+    [
+      'project_doc_fallback_filenames = ["NOTES.md"]\n',
+      "sets project_doc_fallback_filenames; Codex then reads the named files as project documents where a directory holds no AGENTS.md (candidate_filenames in agents_md.rs)",
+    ],
+    [
+      'include_environment_context = "no"\n',
+      'sets include_environment_context to "no"; Codex\'s loader reads boolean there',
+    ],
+    [
+      "include_permissions_instructions = false\n",
+      "sets include_permissions_instructions = false; Codex then sends no permissions block and orders a fresh thread's developer blocks otherwise (measured), which the derivation does not model, so use --live",
+    ],
+    [
+      "include_permissions_instructions = 1\n",
+      "sets include_permissions_instructions to 1; Codex's loader reads boolean there",
+    ],
+    ["compact_prompt = 1\n", "sets compact_prompt to 1; Codex's loader reads string there"],
+    [
+      'experimental_compact_prompt_file = "/home/example/missing-compact.md"\n',
+      'sets experimental_compact_prompt_file = "/home/example/missing-compact.md", which cannot be read; Codex stops before any turn, so no request is sent',
+    ],
+    [
+      "responses_api_metadata = 1\n",
+      "sets responses_api_metadata to 1; Codex's loader reads a table there",
+    ],
+    [
+      '[responses_api_metadata]\n"1team" = "example"\n',
+      'sets responses_api_metadata."1team"; Codex reads keys of at most 64 bytes opening on a letter, of letters, digits, _, . and -',
+    ],
+    [
+      '[responses_api_metadata]\nthread_id = "example"\n',
+      "sets responses_api_metadata.thread_id, a key Codex reserves for the turn metadata it writes itself",
+    ],
+    [
+      "[responses_api_metadata]\nteam = 1\n",
+      "sets responses_api_metadata.team to 1; Codex's loader reads string there",
+    ],
+    [
+      `[responses_api_metadata]\nteam = "${"x".repeat(129)}"\n`,
+      "sets responses_api_metadata.team to a value of 129 bytes; Codex reads at most 128",
+    ],
+    [
+      `[responses_api_metadata]\n${Array.from({ length: 17 }, (_, i) => `k${i} = "v"`).join("\n")}\n`,
+      "sets responses_api_metadata with 17 entries; Codex reads at most 16",
     ],
     [
       "project_doc_max_bytes = -1\n",
@@ -851,6 +1083,425 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
       ).toThrow('sets project_doc_max_bytes to "many"');
     },
   );
+});
+
+// Measured in the fence on 0.179.0 under gpt-6.3-astra and the launcher's provider, a laid home carrying each key
+// against the control home on a resumed thread (GAPS `request-settings` names the values): these keys move nothing
+// in the request, so the derivation reads nothing from them; the launcher's forwarding of them is the launch
+// boundary test's. An empty config.toml is the control, a home with one settling its own compaction thresholds;
+// the two derivations differ only in what the derive mints (the v7 ids, the turn's start), the codex grammar's own.
+test("the config.toml keys measured inert derive as an empty config.toml does", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  await withPlacement(
+    { "home/config.toml": "", "home/installation_id": "00000000-0000-4000-8000-00000000ee01\n" },
+    (laid) => {
+      const derive = () =>
+        bodyOf(
+          deriveRequest(
+            document,
+            PROFILE,
+            { type: "user", text: "x" },
+            { ...PLACEMENT, home: laid.home },
+            RECORDED,
+          ),
+        );
+      const control = derive();
+      writeFileSync(join(laid.home, "config.toml"), INERT_CONFIG);
+      const entries = structuralDiff(control, derive());
+      const owned = ownedVariation(
+        { paths: entries.map((entry) => entry.path), namer: harness },
+        entries,
+      );
+
+      expect(entries.filter((entry) => !owned(entry))).toEqual([]);
+      expect(entries.length).toBeGreaterThan(0);
+    },
+  );
+});
+
+// Measured in the fence on 0.179.0: with `include_environment_context = false` the live turn carried no environment
+// block where the control's did; with `include_environment_context_time = false` a thread whose cwd had moved drew
+// the block with `<current_date status="unavailable" />` in place of its date and timezone lines. From the source
+// (`environment.rs`): the removal element stands only where the previous snapshot had a date (none on a fresh
+// thread, whose block then has neither line), and a block re-sent for the date and zone alone, the cwd and shell
+// standing, carries neither of those lines (`updates` empty), the filesystem line staying.
+test("include_environment_context off sends no environment block, and its time switch off drops the date and timezone lines on a fresh thread and marks the date removed on a thread that saw one, its standing lines left out", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const environment = (config: string, started: SessionDocument) =>
+    withPlacement({ "home/config.toml": config }, (laid) =>
+      injectedTexts(
+        deriveRequest(
+          started,
+          PROFILE,
+          { type: "user", text: "Hi." },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
+        ),
+        "environment_context",
+      ),
+    );
+  const timeOff = "include_environment_context_time = false\n";
+
+  expect((await environment("", fresh()))[0]).toContain("<current_date>2026-03-04</current_date>");
+  expect(await environment("include_environment_context = false\n", fresh())).toEqual([]);
+  expect(await environment(timeOff, fresh())).toEqual([
+    [
+      "<environment_context>",
+      "  <cwd>/home/example/project</cwd>",
+      "  <shell>bash</shell>",
+      '  <filesystem><workspace_roots><root>/home/example/project</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>',
+      "</environment_context>",
+    ].join("\n"),
+  ]);
+  // The stored environment stands under the control, so no block goes; with the time off the date and the zone
+  // moved and the block goes without the standing cwd and shell lines.
+  expect(await environment("", document)).toEqual([]);
+  expect(await environment(timeOff, document)).toEqual([
+    [
+      "<environment_context>",
+      '  <current_date status="unavailable" />',
+      '  <filesystem><workspace_roots><root>/home/example/project</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>',
+      "</environment_context>",
+    ].join("\n"),
+  ]);
+  expect(await environment("include_environment_context = false\n", document)).toEqual([]);
+});
+
+// Measured in the fence on 0.179.0 with `skills.include_instructions = false`: a thread whose world held both
+// skills sections drew the host notice where its listing stands and the selected environment's notice after the
+// tools block (`HIDDEN_HOST_SKILLS_BODY`, `HIDDEN_EXECUTOR_SKILLS_BODY` in `ext/skills/src/world_state.rs`; the
+// selected environment's section is an extension's, registered after the built-in sections), each under its own
+// content kind. From the source: a section already hidden with no body sends nothing again; the selected
+// environment's section takes a retained listing in the history for a section whose snapshot is gone (Unknown,
+// `render_history_diff`), the host's not (no legacy matcher); a thread with neither snapshot nor listing sends none.
+test("skills.include_instructions off sends the host notice in the listing's place and the selected one after the tools block; a retained listing stands in for a missing snapshot; hidden or absent sections send nothing", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const blocks = (started: SessionDocument, profile = PROFILE) =>
+    withPlacement({ "home/config.toml": "[skills]\ninclude_instructions = false\n" }, (laid) =>
+      (
+        deriveRequest(
+          started,
+          profile,
+          { type: "user", text: "Hi." },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
+        ).messages ?? []
+      )
+        .filter((message) => message.origin?.from === "injected")
+        .flatMap((message) =>
+          message.parts.flatMap((part) =>
+            part.type === "text" && part.origin?.from === "injected"
+              ? [[part.origin.kind, part.text.split("\n")[1]]]
+              : [],
+          ),
+        ),
+    );
+  const state = worldStatePath(document, true);
+  const { path, lines } = keptRollout(document);
+  const hidden = planted(
+    planted(document, [...state, "skills"], { includeInstructions: false }),
+    [...state, "host_skills"],
+    { includeInstructions: false },
+  );
+  const unstored = planted(
+    document,
+    [...path, "lines"],
+    lines.filter((line) => line.type !== "world_state"),
+  );
+
+  // Both sections known, the permissions and tools standing: the host notice, then the selected environment's.
+  expect(await blocks(document)).toEqual([
+    ["skills_instructions", "## Host skills update"],
+    ["selected_skills", "## Skills update"],
+  ]);
+  // The permissions and tools moved in the same turn (the lite fixture, whose profile declares deferred
+  // namespaces): the host notice leads the developer run before the permissions, the selected environment's
+  // follows the tools block (`add_section` order, `session/world_state.rs`).
+  const lite = await readFixtureDocument("lite.jsonl");
+  const liteState = worldStatePath(lite, true);
+  const moved = without(without(lite, [...liteState, "permissions"]), [...liteState, "tools"]);
+  expect((await blocks(moved, PROFILE_LITE)).map(([kind]) => kind)).toEqual([
+    "skills_instructions",
+    "permissions_instructions",
+    "tools",
+    "selected_skills",
+  ]);
+  expect(await blocks(hidden)).toEqual([]);
+  // No snapshot at all: the history's listing makes the selected environment's section Unknown, the host's absent;
+  // every other block goes as a first context's.
+  expect((await blocks(unstored)).filter(([kind]) => String(kind).includes("skills"))).toEqual([
+    ["selected_skills", "## Skills update"],
+  ]);
+  // A thread with no snapshot and no listing in its history: neither section sends anything.
+  expect((await blocks(fresh())).filter(([kind]) => String(kind).includes("skills"))).toEqual([]);
+  // A window opened anew renders every section absent (`render_full`), so the listing its history retains draws
+  // no notice.
+  const opened = withSteps(lite, (steps) => steps.slice(0, 3));
+  expect(
+    (await blocks(opened, PROFILE_LITE)).filter(([kind]) => String(kind).includes("skills")),
+  ).toEqual([]);
+});
+
+// smol-toml reads a TOML date as a `Date`, an object with no own keys, which a struct decoder reads as an empty
+// table; Codex's loader reads a table there and refuses the date (`config_toml.rs`), so every table shape refuses
+// what is no table, at the top level and nested, where a real table derives as the control home does.
+test("a TOML date at a table key refuses as no table, at the top level and under a nested table, where a real table derives", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  await withPlacement(
+    { "home/installation_id": "00000000-0000-4000-8000-00000000ee02\n" },
+    (laid) => {
+      const derive = (config: string) => {
+        writeFileSync(join(laid.home, "config.toml"), config);
+
+        return bodyOf(
+          deriveRequest(
+            document,
+            PROFILE,
+            { type: "user", text: "x" },
+            { ...PLACEMENT, home: laid.home },
+            RECORDED,
+          ),
+        );
+      };
+      const control = derive("");
+
+      expect(() => derive("agents = 2026-01-01\n")).toThrow(
+        'sets agents to "2026-01-01"; Codex\'s loader reads a table there',
+      );
+      expect(() => derive("[tools]\nupdate_plan = 2026-01-01\n")).toThrow(
+        'sets tools.update_plan to "2026-01-01"; Codex\'s loader reads a table there',
+      );
+      const entries = structuralDiff(
+        control,
+        derive("[agents]\nmax_depth = 2\n\n[tools.update_plan]\n"),
+      );
+      const owned = ownedVariation(
+        { paths: entries.map((entry) => entry.path), namer: harness },
+        entries,
+      );
+      expect(entries.filter((entry) => !owned(entry))).toEqual([]);
+    },
+  );
+});
+
+// From the source (`assemble_initial_context` in `session/mod.rs`): a window opened anew takes the home's
+// `developer_instructions` as the first fragment of its developer bundle (`DeveloperInstructions`, the kind
+// `generic.developer_instructions`), before the skills, permissions and tools blocks; a resumed window renders the
+// world's difference and takes none (measured inert on a resumed thread, and on a written thread opened behind a
+// turn reference).
+test("developer_instructions opens the developer bundle of a window opened anew and nothing on a resumed one", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const kinds = (started: SessionDocument) =>
+    withPlacement({ "home/config.toml": 'developer_instructions = "Be brief."\n' }, (laid) =>
+      (
+        deriveRequest(
+          started,
+          PROFILE,
+          { type: "user", text: "Hi." },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
+        ).messages ?? []
+      )
+        .filter((message) => message.origin?.from === "injected")
+        .flatMap((message) =>
+          message.parts.flatMap((part) =>
+            part.type === "text" && part.origin?.from === "injected"
+              ? [[part.origin.kind, part.text.slice(0, 20)]]
+              : [],
+          ),
+        ),
+    );
+
+  expect((await kinds(fresh())).slice(0, 2)).toEqual([
+    ["developer_instructions", "Be brief."],
+    ["skills_instructions", "<skills_instructions"],
+  ]);
+  expect((await kinds(document)).map(([kind]) => kind)).not.toContain("developer_instructions");
+});
+
+// Measured in the fence on 0.179.0 on a thread past its limit: the compaction request's prompt was config.toml's
+// `compact_prompt` as written, and the file's text under `experimental_compact_prompt_file`, each trimmed. From the
+// source (`compact_prompt` in `config/mod.rs`, `try_read_non_empty_file`): the file is read first whatever the key
+// says, an unreadable or empty one stopping Codex before any turn, then the key's text wins where a trim leaves
+// any; a relative path Codex resolves against the config.toml's directory (measured: it stopped on that name under
+// the sandbox home) and a leading `~` against the OS home, where the placement lays the file; one that walks above
+// its root by its text refuses by name (`../home/compact.md` re-enters the home's own name on this host and resolves
+// elsewhere in the sandbox), and a directory refuses as Codex stops on one. The trim is Rust's `str::trim`,
+// Unicode's White_Space: U+0085 goes where JavaScript's trim keeps it, and U+FEFF stays where JavaScript's trim
+// takes it.
+test("compact_prompt and its file set the compaction prompt, the key over the file and a blank key yielding to it; the file is read beside config.toml or, after a ~, under the OS home, else refused; the trim is Rust's", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const lastText = (
+    config: (home: string) => string,
+    file: string | undefined,
+    at: string = "home/compact.md",
+  ) =>
+    withPlacement(file === undefined ? {} : { [at]: file }, (laid) => {
+      writeFileSync(join(laid.home, "config.toml"), config(laid.home));
+
+      return firstText(
+        inputOf(
+          deriveRequest(
+            document,
+            PROFILE,
+            { type: "user", text: "Go on." },
+            { ...PLACEMENT, home: laid.home, osHome: laid.osHome },
+            RECORDED,
+          ),
+        ).at(-1),
+      );
+    });
+  const past = "model_auto_compact_token_limit = 128\n";
+  const file = (home: string) =>
+    `experimental_compact_prompt_file = ${JSON.stringify(join(home, "compact.md"))}\n`;
+
+  expect(await lastText(() => past, undefined)).toBe(PROFILE.wrapping.compaction_prompt);
+  expect(await lastText(() => `${past}compact_prompt = "  Sum it up.  "\n`, undefined)).toBe(
+    "Sum it up.",
+  );
+  expect(await lastText((home) => `${past}${file(home)}`, "From a file.\n")).toBe("From a file.");
+  expect(
+    await lastText((home) => `${past}compact_prompt = " "\n${file(home)}`, "From a file.\n"),
+  ).toBe("From a file.");
+  expect(
+    await lastText((home) => `${past}compact_prompt = "Mine."\n${file(home)}`, "From a file.\n"),
+  ).toBe("Mine.");
+  expect(
+    await lastText((home) => `${past}compact_prompt = "\\u0085"\n${file(home)}`, "From a file.\n"),
+  ).toBe("From a file.");
+  expect(await lastText((home) => `${past}${file(home)}`, "\uFEFFFrom a file.\n")).toBe(
+    "\uFEFFFrom a file.",
+  );
+  await expect(lastText((home) => `${past}${file(home)}`, " \n")).rejects.toThrow(
+    "a file empty after a trim; Codex stops before any turn, so no request is sent",
+  );
+  // The file is read strictly (`file-system/src/lib.rs`): one that is not UTF-8 stops Codex as a missing one does.
+  await expect(
+    withPlacement({}, (laid) => {
+      writeFileSync(join(laid.home, "compact.md"), Buffer.from([0x53, 0xff, 0x0a]));
+      writeFileSync(join(laid.home, "config.toml"), `${past}${file(laid.home)}`);
+
+      return deriveRequest(
+        document,
+        PROFILE,
+        { type: "user", text: "Go on." },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      );
+    }),
+  ).rejects.toThrow("a file that is not UTF-8; Codex stops before any turn, so no request is sent");
+  // The file is read whatever the key says: a missing one stops Codex under a nonblank key too.
+  await expect(
+    lastText((home) => `${past}compact_prompt = "Mine."\n${file(home)}`, undefined),
+  ).rejects.toThrow("which cannot be read; Codex stops before any turn, so no request is sent");
+  expect(
+    await lastText(
+      () => `${past}experimental_compact_prompt_file = "./sub/../compact.md"\n`,
+      "From a file.\n",
+    ),
+  ).toBe("From a file.");
+  expect(
+    await lastText(
+      () => `${past}experimental_compact_prompt_file = "~/prompts/compact.md/"\n`,
+      "From the OS home.\n",
+      "os-home/prompts/compact.md",
+    ),
+  ).toBe("From the OS home.");
+  // A backslash is a name's character on Unix, which Codex keeps: the file named with one is read, not its plain
+  // neighbour.
+  expect(
+    await lastText(
+      () => `${past}experimental_compact_prompt_file = "compact.md\\\\"\n`,
+      "With a backslash.\n",
+      "home/compact.md\\",
+    ),
+  ).toBe("With a backslash.");
+  for (const escaping of ["../home/compact.md", "~/../os-home/compact.md", ".", "~"]) {
+    await expect(
+      lastText(
+        () => `${past}experimental_compact_prompt_file = ${JSON.stringify(escaping)}\n`,
+        "From a file.\n",
+      ),
+    ).rejects.toThrow(
+      `sets experimental_compact_prompt_file = ${JSON.stringify(escaping)}, a path Codex resolves against`,
+    );
+  }
+  await expect(
+    lastText(
+      () => `${past}experimental_compact_prompt_file = "prompts"\n`,
+      "x",
+      "home/prompts/inner",
+    ),
+  ).rejects.toThrow(
+    'sets experimental_compact_prompt_file = "prompts", a directory; Codex reads a file there and stops before any turn',
+  );
+  // A user turn under the limit keeps its own text, the prompt untouched.
+  expect(await lastText(() => 'compact_prompt = "Sum it up."\n', undefined)).toBe("Go on.");
+});
+
+// Measured in the fence on 0.179.0: `skills.max_context_tokens = 1` trimmed the listing to no rows, 5000 left it
+// whole; `skill_metadata_budget` (`ext/skills/src/render.rs`) takes the key, capped at 10000, in place of the
+// window's two percent, so the derive judges the listing against it and names it in the refusal.
+test("skills.max_context_tokens is the listing's budget: a wide one derives the listing whole, a budget of one refuses by name", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const derive = (config: string) =>
+    withPlacement({ "home/config.toml": config }, (laid) =>
+      firstText(
+        inputOf(
+          deriveRequest(
+            document,
+            PROFILE,
+            { type: "user", text: "Go on." },
+            { ...PLACEMENT, home: laid.home },
+            RECORDED,
+          ),
+        ).at(-1),
+      ),
+    );
+
+  await expect(derive("[skills]\nmax_context_tokens = 5000\n")).resolves.toBe("Go on.");
+  await expect(derive("[skills]\nmax_context_tokens = 1\n")).rejects.toThrow(
+    "against the 1 Codex gives it (skills.max_context_tokens); Codex then omits rows",
+  );
+});
+
+// From the source (`agents_md_paths` in `agents_md.rs`, `find_project_root` in `ext/skills/src/host_roots.rs`,
+// `project_root_markers_from_config`): the project root is the nearest directory from the workspace up holding one
+// of `project_root_markers` (`.git` where the key is absent), the AGENTS.md files from it down to the workspace
+// are read, and an empty list walks no parent; the fence on this host lays no tree above the workspace, so the
+// rule is pinned here on a workspace below a parent repository.
+test("project_root_markers decide the project root the AGENTS.md walk starts from: the default .git, another marker, and an empty list walking no parent", async () => {
+  const agentsBlock = (config: string) =>
+    withPlacement(
+      {
+        "workspace/.git/HEAD": "ref: refs/heads/main\n",
+        "workspace/AGENTS.md": "# Parent\n",
+        "workspace/.hg/requires": "\n",
+        "workspace/sub/AGENTS.md": "# Child\n",
+        "home/config.toml": config,
+      },
+      (laid) => {
+        const sub = join(laid.workspace, "sub");
+
+        return inputOf(
+          deriveRequest(
+            fresh(),
+            PROFILE,
+            { type: "user", text: "Hi." },
+            { ...laid, workspace: sub, tree: sub },
+            RECORDED,
+          ),
+        )
+          .flatMap((item) => texts(item))
+          .find((text) => text.startsWith("# AGENTS.md instructions"));
+      },
+    );
+
+  expect(await agentsBlock("")).toContain("# Parent\n\n\n# Child");
+  expect(await agentsBlock('project_root_markers = [".hg"]\n')).toContain("# Parent");
+  expect(await agentsBlock("project_root_markers = []\n")).not.toContain("# Parent");
+  expect(await agentsBlock("project_root_markers = []\n")).toContain("# Child");
+  expect(await agentsBlock('project_root_markers = [".svn"]\n')).not.toContain("# Parent");
 });
 
 // Codex's due check (`token_limit_reached` in `session/context_window.rs`) takes the limit from the model's catalog
@@ -1000,8 +1651,8 @@ test("config.toml's project_doc_max_bytes bounds the AGENTS.md block, and a proj
 
 // The rollout reader decodes each line as `RolloutLine` and skips one it cannot (`Err(_) => continue` in
 // `rollout/src/list.rs`), so the record Codex restores is the last owned one among the decodable lines: a line whose
-// summary is outside its enum, whose tier is no string, whose effort is empty, whose thread id is no UUID, or which
-// carries no `thread_settings` table leaves the record before it standing (an ownerless one, which a decoded line
+// summary is outside its enum, whose tier is no string, whose effort is empty, whose plugin list is no list of
+// strings, whose thread id is no UUID, or which carries no `thread_settings` table leaves the record before it standing (an ownerless one, which a decoded line
 // naming another thread would have passed over). One naming the owner in upper case or without hyphens, one
 // setting an effort Codex parses as custom, one without the fields the writer supplies, and one setting nothing of
 // its own decode.
@@ -1025,6 +1676,8 @@ test("a settings line the reader cannot decode is skipped and the record before 
     settingsEvent(thread, 15, { reasoning_summary: "brief" }),
     settingsEvent(thread, 15, { service_tier: 1 }),
     settingsEvent(thread, 15, { reasoning_effort: "" }),
+    settingsEvent(thread, 15, { disabled_plugin_ids: "plugin" }),
+    settingsEvent(thread, 15, { disabled_plugin_ids: [1] }),
     settingsEvent("not-a-uuid", 15, { reasoning_summary: "concise" }),
     {
       ...settingsEvent(thread, 15, {}),

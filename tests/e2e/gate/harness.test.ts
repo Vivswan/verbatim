@@ -53,6 +53,7 @@ import {
   printProfileKey,
 } from "../../../src/profile/store/records.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
+import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../src/shared/error.ts";
@@ -64,6 +65,7 @@ import {
   READ_BACK_LABELS,
   readBackDefects,
 } from "../../helpers/atif/read_back.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
 import { gapKindVerdicts, settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
@@ -78,9 +80,9 @@ import {
   pinnedOutcome,
   sessionTexts,
 } from "../helpers/cross.ts";
-import { listedProfileVerdicts } from "../helpers/listed.ts";
 import {
   type Checked,
+  listedProfileVerdict,
   profileCheckVerdict,
   publishOutput,
   publishSummary,
@@ -113,7 +115,7 @@ const ISOLATE = createCommand()
   .opts().isolate;
 const HOME = process.env.HOME ?? "";
 const SCRATCH = join(HOME, "e2e");
-const HARNESS_TIMEOUT_MS = 30 * 60 * 1000;
+const HARNESS_TIMEOUT_MS = scaled(30 * 60 * 1000);
 const SESSION_TURN = { type: "user", text: "Say hello." } as const;
 const READINGS = { labels: { before: "first reading", after: "second reading" } } as const;
 const HELLO: ScriptedTurn = {
@@ -528,8 +530,7 @@ async function crossConversion(
   const back = await cli("from", ref, "--home", home, "--out", second);
   const outcome = verdict(
     label,
-    refusal("from", back) ??
-      conversionDefects(given, dropped, sessionOf(await readAtifFile(second)), run.own),
+    refusal("from", back) ?? conversionDefects(given, dropped, await sessionOf(second), run.own),
   );
 
   return {
@@ -556,13 +557,12 @@ async function capturedSource(
   const { profile, cli, timings } = run;
   let capture: ProbeCapture;
   try {
-    capture = await timed("cross", timings, () =>
+    capture = await timed("cross", timings, async () =>
       runProbe(openingSuite(source.plugin), {
         plugin: source.plugin,
         binary: source.binary,
         model: PROBE_MODEL,
-        fence: profile.fence,
-        notice: () => {},
+        fence: await pickFence(profile.fence, () => {}),
         sandboxes,
       }),
     );
@@ -575,7 +575,7 @@ async function capturedSource(
   const read = refusal("from", await cli("from", name, "--home", capture.home, "--out", first));
   if (read !== undefined) return { failure: read };
 
-  const given = sessionOf(await readAtifFile(first));
+  const given = await sessionOf(first);
   const incomplete = incompleteSession(given.trajectory);
 
   return incomplete === undefined ? { first, given } : { failure: incomplete };
@@ -707,7 +707,7 @@ interface ListedRun {
   readonly profile: Profile | undefined;
 }
 
-// One model string the pin lists beyond the probe name: the fenced build, the profile's two verdicts, the one check,
+// One model string the pin lists beyond the probe name: the fenced build, the profile's exact verdict, the one check,
 // and the two GAPS.md checks on that profile, each labelled under the string since the probe name's share the words.
 // A build that fails ends the string at its verdict.
 async function listedModelRun(
@@ -730,7 +730,7 @@ async function listedModelRun(
     ...entry,
     label: `under ${printModel(model)}: ${entry.label}`,
   });
-  verdicts.push(...listedProfileVerdicts(profile));
+  verdicts.push(listedProfileVerdict(profile));
   verdicts.push(await listedCheck(cli, printHarnessRef(key.harness), profile, member, work));
   verdicts.push(...gapsVerdicts(profile).map(under));
 

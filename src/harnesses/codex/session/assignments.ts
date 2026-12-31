@@ -81,10 +81,10 @@ function misplacedIn(plan: ReturnType<typeof planItems>, kept: number): ContentP
   });
 }
 
-// The kept items a plan's slots express.
+// The kept items a plan's slots express, a carried output among the outputs included.
 function expressedIn(plan: ReturnType<typeof planItems>): Set<number> {
   return new Set(
-    plan.items.flatMap((slot) =>
+    [...plan.items, ...plan.outputs].flatMap((slot) =>
       slot.kind !== "output" && slot.kept !== undefined ? [slot.kept] : [],
     ),
   );

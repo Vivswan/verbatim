@@ -7,27 +7,46 @@
 // bullets must equal the spelling of the measurement, so the page answers what a conversion loses and cannot drift
 // from the writers. A pair that cannot convert at all is pinned by its exact refusal, and a pinned pair that
 // converts fails.
+//
+// The spec's own conformance suite goes the same way: every valid trajectories document of the pinned commit (the
+// valid inputs, the consolidation, hydration and migration goldens, and the spec's example), written by every
+// plug-in's writer under the same drop and read back under the same law, is the `conformance` row under each harness,
+// so the page says what a caller writing ATIF from the spec alone meets at each store.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cartesianProduct, omit } from "es-toolkit";
+import { ATIF_SPEC_CACHE } from "../../../scripts/fetch_atif_conformance.ts";
 import { HARNESS_GROUPS } from "../../../scripts/run_tests.ts";
-import { rootTrajectory } from "../../../src/atif/document/model.ts";
+import { workspaceOf } from "../../../src/api/to.ts";
+import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
+import { AtifError } from "../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
 import { readTrajectory as readAntigravity } from "../../../src/harnesses/antigravity/session/read.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import {
+  droppedBefore,
   type Harness,
+  type Reduced,
+  reduceSession,
   type SessionDocument,
   writeLessRefused,
+  writeSession,
 } from "../../../src/harnesses/contract/records.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
+import { type Case, caseFile, conformanceCases } from "../../helpers/atif/conformance.ts";
 import { conversionDefects } from "../../helpers/atif/read_back.ts";
-import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
 import {
+  type ConformanceSummary,
+  conformanceBullets,
+  conformanceLines,
   crossBullet,
   crossHarnessLines,
   crossHarnessLinesOf,
@@ -89,22 +108,42 @@ const PINNED_REFUSALS: Readonly<Record<string, string>> = {};
  */
 type Conversion =
   | { readonly dropped: string[]; readonly defects: string | undefined; readonly refusal?: never }
-  | { readonly dropped?: never; readonly defects?: never; readonly refusal: string };
+  | { readonly dropped?: never; readonly defects?: never; readonly refusal: Refusal };
+
+/** A document refusal as the writer typed it: its whole message, and the reason apart from the harness and path. */
+interface Refusal {
+  readonly message: string;
+  readonly why: string;
+}
 
 function pairKey(to: string, from: string): string {
   return `${to} from ${from}`;
 }
 
-// The given, written by the receiving store less what its writer refuses and read back by that store's reader; the
-// workspace is the trajectory's first cwd, as `to` takes it with none given. The reading goes through the file layer
-// as `from` writes it before the law is applied.
+// The workspace a written session claims, as `to` takes it with the fixture's stand-in given: the root trajectory's
+// recorded cwd, else WORKSPACE.
+function workspaceFor(document: SessionDocument): string {
+  return workspaceOf(WORKSPACE, document.trajectory).path;
+}
+
+// The given, written by the receiving store less what its writer refuses and read back by that store's reader. The
+// reading goes through the file layer as `from` writes it before the law is applied. A document no drop makes
+// writable is the refusal; any other error is the writer's defect and propagates.
 async function convert(given: SessionDocument, to: Store, home: string): Promise<Conversion> {
-  const workspace = rootTrajectory(given.trajectory).trajectory.environments?.[0]?.cwd ?? WORKSPACE;
+  const workspace = workspaceFor(given);
   let outcome: Awaited<ReturnType<typeof writeLessRefused>>;
   try {
-    outcome = await writeLessRefused(to.plugin, given, to.profile, { home, workspace });
+    outcome = await writeLessRefused(
+      to.plugin,
+      given,
+      to.profile,
+      { home, osHome: home, workspace, tree: workspace },
+      underProfile(to.profile),
+    );
   } catch (error) {
-    return { refusal: messageOf(error) };
+    if (!(error instanceof UnwritableDocumentError)) throw error;
+
+    return { refusal: { message: error.message, why: error.why } };
   }
 
   const back = await to.plugin.session.read(home, outcome.written.sessionId);
@@ -129,27 +168,43 @@ function spelled(lines: readonly string[]): string[] {
 }
 
 /** Every ordered pair of distinct stores, the receiving store first, then the source. */
-const PAIRS: readonly (readonly [to: Store, from: Store])[] = STORES.flatMap((to) =>
-  STORES.filter((from) => from !== to).map((from) => [to, from] as const),
-);
+const PAIRS: readonly (readonly [to: Store, from: Store])[] = cartesianProduct(
+  STORES,
+  STORES,
+).filter(([to, from]) => to !== from);
 
-// Every fixture read once and every pair converted under one scratch directory, removed however this ends.
-async function conversionsOf(): Promise<Map<string, Conversion>> {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-cross-harness-"));
+// Every store's fixture, read once by its own reader and taken as `to` reads it from a file.
+async function fixturesOf(): Promise<Map<string, SessionDocument>> {
   const fixtures = new Map<string, SessionDocument>();
   for (const store of STORES) {
     const { trajectory, blobs } = await store.fixture();
     fixtures.set(store.plugin.name, { trajectory: asWritten(trajectory), blobs });
   }
 
+  return fixtures;
+}
+
+const FIXTURES = await fixturesOf();
+
+function fixtureOf(name: string): SessionDocument {
+  const fixture = FIXTURES.get(name);
+  if (fixture === undefined) throw new Error(`no fixture read for ${name}`);
+
+  return fixture;
+}
+
+// Every pair converted under one scratch directory, removed however this ends.
+async function conversionsOf(): Promise<Map<string, Conversion>> {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-cross-harness-"));
   const conversions = new Map<string, Conversion>();
   for (const [to, from] of PAIRS) {
-    const given = fixtures.get(from.plugin.name);
-    if (given === undefined) throw new Error(`no fixture read for ${from.plugin.name}`);
-
     conversions.set(
       pairKey(to.plugin.name, from.plugin.name),
-      await convert(given, to, join(scratch.path, "to", to.plugin.name, from.plugin.name)),
+      await convert(
+        fixtureOf(from.plugin.name),
+        to,
+        join(scratch.path, "to", to.plugin.name, from.plugin.name),
+      ),
     );
   }
 
@@ -173,10 +228,29 @@ test.each(PAIRS.map(([to, from]) => [to.plugin.name, from.plugin.name]))(
   "%s writes %s's fixture, which reads back contained less the paths its writer named, or refuses as pinned",
   (to, from) => {
     const conversion = conversionOf(to, from);
-    expect(conversion.refusal).toBe(PINNED_REFUSALS[pairKey(to, from)]);
+    expect(conversion.refusal?.message).toBe(PINNED_REFUSALS[pairKey(to, from)]);
     expect(conversion.defects).toBeUndefined();
   },
 );
+
+// The page's row against the measurement: a section without the row fails before the comparison, the measured
+// bullets with the failure, so a new harness's author has the lines to write; compared as the page spells them
+// first, so a mismatch reads as markdown, then with the parser's span marks kept, so a backtick the page spells as
+// text is no span; every line under the word cap.
+function expectRowSpelled(read: () => string[], measured: readonly string[]): void {
+  let lines: string[];
+  try {
+    lines = read();
+  } catch (error) {
+    throw new Error(
+      `${messageOf(error)}; the measured bullets are:\n${spelled(measured).join("\n")}`,
+    );
+  }
+
+  expect(spelled(lines)).toEqual(spelled(measured));
+  expect(lines).toEqual([...measured]);
+  expect(lines.filter((line) => line.split(/\s+/).length > WORD_CAP)).toEqual([]);
+}
 
 test.each(STORES.map((store) => store.plugin.name))(
   "GAPS.md %s cross-harness row spells what the store drops of each other store's fixture, each line under the word cap",
@@ -186,25 +260,141 @@ test.each(STORES.map((store) => store.plugin.name))(
 
       return crossBullet(
         from.plugin.name,
-        dropped === undefined ? { refused: refusal } : summarizeDropped(dropped),
+        dropped === undefined ? { refused: refusal.message } : summarizeDropped(dropped),
       );
     });
-    // A section without the row fails before the comparison; the measured bullets go with the failure, so a new
-    // harness's author has the lines to write.
-    let lines: string[];
-    try {
-      lines = crossHarnessLines(harness);
-    } catch (error) {
-      throw new Error(
-        `${messageOf(error)}; the measured bullets are:\n${spelled(measured).join("\n")}`,
-      );
-    }
+    expectRowSpelled(() => crossHarnessLines(harness), measured);
+  },
+);
 
-    // Compared as the page spells them first, so a mismatch reads as markdown; then with the parser's span marks
-    // kept, so a backtick the page spells as text is no span.
-    expect(spelled(lines)).toEqual(spelled(measured));
-    expect(lines).toEqual(measured);
-    expect(lines.filter((line) => line.split(/\s+/).length > WORD_CAP)).toEqual([]);
+/** One valid trajectories document of the spec's suite: its id as the page names it, and its text. */
+interface Member {
+  readonly id: string;
+  readonly text: string;
+}
+
+// The documents of one suite folder: each case's `file`, read whole (a case without it fails here), under the
+// case's id, with the file's name when a case holds more than one document (`kinds`).
+function membersOf(suite: string, files: readonly string[]): Member[] {
+  return conformanceCases(suite).flatMap((kase: Case) =>
+    files.map((file) => ({
+      id: files.length === 1 ? kase.id : `${kase.id}/${file.split(".")[0]}`,
+      text: caseFile(kase, file),
+    })),
+  );
+}
+
+const CANDIDATES: readonly Member[] = [
+  {
+    id: "spec/v2.0/examples/session",
+    text: readFileSync(
+      join(ATIF_SPEC_CACHE, "spec", "v2.0", "examples", "session.atif.jsonl"),
+      "utf8",
+    ),
+  },
+  ...membersOf("v2/trajectories/valid", ["input.atif.jsonl"]),
+  ...membersOf("v2/consolidation", ["expected.atif.jsonl"]),
+  ...membersOf("v2/hydration", ["input.atif.jsonl", "expected.atif.jsonl"]),
+  ...membersOf("v2/migration", ["expected.atif.jsonl"]),
+];
+
+/** A candidate read as a trajectories document, or the rule the ATIF reader refused it by. */
+type Read =
+  | { readonly member: Member; readonly given: SessionDocument; readonly rule?: never }
+  | { readonly member: Member; readonly given?: never; readonly rule: string };
+
+// A member's blobs are none, so a media part naming a digest is the writer's to refuse; the ATIF reader's typed
+// refusal is the one boundary, anything else thrown is a defect and propagates.
+function readMember(member: Member): Read {
+  try {
+    const trajectory = parseAtifV2(member.text).document;
+
+    return { member, given: { trajectory, blobs: new Map() } };
+  } catch (error) {
+    if (!(error instanceof AtifError)) throw error;
+
+    return { member, rule: error.rule };
+  }
+}
+
+const READ: readonly Read[] = CANDIDATES.map(readMember);
+const MEMBERS: readonly Member[] = READ.flatMap((read) =>
+  read.given === undefined ? [] : [read.member],
+);
+
+/** Every store with every readable member: the conversions made and the tests registered, from one list. */
+const MEMBER_PAIRS: readonly (readonly [store: Store, member: Member])[] = cartesianProduct(
+  STORES,
+  MEMBERS,
+);
+
+// Every readable member through every store under one scratch directory, removed however this ends.
+async function memberConversionsOf(): Promise<Map<string, Conversion>> {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-conformance-writers-"));
+  const given = new Map(
+    READ.flatMap((read) =>
+      read.given === undefined ? [] : [[read.member.id, read.given] as const],
+    ),
+  );
+  const conversions = new Map<string, Conversion>();
+  for (const [index, [store, member]] of MEMBER_PAIRS.entries()) {
+    const document = given.get(member.id);
+    if (document === undefined) throw new Error(`no document read for ${member.id}`);
+
+    conversions.set(
+      pairKey(store.plugin.name, member.id),
+      await convert(document, store, join(scratch.path, store.plugin.name, String(index))),
+    );
+  }
+
+  return conversions;
+}
+
+for (const [key, conversion] of await memberConversionsOf()) conversions.set(key, conversion);
+
+// What the suite came to through one store, as its row counts it.
+function conformanceSummaryOf(harness: string): ConformanceSummary {
+  const outcomes = MEMBERS.map((member) => [member.id, conversionOf(harness, member.id)] as const);
+  const written = outcomes.filter(([, outcome]) => outcome.dropped !== undefined);
+
+  return {
+    members: MEMBERS.length,
+    written: written.length,
+    refusedByPath: written.filter(([, outcome]) => (outcome.dropped?.length ?? 0) > 0).length,
+    asGiven: written.filter(([, outcome]) => outcome.dropped?.length === 0).map(([id]) => id),
+    dropped: summarizeDropped(written.flatMap(([, outcome]) => outcome.dropped ?? [])),
+    refusedWhole: outcomes.flatMap(([id, outcome]) =>
+      outcome.refusal === undefined ? [] : [[id, outcome.refusal.why] as const],
+    ),
+  };
+}
+
+// The two goldens the strict trajectories schema refuses: the suite's own consolidation rules have the consolidator
+// emit a nameless action and a nameless agent faithfully, which no writer ever sees; a third such member, or one of
+// these made readable, shows here.
+test("every candidate but the two nameless goldens reads as a trajectories document", () => {
+  expect(
+    READ.flatMap((read) => (read.rule === undefined ? [] : [[read.member.id, read.rule]])),
+  ).toEqual([
+    ["v2/consolidation/missing-action-name", "schema-violation"],
+    ["v2/consolidation/missing-agent-name", "schema-violation"],
+  ]);
+});
+
+test.each(MEMBER_PAIRS.map(([store, member]) => [store.plugin.name, member.id]))(
+  "%s writes the spec's %s under the drop, which reads back contained less the paths its writer named, or refuses it whole",
+  (to, member) => {
+    expect(conversionOf(to, member).defects).toBeUndefined();
+  },
+);
+
+test.each(STORES.map((store) => store.plugin.name))(
+  "GAPS.md %s conformance row spells what the store does with the spec's valid trajectories, each line under the word cap",
+  (harness) => {
+    expectRowSpelled(
+      () => conformanceLines(harness),
+      conformanceBullets(conformanceSummaryOf(harness)),
+    );
   },
 );
 
@@ -219,3 +409,123 @@ test("a page with two cross-harness rows under one settled list, or with the row
   expect(() => crossHarnessLinesOf(page(row + row), "x")).toThrow("has 2 - `cross-harness` rows");
   expect(() => crossHarnessLinesOf(page("", row), "x")).toThrow("has 0 - `cross-harness` rows");
 });
+
+// The document a derived request reads is the one `to` would write under the same profile: `reduceSession` is the
+// store's admission, and the write opens with it, so the two paths are held to one outcome over every shipped
+// store's fixture and two edits judged at admission (no trajectory, every model gone). A failure past the admission
+// is the write's alone and no case here.
+/** What one path came to: the reduction, or the error by its class and message with the drop before it. */
+type Outcome =
+  | { readonly reduced: Reduced }
+  | { readonly kind: string; readonly message: string; readonly dropped: readonly string[] };
+
+/** One agreement: the document a store is offered, the workspace its fixture claims, and whether the refused fields are dropped first. */
+interface Agreement {
+  readonly label: string;
+  readonly document: SessionDocument;
+  readonly workspace: string;
+  readonly drop: boolean;
+}
+
+/** The edits of a store's own fixture its admission judges: unwritable for a store that needs what each takes away, written whole by one that does not. */
+const ADMISSION_EDITS: readonly (readonly [
+  name: string,
+  edit: (document: SessionDocument) => SessionDocument,
+])[] = [
+  [
+    "no trajectory",
+    (document) => ({ ...document, trajectory: { ...document.trajectory, trajectories: [] } }),
+  ],
+  [
+    "every model gone",
+    (document) => ({
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: document.trajectory.trajectories.map((entry) => ({
+          ...entry,
+          trajectory: { ...entry.trajectory, agent: omit(entry.trajectory.agent, ["model"]) },
+          steps: entry.steps.map((step) => omit(step, ["model"])),
+        })),
+      },
+    }),
+  ],
+];
+
+function agreementsFor(to: Store): Agreement[] {
+  const own = fixtureOf(to.plugin.name);
+
+  return [
+    ...STORES.flatMap((from) =>
+      [false, true].map((drop) => ({
+        label: `${from.plugin.name}'s fixture${drop ? " under the drop" : ""}`,
+        document: fixtureOf(from.plugin.name),
+        workspace: workspaceFor(fixtureOf(from.plugin.name)),
+        drop,
+      })),
+    ),
+    // The workspace is the fixture's before the edit: an edit may take the root, and with it the claim, away.
+    ...ADMISSION_EDITS.map(([name, edit]) => ({
+      label: `its own fixture, ${name}, under the drop`,
+      document: edit(own),
+      workspace: workspaceFor(own),
+      drop: true,
+    })),
+  ];
+}
+
+async function outcomeOf(run: () => Promise<Reduced>): Promise<Outcome> {
+  try {
+    return { reduced: await run() };
+  } catch (error) {
+    return {
+      kind: error instanceof Error ? error.name : typeof error,
+      message: messageOf(error),
+      dropped: droppedBefore(error).map((field) => field.path),
+    };
+  }
+}
+
+// The classes an outcome shows: a refusal by path, a drop, an unwritable document.
+function classesOf(outcome: Outcome): string[] {
+  if ("reduced" in outcome) return outcome.reduced.dropped.length > 0 ? ["dropped"] : [];
+
+  return [outcome.kind];
+}
+
+test.each(STORES.map((store) => [store.plugin.name, store] as const))(
+  "%s: reduceSession and writeSession agree on every fixture under the drop and under none, and on every admission edit",
+  async (_name, to) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-reduce-agreement-"));
+    const seen = new Set<string>();
+    for (const [index, { label, document, workspace, drop }] of agreementsFor(to).entries()) {
+      const under = join(scratch.path, String(index));
+      const target = { home: under, osHome: under, workspace, tree: workspace };
+
+      const reduced = await outcomeOf(() =>
+        reduceSession(to.plugin, document, to.profile, target, drop),
+      );
+      const written = await outcomeOf(async () =>
+        omit(
+          await writeSession(
+            to.plugin,
+            document,
+            to.profile,
+            target,
+            underProfile(to.profile),
+            drop,
+          ),
+          ["written"],
+        ),
+      );
+
+      expect(reduced, `${to.plugin.name}, ${label}`).toEqual(written);
+      for (const kind of classesOf(written)) seen.add(kind);
+    }
+
+    expect([...seen].toSorted()).toEqual(
+      ["dropped", "UnsupportedFieldsError", "UnwritableDocumentError"].toSorted(),
+    );
+  },
+  STORE_CAP,
+);

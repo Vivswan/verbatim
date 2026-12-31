@@ -15,7 +15,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import { textOf } from "../../../atif/document/util.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotValues } from "../../../profile/store/records.ts";
+import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
   callsOrigin,
@@ -32,6 +32,8 @@ import type { JsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import {
   AGENTS_FILE,
+  EXAMPLE_DAY_LABEL,
+  EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
   type Framing,
   LOCAL_COMMAND_PREFIX,
@@ -40,6 +42,14 @@ import {
 /** The example reads nothing under either home: its prompt takes the workspace's AGENTS.md alone. */
 export function placementPaths(): readonly HomePath[] {
   return [];
+}
+
+/** Where the example prints a slot: the model in the request body's `model` field alone, the day after its label on the dated prompt's last line, a path wherever it refers to it. */
+export function slotSite(name: SlotName, value: string): SlotSites {
+  if (name === "model") return [{ at: "body.model", before: "", text: value }];
+  if (name === "date") return [{ before: EXAMPLE_DAY_LABEL, text: value }];
+
+  return [{ before: "", text: value }];
 }
 
 /** The prompt for a workspace: the base, then the workspace's AGENTS.md after a blank line when it has one. */
@@ -163,6 +173,7 @@ export function requestOf(
   const assembled: Request = {
     harness: framing.harness,
     dialect: anthropic.name,
+    ...EXAMPLE_HEAD,
     model,
     system: [{ text: framing.prompt }],
     tools: framing.tools,
@@ -170,14 +181,14 @@ export function requestOf(
     params: { max_tokens: EXAMPLE_MAX_TOKENS },
   };
 
-  return anthropic.parse(anthropic.render(assembled), framing.harness);
+  return anthropic.parse(anthropic.render(assembled), framing.harness, EXAMPLE_HEAD);
 }
 
 /**
- * The request the example would send next: the profile's live body for that kind of turn, with the model (the
- * caller's when fixed, else the trajectory's), the prompt for the placement, and the messages recomputed, each
- * naming the step it renders. The example's prompt carries no other slot, and its document carries no media, so
- * nothing else of `slots` or the blobs is read.
+ * The request the example would send next: the profile's live request for that kind of turn, its head as
+ * measured, with the model (the caller's when fixed, else the trajectory's), the prompt for the placement, and the
+ * messages recomputed, each naming the step it renders. The example's prompt carries no other slot, and its
+ * document carries no media, so nothing else of `slots` or the blobs is read.
  *
  * @throws {Error} the trajectory has no trajectory record, no model is named by the slots or the trajectory, or the
  *   profile holds no compaction request to clone for a compaction turn
@@ -199,13 +210,16 @@ export function deriveRequest(
   if (live === null) throw new Error("the profile holds no compaction request to clone");
 
   const cloned: Request = {
-    ...anthropic.parse(live, profile.harness),
+    ...anthropic.parse(live.body, profile.harness, live),
     model: slots.model ?? namedModel(document.trajectory),
     system: [{ text: promptFor(profile.prompt.text, placement.tree), origin: { from: "prompt" } }],
     messages: messagesFor(document.trajectory, turn, profile.wrapping.compaction_prompt),
   };
 
-  return withOrigins(anthropic.parse(anthropic.render(cloned), profile.harness), originsOf(cloned));
+  return withOrigins(
+    anthropic.parse(anthropic.render(cloned), profile.harness, cloned),
+    originsOf(cloned),
+  );
 }
 
 /**

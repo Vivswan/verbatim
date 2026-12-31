@@ -2,7 +2,7 @@
 // the keys each row kind keeps, the payloads a part may carry, and the types the rules share. A leaf of the walk,
 // so the step rules (walk-steps.ts) and the trajectory rules (unsupported.ts) read one declaration.
 
-import type { Action, ContentPart } from "../../../atif/document/records.ts";
+import type { ContentPart } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
 import { BUILT_KEYS } from "../store/parts.ts";
@@ -16,6 +16,11 @@ export const NAMESPACE = VERBATIM_EXTENSION_NAMESPACE;
 
 // The reason each rule gives, in the words the refusal carries.
 export const NO_FIELD = "no row of the store has a field for it";
+/** Why a stop reason goes: the row's word for it reads back as the table's word (an API word given as ATIF's, `completed` on a response with calls). */
+export function readsBackReason(word: string): string {
+  return `would read back as ${JSON.stringify(word)}: the row spells it with the API's word, which reads as that (the end-state table)`;
+}
+
 export const RESPONSE_ONLY = "only a response row holds it";
 export const ONE_TIME = "a row that is no response carries one time, read as the step's start";
 export const ALL_REFUSED = "none of its keys has a field, so the record goes whole";
@@ -35,12 +40,8 @@ export const RECORDED_USAGE =
 export const NO_ACTION = "names no action of its step";
 export const SECOND_MARKER =
   "names a call another marker of the step already names; the reader gives one call per block, so a second block is a second call";
-export const UNNAMED_ACTION =
-  "no part of the step names it, and the reader gives a part for every block it writes; name it with a marker";
-export const NO_NAMED_ACTION =
-  "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker";
 export const ACTION_ORDER =
-  "the reader gives the calls back in the order of their markers in the content, and this list orders them otherwise, so the calls go with their markers";
+  "the reader gives the calls back in the order of their markers in the content, a call no part names after them, and this list orders them otherwise, so the calls go with their markers";
 export const OUTPUT_MARKER = "a result's content holds no call, so a marker in it has no block";
 export const UNANSWERED_RESULT =
   "a result row carries the flag and the end, and a call without an output writes no result row";
@@ -127,6 +128,20 @@ export const MARK_NOT_CARRIED =
 export const SOURCE_EXTRAS =
   "a media source's extras ride beside its digest as an object with a key; anything else the writer drops";
 export const STRING_FRAGMENT = "the row renders its text as a bare string, which carries no extras";
+export const TRAILING_DUPLICATE =
+  "its uuid is a row the file already writes, and the store indexes rows by uuid; without it the other trailing rows write";
+export const CARRIED_ANSWER =
+  "a row off the chain answering a call the step leaves unanswered (no output, so no result row): the harness answers the call with it, the first result row in the file, and the reader reads it as the result; without it the call stays unanswered";
+/** The kinds of record that carry rows off the chain: a step's, a call's, and the trajectory's (the rows trailing the file). */
+export type CarryingRecord = "step" | "action" | "trajectory";
+/** Why a record goes whole when every row it carries at one place answers a call left unanswered, by the record's kind. */
+export const CARRIED_ANSWERS: Readonly<Record<CarryingRecord, string>> = {
+  step: "every row the record carries at one place answers a call the steps leave unanswered (on resume the harness would answer it so), and the record lists the place whole, so it goes; without the record the step writes fresh rows",
+  action:
+    "every row the record carries at one place answers a call the steps leave unanswered (on resume the harness would answer it so), and the record lists the place whole, so it goes; without the record the result writes fresh",
+  trajectory:
+    "every row trailing the file answers a call the steps leave unanswered (on resume the harness would answer it so), and the record lists them whole, so it goes; without it the file ends at the last step's rows, and a sidechain writes under its own id",
+};
 export const META_UNLINKED =
   "the meta file names the call that spawned the sidechain; with no such call standing the sidechain writes none, so its retained meta would be lost";
 export const HARNESS_KEY =
@@ -169,9 +184,13 @@ export const RESULT_SHARED_END =
 export const TAIL_RESULT_PART =
   "a tail's blocks go back after its row's results, where a tool_result reads as a result past the row's others and is refused";
 export const META_LINK =
-  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
+  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, or none, so it goes whole";
 export const NO_DESTINATION =
   "no record places its transcript, and its id carries a path separator, so it names none under the session folder's subagents/; the sidechain has no file";
+export const SYNTHETIC_RESPONSE =
+  "the synthetic model marks the harness's own row, which the reader gives back as a system step marked synthetic; a response names the model that wrote it, else the trajectory's stands in";
+export const SYNTHETIC_EMPTY =
+  "the harness's own response row holds a block, and no part of this step would stand, so the step has no row";
 // Claude Code's JSONL keeps a lone surrogate as its escape and a row's timestamp as the text written, so only
 // numbers are held to the encoding.
 export const LIMITS = { strings: "any", times: "text" } as const;
@@ -268,11 +287,10 @@ export const RESULT_FIELDS = ["errored", "end_time"] as const;
 
 export type Out = UnsupportedField[];
 
-/** The step's surviving parts and calls once its rules ran: what the rows will hold, which the end rule reads. */
+/** The step's surviving parts, the markers ATIF appends among them, and its calls once its rules ran: what the rows will hold, which the end rule reads. */
 export interface Surviving {
+  /** The parts that stand, a marker among them for every call that does, where it stands or after the content. */
   readonly parts: readonly ContentPart[];
-  /** The calls the markers name, as given; which of their records stand is the plan's to say. */
-  readonly calls: readonly Action[];
   /** The plan of the answered calls' results (resultPlan), over the records the walk left standing. */
   readonly plan: ResultPlan;
 }

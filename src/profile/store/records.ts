@@ -4,14 +4,16 @@
 // named by the printed reference and the model string.
 
 import { isAbsolute, join } from "node:path";
+import { uniq } from "es-toolkit";
 import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
-import type { HarnessId, TextPart, Tool } from "../../request/records.ts";
-import type { JsonObject } from "../../shared/json.ts";
+import type { HarnessId, Head, TextPart, Tool } from "../../request/records.ts";
+import type { JsonKeys, JsonObject } from "../../shared/json.ts";
 
 const CACHE_DIR = "verbatim";
 const PROFILES_DIR = "profiles";
 const KEPT_DIR = "kept";
+const BINARIES_DIR = "binaries";
 // The characters a model string keeps in its file name; every other byte is percent-encoded, so a `/`, a `:`, a
 // `[1m]`, or a capital reaches the disk as its own name, and two spellings never share a file on a case-insensitive disk.
 const PLAIN = /[a-z0-9_-]/;
@@ -19,6 +21,9 @@ declare const CACHE_ROOT: unique symbol;
 
 /** The model id the probe asks for when nothing names one, which the harness does not recognize: the default key of a harness version's profiles. */
 export const PROBE_MODEL = "probe-model";
+
+/** The profile keys of the first turn's framing: where the build's rows and gaps say a text of it sits, and what the check holds to the grammar. */
+export const FIRST_TURN_KEYS: JsonKeys = ["wrapping", "first_turn"];
 
 /** An absolute cache root; `cacheRoot` is its only source, so no path function can be handed a relative one. */
 export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
@@ -46,16 +51,20 @@ export type SlotName =
 export type SlotValues = Partial<Record<SlotName, string>>;
 
 /**
- * Where a harness prints a slot: `text` is the value as the harness spells it, and `before` the text the harness
- * prints just before it, so the finder marks the value there and nowhere a word happens to spell the same; empty
- * for a value the harness prints wherever it refers to it, a path.
+ * Where a harness prints a slot: `text` is the value as the harness spells it, `before` the text the harness prints
+ * just before it, and `at` the wire leaf it fills with it, so the finder marks the value there and nowhere a word
+ * happens to spell the same; `before` empty and `at` absent for a path, which the harness prints wherever it refers
+ * to it.
  */
 export interface SlotSite {
-  /** What the harness prints just before the value; empty where it prints the value on its own. */
+  /** What the harness prints just before the value; empty where the value opens the leaf, or is a path printed wherever it is referred to. */
   readonly before: string;
 
   /** The value as the harness spells it here. */
   readonly text: string;
+
+  /** The wire leaf of a live body the harness fills with the value, spelled as `unstable_leaves` spell a path (an index as `*`); absent where it prints the value in any text. */
+  readonly at?: string;
 
   /** The name of a spelling other than the canonical one (a path as its folder slug), which its marker carries as `{name:form}`; absent on the canonical spelling. */
   readonly form?: string;
@@ -103,17 +112,23 @@ export interface Prompt {
   readonly unstable: readonly Span[];
 }
 
-/** The text a harness puts around a tool's result before the model sees it. */
-export interface ToolResultFraming {
+/** The text a harness puts inside one block around a text that is not its own (a tool's result, the user's first text) before the model sees it. */
+export interface TextFraming {
   readonly prefix: string;
   readonly suffix: string;
 }
 
-/** The fixed text a harness adds around the user's first turn and around tool results, and its compaction prompt. */
+/** How a harness frames the user's first text in the first turn's message: the blocks beside the block holding it, and the text inside that block around it. */
+export interface FirstTurnFraming {
+  readonly blocks_before: readonly TextPart[];
+  readonly text: TextFraming;
+  readonly blocks_after: readonly TextPart[];
+}
+
+/** The fixed text a harness adds around the user's first text and around tool results, and its compaction prompt. */
 export interface Wrapping {
-  readonly first_turn_prefix: readonly TextPart[];
-  readonly first_turn_suffix: readonly TextPart[];
-  readonly tool_result: ToolResultFraming;
+  readonly first_turn: FirstTurnFraming;
+  readonly tool_result: TextFraming;
   readonly compaction_prompt: string;
 }
 
@@ -121,17 +136,23 @@ export interface Wrapping {
 export type Exemplars = Readonly<Record<string, JsonObject>>;
 
 /**
- * The live wire bodies of the probe's next-turn request and its compaction request, slot values replaced by their
- * markers. The build captures them from the recorder log, and `deriveRequest` clones from them. `compact` is null
- * where the harness made no compaction request.
+ * One live request of the probe as the profile keeps it: its head, and its wire body, slot values replaced by
+ * their markers throughout. The build captures it from the recorder log, and `deriveRequest` clones from it; a
+ * wire leaf is named by its path from here (`body.messages[0].content`, `headers.anthropic-beta`, `query`). The
+ * type is a JSON object's shape, so a walk over JSON values takes the record as it is.
  */
+export type LiveRequest = Head & {
+  readonly body: JsonObject;
+};
+
+/** The probe's next-turn request and its compaction request; `compact` is null where the harness made no compaction request. */
 export interface LiveRequests {
-  readonly turn: JsonObject;
-  readonly compact: JsonObject | null;
+  readonly turn: LiveRequest;
+  readonly compact: LiveRequest | null;
 }
 
-/** The session each live body continued, `compact` null where there is no compaction body. */
-export interface BodySessions {
+/** The session each live request continued, `compact` null where there is no compaction request. */
+export interface RequestSessions {
   readonly turn: string;
   readonly compact: string | null;
 }
@@ -200,7 +221,7 @@ export interface ProfileFields extends ProfileKey {
   readonly owned_leaves: readonly string[];
 
   /** The session each live body continued: what the build masked where it measured the bodies, and `profile check` masks in each. */
-  readonly sessions: BodySessions;
+  readonly sessions: RequestSessions;
 }
 
 /** A profile whose derived request matched the live one byte for byte after slots; `open` is empty by type. */
@@ -226,6 +247,11 @@ export function profileOf(fields: ProfileFields, gaps: Gaps): Profile {
   }
 
   return { ...fields, derived_exact: false, gaps: { ...gaps, open: [first, ...rest] } };
+}
+
+/** The kinds of a gap list, each once, in the list's order: what a line on a profile's open or settled gaps names. */
+export function gapKinds(gaps: readonly Gap[]): readonly string[] {
+  return uniq(gaps.map((gap) => gap.kind));
 }
 
 /** An unstable row as a person reads it: its place, then the excerpt quoted; a span with no width is a place the other run put text, named alone. */
@@ -354,4 +380,9 @@ export function profilePath(root: CacheRoot, key: ProfileKey): string {
 /** Where `prefetch --keep` leaves the fetched binary and the probe's session files and requests. */
 export function keptDir(root: CacheRoot, key: ProfileKey): string {
   return join(root, KEPT_DIR, printHarnessRef(key.harness), keyFileName(key));
+}
+
+/** Where a version fetched for a build or a live run lives once fetched: the plug-in's folder, with the record that names the binary inside it. */
+export function binaryDir(root: CacheRoot, harness: HarnessId): string {
+  return join(root, BINARIES_DIR, printHarnessRef(harness));
 }

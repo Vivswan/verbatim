@@ -1,14 +1,18 @@
 // What settles a resumed thread's request beside its history: the compaction limit config.toml sets and the turn it
 // decides against the count Codex seeds from the rollout, and the request settings the thread's last owned settings
 // record and the home's config.toml settle, each rendered into the live body as a fenced run measured Codex sends it.
-import { join } from "node:path";
-import { isPlainObject, mapValues, pick } from "es-toolkit";
+import { isUtf8 } from "node:buffer";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import { Result, Schema, SchemaIssue } from "effect";
+import { isPlainObject, isString, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
-import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { isDirectorySync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { Turn } from "../../contract/records.ts";
+import { valueAt } from "../../contract/paths.ts";
+import type { HomePath, HomeRoot, Roots, Turn } from "../../contract/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
@@ -16,8 +20,16 @@ import {
   type StepExtension,
 } from "../harness/records.ts";
 import type { PlannedLine } from "../store/plan.ts";
-import { extensionOf, usageOf, uuidSpelled } from "../store/util.ts";
-import { fileText } from "./files.ts";
+import {
+  extensionOf,
+  lacksRequired,
+  SETTINGS_REQUIRED,
+  trimWhiteSpace,
+  usageOf,
+  uuidSpelled,
+} from "../store/util.ts";
+import { fileBytes, fileText } from "./files.ts";
+import type { ListingBudget } from "./listing.ts";
 import type { ItemMetadata, WireShape } from "./passthrough.ts";
 
 export const CONFIG_FILE = "config.toml";
@@ -40,16 +52,6 @@ interface Counted {
   readonly includesReasoning: boolean;
   readonly window: number | undefined;
 }
-
-// The user-role fragments Codex tells by their markers (`matches_marked_text` in `context-fragments`: the trimmed
-// text opens with the first and closes with the second, case apart): the AGENTS.md block (`user_instructions.rs`),
-// the environment context (`environment.rs`), and the notice of an aborted turn (`turn_aborted.rs`). The other
-// matchers of `CONTEXTUAL_USER_FRAGMENT_MATCHERS` (`contextual_user_message.rs`) are under GAPS `reconstruction`.
-const CONTEXTUAL_USER_MARKERS: readonly (readonly [string, string])[] = [
-  ["# AGENTS.md instructions", "</INSTRUCTIONS>"],
-  ["<environment_context>", "</environment_context>"],
-  ["<turn_aborted>", "</turn_aborted>"],
-];
 
 /** What the resume runs on: the context Codex counts, the model's catalog window, and the thread's last owned settings record. */
 export interface ResumeState {
@@ -74,8 +76,14 @@ export interface SettingsRecord {
 
 /** A home's config.toml as read once per derivation: its path, and its table where the file exists. */
 export interface HomeConfig {
+  /** The config.toml under the harness home, read or not. */
   readonly path: string;
+
+  /** Its table, absent for a home with none. */
   readonly table: Record<string, unknown> | undefined;
+
+  /** The OS home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it). */
+  readonly osHome: string;
 }
 
 /** The compaction thresholds config.toml settles: the automatic limit, and the usable window Codex compacts at regardless. */
@@ -108,63 +116,435 @@ type ProjectsTable = ReadonlyMap<string, TrustLevel | undefined>;
 // in `rollout/src/list.rs`, the line then skipped): `ThreadSettingsSnapshot`'s required fields but `cwd` and
 // `model_provider_id`, which the writer supplies on every line it writes (`movedSettings`), `model` a string, its
 // typed optional ones (`ReasoningEffort` parses any string but an empty one, `ReasoningSummary` its four levels,
-// `service_tier` any string), and `thread_id`, a UUID in any of the four spellings Codex parses (`ThreadId`). The
-// shapes of the four structured fields, and `disabled_plugin_ids` at null, are not checked.
-const RECORD_REQUIRED = [
-  "model",
-  "approval_policy",
-  "approvals_reviewer",
-  "permission_profile",
-  "collaboration_mode",
-];
+// `service_tier` any string), and `thread_id`, a UUID in any of the four spellings Codex parses (`ThreadId`). A
+// required field at null fails as a missing one does, and `disabled_plugin_ids` fails where present and no list of
+// strings (a `Vec<String>` with a default); the four structured fields' inner shapes are not checked.
+const RECORD_REQUIRED = SETTINGS_REQUIRED.filter(
+  (key) => key !== "cwd" && key !== "model_provider_id",
+);
 
 // Codex's default `project_doc_max_bytes` (`config.rs`).
 const PROJECT_DOC_BUDGET = 32_768;
 
-// The top-level keys of 0.179.0's config.toml (`ConfigToml`, `config/src/config_toml.rs`) that shape the request
-// (the instructions and prompt blocks, the tools, the model or its catalog, the compaction text) and no fenced run
-// measured: one in the home's config.toml refuses by name. The launcher's own keys, the keys read in this module,
-// and the keys that reach no request (UI, storage, auth, the sandbox the launcher's flags override) pass; GAPS lists
-// every key by group.
-const UNMEASURED_KEYS = [
-  "instructions",
-  "developer_instructions",
-  "model_instructions_file",
-  "compact_prompt",
-  "experimental_compact_prompt_file",
-  "include_permissions_instructions",
+// The top-level keys of 0.179.0's config.toml (`ConfigToml`, `config/src/config_toml.rs`) the derivation reads
+// nothing from, each measured in the fence to move nothing in the request: a laid home carrying the key against the
+// control home, on gpt-6.3-astra under the launcher's provider (GAPS `request-settings` names the value measured). The
+// keys that reach no request (UI, storage, auth, the sandbox the launcher's flags override) stay behind unlisted.
+const INERT_KEYS = [
   "include_apps_instructions",
   "include_collaboration_mode_instructions",
-  "include_environment_context",
-  "include_environment_context_time",
-  "project_doc_fallback_filenames",
-  "project_root_markers",
-  "mcp_servers",
-  "tools",
   "tool_suggest",
   "code_mode",
-  "agents",
   "goals",
-  "memories",
-  "skills",
-  "plugins",
   "marketplaces",
-  "apps",
-  "hooks",
   "browser_use",
-  "computer_use",
   "experimental_use_unified_exec_tool",
   "personality",
-  "model_catalog_json",
   "daybreak",
   "model_post_turn_compact_threshold_percent",
   "tool_output_token_limit",
   "responses",
-  "responses_api_metadata",
   "orchestrator",
   "cloud",
   "oss_provider",
 ];
+
+// The switch of a measured table's entry.
+const ENABLED_KEY = "enabled";
+
+// The keys whose loader shape is a nested typed table this module does not encode (an MCP server's transport rule,
+// `mcp_types.rs`; an app's, a plugin's, a computer-use entry's and a hook handler's fields), so their presence
+// refuses by name: forwarding a value the loader may refuse would derive a request Codex never sends. Each moved
+// nothing in the fence at the one value measured (GAPS `request-settings`); an enabled MCP server moved the tools.
+const UNENCODED_TABLES: Readonly<Record<string, string>> = {
+  mcp_servers:
+    "Codex starts each enabled server and adds its namespace to the deferred tool namespaces after a handshake no derivation performs (measured: a <tools> block adding mcp__<name>), " +
+    "and an entry's transport shape (mcp_types.rs) is not encoded here, so use --live",
+  apps: "its loader shape (AppsConfigToml, a table of typed app entries) is not encoded here, so use --live",
+  plugins:
+    "its loader shape (PluginsConfigToml, a table of typed plugin entries) is not encoded here, so use --live",
+  computer_use:
+    "its loader shape (ComputerUseConfigToml, typed per platform) is not encoded here, so use --live",
+  hooks:
+    "its loader shape (HooksToml, fourteen event tables of a handler union) is not encoded here, so use --live",
+};
+
+const MODEL_INSTRUCTIONS_EFFECT =
+  "Codex then announces the new base instructions in a <model_instructions> developer item and re-sends the history in its own item shape, which the derivation has no copy of (measured), so use --live";
+
+// The keys Codex answers with items the derivation has no copy of, each with its measured effect, which the refusal
+// names (`project_doc_fallback_filenames` by the source's reading: the fence on this host lays no workspace tree).
+const REFUSED_KEYS: Readonly<Record<string, string>> = {
+  instructions: MODEL_INSTRUCTIONS_EFFECT,
+  model_instructions_file: MODEL_INSTRUCTIONS_EFFECT,
+  project_doc_fallback_filenames:
+    "Codex then reads the named files as project documents where a directory holds no AGENTS.md (candidate_filenames in agents_md.rs), which the fence on this host shows no workspace tree to measure, so use --live where it can",
+  model_catalog_json:
+    "Codex then takes the model's catalog entry from that file, which decides the request's shape (the route, the tools, the context window), where the profile measured the bundled catalog's, so use --live",
+};
+
+// The top-level switches whose off setting Codex answers with items the derivation has no copy of:
+// `include_permissions_instructions = false` sent no permissions block where the stored permissions moved, and on
+// a fresh thread the developer blocks in another order (measured); where the stored permissions stand it moved
+// nothing.
+const TOP_SWITCHES: Readonly<Record<string, Switch>> = {
+  include_permissions_instructions: {
+    defaultOn: true,
+    on: undefined,
+    off: "Codex then sends no permissions block and orders a fresh thread's developer blocks otherwise (measured), which the derivation does not model, so use --live",
+  },
+};
+
+// The `[tools]` table's switches (`ToolsToml`): `web_search` under the launcher's own `web_search = "disabled"`
+// moves nothing (measured on and off); `update_plan.enabled = true` adds the tool in an incremental tools update
+// item, `experimental_request_user_input.enabled = false` withdraws `request_user_input_async` in a "no longer
+// available" item (each measured), neither of which the derivation has a copy of.
+const TOOLS_KEY = "tools";
+
+const TOOLS_TABLE: TableRule = {
+  inert: ["web_search"],
+  aliases: [],
+  switches: {
+    update_plan: {
+      defaultOn: false,
+      on: "Codex then declares update_plan in an incremental tools update item and re-sends the history in its own item shape, which the derivation has no copy of (measured), so use --live",
+      off: undefined,
+    },
+    experimental_request_user_input: {
+      defaultOn: true,
+      on: undefined,
+      off: "Codex then withdraws request_user_input_async in a developer item and re-sends the history in its own item shape, which the derivation has no copy of (measured), so use --live",
+    },
+  },
+};
+
+// The `[agents]` table (`AgentsToml`): the thread limits and the subagent defaults move nothing (measured);
+// `enabled = false` withdraws the `multi_agent_v1` namespace in a `<tools>` block behind an incremental tools
+// update item (measured); a role table is unmeasured. `max_threads` is serde's alias of the thread limit, one
+// field under two names, which the loader refuses spelled twice.
+const AGENTS_KEY = "agents";
+
+const THREAD_LIMIT_KEYS = ["max_concurrent_threads_per_session", "max_threads"];
+
+const AGENTS_TABLE: TableRule = {
+  aliases: [THREAD_LIMIT_KEYS],
+  inert: [
+    "max_concurrent_threads_per_session",
+    "max_threads",
+    "max_depth",
+    "default_subagent_model",
+    "default_subagent_reasoning_effort",
+    "job_max_runtime_seconds",
+    "interrupt_message",
+  ],
+  switches: {
+    enabled: {
+      defaultOn: true,
+      on: undefined,
+      off: "Codex then withdraws the multi_agent_v1 namespace in a <tools> block behind an incremental tools update item and re-sends the history in its own item shape, which the derivation has no copy of (measured), so use --live",
+    },
+  },
+};
+
+// The `[memories]` table (`MemoriesToml`): `use_memories` and `dedicated_tools` move nothing (measured); the
+// pipeline's other keys are unmeasured.
+const MEMORIES_KEY = "memories";
+
+const MEMORIES_TABLE: TableRule = {
+  inert: ["use_memories", "dedicated_tools"],
+  switches: {},
+  aliases: [],
+};
+
+const SKILLS_KEY = "skills";
+
+const SKILLS_LISTING_KEY = "include_instructions";
+
+const SKILLS_LAYOUT_KEY = "catalog_layout";
+
+const SKILLS_BUDGET_KEY = "max_context_tokens";
+
+const SKILLS_BUNDLED_KEY = "bundled";
+
+// Where the listing's budget comes from without an override, as the refusal names it.
+const WINDOW_BUDGET = "two percent of the context window";
+
+// The most `skills.max_context_tokens` buys (`MAX_CONFIGURED_SKILL_METADATA_TOKEN_BUDGET`, `ext/skills/src/render.rs`).
+const SKILLS_BUDGET_CAP = 10_000n;
+
+const ROOT_MARKERS_KEY = "project_root_markers";
+
+const DEVELOPER_INSTRUCTIONS_KEY = "developer_instructions";
+
+// Codex's default project root marker (`DEFAULT_PROJECT_ROOT_MARKERS`, `config/src/project_root_markers.rs`).
+const DEFAULT_ROOT_MARKERS = [".git"];
+
+const ENVIRONMENT_KEY = "include_environment_context";
+
+const ENVIRONMENT_TIME_KEY = "include_environment_context_time";
+
+const COMPACT_PROMPT_KEY = "compact_prompt";
+
+const COMPACT_PROMPT_FILE_KEY = "experimental_compact_prompt_file";
+
+const METADATA_KEY = "responses_api_metadata";
+
+// The bounds Codex's loader holds `responses_api_metadata` to (`validate_extra_metadata`, `responses_metadata.rs`).
+const METADATA_ENTRIES = 16;
+
+const METADATA_KEY_BYTES = 64;
+
+const METADATA_VALUE_BYTES = 128;
+
+const METADATA_KEY_SHAPE = /^[A-Za-z][A-Za-z0-9_.-]*$/;
+
+// The one reserved key Codex keeps as ordinary turn metadata (`set_responses_api_metadata`; measured: the entry rode
+// in the string under its own name), and the one it removes from the table (a per-turn acknowledgement alone).
+const CLIENT_SESSION_KEY = "ws_request_header_oai_client_session";
+
+const MISALIGNMENT_KEY = "misalignment_override";
+
+// The keys Codex owns in the turn metadata (`RESERVED_METADATA_KEYS`): one in the table refuses the config, but for
+// the five it once accepted (`BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS`), which load and are filtered out.
+const RESERVED_METADATA_KEYS = new Set([
+  CLIENT_SESSION_KEY,
+  "guardian_credits_requested",
+  "guardian_recorded_items",
+  "installation_id",
+  "x-codex-installation-id",
+  "session_id",
+  "thread_id",
+  "agent_name",
+  "turn_id",
+  "window_id",
+  "window_number",
+  "context_window_id",
+  "x-codex-window-id",
+  "x-codex-turn-metadata",
+  "x-codex-parent-thread-id",
+  "x-openai-subagent",
+  "request_kind",
+  "compaction",
+  "code_mode_tool_names",
+  "tool_namespaces_info",
+  "turn_started_at_unix_ms",
+  "history_ingest_requested",
+  "analytics_enabled",
+  "history_initialization",
+  "forked_from_thread_id",
+  "forked_from_ordinal_exclusive",
+  "parent_thread_id",
+  "parent_turn_id",
+  "root_turn_id",
+  "subagent_kind",
+  "thread_source",
+  "turn_trigger",
+  "sandbox",
+  "sandbox_mode",
+  "auto_review_enabled",
+  "node_repl_auto_review_required",
+  "node_repl_disabled",
+  "workspaces",
+]);
+
+const COMPATIBLE_METADATA_KEYS = new Set([
+  CLIENT_SESSION_KEY,
+  "guardian_recorded_items",
+  "window_number",
+  "forked_from_ordinal_exclusive",
+  "analytics_enabled",
+]);
+
+// The loader's shape of each forwarded key (`ConfigToml` and its tables in `config/src/config_toml.rs`,
+// `types.rs`, `hook_config.rs`, `skills_config.rs`, `browser_use.rs`, `computer_use.rs`; the enums as serde spells
+// them), over the values smol-toml hands over (integers as bigints, tables as objects): a home value off its shape
+// refuses as the loader refuses it, since forwarding it would derive a request Codex never sends. A sub-key the
+// shape does not name passes here, as serde ignores it; the tables' own rules refuse an unmeasured one by name.
+const Optional = Schema.optionalKey;
+
+// A table shape reads a table alone: smol-toml's dates are `Date` instances with no own keys, which a struct or
+// record decoder would read as an empty table where the loader refuses the date.
+const PLAIN_TABLE = Schema.makeFilter((value: unknown) => isPlainObject(value), {
+  expected: "a table",
+});
+
+function Table<F extends Schema.Struct.Fields>(fields: F) {
+  return Schema.Unknown.check(PLAIN_TABLE).pipe(Schema.decodeTo(Schema.Struct(fields)));
+}
+
+function TableRecord<V extends Schema.Top>(value: V) {
+  return Schema.Unknown.check(PLAIN_TABLE).pipe(
+    Schema.decodeTo(Schema.Record(Schema.String, value)),
+  );
+}
+
+// A key the loader reads as a boolean or a table (`tools.web_search`, `WebSearchToml`): the two arms behind one
+// expectation, so a value that is neither names both.
+const BOOLEAN_OR_TABLE = Schema.makeFilter(
+  (value: unknown) => typeof value === "boolean" || isPlainObject(value),
+  { expected: "a boolean or a table" },
+);
+
+function BooleanOrTable<F extends Schema.Struct.Fields>(fields: F) {
+  return Schema.Unknown.check(BOOLEAN_OR_TABLE).pipe(
+    Schema.decodeTo(Schema.Union([Schema.Boolean, Schema.Struct(fields)])),
+  );
+}
+
+const Toggle = Table({ enabled: Optional(Schema.Boolean) });
+
+// The integers by the field's width: `usize` and `u64` counts, the `NonZero` ones, `u32`, `i32`, `i64`, a count
+// the loader converts to `i64` (`goals.max_goal_token_budget`, `config/mod.rs`), and a percent (`u8` the loader
+// bounds to 100). Whether Codex's TOML parser takes a count above `i64`'s maximum before the typed read
+// (`layer_io.rs` parses through `toml::Value` first) is unverified, so the unsigned width stands here.
+const Count = Schema.BigInt.check(Schema.isBetweenBigInt({ minimum: 0n, maximum: 2n ** 64n - 1n }));
+
+const Positive = Schema.BigInt.check(
+  Schema.isBetweenBigInt({ minimum: 1n, maximum: 2n ** 64n - 1n }),
+);
+
+const PositiveSigned64 = Schema.BigInt.check(
+  Schema.isBetweenBigInt({ minimum: 1n, maximum: 2n ** 63n - 1n }),
+);
+
+const Unsigned32 = Schema.BigInt.check(
+  Schema.isBetweenBigInt({ minimum: 0n, maximum: 2n ** 32n - 1n }),
+);
+
+const Signed32 = Schema.BigInt.check(
+  Schema.isBetweenBigInt({ minimum: -(2n ** 31n), maximum: 2n ** 31n - 1n }),
+);
+
+const Signed64 = Schema.BigInt.check(
+  Schema.isBetweenBigInt({ minimum: -(2n ** 63n), maximum: 2n ** 63n - 1n }),
+);
+
+const Percent = Schema.BigInt.check(Schema.isBetweenBigInt({ minimum: 0n, maximum: 100n }));
+
+const AllowDeny = Schema.Literals(["allow", "deny"]);
+
+const OriginPolicy = Table({
+  access: Optional(AllowDeny),
+  downloads: Optional(AllowDeny),
+  uploads: Optional(AllowDeny),
+  full_cdp_access: Optional(AllowDeny),
+});
+
+const Discoverable = Table({
+  type: Schema.Literals(["connector", "plugin"]),
+  id: Schema.String,
+});
+
+const KEY_SHAPES: Readonly<Record<string, Schema.ConstraintDecoder<unknown>>> = {
+  [DEVELOPER_INSTRUCTIONS_KEY]: Schema.String,
+  instructions: Schema.String,
+  model_instructions_file: Schema.String,
+  compact_prompt: Schema.String,
+  experimental_compact_prompt_file: Schema.String,
+  model_catalog_json: Schema.String,
+  oss_provider: Schema.String,
+  include_permissions_instructions: Schema.Boolean,
+  include_apps_instructions: Schema.Boolean,
+  include_collaboration_mode_instructions: Schema.Boolean,
+  include_environment_context: Schema.Boolean,
+  include_environment_context_time: Schema.Boolean,
+  experimental_use_unified_exec_tool: Schema.Boolean,
+  daybreak: Schema.Boolean,
+  project_doc_fallback_filenames: Schema.Array(Schema.String),
+  project_root_markers: Schema.Array(Schema.String),
+  personality: Schema.Literals(["none", "friendly", "pragmatic"]),
+  model_post_turn_compact_threshold_percent: Percent,
+  tool_output_token_limit: Count,
+  tools: Table({
+    web_search: Optional(
+      BooleanOrTable({
+        context_size: Optional(Schema.Literals(["low", "medium", "high"])),
+        allowed_domains: Optional(Schema.Array(Schema.String)),
+        location: Optional(
+          Table({
+            country: Optional(Schema.String),
+            region: Optional(Schema.String),
+            city: Optional(Schema.String),
+            timezone: Optional(Schema.String),
+          }),
+        ),
+      }),
+    ),
+    experimental_request_user_input: Optional(Toggle),
+    update_plan: Optional(Toggle),
+  }),
+  agents: Table({
+    enabled: Optional(Schema.Boolean),
+    max_concurrent_threads_per_session: Optional(Positive),
+    max_threads: Optional(Positive),
+    max_depth: Optional(Signed32),
+    default_subagent_model: Optional(Schema.String),
+    default_subagent_reasoning_effort: Optional(Schema.NonEmptyString),
+    job_max_runtime_seconds: Optional(Count),
+    interrupt_message: Optional(Schema.Boolean),
+  }),
+  memories: Table({
+    version: Optional(Schema.Literals(["v1", "v2"])),
+    dual_write: Optional(Schema.Boolean),
+    disable_on_external_context: Optional(Schema.Boolean),
+    generate_memories: Optional(Schema.Boolean),
+    use_memories: Optional(Schema.Boolean),
+    dedicated_tools: Optional(Schema.Boolean),
+    // The three ranged limits are clamped on conversion (`types.rs`), not refused, so they take any count.
+    max_raw_memories_for_consolidation: Optional(Count),
+    max_unused_days: Optional(Signed64),
+    max_rollout_age_days: Optional(Signed64),
+    max_rollouts_per_startup: Optional(Count),
+    min_rollout_idle_hours: Optional(Signed64),
+    min_rate_limit_remaining_percent: Optional(Signed64),
+    extract_model: Optional(Schema.String),
+    consolidation_model: Optional(Schema.String),
+    consolidation_service_tier: Optional(Schema.String),
+  }),
+  skills: Table({
+    include_instructions: Optional(Schema.Boolean),
+    max_context_tokens: Optional(Positive),
+    catalog_layout: Optional(Schema.Literals(["legacy", "descriptions", "descriptions_and_names"])),
+    bundled: Optional(Toggle),
+    config: Optional(
+      Schema.Array(
+        Table({
+          path: Optional(Schema.String),
+          name: Optional(Schema.String),
+          enabled: Schema.Boolean,
+        }),
+      ),
+    ),
+  }),
+  marketplaces: TableRecord(
+    Table({
+      auto_update: Optional(Schema.Boolean),
+      last_updated: Optional(Schema.String),
+      last_revision: Optional(Schema.String),
+      source_type: Optional(Schema.Literals(["git", "local"])),
+      source: Optional(Schema.String),
+      ref: Optional(Schema.String),
+      sparse_paths: Optional(Schema.Array(Schema.String)),
+    }),
+  ),
+  browser_use: Table({
+    allow_history_access: Optional(Schema.Boolean),
+    default_origin_policy: Optional(OriginPolicy),
+    origins: Optional(TableRecord(OriginPolicy)),
+  }),
+  tool_suggest: Table({
+    discoverables: Optional(Schema.Array(Discoverable)),
+    disabled_tools: Optional(Schema.Array(Discoverable)),
+  }),
+  code_mode: Table({ heartbeat_interval_s: Optional(Unsigned32) }),
+  goals: Table({ max_goal_token_budget: Optional(PositiveSigned64) }),
+  responses: Table({
+    process_mode: Optional(Schema.Literals(["streaming", "after_complete_response"])),
+  }),
+  orchestrator: Table({ skills: Optional(Toggle), mcp: Optional(Toggle) }),
+  cloud: Table({ skills: Optional(Toggle) }),
+  responses_api_metadata: TableRecord(Schema.String),
+};
 
 const EFFORT_KEY = "model_reasoning_effort";
 
@@ -178,8 +558,8 @@ const FEATURES_KEY = "features";
 
 /**
  * The home's config.toml keys the launcher carries into the fence's: the ones read here, which `configuredSettings`
- * validates as Codex's loader does, and the ones that shape the request unmeasured, which it refuses by name, so a
- * `--live` run meets them as the home has them; every other key reaches no request and stays behind.
+ * validates as Codex's loader does, the ones measured inert, and the ones it refuses by name with their measured
+ * effect, so a `--live` run meets them as the home has them; every other key reaches no request and stays behind.
  */
 export const FORWARDED_KEYS = [
   EFFORT_KEY,
@@ -193,7 +573,21 @@ export const FORWARDED_KEYS = [
   PROJECT_DOC_KEY,
   PROJECTS_KEY,
   PROFILE_KEY,
-  ...UNMEASURED_KEYS,
+  ENVIRONMENT_KEY,
+  ENVIRONMENT_TIME_KEY,
+  COMPACT_PROMPT_KEY,
+  COMPACT_PROMPT_FILE_KEY,
+  METADATA_KEY,
+  DEVELOPER_INSTRUCTIONS_KEY,
+  ROOT_MARKERS_KEY,
+  SKILLS_KEY,
+  TOOLS_KEY,
+  AGENTS_KEY,
+  MEMORIES_KEY,
+  ...INERT_KEYS,
+  ...Object.keys(REFUSED_KEYS),
+  ...Object.keys(UNENCODED_TABLES),
+  ...Object.keys(TOP_SWITCHES),
 ];
 
 // The levels Codex sends as given (`resolve_reasoning_effort`); `ultra`, `persistent` and a custom string each
@@ -289,6 +683,44 @@ export interface ConfiguredSettings {
 
   /** The `projects` table, validated, absent where the key is. */
   readonly projects: ProjectsTable | undefined;
+
+  /** `developer_instructions` where set and not empty, the text Codex injects as the first developer fragment of a window opened anew (`assemble_initial_context`); nothing on a resumed window (measured). */
+  readonly developerInstructions: string | undefined;
+
+  /** `project_root_markers` as the loader reads them: the names a directory holds to be the project root (`.git` where the key is absent), none disabling the walk above the workspace (`agents_md.rs`, `host_roots.rs`). */
+  readonly rootMarkers: readonly string[];
+
+  /** `include_environment_context`, on where the key is absent: off, no environment block is sent (measured). */
+  readonly environment: boolean;
+
+  /** `include_environment_context_time`, on where absent: off, the date and timezone lines go, the date's giving way to `<current_date status="unavailable" />` where the stored snapshot had a date (measured on a moved cwd). */
+  readonly environmentTime: boolean;
+
+  /** `skills.include_instructions`, on where absent: off, a listing the model saw is followed by the hidden-listing notices alone (measured). */
+  readonly skillsListing: boolean;
+
+  /** `skills.max_context_tokens` capped at Codex's 10000, the listing's token budget in place of the window's two percent, absent where the key is (measured: a budget of 1 trims the listing, which refuses by name). */
+  readonly skillsBudget: bigint | undefined;
+
+  /** The compaction prompt config.toml sets: `compact_prompt` trimmed where that leaves text, else the file's text trimmed, absent for the profile's own (measured). */
+  readonly compactPrompt: string | undefined;
+
+  /** `responses_api_metadata` less the keys Codex owns, in key order, each an extra of the turn metadata string (measured). */
+  readonly metadata: readonly (readonly [string, string])[];
+}
+
+/** A measured switch: its setting where the key is absent (the loader's default), and the refusal each setting earns, none where that setting moves nothing. */
+interface Switch {
+  readonly defaultOn: boolean;
+  readonly on: string | undefined;
+  readonly off: string | undefined;
+}
+
+/** A table's rule: the sub-keys measured to move nothing, its switches (a boolean, or a table with `enabled`) by name, and the name sets serde reads as one field. */
+interface TableRule {
+  readonly inert: readonly string[];
+  readonly switches: Readonly<Record<string, Switch>>;
+  readonly aliases: readonly (readonly string[])[];
 }
 
 // What a token_count event with info reports; nothing for any other line or an event with null info.
@@ -322,52 +754,13 @@ function reasoningTokens(encoded: string): number {
   return Math.floor((bytes + 3) / 4);
 }
 
-function matchesMarked(text: string, [open, close]: readonly [string, string]): boolean {
-  const trimmed = text.trim();
-
-  return (
-    trimmed.slice(0, open.length).toLowerCase() === open.toLowerCase() &&
-    trimmed.slice(-close.length).toLowerCase() === close.toLowerCase()
-  );
-}
-
-// Whether a step's message is a user turn boundary as Codex counts one (`is_user_turn_boundary`): a user message
-// no part of whose text is a contextual fragment (`is_contextual_user_message_content` excludes the whole message
-// at one, read from the text whatever its retention), an empty one included.
-export function isUserTurn(step: Step): boolean {
-  return (
-    step.source === "user" &&
-    step.compaction === undefined &&
-    !(step.content ?? []).some(
-      (part) =>
-        part.type === "text" &&
-        CONTEXTUAL_USER_MARKERS.some((markers) => matchesMarked(part.text, markers)),
-    )
-  );
-}
-
-// The retained reasoning Codex adds to a count that does not hold it (`get_non_last_reasoning_items_tokens`): every
-// reasoning item with encrypted content before the last user turn boundary of the history it resumes, which is the
-// steps after the last compaction up to the last user turn (`isUserTurn`); a reasoning item a compaction's
-// replacement history carried is outside this reading, a recorded difference for the replay port. The content is
-// the step's reasoning part's signature, which the writer writes as the item's `encrypted_content`.
-function retainedReasoningTokens(trajectory: TrajectoryWithSteps): number {
-  const steps = trajectory.steps;
-  const lastCompaction = steps.findLastIndex((step) => step.compaction !== undefined);
-  const resumed = steps.slice(lastCompaction + 1);
-  const boundary = resumed.findLastIndex(isUserTurn);
-  if (boundary === -1) return 0;
-
-  let tokens = 0;
-  for (const step of resumed.slice(0, boundary)) {
-    for (const part of step.content ?? []) {
-      if (part.type === "reasoning" && typeof part.reasoning?.signature === "string") {
-        tokens += reasoningTokens(part.reasoning.signature);
-      }
-    }
-  }
-
-  return tokens;
+// The retained reasoning Codex adds to a count that does not hold it (`get_total_token_usage`): the encrypted
+// contents the replay read before the restored history's last instruction boundary (replay.ts
+// `retainedReasoningOf`), each estimated as Codex estimates it. Codex also stops at
+// `last_server_reported_usage_item_count`, the items its last usage covered, a count the derivation does not read
+// (GAPS `compaction`).
+function retainedReasoningTokens(encrypted: readonly string[]): number {
+  return encrypted.reduce((tokens, content) => tokens + reasoningTokens(content), 0);
 }
 
 // An optional string field of a record as serde decodes it: absent or null is none, a string is itself, anything
@@ -384,8 +777,11 @@ function optionalString(settings: JsonObject, key: string): { ok: boolean; value
 function decodedRecord(payload: JsonObject): SettingsRecord | undefined {
   const settings = payload.thread_settings;
   if (!isJsonObject(settings)) return undefined;
-  if (RECORD_REQUIRED.some((key) => settings[key] === undefined)) return undefined;
+  if (lacksRequired(settings, RECORD_REQUIRED)) return undefined;
   if (typeof settings.model !== "string") return undefined;
+  const plugins = settings.disabled_plugin_ids;
+  if (plugins !== undefined && !(Array.isArray(plugins) && plugins.every(isString)))
+    return undefined;
 
   const thread = payload.thread_id;
   if (thread !== undefined && thread !== null && threadOf(thread) === undefined) return undefined;
@@ -434,13 +830,14 @@ function ownedSettings(
 // seeds its token info from (`last_token_info_from_rollout`: the last token_count event with info, a kept event at
 // its place, the event the writer adds after each fresh response's usage record carrying that response's usage under
 // the profile's exemplar info, a kept response's usage record counting for nothing of itself, zero where no event is
-// written) with the retained reasoning added where that count does not hold it (`get_total_token_usage`), and the
-// thread's last owned settings record. Both are read backward through the same order, the newest first.
+// written) with the retained reasoning of the restored history added where that count does not hold it
+// (`get_total_token_usage`), and the thread's last owned settings record. Both are read backward through the same order, the newest first.
 export function resumeState(
   trajectory: TrajectoryWithSteps,
   lines: readonly PlannedLine[],
   owners: readonly string[],
   profile: Profile,
+  retainedReasoning: readonly string[],
 ): ResumeState {
   const fresh = exemplarCount(profile);
   let counted: Counted | undefined;
@@ -467,7 +864,7 @@ export function resumeState(
   const { total, includesReasoning } = counted ?? { total: 0, includesReasoning: false };
 
   return {
-    count: total + (includesReasoning ? 0 : retainedReasoningTokens(trajectory)),
+    count: total + (includesReasoning ? 0 : retainedReasoningTokens(retainedReasoning)),
     // A kept event's window is its own run's, a past override included; the current one is the catalog's, which
     // the exemplar names.
     catalogWindow: fresh?.window,
@@ -495,21 +892,28 @@ function twoPercent(window: bigint): bigint {
 }
 
 /**
- * The token budget Codex renders the skills listing under (`skill_metadata_budget`): two percent of the model's
- * resolved context window, config.toml's `model_context_window` where set (one past the catalog's refused with the
- * compaction thresholds), else the catalog entry's, which the profile's exemplar names by its usable 95 percent.
- * The `[skills]` table's own override refuses with the table.
+ * The token budget Codex renders the skills listing under (`skill_metadata_budget`): `skills.max_context_tokens`
+ * where set (capped at 10000), else two percent of the model's resolved context window, config.toml's
+ * `model_context_window` where set (one past the catalog's refused with the compaction thresholds), else the
+ * catalog entry's, which the profile's exemplar names by its usable 95 percent.
  *
  * @throws {Error} no window above zero known: Codex then sizes the listing by its own character budget
  * (`DEFAULT_SKILL_METADATA_CHAR_BUDGET`), which no fenced run measured
  */
-export function skillsBudget(configured: ConfiguredSettings, catalog: number | undefined): bigint {
-  if (configured.window !== undefined && configured.window > 0n)
-    return twoPercent(configured.window);
+export function skillsBudget(
+  configured: ConfiguredSettings,
+  catalog: number | undefined,
+): ListingBudget {
+  if (configured.skillsBudget !== undefined) {
+    return { tokens: configured.skillsBudget, source: `${SKILLS_KEY}.${SKILLS_BUDGET_KEY}` };
+  }
+  if (configured.window !== undefined && configured.window > 0n) {
+    return { tokens: twoPercent(configured.window), source: WINDOW_BUDGET };
+  }
   if (configured.window === undefined && catalog !== undefined) {
     // The smallest window whose 95 percent, truncated, is the usable one. Two windows share a usable count only
     // as a multiple of 20 and the one after it, between which no multiple of 50 lies, so both give this budget.
-    return twoPercent((BigInt(catalog) * 100n + 94n) / 95n);
+    return { tokens: twoPercent((BigInt(catalog) * 100n + 94n) / 95n), source: WINDOW_BUDGET };
   }
 
   const known =
@@ -544,11 +948,15 @@ export function parsedConfig(path: string, text: string): Record<string, unknown
 }
 
 // A home with no config.toml has run Codex only under the launcher, whose config every live run writes.
-export function homeConfig(home: string): HomeConfig {
-  const path = join(home, CONFIG_FILE);
+export function homeConfig(roots: Roots): HomeConfig {
+  const path = join(roots.home, CONFIG_FILE);
   const text = fileText(path);
 
-  return { path, table: text === undefined ? undefined : parsedConfig(path, text) };
+  return {
+    path,
+    table: text === undefined ? undefined : parsedConfig(path, text),
+    osHome: roots.osHome,
+  };
 }
 
 // An integer under `key` of config.toml, nothing where the key is absent; a float, a string, or a count outside
@@ -810,8 +1218,299 @@ export function forwardedConfig(table: Record<string, unknown>): Record<string, 
   return pick(table, FORWARDED_KEYS);
 }
 
-// The keys Codex refuses to load, or whose request no fenced run measured, each refused by name.
-function checkKeys(config: HomeConfig): void {
+// A measured switch, its shape checked already: a boolean, or a table whose `enabled` is one, at the loader's
+// default where the table leaves it (an empty `[tools.update_plan]` is off); each setting earns its measured
+// refusal or passes.
+function checkSwitch(config: HomeConfig, named: string, value: unknown, refusal: Switch): void {
+  const nested = isPlainObject(value);
+  const spot = nested ? `${named}.${ENABLED_KEY}` : named;
+  const set = nested ? (value as Record<string, unknown>)[ENABLED_KEY] : value;
+  const enabled = typeof set === "boolean" ? set : refusal.defaultOn;
+  const effect = enabled ? refusal.on : refusal.off;
+  if (effect !== undefined) throw new Error(`${config.path} sets ${spot} = ${enabled}; ${effect}`);
+}
+
+// Each forwarded key the home sets, decoded against the loader's shape of it: the decoded values by key, so each
+// shape has one owner; a value off its shape refuses by name, the leaf and what the loader expects there named
+// (the standard issue formatter gives the leaf's path and message).
+function decodedShapes(config: HomeConfig): Record<string, unknown> {
+  const table = config.table ?? {};
+  const format = SchemaIssue.makeFormatterStandardSchemaV1();
+  const decode = ([key, shape]: [string, Schema.ConstraintDecoder<unknown>]): [string, unknown] => {
+    const result = Schema.decodeUnknownResult(shape)(table[key]);
+    if (Result.isSuccess(result)) return [key, result.success];
+
+    const issue = format(result.failure.issue).issues[0];
+    const path = (issue?.path ?? []).map((step) =>
+      typeof step === "number" ? step : String(step),
+    );
+    const expected = issue?.message.replace(/^Expected /, "") ?? "another shape";
+    throw new Error(
+      `${config.path} sets ${[key, ...path].join(".")} to ${spelled(valueAt(table[key], path))}; Codex's loader reads ${expected} there`,
+    );
+  };
+
+  return Object.fromEntries(
+    Object.entries(KEY_SHAPES)
+      .filter(([key]) => table[key] !== undefined)
+      .map(decode),
+  );
+}
+
+// A measured table's sub-keys as the home spells them (the decoder drops the keys the shape does not name, so
+// the home's own table is read, its values shape-checked already): an inert one passes, a switch earns its
+// setting's refusal, two names of one field spelled together refuse as serde refuses the duplicate, and any other
+// sub-key refuses by name as unmeasured (a role table under `agents` among them).
+function checkTable(config: HomeConfig, key: string, rule: TableRule): void {
+  const table = config.table?.[key];
+  if (!isPlainObject(table)) return;
+
+  const entries = table as Record<string, unknown>;
+  for (const aliases of rule.aliases) {
+    const spelled = aliases.filter((name) => entries[name] !== undefined);
+    if (spelled.length > 1) {
+      throw new Error(
+        `${config.path} sets ${key}.${spelled.join(` and ${key}.`)}, two names of one field, which Codex's loader refuses as a duplicate`,
+      );
+    }
+  }
+  for (const [name, value] of Object.entries(entries)) {
+    if (rule.inert.includes(name)) continue;
+
+    const refusal = Object.hasOwn(rule.switches, name) ? rule.switches[name] : undefined;
+    if (refusal === undefined) {
+      throw new Error(
+        `${config.path} sets ${key}.${name}, which no fenced run measured, so use --live`,
+      );
+    }
+    checkSwitch(config, `${key}.${name}`, value, refusal);
+  }
+}
+
+// A boolean switch, decoded already, at its default where the key is absent.
+function configuredSwitch(
+  decoded: Record<string, unknown>,
+  key: string,
+  defaultOn: boolean,
+): boolean {
+  const value = decoded[key];
+
+  return typeof value === "boolean" ? value : defaultOn;
+}
+
+/** What the `[skills]` table sets of the listing: whether it is rendered, and its token budget where overridden. */
+interface SkillsTable {
+  readonly listing: boolean;
+  readonly budget: bigint | undefined;
+}
+
+// The `[skills]` table's keys (`SkillsConfig`): `include_instructions` and `max_context_tokens` are read;
+// `catalog_layout` draws another listing (`descriptions` measured: a grouped catalog under "Available plugins and
+// skills" with `- name [path]` entries, `preparation.rs`) and `bundled.enabled = false` seeds no system root (measured:
+// a "No host skills are currently available" notice in place of the listing), neither of which the derivation
+// renders; the per-skill entries are unmeasured.
+function checkSkillsKeys(config: HomeConfig, table: Record<string, unknown>): void {
+  for (const name of Object.keys(table)) {
+    if (name === SKILLS_LISTING_KEY || name === SKILLS_BUDGET_KEY) continue;
+
+    const sets = `${config.path} sets ${SKILLS_KEY}.${name}`;
+    if (name === SKILLS_LAYOUT_KEY) {
+      throw new Error(
+        `${sets} = ${spelled(table[name])}; Codex then renders the skills listing in that catalog layout (measured: a grouped listing with other prose and entries), which the derivation renders in the legacy layout alone, so use --live`,
+      );
+    }
+    if (name === SKILLS_BUNDLED_KEY) {
+      throw new Error(
+        `${sets}; Codex then seeds its bundled skills or not by the switch and lists what remains (measured: a "No host skills are currently available" notice with none), where the derivation lists the system root as seeded, so use --live`,
+      );
+    }
+
+    throw new Error(`${sets}, which no fenced run measured, so use --live`);
+  }
+}
+
+// The `[skills]` table as the listing reads it: its keys as the home spells them (checked), its values shape-checked
+// already, its budget capped.
+function skillsTable(config: HomeConfig): SkillsTable {
+  const skills = config.table?.[SKILLS_KEY];
+  if (!isPlainObject(skills)) return { listing: true, budget: undefined };
+
+  const table = skills as Record<string, unknown>;
+  checkSkillsKeys(config, table);
+  const listing = table[SKILLS_LISTING_KEY];
+  const budget = table[SKILLS_BUDGET_KEY];
+
+  return {
+    listing: typeof listing === "boolean" ? listing : true,
+    budget:
+      typeof budget !== "bigint" || budget <= SKILLS_BUDGET_CAP
+        ? (budget as bigint | undefined)
+        : SKILLS_BUDGET_CAP,
+  };
+}
+
+/** Where the compaction prompt file is read, where the placement lays it, and the opening every refusal about it shares. */
+interface PromptFile {
+  /** The file as the derivation reads it. */
+  readonly path: string;
+
+  /** Its place under a root for the placement to lay; none for an absolute path, read where it stands. */
+  readonly placed: HomePath | undefined;
+
+  /** The refusal's opening, naming the key and its value. */
+  readonly sets: string;
+}
+
+// Where `experimental_compact_prompt_file` points, as Codex resolves it (`resolve_path_against_base`, `utils/absolute-path`).
+// The text's normalized form decides whether it stays under its root: a final-path predicate (is-path-inside, `within`
+// on the resolved path) accepts `../cfg/compact.md` re-entering under the home's own name, which the laid config.toml
+// resolves elsewhere in the sandbox. A directory refuses as Codex stops on one, before the layout would walk it whole.
+//   /abs/compact.md               -> read where it stands, by the derivation and the binary alike; not laid
+//   ~/x                           -> under the OS home (HOME), laid there
+//   compact.md, ./sub/../x        -> under the config.toml's directory (measured: the binary stopped on that name under the sandbox home), laid there
+//   ../x, ., ./sub/.., ~, ~/..    -> refused by name: the root itself, or above it, which the sandbox lays nothing of
+function promptFileOf(config: HomeConfig, file: string): PromptFile {
+  const sets = `${config.path} sets ${COMPACT_PROMPT_FILE_KEY} = ${spelled(file)}`;
+  const prompt = isAbsolute(file)
+    ? { path: file, placed: undefined, sets }
+    : placedPromptFile(config, sets, file);
+  if (isDirectorySync(prompt.path)) {
+    throw new Error(
+      `${sets}, a directory; Codex reads a file there and stops before any turn, so no request is sent`,
+    );
+  }
+
+  return prompt;
+}
+
+// A relative prompt file under its root: the OS home for a leading `~` (`maybe_expand_home_directory`: `~` alone or
+// `~/rest` on every platform, `~\rest` on Windows alone, the separators after it stripped), else the config.toml's
+// directory; the text normalized as Codex's `normalize_path` does, trailing separators gone, and refused once a `..`
+// would walk above the root or the text names the root itself. The separator alone is trimmed: a backslash is a
+// name's character on Unix.
+function placedPromptFile(config: HomeConfig, sets: string, file: string): PromptFile {
+  const tilde = file === "~" || file.startsWith("~/") || file.startsWith(`~${sep}`);
+  const root: HomeRoot = tilde ? "osHome" : "home";
+  const base = tilde ? config.osHome : dirname(config.path);
+  const text = tilde ? trimStart(file.slice(1), sep) : file;
+  const inside = trimEnd(normalize(text), sep);
+  if (inside === "." || inside === ".." || inside.startsWith(`..${sep}`)) {
+    throw new Error(
+      `${sets}, a path Codex resolves against ${base} that names it or walks above it; the sandbox lays nothing outside the two homes, so set a path under it or an absolute one`,
+    );
+  }
+
+  return { path: join(base, inside), placed: { root, path: inside }, sets };
+}
+
+/**
+ * The paths under the two homes config.toml names relative to them, which `placementPaths` lists so the sandbox lays
+ * each where the laid config.toml names it: the compaction prompt file under the OS home for a leading `~`, under
+ * the harness home for a relative path; none for an absolute one, read where it stands, or no key.
+ *
+ * @throws {Error} the path names its root or walks above it, or names a directory
+ */
+export function configuredHomePaths(config: HomeConfig): readonly HomePath[] {
+  const file = config.table?.[COMPACT_PROMPT_FILE_KEY];
+  if (typeof file !== "string") return [];
+
+  const { placed } = promptFileOf(config, file);
+
+  return placed === undefined ? [] : [placed];
+}
+
+// The compaction prompt file's text as Codex reads it (`try_read_non_empty_file`, over the file system's strict
+// UTF-8 read), whatever `compact_prompt` says: a file that cannot be read, one that is not UTF-8, or one empty
+// after a trim stops Codex before any turn, so it refuses by name.
+function compactPromptFile(config: HomeConfig, file: string | undefined): string | undefined {
+  if (file === undefined) return undefined;
+
+  const { path, sets } = promptFileOf(config, file);
+  const bytes = fileBytes(path);
+  if (bytes === undefined) {
+    throw new Error(
+      `${sets}, which cannot be read; Codex stops before any turn, so no request is sent`,
+    );
+  }
+  if (!isUtf8(bytes)) {
+    throw new Error(
+      `${sets}, a file that is not UTF-8; Codex stops before any turn, so no request is sent`,
+    );
+  }
+
+  const text = trimWhiteSpace(bytes.toString("utf8"));
+  if (text === "") {
+    throw new Error(
+      `${sets}, a file empty after a trim; Codex stops before any turn, so no request is sent`,
+    );
+  }
+
+  return text;
+}
+
+// The compaction prompt as Codex resolves it (`compact_prompt` in `config/mod.rs`): the file read first whatever
+// the key says, then the key's text trimmed (`str::trim`) where that leaves any, else the file's.
+function compactPromptOf(config: HomeConfig, decoded: Record<string, unknown>): string | undefined {
+  const file = compactPromptFile(config, decoded[COMPACT_PROMPT_FILE_KEY] as string | undefined);
+  const prompt = decoded[COMPACT_PROMPT_KEY];
+  const trimmed = typeof prompt === "string" ? trimWhiteSpace(prompt) : "";
+
+  return trimmed === "" ? file : trimmed;
+}
+
+// One entry of `responses_api_metadata`, a string already, as Codex's loader bounds it (`validate_extra_metadata`):
+// the pair where the turn metadata takes it, nothing for a key Codex owns and once accepted, which it filters out
+// (the client session header kept as ordinary metadata), nor for the acknowledgement key it removes.
+function metadataEntry(sets: string, key: string, value: string): [string, string] | undefined {
+  if (Buffer.byteLength(key) > METADATA_KEY_BYTES || !METADATA_KEY_SHAPE.test(key)) {
+    throw new Error(
+      `${sets}.${JSON.stringify(key)}; Codex reads keys of at most ${METADATA_KEY_BYTES} bytes opening on a letter, of letters, digits, _, . and -`,
+    );
+  }
+  if (RESERVED_METADATA_KEYS.has(key) && !COMPATIBLE_METADATA_KEYS.has(key)) {
+    throw new Error(`${sets}.${key}, a key Codex reserves for the turn metadata it writes itself`);
+  }
+  if (Buffer.byteLength(value) > METADATA_VALUE_BYTES) {
+    throw new Error(
+      `${sets}.${key} to a value of ${Buffer.byteLength(value)} bytes; Codex reads at most ${METADATA_VALUE_BYTES}`,
+    );
+  }
+
+  const dropped =
+    (RESERVED_METADATA_KEYS.has(key) && key !== CLIENT_SESSION_KEY) || key === MISALIGNMENT_KEY;
+
+  return dropped ? undefined : [key, value];
+}
+
+// `responses_api_metadata`, a table of strings already, as Codex's loader bounds it and as the turn metadata takes
+// it (`filter_extra_metadata`: the keys Codex owns dropped), in key order, as the `BTreeMap` holds it.
+function metadataOf(
+  config: HomeConfig,
+  decoded: Record<string, unknown>,
+): readonly (readonly [string, string])[] {
+  const metadata = decoded[METADATA_KEY];
+  if (!isPlainObject(metadata)) return [];
+
+  const entries = Object.entries(metadata as Record<string, string>);
+  const sets = `${config.path} sets ${METADATA_KEY}`;
+  if (entries.length > METADATA_ENTRIES) {
+    throw new Error(
+      `${sets} with ${entries.length} entries; Codex reads at most ${METADATA_ENTRIES}`,
+    );
+  }
+
+  const kept = entries.flatMap(([key, value]) => {
+    const entry = metadataEntry(sets, key, value);
+
+    return entry === undefined ? [] : [entry];
+  });
+
+  return sortBy(kept, [([key]) => key]);
+}
+
+// The keys Codex refuses to load, the tables this module does not encode, and the keys whose request the derivation
+// has no copy of, each refused by name with the measured effect; then the measured tables' sub-keys.
+function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
   const table = config.table ?? {};
   if (table[PROFILE_KEY] !== undefined) {
     throw new Error(
@@ -819,13 +1518,18 @@ function checkKeys(config: HomeConfig): void {
     );
   }
 
-  for (const key of UNMEASURED_KEYS) {
+  for (const [key, effect] of Object.entries({ ...UNENCODED_TABLES, ...REFUSED_KEYS })) {
     if (table[key] === undefined) continue;
 
-    throw new Error(
-      `${config.path} sets ${key}, which shapes the request and no fenced run measured, so use --live`,
-    );
+    throw new Error(`${config.path} sets ${key}; ${effect}`);
   }
+  for (const [key, refusal] of Object.entries(TOP_SWITCHES)) {
+    if (decoded[key] !== undefined) checkSwitch(config, key, decoded[key], refusal);
+  }
+
+  checkTable(config, TOOLS_KEY, TOOLS_TABLE);
+  checkTable(config, AGENTS_KEY, AGENTS_TABLE);
+  checkTable(config, MEMORIES_KEY, MEMORIES_TABLE);
 }
 
 /**
@@ -836,8 +1540,12 @@ function checkKeys(config: HomeConfig): void {
  * reads or sends
  */
 export function configuredSettings(config: HomeConfig): ConfiguredSettings {
-  checkKeys(config);
+  const decoded = decodedShapes(config);
+  checkKeys(config, decoded);
   checkScope(config);
+  const skills = skillsTable(config);
+  const developer = decoded[DEVELOPER_INSTRUCTIONS_KEY];
+  const markers = decoded[ROOT_MARKERS_KEY];
 
   return {
     path: config.path,
@@ -852,6 +1560,15 @@ export function configuredSettings(config: HomeConfig): ConfiguredSettings {
     limit: integer(config, AUTO_COMPACT_KEY),
     window: integer(config, CONTEXT_WINDOW_KEY),
     projects: checkedProjects(config),
+    developerInstructions:
+      typeof developer === "string" && developer !== "" ? developer : undefined,
+    rootMarkers: Array.isArray(markers) ? (markers as string[]) : DEFAULT_ROOT_MARKERS,
+    environment: configuredSwitch(decoded, ENVIRONMENT_KEY, true),
+    environmentTime: configuredSwitch(decoded, ENVIRONMENT_TIME_KEY, true),
+    skillsListing: skills.listing,
+    skillsBudget: skills.budget,
+    compactPrompt: compactPromptOf(config, decoded),
+    metadata: metadataOf(config, decoded),
   };
 }
 

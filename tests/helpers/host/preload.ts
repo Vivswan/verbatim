@@ -5,6 +5,9 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { sep } from "node:path";
 import { launcherFoldersBack } from "./env.ts";
+// The cap module reads VERBATIM_TEST_CAP_SCALE at load, so an invalid value refuses the whole run here, before any
+// file's tests, the files that set no cap included.
+import "./constants.ts";
 
 if (process.env.VERBATIM_TEST_LAUNCHER !== "1") {
   throw new Error(

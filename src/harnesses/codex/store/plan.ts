@@ -7,6 +7,8 @@
 // reader will make of it, and the differential compares against it, so no second model of the placement exists.
 
 import { isDeepStrictEqual } from "node:util";
+import { partition } from "es-toolkit";
+import { markedContent } from "../../../atif/document/model.ts";
 import type {
   Action,
   ContentPart,
@@ -14,6 +16,7 @@ import type {
   ReasoningPart,
   Step,
   TextPart,
+  Trajectory,
 } from "../../../atif/document/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonValue } from "../../../shared/json.ts";
@@ -23,6 +26,7 @@ import {
   blockEligible,
   blockKind,
 } from "../harness/blocks.ts";
+import { type ItemEnd, itemStatusOf, stopReasonOf } from "../harness/end-state.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -34,8 +38,18 @@ import type {
   PartExtension,
   StepExtension,
 } from "../harness/records.ts";
-import { compareKeys, firstKeptOrdinal, type Key, keptOrdinals, tailsOf } from "./ordinals.ts";
-import { extensionOf, imageSourceOf } from "./util.ts";
+import {
+  byPlace,
+  compareKeys,
+  firstKeptOrdinal,
+  type Key,
+  keptOrdinals,
+  type PlacedLine,
+  tailsOf,
+} from "./ordinals.ts";
+import { extensionOf, imageSourceOf, isCallKind, kindOf, searchOutputReading } from "./util.ts";
+
+export { isCallKind };
 
 const USER_ROLE_KINDS: ReadonlySet<InjectedKind> = new Set(["agents_md", "environment_context"]);
 const TEXT_PART_TYPES: ReadonlySet<string> = new Set(["input_text", "output_text"]);
@@ -60,8 +74,9 @@ export interface PlannedPart {
 
 /**
  * One item a step writes, before rendering: a message of the step's role from a run of parts (none for a kept
- * message no part expresses, kept under its id), a reasoning item, a call, a kept item written as read (an
- * additional_tools item), or the output of a call; `kept` is the kept item it renders from, when one.
+ * message no part expresses, kept under its id), a reasoning item, a call, a kept item written as read (a
+ * harness control, or a kind of the model's carried with no part), or the output of a call; `kept` is the kept
+ * item it renders from, when one.
  */
 export type ItemSlot =
   | {
@@ -72,13 +87,22 @@ export type ItemSlot =
     }
   | { readonly kind: "reasoning"; readonly kept?: number; readonly part: ReasoningPart }
   | { readonly kind: "call"; readonly kept?: number; readonly action: Action }
-  | { readonly kind: "bare"; readonly kept: number }
-  | { readonly kind: "output"; readonly action: Action };
+  | { readonly kind: "bare"; readonly kept: number; readonly reads: BareReading }
+  | { readonly kind: "output"; readonly action: Action; readonly call: number };
 
 /**
- * A step's items: the response's own, then the outputs of the calls it made (kept ones in their file order, fresh
- * ones after in the calls' order), and whether every kept line of the step (its items, its usage record, its
- * outputs) still stands in its file order, so the writer may place them at their recorded ordinals.
+ * What the reader makes of a kept item written as read: a `control` of the harness's (ITEM_KINDS) is a bare
+ * step and closes the open response; an `answer` (a tool search output paired with its call, searchOutputReading)
+ * ends the response as an output does and is placed among the outputs; a `carried` item of the model's is one
+ * more item of the response.
+ */
+export type BareReading = "control" | "answer" | "carried";
+
+/**
+ * A step's items: the response's own, then its outputs (the calls' outputs and the tool search outputs it
+ * carries, kept ones in their file order, fresh ones after in the calls' order), and whether every kept line of
+ * the step (its items, its usage record, its outputs) still stands in its file order, so the writer may place
+ * them at their recorded ordinals.
  */
 export interface StepPlan {
   readonly items: readonly ItemSlot[];
@@ -87,14 +111,11 @@ export interface StepPlan {
 }
 
 /** Where a planned line lands, and its rank among the lines planned, which settles equal keys. */
-interface Placed {
-  readonly key: Key;
-  readonly order: number;
-}
+type Placed = PlacedLine;
 
-/** One line of the body as planned: where it lands, and what it is. */
+/** One line of the body as planned: where it lands, and what it is; a `session_meta` is a segment's header, the file's first line. */
 export type PlannedLine =
-  | (Placed & { readonly kind: "session_meta" })
+  | (Placed & { readonly kind: "session_meta"; readonly segment: number })
   | (Placed & { readonly kind: "context"; readonly index: number; readonly line: ContextLine })
   | (Placed & { readonly kind: "turn_context"; readonly step: number })
   | (Placed & { readonly kind: "item"; readonly step: number; readonly slot: ItemSlot })
@@ -171,11 +192,6 @@ export function messageRole(step: Step): MessageRole {
 /** A text or an image, the parts a message item carries. */
 export function isMessagePart(part: ContentPart): part is MessagePart {
   return part.type === "text" || part.type === "image";
-}
-
-/** Whether an item type is a call's: the two call item kinds, whose outputs the call's action carries. */
-export function isCallKind(type: unknown): type is "function_call" | "custom_tool_call" {
-  return type === "function_call" || type === "custom_tool_call";
 }
 
 /**
@@ -374,7 +390,6 @@ function partSlot(
   step: Step,
   kept: readonly KeptItem[],
   part: ReasoningPart | { readonly type: "action"; readonly action_id: string },
-  named: Set<string>,
 ): ItemSlot {
   if (part.type === "reasoning") {
     const index = keptIndexOf(part);
@@ -384,7 +399,6 @@ function partSlot(
       : { kind: "reasoning", part };
   }
 
-  named.add(part.action_id);
   const action = (step.actions ?? []).find((candidate) => candidate.action_id === part.action_id);
   if (action === undefined) {
     throw new Error(
@@ -395,25 +409,38 @@ function partSlot(
   return callSlot(kept, action);
 }
 
-// What a kept item no part expresses goes back as: a bare item (additional_tools) as read; a message that was
-// empty as read in the model's response (no part could express either), or a message when the step writes no
-// other item, under its id with no content; nothing for a kind a part would have expressed.
+// What a kept item no part expresses goes back as: a bare item (a harness control, or a kind of the model's the
+// reader carries with no part) as read; a message that was empty as read in the model's response (no part could
+// express either), or a message when the step writes no other item, under its id with no content; nothing for a
+// kind a part would have expressed.
 function unexpressedSlot(
   index: number,
-  own: KeptItem,
+  kept: readonly KeptItem[],
   role: MessageRole,
   alone: boolean,
 ): ItemSlot | undefined {
+  const own = kept[index] as KeptItem;
   const { type } = own.item;
   const message = type === "message";
   const content = message || type === "reasoning" || isCallKind(type);
   if (content !== message) return undefined;
-  if (!message) return { kind: "bare", kept: index };
+  if (!message) return { kind: "bare", kept: index, reads: bareReadingOf(kept, index) };
 
   const empty = Array.isArray(own.item.content) && own.item.content.length === 0;
   if (!alone && (!empty || role !== "assistant")) return undefined;
 
   return { kind: "message", role, kept: index, parts: [] };
+}
+
+// What the reader makes of a kept item written as read (BareReading).
+function bareReadingOf(kept: readonly KeptItem[], index: number): BareReading {
+  if (kindOf(kept[index]?.item.type)?.side === "control") return "control";
+
+  const own = kept[index];
+
+  return own !== undefined && searchOutputReading(own.item, kept.slice(0, index)) === "paired"
+    ? "answer"
+    : "carried";
 }
 
 // A kept item no part expresses keeps its place among the step's kept items.
@@ -424,8 +451,8 @@ function withUnexpressed(
   expressed: ReadonlySet<number>,
 ): ItemSlot[] {
   const alone = items.length === 0;
-  for (const [index, own] of kept.entries()) {
-    const slot = expressed.has(index) ? undefined : unexpressedSlot(index, own, role, alone);
+  for (const index of kept.keys()) {
+    const slot = expressed.has(index) ? undefined : unexpressedSlot(index, kept, role, alone);
     if (slot === undefined) continue;
 
     const at = items.findIndex((built) => {
@@ -455,16 +482,29 @@ export function slotTime(slot: ItemSlot): string | undefined {
   return slot.kind === "output" ? slot.action.end_time : undefined;
 }
 
-// The outputs of a step's answered calls: the kept ones in their file order (tools finish in any order), fresh
-// ones after them in the calls' order.
-function outputSlots(step: Step, items: readonly ItemSlot[]): ItemSlot[] {
-  const answered = items.flatMap((slot): ItemSlot[] =>
+// Whether a bare slot is the output of a tool search the harness ran (an `answer`), which Codex writes after
+// the response's usage record as it writes a call's output, so it is placed among the outputs; a provider's
+// inline search output keeps its place among the items.
+function isCarriedOutput(slot: ItemSlot): boolean {
+  return slot.kind === "bare" && slot.reads === "answer";
+}
+
+// The outputs of a step: its answered calls' (each bound to its call's slot among the items, `call`, so the
+// output answers the item the plan renders for its action, never a kept item that happens to carry its id) and
+// the tool search outputs it carries, the kept ones in their file order (tools finish in any order), fresh ones
+// after them in the calls' order.
+function outputSlots(
+  step: Step,
+  items: readonly ItemSlot[],
+  carried: readonly ItemSlot[],
+): ItemSlot[] {
+  const answered = items.flatMap((slot, call): ItemSlot[] =>
     slot.kind === "call" && slot.action.output !== undefined
-      ? [{ kind: "output", action: slot.action }]
+      ? [{ kind: "output", action: slot.action, call }]
       : [],
   );
   const ordinalOf = (slot: ItemSlot) => slotLine(step, slot)?.ordinal;
-  const kept = answered
+  const kept = [...answered, ...carried]
     .filter((slot) => ordinalOf(slot) !== undefined)
     .toSorted((a, b) => (ordinalOf(a) as number) - (ordinalOf(b) as number));
 
@@ -489,18 +529,17 @@ function retainedOrderOf(
   );
 }
 
-// The items the step's parts express, in part order, then a call for every action no part names, with the kept
-// items they express.
+// The items the step's parts express, in part order, a call for every action no part names after them
+// (markedContent), with the kept items they express.
 function expressedSlots(
   step: Step,
   kept: readonly KeptItem[],
   role: MessageRole,
 ): { readonly items: ItemSlot[]; readonly expressed: Set<number> } {
   const items: ItemSlot[] = [];
-  const named = new Set<string>();
   const expressed = new Set<number>();
   let run: MessagePart[] = [];
-  for (const part of step.content ?? []) {
+  for (const part of markedContent(step)) {
     if (isMessagePart(part)) {
       run.push(part);
       continue;
@@ -513,12 +552,9 @@ function expressedSlots(
         `a "${part.type}" part has no Codex item, which the walk refuses before anything is built`,
       );
     }
-    items.push(partSlot(step, kept, part, named));
+    items.push(partSlot(step, kept, part));
   }
   items.push(...messageSlots(kept, run, role, expressed));
-  for (const action of step.actions ?? []) {
-    if (!named.has(action.action_id)) items.push(callSlot(kept, action));
-  }
   for (const slot of items) {
     const index = keptOf(slot);
     if (index !== undefined) expressed.add(index);
@@ -529,9 +565,10 @@ function expressedSlots(
 
 /**
  * The items of one step that is no compaction, in part order: a run of message parts as the messages it names
- * (each kept identity once), a reasoning part as its item, an action part as its call; then a call for every
- * action no part names; a kept item no part expresses at its kept place; a step with no item at all as one empty
- * message. Then the outputs of its answered calls, and whether its kept lines keep their file order.
+ * (each kept identity once), a reasoning part as its item, an action part as its call, a call no part names after
+ * them (markedContent); a kept item no part expresses at its kept place; a step with no item at all as one empty
+ * message. Then the outputs of its answered calls and the tool search outputs it carries, and whether its kept
+ * lines keep their file order.
  *
  * @throws {Error} a part has no Codex item or names no action, which the walk refuses before anything is built
  */
@@ -539,9 +576,9 @@ export function planItems(step: Step): StepPlan {
   const kept = extensionOf<StepExtension>(step)?.items ?? [];
   const role = messageRole(step);
   const { items, expressed } = expressedSlots(step, kept, role);
-  const all = withUnexpressed(items, kept, role, expressed);
+  const [carried, all] = partition(withUnexpressed(items, kept, role, expressed), isCarriedOutput);
   if (all.length === 0) all.push({ kind: "message", role, parts: [] });
-  const outputs = outputSlots(step, all);
+  const outputs = outputSlots(step, all, carried);
 
   return { items: all, outputs, retainedOrder: retainedOrderOf(step, all, outputs) };
 }
@@ -618,12 +655,13 @@ class Planner {
   #order = 0;
   #turnPlaced = false;
 
-  constructor(steps: readonly Step[], context: readonly ContextLine[]) {
+  constructor(steps: readonly Step[], context: readonly ContextLine[], headers: readonly number[]) {
     this.#steps = steps;
     this.#maxKept = Math.max(
       0,
       ...context.map((line) => line.ordinal),
       ...steps.flatMap(keptOrdinals),
+      ...headers,
     );
     const turnContexts = context.flatMap((line) =>
       line.type === "turn_context" ? [line.ordinal] : [],
@@ -632,9 +670,16 @@ class Planner {
     this.#tails = tailsOf(steps, turnContexts, this.#maxKept);
   }
 
-  /** The lines before the body: session_meta, then the kept context lines at their ordinals. */
-  head(context: readonly ContextLine[]): PlannedLine[] {
-    const lines: PlannedLine[] = [this.#placed(0, { kind: "session_meta" })];
+  /**
+   * The lines before the body: the first header at 0, each later segment's header at its kept ordinal (not a
+   * turn's boundary, so a fresh step after a segment's last step lands after the next header, in the successor),
+   * then the kept context lines at their ordinals.
+   */
+  head(context: readonly ContextLine[], headers: readonly number[]): PlannedLine[] {
+    const lines: PlannedLine[] = [this.#placed(0, { kind: "session_meta", segment: 0 })];
+    for (const [index, ordinal] of headers.entries()) {
+      lines.push(this.#placed(ordinal, { kind: "session_meta", segment: index + 1 }));
+    }
     for (const [index, line] of context.entries()) {
       lines.push(this.#placed(line.ordinal, { kind: "context", index, line }));
     }
@@ -753,16 +798,20 @@ function withIndexes(plan: Plan, origin: readonly number[]): Plan {
 }
 
 // One reading of the plan over the context lines given, the empty turns gone.
-function planOnce(steps: readonly Step[], context: readonly ContextLine[]): Plan {
-  const planner = new Planner(steps, context);
-  const lines = planner.head(context);
+function planOnce(
+  steps: readonly Step[],
+  context: readonly ContextLine[],
+  headers: readonly number[],
+): Plan {
+  const planner = new Planner(steps, context, headers);
+  const lines = planner.head(context, headers);
   const byStep: PlannedLine[][] = [];
   for (const position of steps.keys()) {
     const own = planner.step(position);
     byStep.push(own);
     lines.push(...own);
   }
-  const sorted = lines.toSorted((a, b) => compareKeys(a.key, b.key) || a.order - b.order);
+  const sorted = lines.toSorted(byPlace);
   const kept = new Set(withoutEmptyTurns(sorted));
 
   return {
@@ -778,15 +827,20 @@ function planOnce(steps: readonly Step[], context: readonly ContextLine[]): Plan
  * reached, see the planner) lands by the cursor like a fresh one. A step's lines are its items, its usage record
  * when it counts, then its outputs, each at its kept ordinal while the step keeps its file order, else after the
  * cursor. The lines sort by key, a context line before a step's line at one ordinal, and the empty turns go; the
- * plan is then read again without the turn contexts it removed, until none goes, so the placement is the one the
- * document without those lines gets. A context line's `index` is its place as given.
+ * plan is then read again without the turn contexts it removed, until none goes. A context line's `index` is its
+ * place as given; `headers` are a lineage's later headers' kept ordinals, each a kept line opening its segment.
  */
-export function planLines(steps: readonly Step[], context: readonly ContextLine[]): Plan {
+export function planLines(
+  steps: readonly Step[],
+  context: readonly ContextLine[],
+  headers: readonly number[] = [],
+): Plan {
   let kept = context.map((line, index) => ({ line, index }));
   for (;;) {
     const plan = planOnce(
       steps,
       kept.map(({ line }) => line),
+      headers,
     );
     const placed = new Set(
       plan.lines.flatMap((line) => (line.kind === "context" ? [line.index] : [])),
@@ -808,17 +862,20 @@ interface OpenResponse {
   counted: boolean;
 }
 
-// What one planned item does to the reader's open response: an output answers it; a message of the person's or
-// the harness's, or a bare item, closes it; any other item opens a new response after an output or a usage record.
+// What one planned item does to the reader's open response: an output, or a bare item read as an answer,
+// answers it; a message of the person's or the harness's, or a bare control of the harness's, closes it; any other
+// item (a carried item of the model's among them) opens a new response after an output or a usage record.
 function afterItem(open: OpenResponse | undefined, slot: ItemSlot): OpenResponse | undefined {
-  if (slot.kind === "output") {
+  const answers = slot.kind === "output" || (slot.kind === "bare" && slot.reads === "answer");
+  if (answers) {
     if (open !== undefined) open.answered = true;
 
     return open;
   }
-  if (slot.kind === "bare" || (slot.kind === "message" && slot.role !== "assistant")) {
-    return undefined;
-  }
+  const closes =
+    (slot.kind === "bare" && slot.reads === "control") ||
+    (slot.kind === "message" && slot.role !== "assistant");
+  if (closes) return undefined;
 
   return open === undefined || open.answered || open.counted
     ? { answered: false, counted: false }
@@ -863,4 +920,187 @@ export function isTurnContextLine(line: PlannedLine): boolean {
 /** Whether the plan writes a turn context, kept or opened, once the empty turns are gone. */
 export function writesTurnContext(plan: Pick<Plan, "lines">): boolean {
   return plan.lines.some(isTurnContextLine);
+}
+
+/**
+ * Where a planned line's time comes from: the step's own start or end, a call's own time (its action by id, since
+ * the step's place on the document is the admission's to know), a kept line's own timestamp (which the step's
+ * record holds), or the write instant.
+ */
+export type TimeOrigin =
+  | { readonly kind: "step"; readonly field: "start_time" | "end_time" }
+  | {
+      readonly kind: "action";
+      readonly action_id: string;
+      readonly field: "start_time" | "end_time";
+    }
+  | { readonly kind: "kept" }
+  | { readonly kind: "now" };
+
+/** One candidate for a planned line's time, and where it comes from. */
+export interface TimeSource {
+  readonly time: string;
+  readonly from: TimeOrigin;
+}
+
+// The candidates for one planned line's time (an item, the usage record, or the compacted line), in the writer's
+// order: a call its action's start and an output its action's end; otherwise the step's start on its first line
+// and its end on its last; a kept line keeps its own timestamp while no time names it, which is what reading it
+// gave; what is left falls to the step's start, then to the write instant, which closes every list.
+function timeCandidates(
+  step: Step,
+  slots: readonly PlannedLine[],
+  index: number,
+  now: string,
+): TimeSource[] {
+  const slot = slots[index];
+  const last = slots.length - 1;
+  const named = slot?.kind === "item" ? namedTimeOf(slot.slot) : undefined;
+  const start = fieldTime(step, "start_time");
+  const end = fieldTime(step, "end_time");
+  const keptTime = slot === undefined ? undefined : keptTimeOf(step, slot);
+  const kept: TimeSource | undefined =
+    keptTime === undefined ? undefined : { time: keptTime, from: { kind: "kept" } };
+  let order: readonly (TimeSource | undefined)[];
+  if (index === 0 && index === last) order = [named, start, end, kept];
+  else if (index === 0) order = [named, start, kept];
+  else if (index === last) order = [named, end, kept, start];
+  else order = [named, kept, start];
+
+  return [
+    ...order.filter((source): source is TimeSource => source !== undefined),
+    { time: now, from: { kind: "now" } },
+  ];
+}
+
+// One timestamp per line of a step: the first candidate of each (timeCandidates).
+function slotTimes(step: Step, slots: readonly PlannedLine[], now: string): string[] {
+  return slots.map((_slot, index) => timeCandidates(step, slots, index, now)[0]?.time ?? now);
+}
+
+// The step's start or end as a time source, where it names one.
+function fieldTime(step: Step, field: "start_time" | "end_time"): TimeSource | undefined {
+  const time = step[field];
+
+  return time === undefined ? undefined : { time, from: { kind: "step", field } };
+}
+
+// The time a slot's line carries of its own, and where it comes from: a call its action's start, an output its
+// action's end, the action named by its id.
+function namedTimeOf(slot: ItemSlot): TimeSource | undefined {
+  const time = slotTime(slot);
+  if (time === undefined || (slot.kind !== "call" && slot.kind !== "output")) return undefined;
+
+  return {
+    time,
+    from: {
+      kind: "action",
+      action_id: slot.action.action_id,
+      field: slot.kind === "call" ? "start_time" : "end_time",
+    },
+  };
+}
+
+/** The candidates for a step's first line's time in the writer's order (its first planned line's, turn context aside), which name the file where the step is the thread's first: the first that stands names it. */
+export function startCandidates(
+  step: Step,
+  lines: readonly PlannedLine[],
+  now: string,
+): TimeSource[] {
+  const slots = lines.filter((line) => line.kind !== "turn_context");
+
+  return timeCandidates(step, slots, 0, now);
+}
+
+// The timestamp a planned line keeps from the file it was read from: an item's own line, the step's usage record,
+// or its compacted line; none for a fresh line.
+function keptTimeOf(step: Step, slot: PlannedLine): string | undefined {
+  if (slot.kind === "item") return slotLine(step, slot.slot)?.timestamp;
+  if (slot.kind === "compacted") {
+    return extensionOf<CompactionExtension>(step)?.compacted?.line.timestamp;
+  }
+
+  return extensionOf<StepExtension>(step)?.usage?.line.timestamp;
+}
+
+// How the step's last item ends it, and the kept item it renders from when one: a message's or a call's status is
+// the stop reason's source, a reasoning item's or a bare item's never is.
+function lastItemEnd(step: Step): { readonly end: ItemEnd; readonly kept: KeptItem | undefined } {
+  const last = planItems(step).items.at(-1);
+  if (last?.kind !== "message" && last?.kind !== "call") return { end: "none", kept: undefined };
+
+  const kept =
+    last.kept === undefined ? undefined : extensionOf<StepExtension>(step)?.items[last.kept];
+
+  return { end: last.kind, kept };
+}
+
+/**
+ * The stop reason a response's last item reads as on its own, apart from what the step names: a kept item's status
+ * through the end-state table; a fresh message's `completed` and a fresh call's `tools`, the exemplar's status being
+ * a done item's; none under an item of another kind, or on a step that is no response.
+ */
+export function ownStopReason(step: Step): string | undefined {
+  if (step.source !== "agent" || step.compaction !== undefined) return undefined;
+
+  const { end, kept } = lastItemEnd(step);
+  if (end === "none") return undefined;
+  if (kept === undefined) return end === "call" ? "tools" : "completed";
+
+  return stopReasonOf(itemStatusOf(kept.item), end);
+}
+
+/** The thread's start the writer puts in session_meta, which the file reads back as the trajectory's: the trajectory's own, else the projected first step's (its first line's time), else now. */
+export function trajectoryStart(
+  trajectory: Trajectory,
+  first: Step | undefined,
+  now: string,
+): string {
+  return trajectory.start_time ?? first?.start_time ?? now;
+}
+
+/** What the writer lays a step as, and what the file then reads back: its lines' times, and the step with those times on its start, its end and its calls and its stop reason as given, else its last item's own. */
+export interface Projected {
+  readonly times: readonly string[];
+  readonly step: Step;
+}
+
+/**
+ * The one projection of a step the writer and the admission share: the writer times the step's lines by it, and
+ * the admission derives the file's status and rollups from the step it gives back, so no field of the read-back
+ * is derived twice. `lines` are the step's planned lines; `now` stands in where no time names a line.
+ */
+export function projected(step: Step, lines: readonly PlannedLine[], now: string): Projected {
+  const slots = lines.filter((line) => line.kind !== "turn_context");
+  const times = slotTimes(step, slots, now);
+  const calls = new Map<string, { start?: string; end?: string }>();
+  slots.forEach((line, index) => {
+    if (line.kind !== "item" || (line.slot.kind !== "call" && line.slot.kind !== "output")) return;
+
+    const id = line.slot.action.action_id;
+    const own = calls.get(id) ?? {};
+    calls.set(
+      id,
+      line.slot.kind === "call" ? { ...own, start: times[index] } : { ...own, end: times[index] },
+    );
+  });
+  const actions = step.actions?.map((action) =>
+    compact({
+      ...action,
+      start_time: calls.get(action.action_id)?.start ?? action.start_time,
+      end_time: calls.get(action.action_id)?.end,
+    }),
+  );
+
+  return {
+    times,
+    step: compact({
+      ...step,
+      start_time: times[0] ?? step.start_time,
+      end_time: times.at(-1) ?? step.end_time,
+      actions,
+      stop_reason:
+        step.source === "agent" ? (step.stop_reason ?? ownStopReason(step)) : step.stop_reason,
+    }),
+  };
 }

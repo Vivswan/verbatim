@@ -6,6 +6,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts
 import {
   type Dialect,
   type HarnessId,
+  type Head,
   type ImagePart,
   type Message,
   type Metrics,
@@ -244,7 +245,7 @@ function parseParams(read: WireReader): Params {
   return withExtras(compact({ max_tokens, temperature, stream, reasoning }), read.rest());
 }
 
-function parse(value: unknown, harness: HarnessId): Request {
+function parse(value: unknown, harness: HarnessId, head: Head): Request {
   const read = new WireReader(value, "request body");
   const model = read.string("model");
   const tools = read.optionalList("tools")?.map(parseTool);
@@ -257,6 +258,8 @@ function parse(value: unknown, harness: HarnessId): Request {
   return compact({
     harness,
     dialect: NAME,
+    query: head.query,
+    headers: head.headers,
     model,
     system,
     tools,

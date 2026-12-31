@@ -49,8 +49,11 @@
     }
   ],
   "wrapping": {
-    "first_turn_prefix": [],
-    "first_turn_suffix": [],
+    "first_turn": {
+      "blocks_before": [],
+      "text": { "prefix": "", "suffix": "" },
+      "blocks_after": []
+    },
     "tool_result": {
       "prefix": "",
       "suffix": ""
@@ -59,253 +62,275 @@
   },
   "request": {
     "turn": {
-      "model": "{model}",
-      "max_tokens": 32000,
-      "thinking": {
-        "type": "adaptive",
-        "display": "omitted"
+      "query": "beta=true",
+      "headers": {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "example-beta-2026-01-01,fixture-beta-2026-02-02",
+        "user-agent": "example-cli/2.1.353 (external, cli)",
+        "x-app": "cli",
+        "x-claude-code-session-id": "00000000-0000-4000-8000-000000000f17"
       },
-      "context_management": {
-        "edits": [
+      "body": {
+        "model": "{model}",
+        "max_tokens": 32000,
+        "thinking": {
+          "type": "adaptive",
+          "display": "omitted"
+        },
+        "context_management": {
+          "edits": [
+            {
+              "type": "clear_thinking_20251015",
+              "keep": "all"
+            }
+          ]
+        },
+        "output_config": {
+          "effort": "high"
+        },
+        "metadata": {
+          "user_id": "{\"device_id\":\"\",\"account_uuid\":\"\",\"session_id\":\"\",\"cc_entrypoint\":\"sdk-cli\"}"
+        },
+        "stream": true,
+        "system": [
           {
-            "type": "clear_thinking_20251015",
-            "keep": "all"
+            "type": "text",
+            "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
+          },
+          {
+            "type": "text",
+            "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          },
+          {
+            "type": "text",
+            "text": "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of {cwd}/CLAUDE.md (project instructions, checked into the codebase):\n\n# Example project\n\nAnswer tersely.\n</system-reminder>"
+              },
+              {
+                "type": "text",
+                "text": "<system-reminder>\nAuto-memory is shown below.\n\nContents of {home}/projects/-probe-work/memory/MEMORY.md (user's auto-memory, persists across conversations):\n\nEach line's leading \"> \" was added here: leave it out of edits to the file.\n\n> # Memory\n> \n> - The probe likes short answers.\n</system-reminder>"
+              },
+              {
+                "type": "text",
+                "text": "<system-reminder>\nAttribution for git commits and pull requests you create from here on:\n- End git commit messages with:\nCo-Authored-By: Probe Model <noreply@example.com>\n- End pull request descriptions with:\nGenerated with Example Code\n</system-reminder>"
+              },
+              {
+                "type": "text",
+                "text": "Read notes.txt, run hello.sh, then fix the greeting in it."
+              }
+            ]
+          },
+          {
+            "role": "system",
+            "content": [
+              {
+                "type": "text",
+                "text": "# Environment\nYou have been invoked in the following environment: \n - Primary working directory: {cwd}\n - Is a git repository: {git}\n - Platform: {os}\n - Shell: {shell}\n - OS Version: Linux 6.6.0-example\n\nYou are powered by the model {model}.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch\n\nAvailable agent types for the Agent tool:\n- general-purpose: General-purpose agent.\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is {date}.",
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Starting with the notes."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Thanks. What did the notes say?",
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "Read",
+            "description": "Reads a file from the local filesystem.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": ["file_path"]
+            }
+          },
+          {
+            "name": "Bash",
+            "description": "Executes a bash command.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "required": ["command"]
+            }
           }
         ]
-      },
-      "output_config": {
-        "effort": "high"
-      },
-      "metadata": {
-        "user_id": "{\"device_id\":\"\",\"account_uuid\":\"\",\"session_id\":\"\",\"cc_entrypoint\":\"sdk-cli\"}"
-      },
-      "stream": true,
-      "system": [
-        {
-          "type": "text",
-          "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
-        },
-        {
-          "type": "text",
-          "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        },
-        {
-          "type": "text",
-          "text": "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        }
-      ],
-      "messages": [
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of {cwd}/CLAUDE.md (project instructions, checked into the codebase):\n\n# Example project\n\nAnswer tersely.\n</system-reminder>"
-            },
-            {
-              "type": "text",
-              "text": "<system-reminder>\nAuto-memory is shown below.\n\nContents of {home}/projects/-probe-work/memory/MEMORY.md (user's auto-memory, persists across conversations):\n\nEach line's leading \"> \" was added here: leave it out of edits to the file.\n\n> # Memory\n> \n> - The probe likes short answers.\n</system-reminder>"
-            },
-            {
-              "type": "text",
-              "text": "<system-reminder>\nAttribution for git commits and pull requests you create from here on: end commit messages with an example trailer.\n</system-reminder>"
-            },
-            {
-              "type": "text",
-              "text": "Read notes.txt, run hello.sh, then fix the greeting in it."
-            }
-          ]
-        },
-        {
-          "role": "system",
-          "content": [
-            {
-              "type": "text",
-              "text": "# Environment\nYou have been invoked in the following environment: \n - Primary working directory: {cwd}\n - Is a git repository: {git}\n - Platform: {os}\n - Shell: {shell}\n - OS Version: Linux 6.6.0-example\n\nYou are powered by the model {model}.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch\n\nAvailable agent types for the Agent tool:\n- general-purpose: General-purpose agent.\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is {date}.",
-              "cache_control": {
-                "type": "ephemeral"
-              }
-            }
-          ]
-        },
-        {
-          "role": "assistant",
-          "content": [
-            {
-              "type": "text",
-              "text": "Starting with the notes."
-            }
-          ]
-        },
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "Thanks. What did the notes say?",
-              "cache_control": {
-                "type": "ephemeral"
-              }
-            }
-          ]
-        }
-      ],
-      "tools": [
-        {
-          "name": "Read",
-          "description": "Reads a file from the local filesystem.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "file_path": {
-                "type": "string"
-              }
-            },
-            "required": ["file_path"]
-          }
-        },
-        {
-          "name": "Bash",
-          "description": "Executes a bash command.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "command": {
-                "type": "string"
-              },
-              "description": {
-                "type": "string"
-              }
-            },
-            "required": ["command"]
-          }
-        }
-      ]
+      }
     },
     "compact": {
-      "model": "{model}",
-      "max_tokens": 32000,
-      "thinking": {
-        "type": "adaptive",
-        "display": "omitted"
+      "query": "beta=true",
+      "headers": {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "example-beta-2026-01-01,fixture-beta-2026-02-02",
+        "user-agent": "example-cli/2.1.353 (external, cli)",
+        "x-app": "cli",
+        "x-claude-code-session-id": "00000000-0000-4000-8000-000000000f17"
       },
-      "context_management": {
-        "edits": [
+      "body": {
+        "model": "{model}",
+        "max_tokens": 32000,
+        "thinking": {
+          "type": "adaptive",
+          "display": "omitted"
+        },
+        "context_management": {
+          "edits": [
+            {
+              "type": "clear_thinking_20251015",
+              "keep": "all"
+            }
+          ]
+        },
+        "output_config": {
+          "effort": "high"
+        },
+        "metadata": {
+          "user_id": "{\"device_id\":\"\",\"account_uuid\":\"\",\"session_id\":\"\",\"cc_entrypoint\":\"sdk-cli\"}"
+        },
+        "stream": true,
+        "system": [
           {
-            "type": "clear_thinking_20251015",
-            "keep": "all"
+            "type": "text",
+            "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
+          },
+          {
+            "type": "text",
+            "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          },
+          {
+            "type": "text",
+            "text": "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Read notes.txt, run hello.sh, then fix the greeting in it."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Starting with the notes."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": "Thanks. What did the notes say?"
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "They said: probe notes.",
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user."
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "Read",
+            "description": "Reads a file from the local filesystem.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": ["file_path"]
+            }
+          },
+          {
+            "name": "Bash",
+            "description": "Executes a bash command.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "required": ["command"]
+            }
           }
         ]
-      },
-      "output_config": {
-        "effort": "high"
-      },
-      "metadata": {
-        "user_id": "{\"device_id\":\"\",\"account_uuid\":\"\",\"session_id\":\"\",\"cc_entrypoint\":\"sdk-cli\"}"
-      },
-      "stream": true,
-      "system": [
-        {
-          "type": "text",
-          "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
-        },
-        {
-          "type": "text",
-          "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        },
-        {
-          "type": "text",
-          "text": "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
-          "cache_control": {
-            "type": "ephemeral"
-          }
-        }
-      ],
-      "messages": [
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "Read notes.txt, run hello.sh, then fix the greeting in it."
-            }
-          ]
-        },
-        {
-          "role": "assistant",
-          "content": [
-            {
-              "type": "text",
-              "text": "Starting with the notes."
-            }
-          ]
-        },
-        {
-          "role": "user",
-          "content": "Thanks. What did the notes say?"
-        },
-        {
-          "role": "assistant",
-          "content": [
-            {
-              "type": "text",
-              "text": "They said: probe notes.",
-              "cache_control": {
-                "type": "ephemeral"
-              }
-            }
-          ]
-        },
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user."
-            }
-          ]
-        }
-      ],
-      "tools": [
-        {
-          "name": "Read",
-          "description": "Reads a file from the local filesystem.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "file_path": {
-                "type": "string"
-              }
-            },
-            "required": ["file_path"]
-          }
-        },
-        {
-          "name": "Bash",
-          "description": "Executes a bash command.",
-          "input_schema": {
-            "type": "object",
-            "properties": {
-              "command": {
-                "type": "string"
-              },
-              "description": {
-                "type": "string"
-              }
-            },
-            "required": ["command"]
-          }
-        }
-      ]
+      }
     }
   },
   "exemplars": {
