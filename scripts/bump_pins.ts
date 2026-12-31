@@ -15,6 +15,7 @@ import { applyEdits, modify } from "jsonc-parser";
 import type { InlineCode, List, ListItem } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString as textOf } from "mdast-util-to-string";
+import { lineOf } from "../src/harnesses/contract/harness/behavior.ts";
 import { printHarnessRef } from "../src/harnesses/contract/records/records.ts";
 import type { Span } from "../src/request/records.ts";
 import { messageOf } from "../src/shared/error.ts";
@@ -162,13 +163,22 @@ function resolvedIn(directory: string, pins: readonly Pin[]): [string, string][]
   return resolved;
 }
 
-// A moved pin held to the pins file's own rule before it is written: the reference grammar, and a plug-in's name.
+// A moved pin holds to the pins grammar and the registry's next lineOf before any write.
 function checked(name: string, version: string, families: readonly Family[]): Pin {
+  let pin: Pin;
   try {
-    return pinOf(name, version, families);
+    pin = pinOf(name, version, families);
   } catch (error) {
     fail(messageOf(error));
   }
+
+  try {
+    lineOf(pin.plugin.lines.floor, version);
+  } catch (error) {
+    fail(`${name}: ${messageOf(error)}`);
+  }
+
+  return pin;
 }
 
 // The pins with each resolved version in place, its families kept.

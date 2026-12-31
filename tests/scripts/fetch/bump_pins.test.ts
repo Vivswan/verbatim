@@ -39,8 +39,11 @@ const README_PATH = "README.md";
 // The plug-ins the cases pin, each laid into the scratch root with its data file and its section.
 const LAID = ["opencode", "example"].map(harnessNamed);
 const OPENCODE = harnessNamed("opencode");
-// The version a control moves a plug-in to, derived from its own, so a real bump never lands on it.
-const movedFrom = (version: string): string => `${version}-moved`;
+
+// The version a control moves a plug-in to: a release, the major raised by a thousand, so no real bump lands on it.
+const movedFrom = (version: string): string =>
+  version.replace(/^\d+/, (major) => String(Number(major) + 1000));
+
 // A family short enough that a pin's line stays under the formatter's width; the wide case below breaks one.
 const FAMILY = '"claude": ["opus"]';
 const PINNED = [
@@ -459,8 +462,9 @@ test("an artifact directory that is not there moves nothing, and a path that is 
   expect(laidTexts(root, OPENCODE)).toEqual(before);
 });
 
-// Refusals on the way in, each by name, every file left as laid: a version outside the reference grammar, and a
-// pins file naming no plug-in, refused under its path by the tiers' own parser.
+// Refusals on the way in, each by name, every file left as laid: a version outside the reference grammar, a
+// prerelease, which the registry's next lineOf would refuse, and a pins file naming no plug-in, refused under its
+// path by the tiers' own parser.
 const REFUSED: readonly [
   name: string,
   artifacts: Artifacts,
@@ -476,6 +480,17 @@ const REFUSED: readonly [
     },
     PINNED,
     () => /malformed harness reference "opencode@2.6 beta"/,
+  ],
+  [
+    "a prerelease, which the registry's next lineOf refuses",
+    {
+      "pin-opencode-0": { opencode: `${OPENCODE.lines.current}-rc.1` },
+      "pin-opencode-1": { opencode: `${OPENCODE.lines.current}-rc.1` },
+      "pin-example-2": { example: "1.0.0" },
+    },
+    PINNED,
+    () =>
+      `bump_pins: opencode: the line's current ${OPENCODE.lines.current}-rc.1 is a prerelease; a line's floor and current are releases\n`,
   ],
   [
     "a pins file naming no plug-in",
@@ -497,7 +512,9 @@ test.each(REFUSED)(
 
     expect(outcome.code).toBe(1);
     expect(outcome.stdout).toBe("");
-    expect(outcome.stderr).toMatch(stderr(root));
+    const expected = stderr(root);
+    if (typeof expected === "string") expect(outcome.stderr).toBe(expected);
+    else expect(outcome.stderr).toMatch(expected);
     expect(laidTexts(root, OPENCODE)).toEqual(before);
   },
 );
