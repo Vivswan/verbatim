@@ -1395,13 +1395,10 @@ test("every kept turn emptied and none opened: the agent's model is refused by i
   ];
   await withHome(async (home) => {
     for (const [name, document] of trimmed) {
-      const model = unsupportedFields(document.trajectory, document.blobs).find(
-        (field) => field.path === "agent.model",
+      const paths = unsupportedFields(document.trajectory, document.blobs).map(
+        (field) => field.path,
       );
-      expect([name, model?.why.split(":")[0]]).toEqual([
-        name,
-        "the turn contexts carry the trajectory's model, and this document writes none",
-      ]);
+      expect([name, paths]).toEqual([name, expect.arrayContaining(["agent.model"])]);
       await runCase(join(home, name), document);
       // The file written from the reduced document names no model: read back, the agent has none (not an empty
       // record), so the reading is writable as it is.

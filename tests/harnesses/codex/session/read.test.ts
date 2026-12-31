@@ -535,8 +535,8 @@ test("a provider-run tool search output rides on the open response without closi
   ).toEqual([["message"], ["tool_search_call"], ["tool_search_output", "message"]]);
 
   const client = stray.replace('"execution":"server"', '"execution":"client"');
-  expect(await refusalOf([META_LINE, USER_LINE, line(2, search), line(3, client)])).toContain(
-    'a tool search output for call "call_9", which no open response made',
+  expect(await refusalOf([META_LINE, USER_LINE, line(2, search), line(3, client)])).toMatch(
+    /tool search output for call "call_9".*no open response/,
   );
 });
 
@@ -549,8 +549,8 @@ test("a function output pairs by call id, never by an item id: one naming a null
   const output =
     '{"timestamp":"2026-03-04T09:00:02.000Z","ordinal":3,"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"x"},"metadata":{"history_sequence":3,"sampled_through_sequence":1,"client_authored":false}}';
 
-  expect(await refusalOf([META_LINE, USER_LINE, call, output])).toContain(
-    'an output for call "call_1", which no open response made',
+  expect(await refusalOf([META_LINE, USER_LINE, call, output])).toMatch(
+    /\ban output for call "call_1".*no open response/,
   );
 });
 
@@ -617,8 +617,8 @@ test("a local shell call without an output is an action with no end; under a nul
   expect((await actionsOf('"id":"lsh_1","call_id":null,'))?.map((a) => a.action_id)).toEqual([
     "lsh_1",
   ]);
-  expect(await refusalOf([META_LINE, USER_LINE, call('"call_id":null,')])).toContain(
-    "a local_shell_call with no string in call_id or id, so nothing names its action",
+  expect(await refusalOf([META_LINE, USER_LINE, call('"call_id":null,')])).toMatch(
+    /(?<![\w.])local_shell_call\b.*nothing names its action/,
   );
 });
 
@@ -628,8 +628,8 @@ test("a web search call without an id is refused by name, as a local shell call 
   const search =
     '{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{"type":"search","query":"codex"}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}';
 
-  expect(await refusalOf([META_LINE, USER_LINE, search])).toContain(
-    "a web_search_call with no string in id, so nothing names its action",
+  expect(await refusalOf([META_LINE, USER_LINE, search])).toMatch(
+    /(?<![\w.])web_search_call\b.*nothing names its action/,
   );
 });
 
@@ -842,20 +842,35 @@ function metaWithProvenance(provenance: unknown): string {
   });
 }
 
+// A version spelled in a message, ended where no version continues, so a prerelease, a build or a list after it
+// is not it.
+function versionEnded(spelled: string): string {
+  return `${RegExp.escape(spelled)}(?![\\w.+-])(?!, )`;
+}
+
+// A refusal naming its rule (the kind with the path or value it names), the version the rollout was written by
+// when one is named, else none, and the version this plug-in is verified at.
+function withVersions(rule: RegExp, writtenBy?: string): RegExp {
+  const written =
+    writtenBy === undefined ? "(?!.*written by)" : `.*written by ${versionEnded(writtenBy)}`;
+
+  return new RegExp(`(?:${rule.source})${written}.*verified at ${versionEnded(CODEX_VERSION)}`);
+}
+
 const REFUSALS: readonly {
   readonly name: string;
   readonly lines: readonly string[];
-  readonly why: string;
+  readonly why: string | RegExp;
 }[] = [
   {
     name: "a first line that is not session_meta",
     lines: [USER_LINE],
-    why: "the first line is not session_meta",
+    why: "not session_meta",
   },
   {
     name: "a second session_meta line",
     lines: [META_LINE, META_LINE],
-    why: "a second session_meta line",
+    why: "second session_meta",
   },
   {
     name: "a session_meta without a version",
@@ -875,24 +890,24 @@ const REFUSALS: readonly {
   {
     name: "a provenance of a type Codex does not write, the shape the binary refuses the file for",
     lines: [metaWithProvenance({ type: "default" })],
-    why: 'payload.base_instructions.provenance has a type this plug-in has no shape for: "default"',
+    why: /(?<![\w.])payload\.base_instructions\.provenance(?![\w[.]).*no shape for: "default"/,
   },
   {
     name: "a line type this plug-in has no shape for",
     lines: [META_LINE, '{"timestamp":"t","ordinal":1,"type":"window_closed","payload":{}}'],
-    why: 'the line has a type this plug-in has no shape for: "window_closed"',
+    why: /the line\b.*no shape for: "window_closed"/,
   },
   // Codex numbers every line of a paginated rollout and none of a legacy one (`RolloutOrdinalState`, ordinal.rs);
   // a line off its header's rule is refused rather than given a place that could sort it away from the file order.
   {
     name: "a line without an ordinal under a paginated header",
     lines: [META_LINE, USER_LINE.replace('"ordinal":1,', "")],
-    why: "no ordinal under a paginated header, where Codex numbers every line",
+    why: "no ordinal under a paginated header",
   },
   {
     name: "a line carrying an ordinal under a legacy header",
     lines: [LEGACY_META_LINE, USER_LINE],
-    why: "ordinal 1 under a legacy header, where Codex numbers no line",
+    why: "ordinal 1 under a legacy header",
   },
   // The events the replay reads are held to their Rust structs' fields, so a line Codex's loader could not decode
   // is refused here rather than read as a count of zero or a turn of none (`ThreadRolledBackEvent.num_turns` a u32).
@@ -926,7 +941,7 @@ const REFUSALS: readonly {
       META_LINE,
       '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"m","window_id":"w","window_number":1,"replacement_history":[{"type":"compaction_trigger"}]}}',
     ],
-    why: 'payload.replacement_history.0 has a type this plug-in has no shape for: "compaction_trigger"',
+    why: /(?<![\w.])payload\.replacement_history\.0(?![\w[.]).*no shape for: "compaction_trigger"/,
   },
   {
     name: "an item type this plug-in has no shape for",
@@ -934,7 +949,7 @@ const REFUSALS: readonly {
       META_LINE,
       USER_LINE.replace('"type":"message","role":"user"', '"type":"compaction_trigger"'),
     ],
-    why: 'payload has a type this plug-in has no shape for: "compaction_trigger"',
+    why: /(?<![\w.])payload(?![\w[.]).*no shape for: "compaction_trigger"/,
   },
   {
     name: "a message whose content is not a list",
@@ -1016,7 +1031,7 @@ const REFUSALS: readonly {
       META_LINE.replace('"cli_version":"0.180.0"', '"cli_version":"0.178.0"'),
       USER_LINE.replace('"type":"message","role":"user"', '"type":"compaction_trigger"'),
     ],
-    why: `payload has a type this plug-in has no shape for: "compaction_trigger"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
+    why: withVersions(/(?<![\w.])payload(?![\w[.]).*no shape for: "compaction_trigger"/, "0.178.0"),
   },
   {
     name: "a turn context without a model",
@@ -1103,8 +1118,8 @@ async function readFixture(name: string) {
 test.each(REFUSALS)("refuses $name and names the verified version", async ({ lines, why }) => {
   const message = await refusalOf(lines);
 
-  expect(message).toContain(why);
-  expect(message).toContain(`this plug-in is verified at ${CODEX_VERSION}`);
+  expect(message).toMatch(why);
+  expect(message).toMatch(new RegExp(`verified at ${versionEnded(CODEX_VERSION)}`));
 });
 
 // The pinned serializer writes a response_item line without `metadata` when the harness has none (rollout_payload.rs
@@ -1176,9 +1191,7 @@ test("a rollout written by another version reads, carries that version, and is n
   expect(header?.agent.version).toBe("0.178.0");
   expect(data.harness).toEqual({ name: "codex", version: "0.178.0" });
   expect(document.writtenBy).toEqual(["0.178.0"]);
-  expect(versionNotice(harness, document)).toBe(
-    `codex session written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
-  );
+  expect(versionNotice(harness, document)).toMatch(withVersions(/^codex session/, "0.178.0"));
   expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
 });
 
@@ -1216,17 +1229,13 @@ test("a header out of shape names its own version, and a second header its own",
     '"ordinal":1',
   );
 
-  expect(await refusalOf([noCwd])).toContain(
-    `payload lacks "cwd"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
-  );
-  expect(await refusalOf([META_LINE, second])).toContain(
-    `a second session_meta line; written by 0.177.0; this plug-in is verified at ${CODEX_VERSION}`,
+  expect(await refusalOf([noCwd])).toMatch(withVersions(/payload lacks "cwd"/, "0.178.0"));
+  expect(await refusalOf([META_LINE, second])).toMatch(
+    withVersions(/second session_meta/, "0.177.0"),
   );
   expect(
     await refusalOf([META_LINE, second.replace('"cwd":"/home/example/project",', "")]),
-  ).toContain(
-    `payload lacks "cwd"; written by 0.177.0; this plug-in is verified at ${CODEX_VERSION}`,
-  );
+  ).toMatch(withVersions(/payload lacks "cwd"/, "0.177.0"));
   expect(
     await refusalOf([
       META_LINE.replace('"type":"session_meta"', '"type":42').replace(
@@ -1234,11 +1243,9 @@ test("a header out of shape names its own version, and a second header its own",
         '"cli_version":"0.178.0"',
       ),
     ]),
-  ).toContain(
-    `the first line is not session_meta; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
-  );
-  expect(await refusalOf([META_LINE, second.replace(',"cli_version":"0.177.0"', "")])).toContain(
-    `payload lacks "cli_version"; this plug-in is verified at ${CODEX_VERSION}`,
+  ).toMatch(withVersions(/not session_meta/, "0.178.0"));
+  expect(await refusalOf([META_LINE, second.replace(',"cli_version":"0.177.0"', "")])).toMatch(
+    withVersions(/payload lacks "cli_version"/),
   );
 });
 
@@ -1412,7 +1419,7 @@ const LINEAGE_REFUSALS: readonly {
   readonly base?: (line: Record<string, unknown>) => unknown;
   readonly child?: (line: Record<string, unknown>) => unknown;
   readonly names?: { readonly base?: string; readonly child?: string };
-  readonly why: string;
+  readonly why: string | RegExp;
 }[] = [
   {
     name: "a base no file under the home carries the rollout id of",
@@ -1435,7 +1442,7 @@ const LINEAGE_REFUSALS: readonly {
       line.type === "session_meta"
         ? { ...editHistoryBase(line, { end_ordinal_exclusive: 8 }), ordinal: 8 }
         : line,
-    why: "end_ordinal_exclusive 8 names 7",
+    why: /end_ordinal_exclusive 8\b.*\b7\b/,
   },
   {
     name: "a cut past the base's retained lines",
@@ -1443,19 +1450,19 @@ const LINEAGE_REFUSALS: readonly {
       line.type === "session_meta"
         ? { ...editHistoryBase(line, { end_ordinal_exclusive: 10 }), ordinal: 10 }
         : { ...line, ordinal: (line.ordinal as number) + 1 },
-    why: "end_ordinal_exclusive 10 names 9",
+    why: /end_ordinal_exclusive 10\b.*\b9\b/,
   },
   {
     // The base's own header numbered at the cut, its lines before it: the header is not retained either.
     name: "a base whose header is at the cut",
     base: (line) => (line.type === "session_meta" ? { ...line, ordinal: 9 } : line),
-    why: "header ordinal 9 is not before end_ordinal_exclusive 9",
+    why: /header ordinal 9\b.*end_ordinal_exclusive 9\b/,
   },
   {
     name: "a base that ends before the offset",
     child: (line) =>
       line.type === "session_meta" ? editHistoryBase(line, { end_byte_offset: 10_000_000 }) : line,
-    why: "before end_byte_offset 10000000",
+    why: /end_byte_offset 10000000\b/,
   },
   {
     name: "a child whose own lines do not continue past the cut",

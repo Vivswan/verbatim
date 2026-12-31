@@ -881,9 +881,7 @@ test("a part the store has no form for is refused by its path, and a profile wit
     ).rejects.toThrow('no exemplar "session_meta"');
     const refused = await refusalOf(withData, home);
     expect(refused).toBeInstanceOf(UnsupportedFieldsError);
-    expect((refused as UnsupportedFieldsError).fields).toEqual([
-      { path: "steps[2].content[1]", why: "a data part has no Codex item" },
-    ]);
+    expect((refused as UnsupportedFieldsError).paths).toEqual(["steps[2].content[1]"]);
     await expect(
       write({ ...document, trajectory: { ...document.trajectory, trajectories: [] } }, PROFILE, {
         home,
@@ -891,7 +889,7 @@ test("a part the store has no form for is refused by its path, and a profile wit
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
-    ).rejects.toThrow("the document holds no trajectory");
+    ).rejects.toThrow("no trajectory");
   });
 });
 

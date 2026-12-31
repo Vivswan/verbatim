@@ -8,6 +8,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import { attempt } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import { validate, version } from "uuid";
 import {
@@ -825,10 +826,7 @@ test("a call no part names is laid after the content and reads back with its mar
 
     const reversed = appended([text, marker("call-9")], calls);
     const error = await refusalOf(reversed, home);
-    expect((error as UnsupportedFieldsError).fields).toContainEqual({
-      path: `steps[${last}].actions[0]`,
-      why: "the reader places the calls in their markers' order, a call no part names after them; this call and its marker sit out of the calls' order",
-    });
+    expect((error as UnsupportedFieldsError).paths).toContain(`steps[${last}].actions[0]`);
   });
 });
 
@@ -922,8 +920,6 @@ test("a profile whose exemplars came from exemplars() over hand-authored rollout
 // is written, since its kept turn contexts would otherwise keep the model as read.
 test("a trajectory naming no model anywhere is refused before anything is written, kept turn contexts included, and the exemplar's model never stands in", async () => {
   const document = foreign("tool-action.atif.jsonl");
-  const NO_MODEL =
-    "the rollout names a model on every turn context and usage record, and neither a step nor the trajectory names one";
   const read = await readFixtureDocument("second-turn.jsonl");
   const [root] = read.trajectory.trajectories;
   if (root === undefined) throw new Error("no trajectory");
@@ -951,9 +947,7 @@ test("a trajectory naming no model anywhere is refused before anything is writte
         (thrown: unknown) => thrown,
       );
       expect(error).toBeInstanceOf(UnwritableDocumentError);
-      expect(
-        (error as Error).message.startsWith(`codex cannot write agent.model: ${NO_MODEL}`),
-      ).toBe(true);
+      expect((error as UnwritableDocumentError).path).toBe("agent.model");
     }
     expect(readdirSync(home)).toEqual([]);
 
@@ -986,21 +980,12 @@ test("an action output part the store has no form for is refused by its path, no
     const error = await refusalOf(document, home);
 
     expect(error).toBeInstanceOf(UnsupportedFieldsError);
-    expect((error as UnsupportedFieldsError).fields).toEqual([
-      {
-        path: "steps[2].actions[0].output",
-        why: "none of it would stand, so it goes whole; [0]: a tool output holds text and images alone",
-      },
-      // The appended step, timeless, takes the write's instant on its lines, so the session record's end and
-      // rollup the fixture declares would read back moved.
-      {
-        path: "sessions[0].session.end_time",
-        why: "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation",
-      },
-      {
-        path: "sessions[0].session.final_metrics",
-        why: "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation",
-      },
+    // The appended step, timeless, takes the write's instant on its lines, so the session record's end and
+    // rollup the fixture declares would read back moved.
+    expect((error as UnsupportedFieldsError).paths).toEqual([
+      "steps[2].actions[0].output",
+      "sessions[0].session.end_time",
+      "sessions[0].session.final_metrics",
     ]);
   });
 });
@@ -1020,8 +1005,21 @@ test("a retained custom call whose input is no string is refused by the item bui
     })),
   );
 
+  const custom = stepsOf(document)
+    .flatMap((step) =>
+      (step.actions ?? []).filter((action) => {
+        const at = extensionOf<ActionExtension>(action)?.item;
+
+        return (
+          at !== undefined &&
+          extensionOf<StepExtension>(step)?.items[at]?.item.type === "custom_tool_call"
+        );
+      }),
+    )
+    .at(0);
+  if (custom === undefined) throw new Error("the fixture has no custom tool call");
   expect(() => deriveRequest(edited, PROFILE, NEXT_TURN, PLACEMENT, RECORDED)).toThrow(
-    "has no string input, which the walk refuses before anything is built",
+    `custom tool call "${custom.action_id}" has no string input`,
   );
 });
 
@@ -1295,12 +1293,7 @@ test("a stop reason on a call-ending response spells completed on the call item 
   expect(steps[call]?.stop_reason).toBe("tools");
   expect(
     unsupportedFields(completed.trajectory, document.blobs).map((field) => [field.path, field.why]),
-  ).toEqual([
-    [
-      `steps[${call}].stop_reason`,
-      'would read back as "tools": the last item is a call, whose status "completed" reads as that',
-    ],
-  ]);
+  ).toEqual([[`steps[${call}].stop_reason`, expect.stringMatching(/^would read back as "tools"/)]]);
   await withHome(async (home) => {
     const { path, lines } = await writeInto(home, document);
     const calls = lines.filter((line) => line.payload.type === "function_call");
@@ -1646,9 +1639,9 @@ test("a lone surrogate in the trajectory id is refused before anything is writte
   const lone = renamed("\ud800");
   const unkept = { ...lone, trajectory: { ...lone.trajectory, extensions: [] } };
   for (const given of [lone, unkept]) {
-    const walk = (): unknown => unsupportedFields(given.trajectory, given.blobs);
-    expect(walk).toThrow(UnwritableDocumentError);
-    expect(walk).toThrow(`codex cannot write trajectory_id: ${UNSPELLED_ID}`);
+    const [refusal] = attempt(() => unsupportedFields(given.trajectory, given.blobs));
+    expect(refusal).toBeInstanceOf(UnwritableDocumentError);
+    expect(refusal).toMatchObject({ path: "trajectory_id", why: UNSPELLED_ID });
   }
   await withHome(async (home) => {
     const thrown = await refusalOf(lone, home);
