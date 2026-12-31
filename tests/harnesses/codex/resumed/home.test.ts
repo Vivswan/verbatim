@@ -22,11 +22,11 @@ import type { JsonValue } from "../../../../src/shared/json.ts";
 import { PROFILE_LITE } from "../request/helpers.ts";
 
 const PATH = "/home/example/.codex/config.toml";
-const OS_HOME = "/home/example";
+const USER_HOME = "/home/example";
 const LAID = laidTable("gpt-example", "verbatim");
 
 function difference(table: Record<string, unknown> | undefined, laid = LAID, recorded = true) {
-  return homeDifference({ path: PATH, table, userHome: OS_HOME }, laid, recorded);
+  return homeDifference({ path: PATH, table, userHome: USER_HOME }, laid, recorded);
 }
 
 // A home's config.toml as the launcher would write it for `provider` with the recorder at `endpoint`, read through

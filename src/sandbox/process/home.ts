@@ -16,7 +16,7 @@ import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";
 import { listedThenMissing } from "./util.ts";
 
 const ROOT_PREFIX = "verbatim-sandbox-";
-const OS_HOME_DIR = "home";
+const USER_HOME_DIR = "home";
 const APART_HOME_DIR = "harness-home";
 const CONFIG_DIR = ".config";
 const WORKSPACE_DIR = "workspace";
@@ -63,7 +63,7 @@ function pathsUnder(
   homeUnder: (userHome: string) => string,
   claim: string | undefined,
 ): SandboxPaths {
-  const userHome = join(root, OS_HOME_DIR);
+  const userHome = join(root, USER_HOME_DIR);
   const home = layout === "apart" ? join(root, APART_HOME_DIR) : resolve(homeUnder(userHome));
   if (!within(userHome, home) && layout === "default") {
     throw new Error(`the harness home ${home} is not under the sandbox's user home ${userHome}`);

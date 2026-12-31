@@ -231,7 +231,7 @@ test.concurrent(
     const [outcome] = await buildProfiles(
       example,
       { name: "example" },
-      options(root, { keep: true }),
+      options(root, { keep: true, rebuild: true }),
     );
     const kept = keptDir(root, outcome.key);
 
