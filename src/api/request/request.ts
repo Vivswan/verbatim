@@ -21,7 +21,11 @@ import {
   UnwritableDocumentError,
 } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
-import type { Harness as Plugin, Reduced } from "../../harnesses/contract/harness/harness.ts";
+import type {
+  Harness as Plugin,
+  RecordedProfiles,
+  Reduced,
+} from "../../harnesses/contract/harness/harness.ts";
 import {
   reduceSession,
   verifiedClauseFor,
@@ -685,24 +689,51 @@ export function callerRefusal(
   return error;
 }
 
-// The plug-in is handed the profile as built, its slots marked, and every value, and the history the document runs
-// under: it fills what it clones and cuts what it regenerates in the marked text, so no filler walks the document's
-// own words, which may spell a marker. The document is the one as written, under every path, so the request's
-// origins are in its coordinates, as is every alignment on it, until a result reads them back; a refusal the plug-in
-// raises by path is read back here, the one place every derivation passes.
-function derive(
+// The profiles under the strings the plug-in names for the document, read before the derive under the own profile's
+// provider, since the derive is synchronous and starts no fenced build, which a missing profile needs; a refusal the
+// plug-in raises by path while naming them is read back as the derive's own.
+async function namedProfiles(
+  run: Prepared,
+  reduced: Reduced,
+  placement: Placement,
+  values: SlotValues,
+): Promise<RecordedProfiles> {
+  const { document, removed } = reduced;
+  let models: readonly string[];
+  try {
+    models = run.harness.plugin.namedModels(
+      document,
+      run.profile,
+      run.settings.turn,
+      placement,
+      values,
+    );
+  } catch (error) {
+    throw callerRefusal(run.settings.session.trajectory, document.trajectory, removed, error);
+  }
+
+  return profilesUnder(run.harness, run.profile, run.fence, run.notice, run.provider)(models);
+}
+
+// The plug-in is handed the profiles, the own one as built, its slots marked, and every value, and the history the
+// document runs under: it fills what it clones and cuts what it regenerates in the marked text, so no filler walks
+// the document's own words, which may spell a marker. The document is the one as written, under every path, so the
+// request's origins are in its coordinates, as is every alignment on it, until a result reads them back; a refusal
+// the plug-in raises by path is read back here, the one place every derivation passes.
+async function derive(
   run: Prepared,
   reduced: Reduced,
   placement: Placement,
   values: SlotValues,
   history: History,
-): Request {
+): Promise<Request> {
   const { plugin } = run.harness;
   const { document, removed } = reduced;
+  const named = await namedProfiles(run, reduced, placement, values);
   try {
     return plugin.deriveRequest(
       document,
-      run.profile,
+      { own: run.profile, named },
       run.settings.turn,
       placement,
       values,
@@ -799,7 +830,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   const { harness, settings, fence, notice, profile, placement: given } = run;
   const { plugin } = harness;
   // The live run writes the session, whose store reads a profile under every string its request index records; the
-  // derive composes no index and reads none.
+  // derived half reads the profiles the plug-in names for it in `derive`.
   const under = profilesUnder(harness, profile, fence, notice, run.provider);
   await fetchForFence(fence, notice);
   const binary = await binaryFor(harness, notice);
@@ -898,7 +929,13 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
   const request = await afterDrop(reduced.dropped, async () => {
     const history = historyOf(run, reduced);
     refuseInexact(run, history);
-    const derived = derive(run, reduced, placement, valuesIn(run, placement, process.env), history);
+    const derived = await derive(
+      run,
+      reduced,
+      placement,
+      valuesIn(run, placement, process.env),
+      history,
+    );
     refuseMissingTools(run, reduced.document.trajectory, derived);
 
     return derived;
@@ -950,11 +987,11 @@ export async function request(options: RequestOptions): Promise<RequestResult> {
 // a live map reads; a derive the plug-in refuses leaves the live request to its calls and its order, and says so.
 // (An inexact profile is no refusal here: a derive that is off still pairs with the live request wherever the two
 // hold the same messages.)
-function referenceFor(run: Prepared, captured: Captured): Request | undefined {
+async function referenceFor(run: Prepared, captured: Captured): Promise<Request | undefined> {
   const { reduced, placement } = captured;
   try {
     // A live map runs resumed, which prepare held the asked history to.
-    return derive(run, reduced, placement, liveValues(captured), "resumed");
+    return await derive(run, reduced, placement, liveValues(captured), "resumed");
   } catch (error) {
     run.notice(
       `the derived request could not be built, so the live one is mapped by its calls and its order: ${messageOf(error)}`,
@@ -972,7 +1009,7 @@ async function liveMapped(run: Prepared): Promise<Mapped> {
 
   return {
     request: live.request,
-    reference: referenceFor(underDay(run, day), captured),
+    reference: await referenceFor(underDay(run, day), captured),
     reduced,
   };
 }
@@ -1025,7 +1062,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   const remainder = await afterDrop(reduced.dropped, async () => {
     // A check runs resumed, which prepare held the asked history to.
     const values = liveValues(captured);
-    const derived = derive(checked, reduced, placement, values, "resumed");
+    const derived = await derive(checked, reduced, placement, values, "resumed");
 
     return compareRequests(
       derived,

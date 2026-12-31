@@ -29,6 +29,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Part, Request, SystemOrigin } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
   attachmentStep,
@@ -138,14 +139,14 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
       throw new Error("the fixture lost its snapshot rows");
     const sections = ["\nSection one, as the latest snapshot row says.", "# Second\nSection two."];
     const document = withSnapshot(read, latest, sections);
-    const ownProfile = { ...profile(), model: SESSION_MODEL };
+    const sessionProfile = { ...profile(), model: SESSION_MODEL };
     const texts = (request: Request): string[] => request.system?.map((block) => block.text) ?? [];
     const names = (request: Request): (string | undefined)[] =>
       (request.tools ?? []).map((tool) => (tool.type === "function" ? tool.name : tool.type));
 
     const own = deriveRequest(
       document,
-      ownProfile,
+      ownProfile(sessionProfile),
       turn,
       placement,
       fixtureValues(placement, { model: SESSION_MODEL }),
@@ -170,7 +171,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
 
     const other = deriveRequest(
       document,
-      otherModelProfile(),
+      ownProfile(otherModelProfile()),
       turn,
       placement,
       fixtureValues(placement, { model: "other-model" }),
@@ -182,7 +183,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     expect(names(other)).toEqual(["Read", "Bash"]);
     const compact = deriveRequest(
       document,
-      otherModelProfile(),
+      ownProfile(otherModelProfile()),
       { type: "compact" },
       placement,
       fixtureValues(placement, { model: "other-model" }),
@@ -191,7 +192,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
 
     const earlier = deriveRequest(
       withSnapshot(read, first, ["Not this one."]),
-      otherModelProfile(),
+      ownProfile(otherModelProfile()),
       turn,
       placement,
       fixtureValues(placement, { model: "other-model" }),
@@ -203,7 +204,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     for (const noRow of [foreignDocument(), await readSession(FULL_SESSION)]) {
       const fresh = deriveRequest(
         noRow,
-        otherModelProfile(),
+        ownProfile(otherModelProfile()),
         turn,
         placement,
         fixtureValues(placement, { model: "other-model" }),
@@ -227,7 +228,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     ]);
     const swapped = deriveRequest(
       named,
-      otherModelProfile(),
+      ownProfile(otherModelProfile()),
       turn,
       placement,
       fixtureValues(placement, { model: "other-model" }),
@@ -245,7 +246,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
       descriptions(
         deriveRequest(
           named,
-          ownProfile,
+          ownProfile(sessionProfile),
           turn,
           placement,
           fixtureValues(placement, { model: SESSION_MODEL }),
@@ -255,7 +256,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     // An empty tools list reads as a row without tools (measured: the string's own, tool search on, nothing added).
     const emptied = deriveRequest(
       toolRow([]),
-      ownProfile,
+      ownProfile(sessionProfile),
       turn,
       placement,
       fixtureValues(placement, { model: SESSION_MODEL }),
@@ -264,7 +265,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
       toolLines(
         deriveRequest(
           read,
-          ownProfile,
+          ownProfile(sessionProfile),
           turn,
           placement,
           fixtureValues(placement, { model: SESSION_MODEL }),
@@ -275,7 +276,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     // A row lacking both own tools draws each deferred at its place after the row's leading extra.
     const lackingBoth = deriveRequest(
       toolRow([snapshotTool("Grep", "Searches.")]),
-      otherModelProfile(),
+      ownProfile(otherModelProfile()),
       turn,
       placement,
       fixtureValues(placement, { model: "other-model" }),
@@ -294,7 +295,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
       expect(() =>
         deriveRequest(
           toolRow([partial]),
-          otherModelProfile(),
+          ownProfile(otherModelProfile()),
           turn,
           placement,
           fixtureValues(placement, { model: "other-model" }),
@@ -305,7 +306,7 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     expect(() =>
       deriveRequest(
         withSnapshot(read, latest, "not a list"),
-        ownProfile,
+        ownProfile(sessionProfile),
         turn,
         placement,
         fixtureValues(placement, { model: SESSION_MODEL }),
@@ -372,7 +373,7 @@ test("the identity block is the latest prompt_snapshot row's cliPrefix where it 
     const derive = (document: SessionDocument, turn: Turn): Request =>
       deriveRequest(
         document,
-        profile,
+        ownProfile(profile),
         turn,
         placement,
         fixtureValues(placement, { model: "other-model" }),
@@ -489,7 +490,7 @@ test(
         toolLines(
           deriveRequest(
             rowOf(names),
-            own,
+            ownProfile(own),
             turn,
             placement,
             fixtureValues(placement, { model: SESSION_MODEL }),
@@ -551,7 +552,7 @@ test(
       });
       const lackingBash = deriveRequest(
         rowOf(["Write", "Agent", "AskUserQuestion"]),
-        own,
+        ownProfile(own),
         turn,
         placement,
         fixtureValues(placement, { model: SESSION_MODEL }),
@@ -575,7 +576,7 @@ test(
         announced(
           deriveRequest(
             rowOf(["Agent"]),
-            own,
+            ownProfile(own),
             turn,
             placement,
             fixtureValues(placement, { model: SESSION_MODEL }),
@@ -613,7 +614,7 @@ test(
       };
       const combined = deriveRequest(
         rowOf(["Write", "Agent"]),
-        switchedOwn,
+        ownProfile(switchedOwn),
         turn,
         placement,
         fixtureValues(placement, {}),
@@ -635,7 +636,7 @@ test(
       expect(() =>
         deriveRequest(
           rowOf(["Write", "Agent"]),
-          own,
+          ownProfile(own),
           { type: "compact" },
           placement,
           fixtureValues(placement, { model: SESSION_MODEL }),
@@ -659,7 +660,7 @@ test(
       expect(() =>
         deriveRequest(
           rowOf(["Write", "Agent"]),
-          remindersOwn,
+          ownProfile(remindersOwn),
           turn,
           placement,
           fixtureValues(placement, { model: SESSION_MODEL }),
@@ -682,7 +683,7 @@ test(
       expect(() =>
         deriveRequest(
           rowOf(["Write", "Agent"]),
-          wrappedOwn,
+          ownProfile(wrappedOwn),
           turn,
           placement,
           fixtureValues(placement, { model: SESSION_MODEL }),
@@ -709,7 +710,7 @@ test(
       expect(() =>
         deriveRequest(
           rowOf(["Agent", "Bash", "Write"]),
-          opaque,
+          ownProfile(opaque),
           turn,
           placement,
           fixtureValues(placement, { model: SESSION_MODEL }),
@@ -784,7 +785,13 @@ test(
       });
       const own = memberOf(["Agent", "Bash", "WebFetch", "Write"]);
       const requestOf = (names: readonly string[], under: Profile = own): Request =>
-        deriveRequest(rowOf(names), under, turn, placement, fixtureValues(placement, {}));
+        deriveRequest(
+          rowOf(names),
+          ownProfile(under),
+          turn,
+          placement,
+          fixtureValues(placement, {}),
+        );
       // Each tool_call's `caller` key: its value where the key is present, "absent" where the block has none.
       const callers = (request: Request): JsonValue[] =>
         (request.messages ?? []).flatMap((message) =>
@@ -989,7 +996,7 @@ test(
       ): Request =>
         deriveRequest(
           rowOf(names, document),
-          profile,
+          ownProfile(profile),
           at,
           placement,
           fixtureValues(placement, { model: SESSION_MODEL }),
@@ -1242,7 +1249,7 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
 
     const off = deriveRequest(
       snapshotOnly([unknown]),
-      own,
+      ownProfile(own),
       turn,
       placement,
       fixtureValues(placement, {}),
@@ -1262,7 +1269,7 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
       .map((name) => snapshotTool(name, `${name}, as the row says.`));
     const on = deriveRequest(
       snapshotOnly(onRow),
-      own,
+      ownProfile(own),
       turn,
       placement,
       fixtureValues(placement, {}),
@@ -1289,7 +1296,13 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
         agentStep("Hello."),
       ]);
     expect(() =>
-      deriveRequest(withDelta([unknown]), own, turn, placement, fixtureValues(placement, {})),
+      deriveRequest(
+        withDelta([unknown]),
+        ownProfile(own),
+        turn,
+        placement,
+        fixtureValues(placement, {}),
+      ),
     ).toThrow(
       "what the opening carries with tool search off after the deferred listing moved is unmeasured",
     );
@@ -1309,16 +1322,34 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
         agentStep("Hello again."),
       ]);
     expect(() =>
-      deriveRequest(acrossBoundary(false), own, turn, placement, fixtureValues(placement, {})),
+      deriveRequest(
+        acrossBoundary(false),
+        ownProfile(own),
+        turn,
+        placement,
+        fixtureValues(placement, {}),
+      ),
     ).not.toThrow();
     expect(() =>
-      deriveRequest(acrossBoundary(true), own, turn, placement, fixtureValues(placement, {})),
+      deriveRequest(
+        acrossBoundary(true),
+        ownProfile(own),
+        turn,
+        placement,
+        fixtureValues(placement, {}),
+      ),
     ).toThrow(
       "what the opening carries with tool search off after the deferred listing moved is unmeasured",
     );
     expect(
       systemTurnOf(
-        deriveRequest(withDelta(onRow), own, turn, placement, fixtureValues(placement, {})),
+        deriveRequest(
+          withDelta(onRow),
+          ownProfile(own),
+          turn,
+          placement,
+          fixtureValues(placement, {}),
+        ),
       ),
     ).toBe(
       [
@@ -1366,7 +1397,9 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
         agentStep("Loaded."),
       ]);
     const sent = (document: SessionDocument, where = placement, profile = own): string[] =>
-      toolLines(deriveRequest(document, profile, turn, where, fixtureValues(where, {})));
+      toolLines(
+        deriveRequest(document, ownProfile(profile), turn, where, fixtureValues(where, {})),
+      );
     const ownLine = (name: string): string => `${name}: ${name} (own)`;
     const recordLine = (name: string): string => `${name}: ${name}, as the record says. (deferred)`;
     const lines = (names: readonly string[]): string[] =>
@@ -1513,7 +1546,7 @@ test("the todo switch lists the four Task tools in name order, or TodoWrite besi
     expect(() =>
       deriveRequest(
         foreign,
-        lab.profile,
+        ownProfile(lab.profile),
         { type: "compact" },
         lab.fixturePlacement,
         fixtureValues(lab.fixturePlacement, {}),
@@ -1536,7 +1569,7 @@ test("the todo switch lists the four Task tools in name order, or TodoWrite besi
     expect(() =>
       deriveRequest(
         foreign,
-        listed,
+        ownProfile(listed),
         { type: "user", text: "Next." },
         lab.placement,
         fixtureValues(lab.placement, {}),
@@ -1581,7 +1614,7 @@ test("a bare deny rule removes its tool from the tools and the listing, a comman
       expect(() =>
         deriveRequest(
           document,
-          lab.profile,
+          ownProfile(lab.profile),
           { type: "compact" },
           lab.fixturePlacement,
           fixtureValues(lab.fixturePlacement, {}),
@@ -1597,7 +1630,7 @@ test("a bare deny rule removes its tool from the tools and the listing, a comman
       expect(() =>
         deriveRequest(
           foreign,
-          lab.profile,
+          ownProfile(lab.profile),
           { type: "compact" },
           lab.fixturePlacement,
           fixtureValues(lab.fixturePlacement, {}),
@@ -1650,7 +1683,7 @@ test("an MCP deny rule passes a request carrying no MCP tool and refuses by file
     };
     const turn = { type: "user", text: "Next." } as const;
     expect(() =>
-      deriveRequest(foreign, withMcp, turn, placement, fixtureValues(placement, {})),
+      deriveRequest(foreign, ownProfile(withMcp), turn, placement, fixtureValues(placement, {})),
     ).toThrow("an MCP rule beside a request carrying an MCP tool");
     const deferredMcp = systemTurnsProfile(
       [
@@ -1663,14 +1696,26 @@ test("an MCP deny rule passes a request carrying no MCP tool and refuses by file
       COMPACT_CONTROL,
     );
     expect(() =>
-      deriveRequest(foreign, deferredMcp, turn, placement, fixtureValues(placement, {})),
+      deriveRequest(
+        foreign,
+        ownProfile(deferredMcp),
+        turn,
+        placement,
+        fixtureValues(placement, {}),
+      ),
     ).toThrow("an MCP rule beside a request carrying an MCP tool");
     set(files.user, undefined);
     expect(() =>
-      deriveRequest(foreign, withMcp, turn, placement, fixtureValues(placement, {})),
+      deriveRequest(foreign, ownProfile(withMcp), turn, placement, fixtureValues(placement, {})),
     ).not.toThrow();
     expect(() =>
-      deriveRequest(foreign, deferredMcp, turn, placement, fixtureValues(placement, {})),
+      deriveRequest(
+        foreign,
+        ownProfile(deferredMcp),
+        turn,
+        placement,
+        fixtureValues(placement, {}),
+      ),
     ).not.toThrow();
   });
 });

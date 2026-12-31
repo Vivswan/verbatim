@@ -11,6 +11,7 @@ import type { Placement, Turn } from "../../../../src/harnesses/contract/records
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
 import { deriveRequest, messagesFor } from "../../../../src/harnesses/example/request/request.ts";
 import type { Message, Origin, Part } from "../../../../src/request/records.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { exampleProfile, LIVE_REQUESTS, sessionWith } from "../harness/fixtures.ts";
 
 const PROFILE = exampleProfile();
@@ -183,7 +184,7 @@ const CASES: readonly [
 ];
 
 test.each(CASES)("%s", (_name, steps, turn, messages) => {
-  const derived = deriveRequest(sessionWith(steps), PROFILE, turn, BARE, {});
+  const derived = deriveRequest(sessionWith(steps), ownProfile(PROFILE), turn, BARE, {});
 
   expect(derived.messages).toEqual(messages);
   expect(derived.system?.map((block) => block.origin)).toEqual([{ from: "prompt" }]);
@@ -198,7 +199,13 @@ test("a step's results of two calls are one user message, which names the step a
     ],
   };
 
-  const derived = deriveRequest(sessionWith([user("Both."), two]), PROFILE, THANKS, BARE, {});
+  const derived = deriveRequest(
+    sessionWith([user("Both."), two]),
+    ownProfile(PROFILE),
+    THANKS,
+    BARE,
+    {},
+  );
 
   expect(derived.messages?.[2]?.origin).toEqual(step(2));
   expect(derived.messages?.[2]?.parts.map((part) => part.type)).toEqual([
@@ -217,7 +224,13 @@ test("the clone keeps what the live body carries beyond the recomputed fields, a
     },
   });
 
-  const derived = deriveRequest(sessionWith([], "other-model"), profile, THANKS, BARE, {});
+  const derived = deriveRequest(
+    sessionWith([], "other-model"),
+    ownProfile(profile),
+    THANKS,
+    BARE,
+    {},
+  );
 
   expect(derived.model).toBe("other-model");
   expect(derived.params).toEqual({ max_tokens: 1024, extras: { metadata: { user_id: "u" } } });
@@ -226,10 +239,10 @@ test("the clone keeps what the live body carries beyond the recomputed fields, a
 test("a compaction turn with no live compaction body to clone is refused, as is a trajectory naming no model", () => {
   const profile = exampleProfile({ ...LIVE_REQUESTS, compact: null });
 
-  expect(() => deriveRequest(sessionWith([]), profile, { type: "compact" }, BARE, {})).toThrow(
-    "no compaction request",
-  );
-  expect(() => deriveRequest(sessionWith([], null), PROFILE, THANKS, BARE, {})).toThrow(
+  expect(() =>
+    deriveRequest(sessionWith([]), ownProfile(profile), { type: "compact" }, BARE, {}),
+  ).toThrow("no compaction request");
+  expect(() => deriveRequest(sessionWith([], null), ownProfile(PROFILE), THANKS, BARE, {})).toThrow(
     "names no model",
   );
 });
@@ -246,12 +259,16 @@ test.each([
 ])(
   "%s is refused, since the provider refuses a message with no content",
   (_name, steps, turn, message) => {
-    expect(() => deriveRequest(sessionWith(steps), PROFILE, turn, BARE, {})).toThrow(message);
+    expect(() => deriveRequest(sessionWith(steps), ownProfile(PROFILE), turn, BARE, {})).toThrow(
+      message,
+    );
   },
 );
 
 test("the caller's model slot stands over the trajectory's", () => {
-  const derived = deriveRequest(sessionWith([]), PROFILE, THANKS, BARE, { model: "fixed-model" });
+  const derived = deriveRequest(sessionWith([]), ownProfile(PROFILE), THANKS, BARE, {
+    model: "fixed-model",
+  });
 
   expect(derived.model).toBe("fixed-model");
 });
@@ -267,7 +284,7 @@ test("a user text opening with a slash is a command the script answers itself: t
   expect(() =>
     deriveRequest(
       sessionWith([]),
-      exampleProfile(),
+      ownProfile(exampleProfile()),
       { type: "user", text: "/help" },
       placement,
       {},
@@ -307,7 +324,13 @@ test("a child trajectory listed before the root lends neither its model nor its 
     ],
   };
   const childFirst = { ...given.trajectory, trajectories: [child, root] };
-  const derived = deriveRequest({ ...given, trajectory: childFirst }, PROFILE, THANKS, BARE, {});
+  const derived = deriveRequest(
+    { ...given, trajectory: childFirst },
+    ownProfile(PROFILE),
+    THANKS,
+    BARE,
+    {},
+  );
   expect(derived.model).toBe("step-model");
   const texts = messagesFor(childFirst, undefined, EXAMPLE_COMPACTION_PROMPT).map((message) =>
     message.parts.map((part) => ("text" in part ? part.text : "")).join(""),

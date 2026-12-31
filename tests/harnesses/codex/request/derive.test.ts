@@ -55,6 +55,7 @@ import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
@@ -352,7 +353,13 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
 test("the probe's fresh document, a model and a provider on no steps, has its model name refused and derives through the one drop under the slot's model", async () => {
   const document = freshDocument(FRESH_THREAD, "codex", "m", "openai");
   const direct = () =>
-    deriveRequest(document, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+    deriveRequest(
+      document,
+      ownProfile(PROFILE_OPENAI),
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    );
 
   expect(direct).toThrow(UnsupportedFieldsError);
   expect(direct).toThrow(`agent.model.name: ${NO_TURN_LINE}`);
@@ -384,21 +391,30 @@ test("a document naming no model asks for the chosen live body's model: its lite
   });
   const literal = String(PROFILE.request.turn.body.model);
 
-  expect(deriveRequest(stepless(fresh()), PROFILE, user, PLACEMENT, slots).model).toBe(literal);
+  expect(deriveRequest(stepless(fresh()), ownProfile(PROFILE), user, PLACEMENT, slots).model).toBe(
+    literal,
+  );
   expect(
     deriveRequest(
       stepless(fresh()),
-      bodyModel(literal, null),
+      ownProfile(bodyModel(literal, null)),
       { type: "compact" },
       PLACEMENT,
       slots,
     ).model,
   ).toBe(literal);
-  expect(deriveRequest(stepless(fresh()), bodyModel("{model}"), user, PLACEMENT, slots).model).toBe(
-    PROFILE.model,
-  );
   expect(
-    deriveRequest(stepless(fresh()), bodyModel("openai/{model}"), user, PLACEMENT, slots).model,
+    deriveRequest(stepless(fresh()), ownProfile(bodyModel("{model}")), user, PLACEMENT, slots)
+      .model,
+  ).toBe(PROFILE.model);
+  expect(
+    deriveRequest(
+      stepless(fresh()),
+      ownProfile(bodyModel("openai/{model}")),
+      user,
+      PLACEMENT,
+      slots,
+    ).model,
   ).toBe(`openai/${PROFILE.model}`);
 });
 
@@ -1253,7 +1269,7 @@ test("a profile marking the zone, derived with no zone value, is refused in the 
   expect(() =>
     deriveRequest(
       fresh(),
-      { ...PROFILE, prompt },
+      ownProfile({ ...PROFILE, prompt }),
       { type: "user", text: "Next." },
       PLACEMENT,
       RECORDED,
@@ -2610,7 +2626,7 @@ test("the derived base item carries agent.system_instructions under the id of th
   ]);
   // The walk refuses the mirror that disagrees with the step before the derivation reads either.
   const disagreeing = () =>
-    deriveRequest(stepped, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+    deriveRequest(stepped, ownProfile(profile), { type: "user", text: "x" }, PLACEMENT, RECORDED);
   expect(disagreeing).toThrow(UnsupportedFieldsError);
   expect(disagreeing).toThrow(MIRROR);
 });
@@ -3433,7 +3449,9 @@ test.each([
     const placement = { ...PLACEMENT, workspace: cwd };
     const slots = { ...RECORDED, cwd };
     const injected = (): string[][] =>
-      injectedOf(deriveRequest(document, marked, { type: "user", text: "x" }, placement, slots));
+      injectedOf(
+        deriveRequest(document, ownProfile(marked), { type: "user", text: "x" }, placement, slots),
+      );
     const environments = worldStateOf(document).environments as {
       environments: { local: Record<string, unknown> };
     };

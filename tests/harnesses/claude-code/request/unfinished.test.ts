@@ -23,6 +23,7 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
@@ -116,7 +117,7 @@ function afterStop(
 
   return deriveRequest(
     document,
-    profile,
+    ownProfile(profile),
     AFTER_STOP_TURN,
     placement,
     fixtureValues(placement, fixed),
@@ -418,8 +419,8 @@ test("a resume names the background agents never heard back from, last before th
     const { fixturePlacement } = placementsUnder(scratch);
     const values = fixtureValues(fixturePlacement, { date: FULL_SLOTS.date });
     const turnOf = (authored: SessionDocument): Message | undefined =>
-      deriveRequest(authored, profile, turn, fixturePlacement, values).messages?.find((message) =>
-        texts(message).includes(turn.text),
+      deriveRequest(authored, ownProfile(profile), turn, fixturePlacement, values).messages?.find(
+        (message) => texts(message).includes(turn.text),
       );
     const cases: readonly (readonly [string, SessionDocument, string | undefined])[] = [
       ["one", one, UNFINISHED],
@@ -471,7 +472,13 @@ test("a resume names the background agents never heard back from, last before th
       }
     }
 
-    const compaction = deriveRequest(one, profile, { type: "compact" }, fixturePlacement, values);
+    const compaction = deriveRequest(
+      one,
+      ownProfile(profile),
+      { type: "compact" },
+      fixturePlacement,
+      values,
+    );
     expect(JSON.stringify(compaction.messages)).not.toContain("[SYSTEM NOTIFICATION");
     // Store data is refused at the boundary: a launch marker short of its description names the row.
     const headless = await launchesWritten(scratch, "no description");
@@ -510,7 +517,7 @@ test("a call the last response made with no result row: the resume answers it wi
       rows.toSpliced(resultRowIndex(rows, "toolu_001"), 1),
     );
     const derive = (document: SessionDocument, asked: Turn = turn): Request =>
-      deriveRequest(document, profile, asked, fixturePlacement, values);
+      deriveRequest(document, ownProfile(profile), asked, fixturePlacement, values);
 
     const ending: readonly (readonly [string, SessionDocument, string, string])[] = [
       ["Agent", agent, "toolu_004", "Agent"],

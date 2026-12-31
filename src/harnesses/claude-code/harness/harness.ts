@@ -89,5 +89,6 @@ export const harness: Harness = {
   slotSite,
   unstableSpan,
   continuousHistory: { derived: true, run: continuous, history: historyOf },
+  namedModels: () => [],
   deriveRequest,
 };

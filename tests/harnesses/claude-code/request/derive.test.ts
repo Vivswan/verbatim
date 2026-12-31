@@ -43,6 +43,7 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { plantLines, plantSession } from "../../../helpers/sessions/claude_code.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
@@ -1235,7 +1236,7 @@ test("the wire model is the captured body's where it differs from the string the
     const placement = placementsUnder(scratch).placement;
     const request = deriveRequest(
       conversation(1),
-      remindersProfile(`${SESSION_MODEL}[1m]`, SESSION_MODEL),
+      ownProfile(remindersProfile(`${SESSION_MODEL}[1m]`, SESSION_MODEL)),
       { type: "user", text: "Next." },
       placement,
       { model: `${SESSION_MODEL}[1m]` },
@@ -1362,7 +1363,7 @@ test("a model string equal to the probe skill's name drops its entry as the plai
     const marked = anthropic.render(
       deriveRequest(
         conversation(1),
-        planted,
+        ownProfile(planted),
         turn,
         placement,
         fixtureValues(placement, { model: "greet" }),
@@ -1387,7 +1388,7 @@ test("a fill without a shell value refuses by claude-code's own shell rule", asy
     expect(() =>
       deriveRequest(
         foreignDocument(),
-        profile(),
+        ownProfile(profile()),
         { type: "user", text: "Next." },
         placement,
         values,

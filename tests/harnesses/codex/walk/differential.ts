@@ -23,6 +23,7 @@ import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   expectReadsBackAs,
   NEXT_TURN,
@@ -84,7 +85,7 @@ async function derivation(
   try {
     const target = { home: PLACEMENT.home, workspace: PLACEMENT.workspace };
     const { document: reduced } = await reduceSession(harness, document, PROFILE, target, true);
-    const request = deriveRequest(reduced, PROFILE, NEXT_TURN, PLACEMENT, RECORDED);
+    const request = deriveRequest(reduced, ownProfile(PROFILE), NEXT_TURN, PLACEMENT, RECORDED);
     const body = JSON.parse(JSON.stringify(openaiResponses.render(request))) as JsonObject;
     const input = Array.isArray(body.input) ? body.input : [];
     const items = input.map((item) =>

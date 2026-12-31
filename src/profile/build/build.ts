@@ -1304,7 +1304,7 @@ async function turnGaps(
     document = await reducedForDerive(input.plugin, before, draft, placement);
     derived = input.plugin.deriveRequest(
       document,
-      draft,
+      { own: draft, named: new Map() },
       turn.turn,
       { ...placement, tree: turn.tree },
       values,

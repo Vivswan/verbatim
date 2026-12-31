@@ -32,6 +32,7 @@ import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { exampleProfile, sessionWith } from "../../harnesses/example/harness/fixtures.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { byteNamesTaken } from "../../helpers/host/fs.ts";
+import { ownProfile } from "../../helpers/profile/fixtures.ts";
 
 const HI: Turn = { type: "user", text: "Hi." };
 const BLOB = Buffer.from([0x89, 0x50, 0xff, 0xfe]);
@@ -99,7 +100,14 @@ async function promptLaidFrom(workspace: string): Promise<string> {
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
   return systemText(
-    example.deriveRequest(sessionWith([]), exampleProfile(), HI, home.paths, {}, "resumed"),
+    example.deriveRequest(
+      sessionWith([]),
+      ownProfile(exampleProfile()),
+      HI,
+      home.paths,
+      {},
+      "resumed",
+    ),
   );
 }
 

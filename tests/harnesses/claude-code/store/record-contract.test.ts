@@ -28,6 +28,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   at,
   edited,
@@ -352,7 +353,7 @@ test("an agent under the workspace's .claude/agents is listed in the derived sys
     const placement = { home, userHome: home, workspace, tree: workspace };
     const request = deriveRequest(
       foreign,
-      profile(),
+      ownProfile(profile()),
       { type: "user", text: "Next." },
       placement,
       fixtureValues(placement),
@@ -623,7 +624,7 @@ test("compaction-tail: the derived compaction request keeps the last response af
     const placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const request = deriveRequest(
       before,
-      profile(),
+      ownProfile(profile()),
       { type: "compact" },
       placement,
       fixtureValues(placement),

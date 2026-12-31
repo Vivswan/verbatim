@@ -51,11 +51,22 @@ export type TokensBeforeCompact = number & { readonly [BEFORE_COMPACT]: true };
  */
 export type SessionWalk = (document: SessionDocument, target: SessionTarget) => UnsupportedField[];
 
-/** The profiles under the model strings a store's writer names from the document it admitted, by string. */
+/** The profiles under the model strings a plug-in names for a document, by string: a store's writer's from the document it admitted, a derive's from `Harness.namedModels`. */
 export type RecordedProfiles = ReadonlyMap<string, Profile>;
 
-/** The read of `RecordedProfiles` under the model strings a store's writer names, bound by the caller to its store and cache; a store composing no request index never asks. */
+/** The read of `RecordedProfiles` under the model strings a plug-in names, bound by the caller to its store and cache; a store composing no request index, or a derive composing under the asked string alone, never asks. */
 export type ProfilesUnder = (models: readonly string[]) => Promise<RecordedProfiles>;
+
+/**
+ * The profiles a request is derived from: `own`, built under the asked string, its slots marked; `named`, by
+ * string, one under each other string `Harness.namedModels` gave for the document, read before the derive runs and
+ * held to its own exactness where the derive composes from it. The build hands none, so a derive composing under
+ * a named string refuses by name there, into that member's gap.
+ */
+export interface RequestProfiles {
+  readonly own: Profile;
+  readonly named: RecordedProfiles;
+}
 
 /**
  * One of a harness's built-in provider identities: its id as the harness's configuration and session store spell
@@ -401,23 +412,42 @@ export interface Harness {
   readonly continuousHistory: ContinuousHistory;
 
   /**
+   * The model strings, beside the one the request is derived under, whose profiles `deriveRequest` composes from
+   * for `turn` on this document in `placement`: a thread resumed under another model names the one its last turn
+   * ran under where the harness composes a request under it before the turn (a compaction under the previous
+   * model, decided on the turn's kind, the home's settings, and the thread's count). The request path reads each
+   * into `RequestProfiles.named` before the derive runs, since the derive is synchronous and starts no fenced
+   * build, which a missing profile needs; the build reads none, and the derive's refusal by name is that member's
+   * gap. A plug-in composing under the asked string alone names none. A request composed under a named string is
+   * held to that profile's exactness for the member it composes, and refuses by name where it is inexact.
+   */
+  namedModels(
+    document: SessionDocument,
+    profile: Profile,
+    turn: Turn,
+    placement: Placement,
+    slots: SlotValues,
+  ): readonly string[];
+
+  /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
    * are read from `placement` by the plug-in's own rules, each from the root the harness reads it under; the sandbox
    * and the CLI pass those directories. The derive starts nothing the placement configures: no hook, MCP server, or
    * plug-in it names runs, and where the request would depend on one's output the plug-in refuses with
    * `ExternalRunError`, naming the file and key, while the documents beside it stay read; `--live` leaves it to the
    * harness; the one program a derive runs is the slot rules' `git rev-parse` over the tree, under no user
-   * configuration (`gitEnvironment`). `profile` arrives as built, its slots marked: the plug-in fills what it
-   * clones (`fillProfile`, with its own `slotSite`) and cuts the structure it regenerates in the marked text, where
-   * no value can spell a boundary, filling the pieces around it (`fillText`, `fillSpliced`). `slots` holds every
-   * value for the request, the rules' answers for the placement with the caller's fixed ones over them (the CLI's
-   * `--date` and `--model`). The derive reads an image's bytes from `document.blobs` by digest, since the wire
-   * carries them inline. `history` says how the harness met the steps that carry none of its rows; a plug-in whose
-   * `continuousHistory` is not derived is handed `resumed` alone.
+   * configuration (`gitEnvironment`). `profiles.own` arrives as built, its slots marked: the plug-in fills what
+   * it clones (`fillProfile`, with its own `slotSite`) and cuts the structure it regenerates in the marked text,
+   * where no value can spell a boundary, filling the pieces around it (`fillText`, `fillSpliced`); `profiles.named`
+   * holds the profile under each other string `namedModels` gave, which a request composed under that string
+   * clones from the same way. `slots` holds every value for the request, the rules' answers for the placement with
+   * the caller's fixed ones over them (the CLI's `--date` and `--model`). The derive reads an image's bytes from
+   * `document.blobs` by digest, since the wire carries them inline. `history` says how the harness met the steps
+   * that carry none of its rows; a plug-in whose `continuousHistory` is not derived is handed `resumed` alone.
    */
   deriveRequest(
     document: SessionDocument,
-    profile: Profile,
+    profiles: RequestProfiles,
     turn: Turn,
     placement: Placement,
     slots: SlotValues,

@@ -19,7 +19,6 @@ import { spanNamer } from "../../../profile/measure/unstable.ts";
 import type {
   LiveRequest,
   LiveRequests,
-  Profile,
   SlotName,
   SlotSites,
   SlotValues,
@@ -38,6 +37,7 @@ import {
 } from "../../../request/records.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
+import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   AGENTS_FILE,
@@ -238,7 +238,7 @@ export function requestOf(
  */
 export function deriveRequest(
   document: SessionDocument,
-  profile: Profile,
+  { own: profile }: RequestProfiles,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,

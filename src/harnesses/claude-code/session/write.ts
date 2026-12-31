@@ -1532,16 +1532,14 @@ export function mainFileRows(
 }
 
 // The model strings the request indexes of the admitted trajectories the write lays out record (each request row's
-// `params.model`), each once in document order: the strings the write asks `profilesUnder` for, each request row
-// composed under its own.
+// `params.model`), in document order: the strings the write asks `profilesUnder` for, which reads each once, each
+// request row composed under its own.
 function recordedModels(trajectories: readonly TrajectoryWithSteps[]): readonly string[] {
-  const models = trajectories.flatMap((trajectory) =>
+  return trajectories.flatMap((trajectory) =>
     sideRowsOf(trajectory).flatMap((row) =>
       row.type === "api-request" ? [(row as ApiRequestRow).params.model] : [],
     ),
   );
-
-  return [...new Set(models)];
 }
 
 /**

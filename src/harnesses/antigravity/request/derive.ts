@@ -29,6 +29,7 @@ import {
 } from "../../../request/records.ts";
 import { joinedText, splitExtras } from "../../../request/util.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   COMPACT_TURN,
@@ -539,7 +540,7 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
  */
 export function deriveRequest(
   document: SessionDocument,
-  profile: Profile,
+  { own: profile }: RequestProfiles,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,

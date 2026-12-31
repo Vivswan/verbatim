@@ -56,7 +56,11 @@ import {
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { ExternalRunError, type SlotProse } from "../../contract/harness/harness.ts";
+import {
+  ExternalRunError,
+  type RequestProfiles,
+  type SlotProse,
+} from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { fieldPath } from "../../contract/walk/paths.ts";
 import {
@@ -2198,7 +2202,7 @@ function compositionOf(inputs: TurnInputs): HistoryComposition {
 
 /**
  * The request the harness would send next for `document`, at `turn`, placed in `placement`, the steps the
- * harness never wrote met as `history` says. `profile` arrives as built, its slots marked, and was built under the
+ * harness never wrote met as `history` says. `profiles.own` arrives as built, its slots marked, and was built under the
  * model string the request names, so its turn body carries the `model` the harness sends for that string, the
  * layout the derive composes in, and the per-turn control; `slots` holds every value for the request, the caller's
  * fixed ones among them, which a resume compares the session's rows against; an image's bytes come from the
@@ -2219,7 +2223,7 @@ function compositionOf(inputs: TurnInputs): HistoryComposition {
  */
 export function deriveRequest(
   document: SessionDocument,
-  profile: Profile,
+  { own: profile }: RequestProfiles,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,

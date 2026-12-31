@@ -57,6 +57,7 @@ import {
   rewrittenRepository,
   SPELLED_ORIGIN,
 } from "../../../helpers/host/git.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
 import { FRESH, PIXEL } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, expectUnwritable, PARENTED_ROOT } from "../harness/refusals.ts";
@@ -1272,8 +1273,8 @@ test("slot values carrying no model fill the profile's model marker with the tra
     env: process.env,
   });
   const named = modelOf(place.document.trajectory);
-  const own = deriveRequest(place.document, PROFILE, turn, placement, values);
-  const fixed = deriveRequest(place.document, PROFILE, turn, placement, {
+  const own = deriveRequest(place.document, ownProfile(PROFILE), turn, placement, values);
+  const fixed = deriveRequest(place.document, ownProfile(PROFILE), turn, placement, {
     ...values,
     model: "other-model",
   });
@@ -1396,7 +1397,7 @@ test("a document naming no model anywhere, with no model slot, is refused by the
     tree: place.workspace,
   };
   expectUnwritable(
-    () => deriveRequest(nameless, PROFILE, { type: "user", text: "x" }, placement, {}),
+    () => deriveRequest(nameless, ownProfile(PROFILE), { type: "user", text: "x" }, placement, {}),
     "agent.model.name",
   );
 });

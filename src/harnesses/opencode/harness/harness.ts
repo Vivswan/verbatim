@@ -49,5 +49,6 @@ export const harness: Harness = {
       "unmeasured; the instructions and the skill listing ride in the system prompt of every request, so the " +
       "two histories may coincide (GAPS continuous-history)",
   },
+  namedModels: () => [],
   deriveRequest,
 };

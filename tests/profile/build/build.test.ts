@@ -249,11 +249,11 @@ function loggedPlugin(refuse: WriterCase["refuse"]): {
         return example.session.write(document, profile, target, async () => new Map());
       },
     },
-    deriveRequest: (document, profile, turn, placement, slots, history) => {
+    deriveRequest: (document, profiles, turn, placement, slots, history) => {
       const id = document.trajectory.trajectories[0]?.trajectory_id;
       derived.push({ id, turn: turn.type, document });
 
-      return example.deriveRequest(document, profile, turn, placement, slots, history);
+      return example.deriveRequest(document, profiles, turn, placement, slots, history);
     },
   };
 
@@ -264,10 +264,10 @@ function loggedPlugin(refuse: WriterCase["refuse"]): {
 function refusingDerive(): Harness {
   return {
     ...example,
-    deriveRequest: (document, profile, turn, placement, slots, history) => {
+    deriveRequest: (document, profiles, turn, placement, slots, history) => {
       if (turn.type === "compact") throw new Error(DERIVE_REFUSAL);
 
-      return example.deriveRequest(document, profile, turn, placement, slots, history);
+      return example.deriveRequest(document, profiles, turn, placement, slots, history);
     },
   };
 }
@@ -290,10 +290,10 @@ function failingFill(): Harness {
           : { at: "body.model", before: "", text: value },
       ];
     },
-    deriveRequest: (document, profile, turn, placement, slots, history) => {
+    deriveRequest: (document, profiles, turn, placement, slots, history) => {
       derived = true;
 
-      return example.deriveRequest(document, profile, turn, placement, slots, history);
+      return example.deriveRequest(document, profiles, turn, placement, slots, history);
     },
   };
 }
@@ -472,8 +472,8 @@ test.concurrent(
   async () => {
     const half: Harness = {
       ...example,
-      deriveRequest: (document, profile, turn, placement, slots, history) => {
-        const derived = example.deriveRequest(document, profile, turn, placement, slots, history);
+      deriveRequest: (document, profiles, turn, placement, slots, history) => {
+        const derived = example.deriveRequest(document, profiles, turn, placement, slots, history);
 
         return history === "continuous"
           ? { ...derived, params: { ...derived.params, max_tokens: 1 } }
@@ -537,8 +537,8 @@ test.concurrent(
   async () => {
     const half: Harness = {
       ...example,
-      deriveRequest: (document, profile, turn, placement, slots, history) => {
-        const derived = example.deriveRequest(document, profile, turn, placement, slots, history);
+      deriveRequest: (document, profiles, turn, placement, slots, history) => {
+        const derived = example.deriveRequest(document, profiles, turn, placement, slots, history);
 
         return history === "resumed"
           ? { ...derived, params: { ...derived.params, max_tokens: 1 } }
@@ -563,8 +563,8 @@ test.concurrent(
   async () => {
     const wrong: Harness = {
       ...example,
-      deriveRequest: (document, profile, turn, placement, slots, history) => {
-        const derived = example.deriveRequest(document, profile, turn, placement, slots, history);
+      deriveRequest: (document, profiles, turn, placement, slots, history) => {
+        const derived = example.deriveRequest(document, profiles, turn, placement, slots, history);
 
         return { ...derived, params: { ...derived.params, max_tokens: 1 } };
       },

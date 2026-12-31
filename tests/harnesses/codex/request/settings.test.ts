@@ -28,6 +28,7 @@ import { structuralDiff } from "../../../../src/profile/measure/diff.ts";
 import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import { PROFILE, readFixtureDocument, withRoot, withSteps } from "../harness/fixtures.ts";
 import {
@@ -1925,7 +1926,7 @@ test("a run table refuses as ExternalRunError from the home's config.toml and fr
       const layerFile = join(placement.tree, ".codex", "config.toml");
       const project = (key: string, level?: string): string =>
         `[projects.${JSON.stringify(key)}]\n${level === undefined ? "" : `trust_level = "${level}"\n`}`;
-      const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+      const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED);
       const quoted = (): string => JSON.stringify(inputOf(derive()));
       const configure = (...lines: string[]): void =>
         writeFileSync(home, ["model_auto_compact_token_limit = 1000000", ...lines, ""].join("\n"));
@@ -2047,13 +2048,15 @@ test("a run table refuses as ExternalRunError from the home's config.toml and fr
         `project_root_markers = [${JSON.stringify(`${claim}/MARK`)}, ".hg"]`,
         project(root, "trusted"),
       );
-      expect(() => deriveRequest(stepless(), PROFILE, GO_ON, claimed, NAMED)).not.toThrow();
+      expect(() =>
+        deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, claimed, NAMED),
+      ).not.toThrow();
       configure(
         `project_root_markers = [${JSON.stringify(`${claim}/MISSING`)}, ".hg"]`,
         project(root, "trusted"),
       );
       expect(
-        refusedRun(() => deriveRequest(stepless(), PROFILE, GO_ON, claimed, NAMED)),
+        refusedRun(() => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, claimed, NAMED)),
       ).toMatchObject({
         file: join(root, ".codex", "config.toml"),
         key: "mcp_servers",
@@ -2072,7 +2075,7 @@ test("a linked worktree's layer takes the main checkout's hooks table, named by 
     const home = join(placement.home, "config.toml");
     const mainFile = join(main, ".codex", "config.toml");
     const layerFile = join(placement.tree, ".codex", "config.toml");
-    const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+    const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED);
     const runOf = (): ExternalRun => refusedRun(derive);
     writeFileSync(
       home,
@@ -2102,7 +2105,7 @@ test("a workspace reached through a link is trusted under its real path, the can
       const link = join(dirname(placement.tree), "link");
       symlinkSync(placement.tree, link);
       const linked = { ...placement, workspace: link, tree: link };
-      const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, linked, NAMED);
+      const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, linked, NAMED);
       const trust = (key: string): void =>
         writeFileSync(
           join(placement.home, "config.toml"),
@@ -2158,7 +2161,7 @@ test("a trusted layer under a laid tree refuses by its claimed path, a trailing 
         `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(claimed)}]\ntrust_level = "trusted"\n`,
       );
       expect(
-        refusedRun(() => deriveRequest(stepless(), PROFILE, GO_ON, laid, NAMED)),
+        refusedRun(() => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, laid, NAMED)),
       ).toMatchObject({
         file: join(claimed, ".codex", "config.toml"),
         key: "mcp_servers",
@@ -2175,7 +2178,7 @@ test("a hooks.json in the home or in a trusted layer refuses as ExternalRunError
     const hooks = JSON.stringify({
       hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
     });
-    const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+    const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED);
     const home = join(placement.home, "hooks.json");
     writeFileSync(
       join(placement.home, "config.toml"),
@@ -2264,7 +2267,7 @@ test("a trusted linked worktree's hooks.json is the main checkout's, the worktre
     const hooks = JSON.stringify({
       hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
     });
-    const derive = () => deriveRequest(stepless(), PROFILE, GO_ON, placement, NAMED);
+    const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED);
     writeFileSync(
       join(placement.home, "config.toml"),
       `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(main)}]\ntrust_level = "trusted"\n`,

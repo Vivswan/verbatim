@@ -52,6 +52,7 @@ import {
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
 import { ancestorDirectories, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import {
   claimedPath,
   type HomePath,
@@ -1365,7 +1366,7 @@ function frameOf(live: Cloned): Frame {
 
 /**
  * The request OpenCode would send for the next turn of a session document.
- * @param profile - the profile as built, its slots marked; the derive fills it for the request
+ * @param profiles - `own` as built, its slots marked; the derive fills it for the request
  * @param placement - the user home and workspace whose instruction files and skills the request quotes
  * @param slots - every value for the request, the caller's fixed ones among them; `model` stands in for the trajectory's
  * @returns the request in the neutral shape, its messages in the parts the model's dialect renders
@@ -1375,7 +1376,7 @@ function frameOf(live: Cloned): Frame {
  */
 export function deriveRequest(
   document: SessionDocument,
-  profile: Profile,
+  { own: profile }: RequestProfiles,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,

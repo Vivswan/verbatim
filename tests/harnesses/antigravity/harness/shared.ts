@@ -36,7 +36,7 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
+import { fixtureProfile, ownProfile } from "../../../helpers/profile/fixtures.ts";
 
 export const FIXTURES = join(import.meta.dir, "../../../fixtures/sessions/antigravity");
 export const CONVERSATION = join(FIXTURES, "conversation.json");
@@ -151,7 +151,7 @@ export async function requestFor(
   const target = { home: placement.home, workspace: placement.workspace };
   const { document: reduced } = await reduceSession(harness, document, profile, target, true);
 
-  return deriveRequest(reduced, profile, turn, placement, values);
+  return deriveRequest(reduced, ownProfile(profile), turn, placement, values);
 }
 
 function withoutRecord<T extends Extensible>(owner: T): T {

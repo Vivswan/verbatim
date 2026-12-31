@@ -4,7 +4,7 @@
 // itself never leaves src/api/, and nothing here remembers the machine between calls: a caller settles once and
 // passes the settled harness to each operation.
 
-import { noop } from "es-toolkit";
+import { noop, uniq } from "es-toolkit";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
@@ -246,9 +246,9 @@ export async function profileFor(
 }
 
 /**
- * The read a store's writer asks for the profiles under the model strings its records name, bound to the settled
- * harness: `own`, the document's own profile, stands for its string, and every other is read or built as
- * `profileFor` does under the same provider.
+ * The read of the profiles under the model strings a plug-in names (a store's writer's from its records, a derive's
+ * from `namedModels`), bound to the settled harness: `own`, the document's own profile, stands for its string, and
+ * every other is read or built once as `profileFor` does under the same provider.
  *
  * @throws as `profileFor` throws, at the first string with no profile stored and no binary to build one
  */
@@ -261,7 +261,7 @@ export function profilesUnder(
 ): ProfilesUnder {
   return async (models) => {
     const recorded = new Map<string, Profile>();
-    for (const model of models) {
+    for (const model of uniq(models)) {
       const profile =
         model === own.model ? own : await profileFor(harness, model, fence, notice, provider);
       recorded.set(model, profile);

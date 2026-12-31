@@ -21,7 +21,7 @@ import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
-import { underProfile } from "../../../helpers/profile/fixtures.ts";
+import { ownProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import {
@@ -109,16 +109,28 @@ test("the full fixture's cli is printed at all three sites with the user-agent's
     const placement = { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: WORKSPACE };
     const turn = { type: "user", text: "And now?" } as const;
     const session = await readSession(FULL_SESSION);
-    const derived = deriveRequest(session, profile(), turn, placement, fixtureValues(placement));
+    const derived = deriveRequest(
+      session,
+      ownProfile(profile()),
+      turn,
+      placement,
+      fixtureValues(placement),
+    );
     const suffixed = deriveRequest(
       session,
-      profileWithAgentSuffix(" example-sdk/1.0.0"),
+      ownProfile(profileWithAgentSuffix(" example-sdk/1.0.0")),
       turn,
       placement,
       fixtureValues(placement),
     );
     const own = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
-    const foreign = deriveRequest(foreignDocument(), profile(), turn, own, fixtureValues(own));
+    const foreign = deriveRequest(
+      foreignDocument(),
+      ownProfile(profile()),
+      turn,
+      own,
+      fixtureValues(own),
+    );
     const setAside = { unstable: { paths: [], namer: harness }, owned: harness.owned };
     expect(sites(derived)).toEqual(["cli", "cli", "cli"]);
     expect(suffixed.headers["user-agent"]).toBe(
@@ -258,7 +270,13 @@ test.each([
         underProfile(fixture),
         true,
       );
-      const derived = deriveRequest(document, fixture, turn, placement, fixtureValues(placement));
+      const derived = deriveRequest(
+        document,
+        ownProfile(fixture),
+        turn,
+        placement,
+        fixtureValues(placement),
+      );
       const first = firstChainRow(await rowsOf<Row>(written.paths[0] ?? ""));
       const variables = await env({
         endpoint: RECORDER,

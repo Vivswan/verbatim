@@ -44,5 +44,6 @@ export const harness: Harness = {
   // The script frames nothing per turn (the history, then the turn; the prompt per request), so the two histories
   // coincide and the build holds the one derive to the probe's turn-N captures under both.
   continuousHistory: { derived: true, run: continuous, history: (_document, asked) => asked },
+  namedModels: () => [],
   deriveRequest,
 };

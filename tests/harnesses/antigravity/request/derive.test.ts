@@ -58,6 +58,7 @@ import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   bareGenericRecord,
@@ -160,7 +161,7 @@ test("the fixture conversation plus one user turn derives the expected request, 
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(fixture, document, placement, gateway);
 
-    const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
     const { tools, ...rest } = normalized(request, placement);
 
     expect(tools).toEqual(profile.tools);
@@ -169,7 +170,13 @@ test("the fixture conversation plus one user turn derives the expected request, 
     const unslotted = filledFor(fixture, document, placement);
     expect(unslotted.values.model).toBe("probe-model");
     expect(
-      deriveRequest(document, unslotted.profile, SAY_HELLO, placement, unslotted.values),
+      deriveRequest(
+        document,
+        ownProfile(unslotted.profile),
+        SAY_HELLO,
+        placement,
+        unslotted.values,
+      ),
     ).toEqual(request);
 
     // agy's cwd and home never end in a separator, so a placement spelled with them, filled and derived as the
@@ -182,7 +189,13 @@ test("the fixture conversation plus one user turn derives the expected request, 
     };
     const slashedFill = filledFor(fixture, document, slashed, gateway);
     expect(
-      deriveRequest(document, slashedFill.profile, SAY_HELLO, slashed, slashedFill.values),
+      deriveRequest(
+        document,
+        ownProfile(slashedFill.profile),
+        SAY_HELLO,
+        slashed,
+        slashedFill.values,
+      ),
     ).toEqual(request);
   });
 });
@@ -200,7 +213,7 @@ test("the skills rebuild at the filesystem root drops the placement's own line a
       const placement = placementIn(dir, true);
       const document = await readTrajectory(fixtureDb(dir));
       const { profile, values } = filledFor(fixture, document, placement);
-      deriveRequest(document, profile, SAY_HELLO, placement, values);
+      deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
     });
     expect(reads.some((spy) => spy.mock.calls.length > 0)).toBe(true);
     for (const spy of reads) spy.mockClear();
@@ -231,7 +244,7 @@ test("the time slots are the local wall clock with offset and UTC seconds, as ag
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(profileFixture(), document, placement);
-    const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
     const texts = JSON.stringify(request.messages);
 
     expect(texts).toMatch(
@@ -250,11 +263,11 @@ test("a placement whose harness home is not its user home is refused by name bef
     const apart = { ...placement, userHome: join(dir, "other") };
     const spelled = { ...placement, userHome: `${placement.home}${sep}.${sep}` };
 
-    expect(() => deriveRequest(document, profile, SAY_HELLO, apart, values)).toThrow(
+    expect(() => deriveRequest(document, ownProfile(profile), SAY_HELLO, apart, values)).toThrow(
       "the harness home must be the user home",
     );
-    expect(deriveRequest(document, profile, SAY_HELLO, spelled, values)).toEqual(
-      deriveRequest(document, profile, SAY_HELLO, placement, values),
+    expect(deriveRequest(document, ownProfile(profile), SAY_HELLO, spelled, values)).toEqual(
+      deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values),
     );
   });
 });
@@ -310,21 +323,25 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
     const uncompacted = { ...profile, request: { ...profile.request, compact: null } };
     const turn = { type: "user", text: "Hi." } as const;
 
-    expect(() => deriveRequest(nameless, profile, turn, placement, {})).toThrow("names no model");
+    expect(() => deriveRequest(nameless, ownProfile(profile), turn, placement, {})).toThrow(
+      "names no model",
+    );
     // A meta-only document is unwritable the way every plug-in says it, with the model given so modelOf is not
     // what finds out: the shared class, so the CLI exits 1 as it does for the other harnesses, not 2.
-    const [noTrajectory] = attempt(() => deriveRequest(none, profile, turn, placement, values));
+    const [noTrajectory] = attempt(() =>
+      deriveRequest(none, ownProfile(profile), turn, placement, values),
+    );
     expect(noTrajectory).toBeInstanceOf(UnwritableDocumentError);
     expect(noTrajectory).toMatchObject({ harness: undefined, path: undefined });
     // A second trajectory, the same record listed twice included, is the walk's to refuse by its path
     // (ONE_CONVERSATION), the derive admitting the document as the writer does.
     const [twoTrajectories] = attempt(() =>
-      deriveRequest(doubled, profile, turn, placement, values),
+      deriveRequest(doubled, ownProfile(profile), turn, placement, values),
     );
     expect(twoTrajectories).toBeInstanceOf(UnsupportedFieldsError);
     expect((twoTrajectories as UnsupportedFieldsError).paths).toEqual(["trajectories[1]"]);
     expect(() =>
-      deriveRequest(document, uncompacted, { type: "compact" }, placement, values),
+      deriveRequest(document, ownProfile(uncompacted), { type: "compact" }, placement, values),
     ).toThrow("no compaction request");
   });
 });
@@ -375,12 +392,18 @@ test("a document naming its model on agent.model alone derives under that name, 
 
     const underRecorded = deriveRequest(
       document,
-      recorded.profile,
+      ownProfile(recorded.profile),
       turn,
       placement,
       recorded.values,
     );
-    const underOther = deriveRequest(document, other.profile, turn, placement, other.values);
+    const underOther = deriveRequest(
+      document,
+      ownProfile(other.profile),
+      turn,
+      placement,
+      other.values,
+    );
 
     expect([recorded.values.model, underRecorded.model]).toEqual([
       "example-model",
@@ -407,7 +430,13 @@ test("the caller's model and date slots win over the trajectory's model and toda
       date: "2030-05-06",
     });
 
-    const request = deriveRequest(document, fixed.profile, SAY_HELLO, placement, fixed.values);
+    const request = deriveRequest(
+      document,
+      ownProfile(fixed.profile),
+      SAY_HELLO,
+      placement,
+      fixed.values,
+    );
     const newTurn = request.messages?.at(-2)?.parts[0];
 
     expect(request.model).toBe("slot-model");
@@ -420,8 +449,13 @@ test("the caller's model and date slots win over the trajectory's model and toda
     for (const date of ["0050-01-01", "0000-02-29"]) {
       const early = filledFor(fixture, document, placement, { date });
       expect(
-        deriveRequest(document, early.profile, SAY_HELLO, placement, early.values).messages?.at(-2)
-          ?.parts[0],
+        deriveRequest(
+          document,
+          ownProfile(early.profile),
+          SAY_HELLO,
+          placement,
+          early.values,
+        ).messages?.at(-2)?.parts[0],
       ).toMatchObject({
         type: "text",
         text: expect.stringContaining(`The current local time is: ${date}T00:00:00`),
@@ -433,14 +467,18 @@ test("the caller's model and date slots win over the trajectory's model and toda
     try {
       const skipped = filledFor(fixture, document, placement, { date: "2011-12-30" });
       expect(() =>
-        deriveRequest(document, skipped.profile, SAY_HELLO, placement, skipped.values),
+        deriveRequest(document, ownProfile(skipped.profile), SAY_HELLO, placement, skipped.values),
       ).toThrow("not a calendar date");
       for (const date of ["2011-12-29", "2011-12-31"]) {
         const around = filledFor(fixture, document, placement, { date });
         expect(
-          deriveRequest(document, around.profile, SAY_HELLO, placement, around.values).messages?.at(
-            -2,
-          )?.parts[0],
+          deriveRequest(
+            document,
+            ownProfile(around.profile),
+            SAY_HELLO,
+            placement,
+            around.values,
+          ).messages?.at(-2)?.parts[0],
         ).toMatchObject({
           type: "text",
           text: expect.stringContaining(`The current local time is: ${date}T00:00:00`),
@@ -452,12 +490,17 @@ test("the caller's model and date slots win over the trajectory's model and toda
       process.env.TZ = "Asia/Tokyo";
       const before = filledFor(fixture, document, placement, { date: "0000-01-01" });
       expect(() =>
-        deriveRequest(document, before.profile, SAY_HELLO, placement, before.values),
+        deriveRequest(document, ownProfile(before.profile), SAY_HELLO, placement, before.values),
       ).toThrow("outside the years 0000 to 9999");
       const first = filledFor(fixture, document, placement, { date: "0000-01-02" });
       expect(
-        deriveRequest(document, first.profile, SAY_HELLO, placement, first.values).messages?.at(-1)
-          ?.parts[0],
+        deriveRequest(
+          document,
+          ownProfile(first.profile),
+          SAY_HELLO,
+          placement,
+          first.values,
+        ).messages?.at(-1)?.parts[0],
       ).toMatchObject({ text: expect.stringContaining("timestamp=0000-01-01T14:41:01Z") });
     } finally {
       process.env.TZ = zone;
@@ -469,7 +512,13 @@ test("the caller's model and date slots win over the trajectory's model and toda
     ] as const) {
       const { profile, values } = filledFor(fixture, document, placement, { date });
       expect(() =>
-        deriveRequest(document, profile, { type: "user", text: "Hi." }, placement, values),
+        deriveRequest(
+          document,
+          ownProfile(profile),
+          { type: "user", text: "Hi." },
+          placement,
+          values,
+        ),
       ).toThrow(refusal);
     }
   });
@@ -497,7 +546,7 @@ test("the settings change is rendered from the profile's first-turn block, the f
     const document = await readTrajectory(fixtureDb(dir));
     const blocks = (subject: Profile, model?: string): string[] => {
       const { profile, values } = filledFor(subject, document, placement, { model });
-      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
 
       return (request.messages ?? []).flatMap((message) =>
         message.parts.flatMap((part) => {
@@ -627,7 +676,7 @@ test("an action that ran without an output derives its call with an empty output
 
     const request = deriveRequest(
       edited,
-      profile,
+      ownProfile(profile),
       { type: "user", text: "Go on." },
       placement,
       values,
@@ -722,7 +771,7 @@ test("a replayed call's result message follows its stored status (GAPS unanswere
       const document = await readTrajectory(path);
       const { profile, values } = filledFor(fixtureProfile, document, placement);
       const messages =
-        deriveRequest(document, profile, SAY_HELLO, placement, values).messages ?? [];
+        deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values).messages ?? [];
 
       return {
         name,
@@ -808,7 +857,7 @@ test("a call's arguments spell as Go marshals them, keys in UTF-8 byte order at 
 
     const request = deriveRequest(
       edited,
-      profile,
+      ownProfile(profile),
       { type: "user", text: "Go on." },
       placement,
       values,
@@ -843,7 +892,13 @@ test("a compaction turn under the context bound sends the whole history, the /co
       date: REQUEST_DATE,
     });
 
-    const request = deriveRequest(document, profile, { type: "compact" }, placement, values);
+    const request = deriveRequest(
+      document,
+      ownProfile(profile),
+      { type: "compact" },
+      placement,
+      values,
+    );
     const texts = (request.messages ?? []).map((message) => message.parts[0]);
 
     expect(texts[0]).toMatchObject({
@@ -931,9 +986,9 @@ test("past the context bound the first user message goes, Continue stands before
       const document = await readTrajectory(path);
       const { profile, values } = filledFor(profileFixtureValue, document, placement);
 
-      return (deriveRequest(document, profile, turn, placement, values).messages ?? []).map(
-        (message) => message.parts[0],
-      );
+      return (
+        deriveRequest(document, ownProfile(profile), turn, placement, values).messages ?? []
+      ).map((message) => message.parts[0]);
     };
 
     // The fixture's first assistant message carries a tool call, so Continue stands in for the dropped request.
@@ -1102,7 +1157,8 @@ test("a compaction turn on a document agy generated no step in derives as a plai
     const { profile, values } = filledFor(profileFixture(), document, placement);
 
     const texts = (
-      deriveRequest(document, profile, { type: "compact" }, placement, values).messages ?? []
+      deriveRequest(document, ownProfile(profile), { type: "compact" }, placement, values)
+        .messages ?? []
     ).map((message) => message.parts[0]);
 
     expect(texts.at(-2)).toMatchObject({
@@ -1129,7 +1185,7 @@ function afterCompaction(document: SessionDocument, placement: Placement, compac
 
   return {
     derive: (turn: Parameters<typeof deriveRequest>[2]) =>
-      deriveRequest(compacted, profile, turn, placement, values),
+      deriveRequest(compacted, ownProfile(profile), turn, placement, values),
   };
 }
 
@@ -1209,7 +1265,7 @@ test("the skills block keeps its shape with one newline before its close, with n
 
     const request = deriveRequest(
       document,
-      profile,
+      ownProfile(profile),
       { type: "user", text: "Hi." },
       placement,
       values,
@@ -1243,7 +1299,7 @@ test("a context summary lists the last ten user requests before the compaction, 
       model: "probe-model",
     });
 
-    const request = deriveRequest(compacted, profile, SAY_HELLO, placement, values);
+    const request = deriveRequest(compacted, ownProfile(profile), SAY_HELLO, placement, values);
     const summary = request.messages?.[0]?.parts[0];
 
     expect(summary).toMatchObject({
@@ -1271,7 +1327,7 @@ test("a context summary leaves the /compact turn out of the request list", async
       model: "probe-model",
     });
 
-    const request = deriveRequest(compacted, profile, SAY_HELLO, placement, values);
+    const request = deriveRequest(compacted, ownProfile(profile), SAY_HELLO, placement, values);
     const summary = request.messages?.[0]?.parts[0];
 
     expect(summary).toMatchObject({
@@ -1299,7 +1355,8 @@ test("a kept checkpoint's context summary lists the requests its record captured
         model: "probe-model",
       });
 
-      return deriveRequest(doc, profile, SAY_HELLO, placement, values).messages?.[0]?.parts[0];
+      return deriveRequest(doc, ownProfile(profile), SAY_HELLO, placement, values).messages?.[0]
+        ?.parts[0];
     };
 
     expect(summaryOf(document)).toMatchObject({
@@ -1339,7 +1396,8 @@ test("a kept checkpoint without a body lists nothing in its context summary, and
         model: "probe-model",
       });
 
-      return deriveRequest(doc, profile, SAY_HELLO, placement, values).messages?.[0]?.parts[0];
+      return deriveRequest(doc, ownProfile(profile), SAY_HELLO, placement, values).messages?.[0]
+        ?.parts[0];
     };
 
     expect(summaryOf(document)).toMatchObject({
@@ -1371,7 +1429,10 @@ test("a user turn that is the compact command, trimmed or with trailing text, de
       model: "probe-model",
     });
     const tail = (text: string) =>
-      (deriveRequest(document, profile, { type: "user", text }, placement, values).messages ?? [])
+      (
+        deriveRequest(document, ownProfile(profile), { type: "user", text }, placement, values)
+          .messages ?? []
+      )
         .slice(-3)
         .map((message) => message.parts[0]);
 
@@ -1405,7 +1466,7 @@ test("a step whose store holds two calls under one id derives one tool call and 
     const document = await readTrajectory(path);
     const { profile, values } = filledFor(profileFixture(), document, placement);
 
-    const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
     const assistant = request.messages?.find((message) => message.role === "assistant");
     const calls = (assistant?.parts ?? []).flatMap((part) =>
       part.type === "tool_call" ? [part.id] : [],
@@ -1448,7 +1509,7 @@ test("a step whose store holds two calls under one id derives one tool call and 
           }),
         ),
       );
-      const sent = deriveRequest(changed, profile, SAY_HELLO, placement, values);
+      const sent = deriveRequest(changed, ownProfile(profile), SAY_HELLO, placement, values);
 
       return (sent.messages?.find((message) => message.role === "assistant")?.parts ?? []).flatMap(
         (part) => (part.type === "tool_call" ? [part.id] : []),
@@ -1496,7 +1557,7 @@ test("a retained result the reader pairs with another action's call is sent with
 
     const request = deriveRequest(
       { ...edited, trajectory: reduced },
-      profile,
+      ownProfile(profile),
       SAY_HELLO,
       placement,
       values,
@@ -1526,8 +1587,8 @@ test("a user step with no start time derives without the local time line, one wi
     const fixture = profileFixture();
     const firstText = (session: SessionDocument): string => {
       const { profile, values } = filledFor(fixture, session, placement);
-      const part = deriveRequest(session, profile, SAY_HELLO, placement, values).messages?.[0]
-        ?.parts[0];
+      const part = deriveRequest(session, ownProfile(profile), SAY_HELLO, placement, values)
+        .messages?.[0]?.parts[0];
 
       return part?.type === "text" ? part.text : "";
     };
@@ -1626,8 +1687,8 @@ test("a kept user step's slash-command items render agy's mentions block after t
       writeConversation(path, conversation);
       const document = await readTrajectory(path);
       const { profile, values } = filledFor(fixtureProfile, document, placement);
-      const part = deriveRequest(document, profile, SAY_HELLO, placement, values).messages?.[0]
-        ?.parts[0];
+      const part = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values)
+        .messages?.[0]?.parts[0];
 
       return (part?.type === "text" ? part.text : "").replaceAll(
         LOCAL_TIME,
@@ -1668,7 +1729,13 @@ test("a kept user step's slash-command items render agy's mentions block after t
     };
     const numberedFill = filledFor(fixtureProfile, renumbered, placement);
     expect(() =>
-      deriveRequest(renumbered, numberedFill.profile, SAY_HELLO, placement, numberedFill.values),
+      deriveRequest(
+        renumbered,
+        ownProfile(numberedFill.profile),
+        SAY_HELLO,
+        placement,
+        numberedFill.values,
+      ),
     ).toThrow(expect.objectContaining(refused));
 
     // The controls: the fixture's text-only step has no block, and the same step edited in ATIF is rendered anew
@@ -1695,8 +1762,8 @@ test("a kept user step's slash-command items render agy's mentions block after t
       },
     };
     const { profile, values } = filledFor(fixtureProfile, changed, placement);
-    const part = deriveRequest(changed, profile, SAY_HELLO, placement, values).messages?.[0]
-      ?.parts[0];
+    const part = deriveRequest(changed, ownProfile(profile), SAY_HELLO, placement, values)
+      .messages?.[0]?.parts[0];
     expect(part?.type === "text" ? part.text : "").toStartWith(
       "<USER_REQUEST>\nEdited.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: ",
     );
@@ -1742,7 +1809,7 @@ test("a session whose rows label the model derives the body's model as the id un
     const derived = (slots: { model?: string }, subject: SessionDocument = document): Request => {
       const { profile, values } = filledFor(fixture, subject, placement, slots);
 
-      return deriveRequest(subject, profile, SAY_HELLO, placement, values);
+      return deriveRequest(subject, ownProfile(profile), SAY_HELLO, placement, values);
     };
 
     // The fixture's two user steps carry no last config, so each prints its change from None (`messages`).
@@ -1762,7 +1829,7 @@ test("a session whose rows label the model derives the body's model as the id un
     const { profile, values } = filledFor(rewritten, plain, placement, {
       model: "gemini-3.1-pro-high",
     });
-    const other = deriveRequest(plain, profile, SAY_HELLO, placement, values);
+    const other = deriveRequest(plain, ownProfile(profile), SAY_HELLO, placement, values);
     expect(other.model).toBe("gemini-3.1-pro-preview");
     expect(settingsChanges(other)).toEqual(["None -> ", "None -> ", " -> gemini-3.1-pro-high"]);
     // An id under a shared label prints that label, as agy does for each id under it.
@@ -1827,7 +1894,7 @@ test("the body's model is the filled profile's, a label resolved to its first id
     const derived = (slots: { model?: string }): Request => {
       const { profile, values } = filledFor(fixture, document, placement, slots);
 
-      return deriveRequest(document, profile, SAY_HELLO, placement, values);
+      return deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
     };
 
     const underLabel = derived({});
@@ -1847,7 +1914,13 @@ test("the body's model is the filled profile's, a label resolved to its first id
     const proDocument = await readTrajectory(proPath);
     const proFilled = filledFor(fixture, proDocument, placement, {});
     expect(
-      deriveRequest(proDocument, proFilled.profile, SAY_HELLO, placement, proFilled.values).model,
+      deriveRequest(
+        proDocument,
+        ownProfile(proFilled.profile),
+        SAY_HELLO,
+        placement,
+        proFilled.values,
+      ).model,
     ).toBe(preview.response);
 
     // A profile built under gemini-3.1-pro-low carries agy's rewrite in its body; the id asked by name keeps it.
@@ -1859,7 +1932,7 @@ test("the body's model is the filled profile's, a label resolved to its first id
     const { profile, values } = filledFor(rewritten, document, placement, {
       model: "gemini-3.1-pro-low",
     });
-    expect(deriveRequest(document, profile, SAY_HELLO, placement, values).model).toBe(
+    expect(deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values).model).toBe(
       preview.response,
     );
 
@@ -1873,11 +1946,17 @@ test("the body's model is the filled profile's, a label resolved to its first id
     ) as Profile;
     const labeled = filledFor(literal, document, placement, { model: preview.name });
     expect(
-      deriveRequest(document, labeled.profile, SAY_HELLO, placement, labeled.values).model,
+      deriveRequest(document, ownProfile(labeled.profile), SAY_HELLO, placement, labeled.values)
+        .model,
     ).toBe(preview.response);
     expect(
-      deriveRequest(document, labeled.profile, { type: "compact" }, placement, labeled.values)
-        .model,
+      deriveRequest(
+        document,
+        ownProfile(labeled.profile),
+        { type: "compact" },
+        placement,
+        labeled.values,
+      ).model,
     ).toBe(preview.response);
   });
 });
@@ -1933,7 +2012,9 @@ test("a conversation that switched gateway models renders each user step's setti
     const changes = (model: string, subject: SessionDocument = document): string[] => {
       const { profile, values } = filledFor(fixtureProfile, subject, placement, { model });
 
-      return settingsChanges(deriveRequest(subject, profile, SAY_HELLO, placement, values));
+      return settingsChanges(
+        deriveRequest(subject, ownProfile(profile), SAY_HELLO, placement, values),
+      );
     };
 
     expect(changes("model-b")).toEqual(["None -> ", " -> model-b"]);
@@ -2046,7 +2127,7 @@ test("a replayed call carries what the profile's own calls carry at its position
     const document = await readTrajectory(fixtureDb(dir));
     const extrasOf = (profileValue: Profile) => {
       const { profile, values } = filledFor(profileValue, document, placement);
-      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
 
       // Every call carries agy's spelling of its arguments under `function`; what rides beside it is the position's.
       return (request.messages ?? [])
@@ -2087,7 +2168,7 @@ test("a replayed call carries what the profile's own calls carry at its position
     );
     const strippedRequest = deriveRequest(
       stripped,
-      strippedProfile,
+      ownProfile(strippedProfile),
       SAY_HELLO,
       placement,
       strippedValues,
@@ -2106,7 +2187,7 @@ test("a replayed call carries what the profile's own calls carry at its position
     // On the wire the signature sits beside the call's id and function, as agy sends it.
     const { profile, values } = filledFor(stamped, document, placement);
     const wire = openaiChat.render(
-      deriveRequest(document, profile, SAY_HELLO, placement, values),
+      deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values),
     ) as { messages: { tool_calls?: { extra_content?: unknown }[] }[] };
     const first = wire.messages.find((message) => message.tool_calls !== undefined);
     expect(first?.tool_calls?.[0]).toMatchObject({
@@ -2143,7 +2224,7 @@ test("under a profile whose compaction body opens with the first user request no
         model: "probe-model",
       });
 
-      return deriveRequest(document, profile, turn, placement, values);
+      return deriveRequest(document, ownProfile(profile), turn, placement, values);
     };
     const texts = (request: Request) => (request.messages ?? []).map((message) => message.parts[0]);
 
@@ -2172,7 +2253,7 @@ test("under a profile whose compaction body opens with the first user request no
     const { profile, values } = filledFor(untrimmed, restarted, placement, {
       model: "probe-model",
     });
-    const plain = deriveRequest(restarted, profile, SAY_HELLO, placement, values);
+    const plain = deriveRequest(restarted, ownProfile(profile), SAY_HELLO, placement, values);
     expect(plain.messages?.[0]?.parts[0]).toMatchObject({
       type: "text",
       text: expect.stringContaining("<USER_REQUEST>\nRead notes.txt"),
@@ -2206,7 +2287,13 @@ test("under a profile whose compaction body opens with the first user request no
     const deriveOf = (document: SessionDocument) => {
       const filled = filledFor(untrimmed, document, placement, { model: "probe-model" });
 
-      return deriveRequest(document, filled.profile, SAY_HELLO, placement, filled.values);
+      return deriveRequest(
+        document,
+        ownProfile(filled.profile),
+        SAY_HELLO,
+        placement,
+        filled.values,
+      );
     };
     expect(() => deriveOf(compacted)).toThrow("reported 95001 input tokens");
     const compactedRestarted = setInUnsafe(
@@ -2338,7 +2425,13 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
     // Whether the derive compacts first: the generation's 95,001 tokens lie past the bound, the checkpoint's 1,200 do not.
     const compactsFirst = (document: SessionDocument): boolean => {
       const filled = filledFor(fixtureProfile, document, placement, { model: "probe-model" });
-      const request = deriveRequest(document, filled.profile, SAY_HELLO, placement, filled.values);
+      const request = deriveRequest(
+        document,
+        ownProfile(filled.profile),
+        SAY_HELLO,
+        placement,
+        filled.values,
+      );
 
       return JSON.stringify(request.messages).includes("ON-DEMAND COMPACTION");
     };
@@ -2439,7 +2532,7 @@ test("a retained gen_metadata row that is not agy's protobuf refuses the derive 
     const { profile, values } = filledFor(fixture, garbage, placement, { model: "probe-model" });
     // The record is the walk's to refuse by path, naming the row (checkedHeader, through generatorRowsDefect), the
     // derive admitting the document first.
-    const derive = () => deriveRequest(garbage, profile, SAY_HELLO, placement, values);
+    const derive = () => deriveRequest(garbage, ownProfile(profile), SAY_HELLO, placement, values);
     expect(derive).toThrow(UnsupportedFieldsError);
     expect(derive).toThrow(/\bgen_metadata row 0 does not decode\b/);
   });
@@ -2460,7 +2553,7 @@ test("a step time that is not RFC 3339 refuses by name, and the turn's time is m
     const derive = () =>
       deriveRequest(
         broken,
-        filled.profile,
+        ownProfile(filled.profile),
         { type: "user", text: "Hi." },
         placement,
         filled.values,
@@ -2472,7 +2565,7 @@ test("a step time that is not RFC 3339 refuses by name, and the turn's time is m
       const dated = filledFor(fixture, document, placement, { date });
       const request = deriveRequest(
         document,
-        dated.profile,
+        ownProfile(dated.profile),
         { type: "user", text: "Hi." },
         placement,
         dated.values,
@@ -2517,7 +2610,7 @@ test("a date slot or step time whose local or UTC year leaves 0000 to 9999, at e
       ) as SessionDocument;
     const derived = (given: SessionDocument, slots: { date?: string } = {}): Request => {
       const filled = filledFor(fixture, given, placement, slots);
-      return deriveRequest(given, filled.profile, SAY_HELLO, placement, filled.values);
+      return deriveRequest(given, ownProfile(filled.profile), SAY_HELLO, placement, filled.values);
     };
     const texts = (request: Request): string => JSON.stringify(request.messages);
 
@@ -2570,11 +2663,23 @@ test("a rule file with no skills block to follow refuses by name, and the compac
     const bare = filledFor(noSkills, document, placement);
 
     expect(() =>
-      deriveRequest(document, bare.profile, { type: "user", text: "Hi." }, placement, bare.values),
+      deriveRequest(
+        document,
+        ownProfile(bare.profile),
+        { type: "user", text: "Hi." },
+        placement,
+        bare.values,
+      ),
     ).toThrow("no skills block");
 
     const { profile, values } = filledFor(fixture, document, placement, { model: "slot-model" });
-    const request = deriveRequest(document, profile, { type: "compact" }, placement, values);
+    const request = deriveRequest(
+      document,
+      ownProfile(profile),
+      { type: "compact" },
+      placement,
+      values,
+    );
     const instruction = request.messages?.at(-1)?.parts[0];
     expect(instruction).toMatchObject({
       type: "text",
@@ -2677,7 +2782,7 @@ test("a call whose result step became a background task replays as the task noti
       ) as SessionDocument;
     const resultOf = (document: SessionDocument, id = "call_1") => {
       const { profile, values } = filledFor(fixtureProfile, document, placement);
-      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
 
       return (request.messages ?? []).flatMap((message) =>
         message.parts.flatMap((part) =>
@@ -2772,8 +2877,8 @@ test("a start finer than a millisecond prints the local time of the second its d
     const lineFor = (start: string): string | undefined => {
       const session = planted(document, ["trajectories", 0, "steps", index, "start_time"], start);
       const { profile, values } = filledFor(fixture, session, placement);
-      const part = deriveRequest(session, profile, SAY_HELLO, placement, values).messages?.[0]
-        ?.parts[0];
+      const part = deriveRequest(session, ownProfile(profile), SAY_HELLO, placement, values)
+        .messages?.[0]?.parts[0];
       const text = part?.type === "text" ? part.text : "";
 
       return /The current local time is: ([^.]+)\./.exec(text)?.[1];
@@ -2813,7 +2918,7 @@ test.each([
     const derived = (placement: Placement): Request => {
       const { profile, values } = filledFor(fixture, document, placement);
 
-      return deriveRequest(document, profile, SAY_HELLO, placement, values);
+      return deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
     };
 
     const control = derived(plain);
@@ -2852,11 +2957,17 @@ test("a model string equal to the probe skill's name lists the skill as the plai
     ) as Profile;
 
     const control = JSON.stringify(
-      normalized(deriveRequest(document, profile, SAY_HELLO, placement, values), placement),
+      normalized(
+        deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values),
+        placement,
+      ),
     );
     const marked = JSON.stringify(
       normalized(
-        deriveRequest(document, planted, SAY_HELLO, placement, { ...values, model: "probe-skill" }),
+        deriveRequest(document, ownProfile(planted), SAY_HELLO, placement, {
+          ...values,
+          model: "probe-skill",
+        }),
         placement,
       ),
     );

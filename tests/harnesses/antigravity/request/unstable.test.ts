@@ -26,6 +26,7 @@ import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Message, Request, ResultPart } from "../../../../src/request/records.ts";
 import type { StampedText } from "../../../../src/request/util.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { filledFor, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
@@ -142,7 +143,13 @@ async function withDerivation(run: (derivation: Derivation) => void): Promise<vo
       derive: (turnText, date) => {
         const { profile: dated, values } = filled(date);
 
-        return deriveRequest(document, dated, { type: "user", text: turnText }, placement, values);
+        return deriveRequest(
+          document,
+          ownProfile(dated),
+          { type: "user", text: turnText },
+          placement,
+          values,
+        );
       },
       remainder: (derived, live) =>
         compareRequests(

@@ -42,6 +42,7 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { asWritten } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import {
@@ -2534,7 +2535,7 @@ test("a turn's effort is the response rows' perTurnEffort where the key is there
       );
 
       const rendered = anthropic.render(
-        deriveRequest(read, controlled, turn, placement, fixtureValues(placement, {})),
+        deriveRequest(read, ownProfile(controlled), turn, placement, fixtureValues(placement, {})),
       ) as JsonObject;
       const controls = (rendered.messages as JsonObject[]).flatMap((message) =>
         message.output_config === undefined ? [] : [message.output_config],

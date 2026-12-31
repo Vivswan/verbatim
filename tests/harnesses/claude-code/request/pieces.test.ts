@@ -29,6 +29,7 @@ import type {
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
@@ -141,7 +142,7 @@ test("the task reminder's count restarts after a task call's row, counting the b
       systemTexts(
         deriveRequest(
           document,
-          profile,
+          ownProfile(profile),
           turn,
           placement,
           fixtureValues(placement, { model: "claude-sonnet-4-5" }),
@@ -782,7 +783,7 @@ test(
       const derived = (document: SessionDocument): Request =>
         deriveRequest(
           document,
-          profile,
+          ownProfile(profile),
           turn,
           placement,
           fixtureValues(placement, {}),

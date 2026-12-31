@@ -65,7 +65,7 @@ import {
   mapStrings,
 } from "../../../../src/shared/json.ts";
 import { result as toolResult } from "../../../helpers/profile/batch.ts";
-import { fixtureProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
+import { fixtureProfile, ownProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { planted } from "../../census/record-contract.ts";
 import { contentViolationsOf, mainSteps, violationsOf } from "../store/invariants.ts";
@@ -929,7 +929,13 @@ export function deriveUnder(
   turn: Turn,
   placement: Placement,
 ): Request {
-  return deriveRequest(document, profile, turn, placement, fixtureValues(placement, {}));
+  return deriveRequest(
+    document,
+    ownProfile(profile),
+    turn,
+    placement,
+    fixtureValues(placement, {}),
+  );
 }
 
 /** `text` written at `file`, the folders above it made. */
@@ -1282,7 +1288,7 @@ export function derive(
 ): Request {
   return deriveRequest(
     document,
-    profile(),
+    ownProfile(profile()),
     turn,
     placement,
     fixtureValues(placement, slots),

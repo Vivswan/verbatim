@@ -38,6 +38,7 @@ import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { DialectName } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   buildStore,
   CHAT_PROFILE,
@@ -127,7 +128,7 @@ export function derive(
     }),
     ...slots,
   };
-  return deriveRequest(document, profile, turn, placement, values);
+  return deriveRequest(document, ownProfile(profile), turn, placement, values);
 }
 
 export function wire(

@@ -20,7 +20,7 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
+import { fixtureProfile, ownProfile } from "../../../helpers/profile/fixtures.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 
@@ -129,7 +129,7 @@ export async function requestFor(
   const target = { home: placement.home, workspace: placement.workspace };
   const { document: reduced } = await reduceSession(harness, document, profile, target, true);
 
-  return deriveRequest(reduced, profile, turn, placement, filled);
+  return deriveRequest(reduced, ownProfile(profile), turn, placement, filled);
 }
 
 /** A trajectory no Codex session wrote: no steps, no kept rollout. */

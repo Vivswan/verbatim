@@ -56,7 +56,11 @@ import {
 import { wire } from "../../../request/util.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
-import { ExternalRunError, type SlotProse } from "../../contract/harness/harness.ts";
+import {
+  ExternalRunError,
+  type RequestProfiles,
+  type SlotProse,
+} from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import { type ContextLine, type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
@@ -1318,7 +1322,7 @@ function configuredPlacement(placement: Placement): ConfiguredPlacement {
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
  * the head names the thread as the body's client metadata does.
  *
- * @param profile - as built, its slots marked; the derive fills it with `slots` and the model it settles
+ * @param profiles - `own` as built, its slots marked; the derive fills it with `slots` and the model it settles
  * @param slots - `model` defaults to the trajectory's, then the last kept turn context's, then the chosen live
  *   body's as sent (a marked leaf filled with the profile's own)
  * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named: the
@@ -1335,7 +1339,7 @@ function configuredPlacement(placement: Placement): ConfiguredPlacement {
  */
 export function deriveRequest(
   document: SessionDocument,
-  profile: Profile,
+  { own: profile }: RequestProfiles,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,

@@ -13,6 +13,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { agentStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   AFTER_COMPACTION_SESSION,
   attributionAgain,
@@ -136,7 +137,7 @@ test("a switch announces the model piece, the never-listed deferred names, the n
 
     const announced = deriveRequest(
       document,
-      switched,
+      ownProfile(switched),
       TURN,
       fixturePlacement,
       fixtureValues(fixturePlacement, {}),
@@ -154,7 +155,7 @@ test("a switch announces the model piece, the never-listed deferred names, the n
     const carried = withRows(document, [DELTA_ROW, NOTE_ROW]);
     const own = deriveRequest(
       carried,
-      underSessionModel(switched),
+      ownProfile(underSessionModel(switched)),
       TURN,
       fixturePlacement,
       fixtureValues(fixturePlacement, {}),
@@ -169,7 +170,7 @@ test("a switch announces the model piece, the never-listed deferred names, the n
       texts(
         deriveRequest(
           listed,
-          switched,
+          ownProfile(switched),
           TURN,
           fixturePlacement,
           fixtureValues(fixturePlacement, {}),
@@ -186,7 +187,7 @@ test("a switch announces the model piece, the never-listed deferred names, the n
       texts(
         deriveRequest(
           noted,
-          switched,
+          ownProfile(switched),
           TURN,
           fixturePlacement,
           fixtureValues(fixturePlacement, {}),
@@ -196,7 +197,7 @@ test("a switch announces the model piece, the never-listed deferred names, the n
 
     const compact = deriveRequest(
       document,
-      switched,
+      ownProfile(switched),
       { type: "compact" },
       fixturePlacement,
       fixtureValues(fixturePlacement, {}),
@@ -209,7 +210,7 @@ test("a switch announces the model piece, the never-listed deferred names, the n
     // `reopening-rows`).
     const reopened = deriveRequest(
       withRowsBeforeCompaction(await readSession(FULL_SESSION), listingRows(SESSION_COMMIT_LINE)),
-      switched,
+      ownProfile(switched),
       TURN,
       fixturePlacement,
       fixtureValues(fixturePlacement, {}),
@@ -328,7 +329,7 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
 
       const request = deriveRequest(
         document,
-        own,
+        ownProfile(own),
         TURN,
         fixturePlacement,
         fixtureValues(fixturePlacement, {}),
@@ -374,7 +375,7 @@ test("a workspace skill the skill_listing row lacks draws the heading and the ad
       texts(
         deriveRequest(
           withRows(document, rows(...contents)),
-          own,
+          ownProfile(own),
           TURN,
           placement,
           fixtureValues(placement, FULL_SLOTS),
@@ -542,7 +543,7 @@ test.each<{ name: string; rows: readonly JsonObject[]; switched: boolean; system
 
     const request = deriveRequest(
       document,
-      switched ? profile : underSessionModel(profile),
+      ownProfile(switched ? profile : underSessionModel(profile)),
       TURN,
       fixturePlacement,
       fixtureValues(fixturePlacement, {}),
@@ -572,7 +573,7 @@ test("under the reminders layout the cut listing and the tools' withdrawal share
 
     const request = deriveRequest(
       document,
-      remindersProfile(SESSION_MODEL),
+      ownProfile(remindersProfile(SESSION_MODEL)),
       TURN,
       fixturePlacement,
       fixtureValues(fixturePlacement, {}),
@@ -611,7 +612,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     expect(() =>
       deriveRequest(
         withRows(document, toolGone),
-        without("deferred"),
+        ownProfile(without("deferred")),
         TURN,
         fixturePlacement,
         values,
@@ -622,7 +623,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     expect(() =>
       deriveRequest(
         withRows(document, typeGone),
-        without("agents"),
+        ownProfile(without("agents")),
         TURN,
         fixturePlacement,
         values,
@@ -637,7 +638,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
       texts(
         deriveRequest(
           withRows(document, [deferredRow(names), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW]),
-          full,
+          ownProfile(full),
           TURN,
           fixturePlacement,
           values,
@@ -659,7 +660,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     const reopened = (rows: readonly JsonObject[]) => () =>
       deriveRequest(
         withRowsBeforeCompaction(compacted, rows),
-        full,
+        ownProfile(full),
         TURN,
         fixturePlacement,
         values,
@@ -674,7 +675,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     // since the boundary makes it the harness's own continuing turn, which withdraws the name in its listing's place.
     const snapshotRow = { type: "prompt_snapshot", systemPrompt: ["A prompt."] };
     const since = (rows: readonly JsonObject[]) => () =>
-      deriveRequest(withRows(compacted, rows), full, TURN, fixturePlacement, values);
+      deriveRequest(withRows(compacted, rows), ownProfile(full), TURN, fixturePlacement, values);
     expect(since(toolGone)).toThrow(
       "this placement lacks (Grep) on the turn after the harness's own compaction",
     );
@@ -688,7 +689,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     // refuses the gone name the same, withdrawing it under a snapshot row alone.
     const answered = await readSession(AFTER_COMPACTION_SESSION);
     const sinceAnswered = (rows: readonly JsonObject[]) => () =>
-      deriveRequest(withRows(answered, rows), full, TURN, fixturePlacement, values);
+      deriveRequest(withRows(answered, rows), ownProfile(full), TURN, fixturePlacement, values);
     expect(sinceAnswered(toolGone)).toThrow(
       "this placement lacks (Grep) on the turn after the harness's own compaction",
     );
@@ -715,7 +716,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     expect(() =>
       deriveRequest(
         withLoaded(withRowsBeforeCompaction(compacted, CARRIED_ROWS), [alpha]),
-        full,
+        ownProfile(full),
         TURN,
         fixturePlacement,
         values,
@@ -764,7 +765,7 @@ test("a loaded MCP tool of a gone server draws the removal notice, names with le
       texts(
         deriveRequest(
           session,
-          full,
+          ownProfile(full),
           TURN,
           fixturePlacement,
           fixtureValues(fixturePlacement, {}),

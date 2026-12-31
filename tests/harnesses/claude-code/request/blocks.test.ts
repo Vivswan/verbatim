@@ -57,6 +57,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/s
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
 import { gitEnv, scratchRepositories } from "../../../helpers/host/git.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
   answeredForeign,
@@ -344,7 +345,7 @@ test("an OS version other than the snapshot's draws the whole environment piece 
       "os-version": "Linux 7.0.0-example",
     });
 
-    expect(tail(deriveRequest(document, marked, TURN, moved, slots)).system).toEqual([
+    expect(tail(deriveRequest(document, ownProfile(marked), TURN, moved, slots)).system).toEqual([
       ENVIRONMENT_PIECE("bash", "linux").replace("Linux 6.6.0-example", "Linux 7.0.0-example"),
     ]);
     expect(tail(derivedAt(document, here))).toEqual({

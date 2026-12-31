@@ -22,6 +22,7 @@ import type { LiveRequest, Profile } from "../../../../src/profile/store/records
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   at,
   edited,
@@ -188,7 +189,7 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const { profile, values } = filledFor(fixture, document, placement);
     const derived = deriveRequest(
       document,
-      profile,
+      ownProfile(profile),
       { type: "user", text: "Say hello." },
       placement,
       values,

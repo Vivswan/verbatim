@@ -74,6 +74,7 @@ import { documentRead } from "../../helpers/atif/stream.ts";
 import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { exampleBinary } from "../../helpers/profile/example.ts";
+import { ownProfile } from "../../helpers/profile/fixtures.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
 import { CLAIM, failedAs, measuredClaim } from "./fixtures.ts";
 
@@ -133,7 +134,9 @@ test("a user turn, its text opening with a dash: one scripted request in request
     expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     const [request] = await scriptedRequests(run.requestsLog);
     expect(request).toEqual(
-      withoutOrigins(deriveRequest(sessionWith([]), PROFILE, HELLO, sandboxPlacement(sandbox), {})),
+      withoutOrigins(
+        deriveRequest(sessionWith([]), ownProfile(PROFILE), HELLO, sandboxPlacement(sandbox), {}),
+      ),
     );
     expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
     expect((await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps).toEqual([
@@ -188,7 +191,13 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
   };
   expect(await scriptedRequests(run.requestsLog)).toEqual([
     withoutOrigins(
-      deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, sandboxPlacement(sandbox), {}),
+      deriveRequest(
+        sessionWith([]),
+        ownProfile(PROFILE),
+        NOTES_QUESTION,
+        sandboxPlacement(sandbox),
+        {},
+      ),
     ),
     requestOf(midway, framing, undefined, MODEL),
   ]);
@@ -224,7 +233,9 @@ test("a compaction turn: the request ends in the compaction prompt and the reply
   expect(run.exitCode).toBe(0);
   const [request] = await scriptedRequests(run.requestsLog);
   expect(request).toEqual(
-    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, COMPACT, sandboxPlacement(sandbox), {})),
+    withoutOrigins(
+      deriveRequest(sessionWith([]), ownProfile(PROFILE), COMPACT, sandboxPlacement(sandbox), {}),
+    ),
   );
   expect(request?.messages?.at(-1)).toEqual({
     role: "user",
@@ -663,7 +674,13 @@ test(CLAIMED, async () => {
   expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
   expect(request).toEqual(
     withoutOrigins(
-      deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, sandboxPlacement(sandbox), {}),
+      deriveRequest(
+        sessionWith([]),
+        ownProfile(PROFILE),
+        NOTES_QUESTION,
+        sandboxPlacement(sandbox),
+        {},
+      ),
     ),
   );
   const steps = (await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps ?? [];

@@ -5,7 +5,11 @@
 // and the pins bump moves, so a cache planted from one serves `<name>@<verified>`.
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { Harness, ProfilesUnder } from "../../../src/harnesses/contract/harness/harness.ts";
+import type {
+  Harness,
+  ProfilesUnder,
+  RequestProfiles,
+} from "../../../src/harnesses/contract/harness/harness.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
@@ -38,6 +42,11 @@ export function authoredProfilePaths(root: string, name: string): string[] {
 /** The read answering `profile` under every model string a writer asks for: what a single-string session's writer composes its whole index under. */
 export function underProfile(profile: Profile): ProfilesUnder {
   return async (models) => new Map(models.map((model) => [model, profile]));
+}
+
+/** The profiles of a request derived under `profile` alone: the own one and no named one, what a plug-in composing under the asked string reads. */
+export function ownProfile(profile: Profile): RequestProfiles {
+  return { own: profile, named: new Map() };
 }
 
 /** The plug-in's fixture profile under the current digests: the example's built, every other's authored file. */

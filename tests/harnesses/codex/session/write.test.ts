@@ -47,6 +47,7 @@ import {
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { compact } from "../../../../src/request/util.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   expectReadsBackAs,
@@ -1010,7 +1011,7 @@ test("a retained custom call whose input is no string is refused by the walk bef
     })),
   );
 
-  const derive = () => deriveRequest(edited, PROFILE, NEXT_TURN, PLACEMENT, RECORDED);
+  const derive = () => deriveRequest(edited, ownProfile(PROFILE), NEXT_TURN, PLACEMENT, RECORDED);
   expect(derive).toThrow(UnsupportedFieldsError);
   expect(derive).toThrow(`steps[3].actions: ${NOTHING_LEFT} (actions[0]: ${NO_CUSTOM_INPUT})`);
 });

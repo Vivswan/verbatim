@@ -46,5 +46,6 @@ export const harness: Harness = {
     derived: false,
     why: "no build has driven one continuous process of this harness, so what its later turns carry is unmeasured; a resumed turn carries the server-restart notice and the resume's framing of the first turn (GAPS continuous-history)",
   },
+  namedModels: () => [],
   deriveRequest,
 };

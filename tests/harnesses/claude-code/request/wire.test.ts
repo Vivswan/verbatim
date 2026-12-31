@@ -51,6 +51,7 @@ import type { SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
@@ -1232,7 +1233,7 @@ test("a reminders-layout profile opens a document from elsewhere as wrapped bloc
 
     const nine = deriveRequest(
       conversation(8),
-      remindersProfile("claude-sonnet-4-5"),
+      ownProfile(remindersProfile("claude-sonnet-4-5")),
       turn,
       placement,
       fixtureValues(placement, { model: "claude-sonnet-4-5" }),
@@ -1259,7 +1260,7 @@ test("a reminders-layout profile opens a document from elsewhere as wrapped bloc
 
     const ten = deriveRequest(
       conversation(9),
-      remindersProfile("claude-sonnet-4-5"),
+      ownProfile(remindersProfile("claude-sonnet-4-5")),
       turn,
       placement,
       fixtureValues(placement, { model: "claude-sonnet-4-5" }),
@@ -1340,7 +1341,7 @@ test("a session read from several-block rows, and the one `to` writes from it, d
     const derive = (document: SessionDocument) =>
       deriveRequest(
         document,
-        own,
+        ownProfile(own),
         TURN,
         placement,
         fixtureValues(placement, { model: ROWS_MODEL }),
@@ -1388,7 +1389,7 @@ test("a text after a result the boundary preserves derives after the compaction,
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
@@ -1422,7 +1423,7 @@ test("a text after a result the boundary does not preserve stays behind with it 
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
@@ -1458,7 +1459,7 @@ test("a result whose content the harness left out derives with no parts, as the 
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     const partsOf = (document: SessionDocument) =>
       (derive(document).messages ?? [])
         .flatMap((message) => message.parts)
@@ -1488,7 +1489,7 @@ test("a fresh result with an empty output derives an empty list before writing a
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     const partsOf = (document: SessionDocument) =>
       (derive(document).messages ?? [])
         .flatMap((message) => message.parts)
@@ -1532,7 +1533,7 @@ test("the own-rows session derives as the harness resumes it: the flagged row dr
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     const read = await readSession(OWN_ROWS_SESSION);
     const cut = (count: number): SessionDocument =>
       edited(read, ["trajectories", 0, "steps"], (steps: readonly Step[]) => steps.slice(0, count));
@@ -1604,7 +1605,7 @@ test("the derive answers a call with the first result row in the file for it: th
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     const forked = await readSession(FORKED_SESSION);
     const sent = derive(forked);
     expect(resultMessages(sent)).toEqual([["toolu_701", "toolu_702"], ["toolu_703"]]);
@@ -1642,7 +1643,7 @@ test("the first result row in the written file answers its call: a carried row's
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
     const chain = (over: Record<string, unknown>): Row =>
       ({
@@ -1848,7 +1849,7 @@ test("a response whose text follows its calls derives with the text first, as th
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
     // Each assistant message's parts: a call as its id, any other part as its kind.
     const responseParts = (request: Request) =>
       (request.messages ?? [])
@@ -2027,7 +2028,7 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
     };
     const derived = deriveRequest(
       document,
-      profile(),
+      ownProfile(profile()),
       { type: "user", text: "Next." },
       placement,
       fixtureValues(placement, {}),
