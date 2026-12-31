@@ -5,13 +5,15 @@
 // path derived from it (a memory file under its slug) is laid for that path. Disposed whole, and removed too when
 // laying fails.
 
-import { existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { Placement } from "../../harnesses/contract/records.ts";
-import { within } from "../../shared/fs.ts";
+import { isMissing, within } from "../../shared/fs.ts";
 import { type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
 import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";
+import { listedThenMissing } from "./util.ts";
 
 const ROOT_PREFIX = "verbatim-sandbox-";
 const OS_HOME_DIR = "home";
@@ -92,9 +94,22 @@ function targetOf(paths: SandboxPaths, entry: Laid): string {
   return target;
 }
 
+// The source's bytes at `target`, read through a link on the way and to the end: node's copyFile moves what the
+// source's size says, and a file the kernel reports at size zero (one under /proc) holds text. A source missing
+// since the walk listed it is refused by that path, never passed over.
+async function copyFrom(from: string, target: string): Promise<void> {
+  try {
+    await pipeline(createReadStream(from), createWriteStream(target));
+  } catch (error) {
+    if (isMissing(error)) throw listedThenMissing(error, from);
+
+    throw error;
+  }
+}
+
 // A later entry at a path replaces a file or a link laid there before, whatever kind each is, so the last one laid
 // wins as the layout orders them; a link is made as given and never followed here; a file gets its mode after the
-// write, since the umask would take bits from one written with it.
+// write, since the umask would take bits from one written with it, and a copy its own, not its source's.
 async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void> {
   for (const entry of entries) {
     const target = targetOf(paths, entry);
@@ -110,7 +125,11 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
       continue;
     }
 
-    await writeFile(target, entry.bytes);
+    if (entry.kind === "copy") {
+      await copyFrom(entry.from, target);
+    } else {
+      await writeFile(target, entry.bytes);
+    }
     await chmod(target, entry.mode);
   }
 }
@@ -122,8 +141,9 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
  * @param homeUnder - the plug-in's rule for the harness home under an user home
  * @param files - the entries to lay, given the placement as the run has it
  * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
- * @throws {Error} a default harness home is not under the user home, a placement file's path escapes its root, or the
- *   tree or the runtime directory could not be made; nothing is left behind
+ * @throws {Error} a default harness home is not under the user home, a placement file's path escapes its root, a
+ *   copy's source is gone since the walk listed it, or the tree or the runtime directory could not be made; nothing
+ *   is left behind
  */
 export async function makeHome(
   layout: HomeLayout,

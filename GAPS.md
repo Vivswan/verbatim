@@ -42,6 +42,8 @@ Across harnesses, a version that is not installed is fetched once into the cache
 
 Across harnesses, a workspace inside a repository (a `.git` above it, none at it) is refused by name in every `request` mode: the fence lays the tree alone, so a fenced run has no repository where a derive finds one above (opencode's project id, codex's and antigravity's instruction walks); carrying the parent is unbuilt, as is git in the container's image, which measures no repository workspace.
 
+Across harnesses, a live run lays the claimed workspace and each listed home path by a walk that copies nothing until every tree is walked, at most the entries per tree src/sandbox/process/placement.ts declares; a tree past that count, a link out of it leading back to a directory above, an entry gone when read, or a name outside UTF-8 is refused; binding the real tree read-only is unbuilt.
+
 Across harnesses, a profile records two digests and serves derived under the same two: the probe digest, over the suites, their trajectories, and the slot rules; the rules digest, over the sources the derived request follows, the plug-in's request/, session/, and store/ folders and the dialect renderers under src/request/. launch/ shapes the live run alone and stays out.
 
 Across harnesses, a stored profile under another digest is refused naming which changed, or rebuilt on first use with the binary installed, and `profile check` lists the moved digest as drift by its field's name.

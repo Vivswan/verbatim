@@ -4,8 +4,10 @@
 // still ran.
 import { expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -18,6 +20,21 @@ import { laidText, type ProbeFile } from "../../../src/profile/probe/runner/reco
 import { makeHome, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
+
+const HOME_MODULE = import.meta.resolve("../../../src/sandbox/process/home.ts");
+// Run under node: the module at argv[1] lays one copy of the file at argv[2] into a scratch tree under TMPDIR and
+// writes the laid bytes to stdout, then removes the tree.
+const COPY_UNDER_NODE = `
+  import { readFileSync } from "node:fs";
+  import { join } from "node:path";
+  const { makeHome } = await import(process.argv[1]);
+  const from = process.argv[2];
+  const home = await makeHome("default", (userHome) => join(userHome, ".harness"), () => [
+    { kind: "copy", root: "workspace", path: "platform.txt", from, mode: 0o644 },
+  ]);
+  process.stdout.write(readFileSync(join(home.paths.workspace, "platform.txt")));
+  await home[Symbol.asyncDispose]();
+`;
 
 const TEXTS: readonly ProbeFile[] = [
   { root: "workspace", path: "AGENTS.md", text: "Keep answers short.\n" },
@@ -69,10 +86,15 @@ test("placement files land under the root each names, the harness home under the
 // A file written with no mode lost its executable bit, and one written as text lost bytes that are no UTF-8; a
 // link is what a caller's tree has where a harness's own walk tells a link from a file. An empty directory is laid
 // as its own entry, under parents nothing else lays too, since one made only by what lay under it went missing and
-// a link to it dangled; a read-only file is laid writable by its owner.
-test("a laid file is written as its bytes with its mode, a laid link as the link, which a read follows, and a laid directory empty, nested under a home path or behind a link alike", async () => {
+// a link to it dangled; a read-only file is laid writable by its owner. A copy carries the mode the walk gave it,
+// not its source's, since the walk makes a read-only file writable by its owner.
+test("a laid file is written as its bytes with its mode, a laid copy as its source's bytes with the mode given, a laid link as the link, which a read follows, and a laid directory empty, nested under a home path or behind a link alike", async () => {
   using tmp = tmpdirScope("verbatim-home-test-");
   const blob = Buffer.from([0x89, 0x50, 0xff, 0xfe]);
+  const source = join(tmp.path, "sources", "notes.md");
+  mkdirSync(dirname(source));
+  writeFileSync(source, "copied\n");
+  chmodSync(source, 0o444);
   const laid: readonly Laid[] = [
     {
       kind: "file",
@@ -89,6 +111,7 @@ test("a laid file is written as its bytes with its mode, a laid link as the link
       bytes: Buffer.from("x\n"),
       mode: 0o644,
     },
+    { kind: "copy", root: "workspace", path: "docs/notes.md", from: source, mode: 0o644 },
     { kind: "link", root: "workspace", path: "CLAUDE.md", link: "AGENTS.md" },
     { kind: "link", root: "workspace", path: "alias", link: "empty" },
     { kind: "directory", root: "workspace", path: "empty" },
@@ -101,12 +124,56 @@ test("a laid file is written as its bytes with its mode, a laid link as the link
   expect(statSync(join(home.paths.workspace, "bin", "run")).mode & 0o777).toBe(0o755);
   expect(readFileSync(join(home.paths.workspace, "blob.bin"))).toEqual(blob);
   expect(statSync(join(home.paths.workspace, "blob.bin")).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(home.paths.workspace, "docs", "notes.md"), "utf8")).toBe("copied\n");
+  expect(statSync(join(home.paths.workspace, "docs", "notes.md")).mode & 0o777).toBe(0o644);
   expect(readlinkSync(join(home.paths.workspace, "CLAUDE.md"))).toBe("AGENTS.md");
   expect(readFileSync(join(home.paths.workspace, "CLAUDE.md"), "utf8")).toBe("rules\n");
   expect(readdirSync(join(home.paths.workspace, "empty"))).toEqual([]);
   expect(statSync(join(home.paths.workspace, "alias")).isDirectory()).toBe(true);
   expect(readdirSync(join(home.paths.userHome, ".agents", "skills"))).toEqual([]);
   await home[Symbol.asyncDispose]();
+  expect(tmp.leftovers()).toEqual(["sources"]);
+});
+
+// A copy's source gone between the walk and the lay is the tree changing under the run: refused by the path the
+// walk named, never read around, and the temp tree goes with it, the runtime directory included.
+test("a laid copy whose source is gone is refused by its path and nothing is left behind", async () => {
+  using tmp = tmpdirScope("verbatim-home-test-");
+  const gone = join(tmp.path, "gone.md");
+  const laid: readonly Laid[] = [
+    laidText({ root: "workspace", path: "AGENTS.md", text: "rules\n" }),
+    { kind: "copy", root: "workspace", path: "gone.md", from: gone, mode: 0o644 },
+  ];
+
+  await expect(
+    withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
+      makeHome("default", configDirUnder, () => laid),
+    ),
+  ).rejects.toThrow(`${gone} is gone: the tree changed since the walk listed it`);
+  expect(tmp.leftovers()).toEqual([]);
+});
+
+// The shipped runtime is node, whose copyFile moves what the source's size says and nothing of a file reporting
+// zero (one under /proc), so a workspace link to such a file landed empty; bun's copy reads to the end, so the
+// fact is measured under node, where the sandbox lays its tree. The child's runtime directory is pointed into the
+// scope too, so the scope's leftovers cover it.
+test("under node, a laid copy of a file whose size reads zero lands with the text its source gives", async () => {
+  using tmp = tmpdirScope("verbatim-home-test-");
+  const source = "/proc/version";
+  const text = readFileSync(source);
+  expect(text.byteLength).toBeGreaterThan(0);
+  expect(statSync(source).size).toBe(0);
+
+  const child = Bun.spawnSync(
+    ["node", "--input-type=module", "-e", COPY_UNDER_NODE, HOME_MODULE, source],
+    { env: { ...process.env, TMPDIR: tmp.path, XDG_RUNTIME_DIR: tmp.path } },
+  );
+
+  expect([child.exitCode, child.stderr.toString()]).toEqual([
+    0,
+    expect.not.stringContaining("Error"),
+  ]);
+  expect(child.stdout).toEqual(text);
   expect(tmp.leftovers()).toEqual([]);
 });
 

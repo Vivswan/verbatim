@@ -31,6 +31,13 @@ export interface LaidFile extends PlacementPath {
   readonly mode: number;
 }
 
+/** A file of the caller's placement laid under a root: the path it is copied from when the tree is made, and the permission bits it gets; nothing of it is read before every tree is walked. */
+export interface LaidCopy extends PlacementPath {
+  readonly kind: "copy";
+  readonly from: string;
+  readonly mode: number;
+}
+
 /** A symlink laid under a root of the placement: its text, relative to its own directory, since its target is laid too. */
 export interface LaidLink extends PlacementPath {
   readonly kind: "link";
@@ -42,8 +49,8 @@ export interface LaidDirectory extends PlacementPath {
   readonly kind: "directory";
 }
 
-/** One path the sandbox lays before the harness starts: a file, a symlink, or an empty directory. */
-export type Laid = LaidFile | LaidLink | LaidDirectory;
+/** One path the sandbox lays before the harness starts: a file's bytes, a copy of a caller's file, a symlink, or an empty directory. */
+export type Laid = LaidFile | LaidCopy | LaidLink | LaidDirectory;
 
 /** What a sandbox runs under a fence already picked. */
 export interface PickedSandboxOptions {

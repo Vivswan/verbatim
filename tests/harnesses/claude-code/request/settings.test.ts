@@ -1359,10 +1359,10 @@ test("the betas switch refuses naming the user settings file, the one the live p
     });
     expect(laid).toContainEqual(
       expect.objectContaining({
-        kind: "file",
+        kind: "copy",
         root: "home",
         path: "settings.json",
-        bytes: Buffer.from(JSON.stringify(env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" }))),
+        from: files.user,
       }),
     );
     set(files.user, env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "0" }));

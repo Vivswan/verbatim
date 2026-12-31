@@ -129,6 +129,18 @@ export function firstLine(text: string): string {
   return text.split("\n").find((line) => line.trim() !== "") ?? "";
 }
 
+/**
+ * The refusal of a path a listing named and a later read found missing, `error` being that read's ENOENT: by the
+ * path the error names (the entry a stat lost, the directory a listing lost), else `listed`. The tree changed under
+ * the run, so nothing laid from it is trusted.
+ */
+export function listedThenMissing(error: unknown, listed: string): Error {
+  const named = error instanceof Error && "path" in error ? error.path : undefined;
+  const path = typeof named === "string" ? named : listed;
+
+  return new Error(`${path} is gone: the tree changed since the walk listed it`);
+}
+
 function argvOf(argv: readonly string[], caller: string): [string, string[]] {
   const [command, ...args] = argv;
   if (command === undefined) throw new Error(`${caller}: empty argv`);
