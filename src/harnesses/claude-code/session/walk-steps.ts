@@ -390,12 +390,12 @@ function checkData(
 
 /**
  * What a part is judged against: the step's calls and the ones its markers already named (a marker names one),
- * and the document's blobs (a media part names one).
+ * and the walk (a media part names one of its blobs; a part's extras are judged against its drops).
  */
 interface PartContext {
   readonly actions: readonly Action[];
   readonly named: ReadonlySet<string>;
-  readonly blobs: Blobs;
+  readonly walk: Walk;
 }
 
 // The part by its block's rule: its keys outside the table, or whole where the Messages API has no block for it.
@@ -403,7 +403,7 @@ function checkPartKind(
   out: Out,
   part: ContentPart,
   at: readonly FieldKey[],
-  { actions, named, blobs }: PartContext,
+  { actions, named, walk }: PartContext,
 ): boolean {
   if (part.type === "text") {
     refuseKeys(out, part, KEPT.text, at, NO_FIELD);
@@ -416,7 +416,7 @@ function checkPartKind(
     refuseKeys(out, part, KEPT.reasoning, at, NO_FIELD);
     refuseKeys(out, part.reasoning, KEPT.reasoningContent, [...at, "reasoning"], NO_FIELD);
   } else if (part.type === "image" || part.type === "document") {
-    return checkMedia(out, part, at, blobs);
+    return checkMedia(out, part, at, walk.blobs);
   } else if (part.type === "action") {
     return checkMarker(out, part, actions, named, at);
   } else if (part.type === "data") {
@@ -504,45 +504,74 @@ function checkPart(
   context: PartContext,
 ): boolean {
   const { own, stands, payload } = partStanding(part, at, context);
+  if (payload) checkPartPayload(own, part, at, context.walk);
   out.push(...own);
-  if (payload) checkPartPayload(out, part, at, false);
 
   return stands;
 }
 
+// A record of a part's payload the pass's drops leave with no key is named whole for `why`, with what took each
+// key, so the walk settles in one pass: the reader writes no empty extras and no empty source extras
+// (store/parts.ts). Nothing where a key stays, an emptied record under it included, or the record is named already.
+function refuseEmptied(
+  out: Out,
+  record: JsonObject,
+  at: readonly FieldKey[],
+  why: string,
+  walk: Walk,
+): void {
+  const gone = goneOf(out, walk);
+  if (gone(at) || !Object.keys(record).every((key) => gone([...at, key]))) return;
+
+  // Every key is gone at its own path (the guard above), so its reasons are here or in the faults.
+  const taken = Object.keys(record).flatMap((key) => {
+    const path = fieldPath(...at, key);
+    const fault = walk.faults.get(path);
+    const reasons = out.filter((field) => field.path === path).map((field) => field.why);
+
+    return [...reasons, ...(fault === undefined ? [] : [fault])].map(
+      (reason) => `${fieldPath(key)}: ${reason}`,
+    );
+  });
+  refuseWhole(out, at, `${why} (${taken.join("; ")})`);
+}
+
 // A part's extras against what its block gives back (PART_PAYLOADS): empty extras (which the reader never
 // writes), extras a row rendering the text as a bare string drops whole (`asString`), and under the extras a field
-// the writer builds from the part, each by its path.
+// the writer builds from the part, each by its path; extras the drops leave with no key are empty extras too.
 function checkPartPayload(
   out: Out,
   part: ContentPart,
   at: readonly FieldKey[],
+  walk: Walk,
   asString = false,
 ): void {
   const { built } = PART_PAYLOADS[part.type];
-  const payloadAt = [...at, "extensions", NAMESPACE];
+  const extrasAt = [...at, "extensions", NAMESPACE, "extras"];
   const extras = ownPayloadOf(part)?.extras;
   if (!isJsonObject(extras)) return;
   if (asString) {
-    refuseField(out, [...payloadAt, "extras"], STRING_FRAGMENT);
+    refuseField(out, extrasAt, STRING_FRAGMENT);
     return;
   }
   if (isEmptyObject(extras)) {
-    refuseField(out, [...payloadAt, "extras"], EMPTY_EXTRAS);
+    refuseField(out, extrasAt, EMPTY_EXTRAS);
     return;
   }
 
-  checkBuiltExtras(out, part, extras, [...payloadAt, "extras"], built);
+  checkBuiltExtras(out, part, extras, extrasAt, built, walk);
+  refuseEmptied(out, extras, extrasAt, EMPTY_EXTRAS, walk);
 }
 
 // The extras fields the writer builds from the part: the kind's own (`built`), a text's type other than text, and
-// a media source's type, media type, and data.
+// a media source's type, media type, and data; a source the drops leave with no key goes whole (refuseEmptied).
 function checkBuiltExtras(
   out: Out,
   part: ContentPart,
   extras: JsonObject,
   at: readonly FieldKey[],
   built: readonly string[],
+  walk: Walk,
 ): void {
   // A text's extras without the block's type, or with another, go whole: what would be left lacks it too.
   if (part.type === "text" && extras.type !== "text") {
@@ -564,6 +593,7 @@ function checkBuiltExtras(
   for (const key of BUILT_KEYS.source) {
     if (source[key] !== undefined) refuseField(out, [...at, "source", key], BUILT_KEY);
   }
+  refuseEmptied(out, source, [...at, "source"], SOURCE_EXTRAS, walk);
 }
 
 // A text's injected mark comes back only where the row carries one: a system step's row gives its parts its own
@@ -624,14 +654,14 @@ function resultLineFault(
 
 // The parts of a call's output that stand: a marker read out of a tool_result goes whole, the rest go by their
 // block's rule. An output none of whose parts stands goes whole with the shared fold, leaving a call without one.
-function standingOutput(out: Out, action: Action, at: readonly FieldKey[], blobs: Blobs): number {
+function standingOutput(out: Out, action: Action, at: readonly FieldKey[], walk: Walk): number {
   const output: readonly ContentPart[] = action.output ?? [];
   const standing: number[] = [];
   for (const [index, part] of output.entries()) {
     if (part.type === "action") {
       refuseField(out, [...at, "output", index], OUTPUT_MARKER);
     } else if (
-      checkPart(out, part, [...at, "output", index], { actions: [], named: new Set(), blobs })
+      checkPart(out, part, [...at, "output", index], { actions: [], named: new Set(), walk })
     ) {
       standing.push(index);
     }
@@ -661,7 +691,7 @@ function checkAction(
   // An output every part of which goes is folded away, the call then unanswered and its record never written: no
   // rule of a written row holds that record, which goes by its path rather than in silence; an output given empty
   // is an empty result row, written as any.
-  const standing = standingOutput(out, action, at, walk.blobs);
+  const standing = standingOutput(out, action, at, walk);
   const answered = action.output !== undefined && (action.output.length === 0 || standing > 0);
   if (!answered) {
     for (const key of RESULT_FIELDS) {
@@ -936,7 +966,7 @@ function slotted(
   slot: FragmentSlot | undefined,
   walk: Walk,
 ): StandingPart {
-  if (judged.payload) checkPartPayload(judged.own, part, partAt, slot?.form === "string");
+  if (judged.payload) checkPartPayload(judged.own, part, partAt, walk, slot?.form === "string");
   if (
     slot?.form === "block" &&
     part.type === "text" &&
@@ -961,7 +991,7 @@ function judgedBySlot(
   const parts = step.content ?? [];
   const judged: StandingPart[] = parts.map((part, index) => ({
     index,
-    ...turnPartStanding(step, part, [...contentAt, index], walk.blobs),
+    ...turnPartStanding(step, part, [...contentAt, index], walk),
   }));
   const first = judged.filter(({ stands }) => stands);
   const fits = fitsFragments(
@@ -1086,7 +1116,7 @@ function checkTurnContent(
     step,
     [...parts.keys()],
     at,
-    walk.blobs,
+    walk,
     !tailed && !synthetic,
     notice,
   );
@@ -1141,14 +1171,14 @@ export function judgedParts(
   step: Step,
   checked: readonly number[],
   at: readonly FieldKey[],
-  blobs: Blobs,
+  walk: Walk,
   opening: boolean,
   asString = false,
 ): { readonly judged: JudgedPart[]; readonly openers: number[] } {
   const parts = step.content ?? [];
   const judged = checked.map((index) => ({
     index,
-    ...turnPart(step, parts[index] as ContentPart, [...at, "content", index], blobs, asString),
+    ...turnPart(step, parts[index] as ContentPart, [...at, "content", index], walk, asString),
   }));
   const standing = judged.filter(({ stands }) => stands).map(({ index }) => index);
 
@@ -1162,7 +1192,7 @@ function turnPartStanding(
   step: Step,
   part: ContentPart,
   partAt: readonly FieldKey[],
-  blobs: Blobs,
+  walk: Walk,
 ): PartStanding {
   if (step.actions !== undefined && part.type === "action") {
     const own: Out = [];
@@ -1171,7 +1201,7 @@ function turnPartStanding(
     return { own, stands: false, payload: false };
   }
 
-  return partStanding(part, partAt, { actions: step.actions ?? [], named: new Set(), blobs });
+  return partStanding(part, partAt, { actions: step.actions ?? [], named: new Set(), walk });
 }
 
 // A part of a turn, its payload judged by the form its row renders in: blocks, or a bare string (`asString`).
@@ -1179,11 +1209,11 @@ function turnPart(
   step: Step,
   part: ContentPart,
   partAt: readonly FieldKey[],
-  blobs: Blobs,
+  walk: Walk,
   asString: boolean,
 ): { readonly own: Out; readonly stands: boolean } {
-  const standing = turnPartStanding(step, part, partAt, blobs);
-  if (standing.payload) checkPartPayload(standing.own, part, partAt, asString);
+  const standing = turnPartStanding(step, part, partAt, walk);
+  if (standing.payload) checkPartPayload(standing.own, part, partAt, walk, asString);
 
   return { own: standing.own, stands: standing.stands };
 }
@@ -1259,13 +1289,13 @@ function callsInOrder(
 }
 
 // The parts of a response that survive their own rules, by index.
-function survivingParts(out: Out, step: Step, at: readonly FieldKey[], blobs: Blobs): number[] {
+function survivingParts(out: Out, step: Step, at: readonly FieldKey[], walk: Walk): number[] {
   const parts = step.content ?? [];
   const named = new Set<string>();
   const survivors: number[] = [];
   for (const [index, part] of parts.entries()) {
     if (
-      checkPart(out, part, [...at, "content", index], { actions: step.actions ?? [], named, blobs })
+      checkPart(out, part, [...at, "content", index], { actions: step.actions ?? [], named, walk })
     ) {
       survivors.push(index);
       if (part.type === "action") named.add(part.action_id);
@@ -1295,7 +1325,7 @@ function checkResponseContent(
     refuseField(own, [...at, "content"], EMPTY_LIST);
   }
 
-  const survivors = survivingParts(own, step, at, walk.blobs);
+  const survivors = survivingParts(own, step, at, walk);
   refuseUncarriedMarks(own, parts, survivors, [...at, "content"], undefined);
   const markers = survivors.filter((index) => parts[index]?.type === "action");
   const appended = appendedMarkers(step);
@@ -1570,37 +1600,15 @@ export function checkStep(out: Out, step: Step, at: readonly FieldKey[], walk: W
   return plan === undefined ? REFUSED_STEP : { kind: "rows", groups: stepGroups(step, { plan }) };
 }
 
-// The entries of a container by key, none for a scalar.
-function entriesOf(value: unknown): (readonly [FieldKey, unknown])[] | undefined {
-  if (Array.isArray(value)) return value.map((item, index) => [index, item] as const);
-  if (isJsonObject(value)) return Object.entries(value);
-
-  return undefined;
-}
-
 /** Whether the drops of this pass take the value at `keys`: a leaf the encoding names, or anything under a path a rule named. */
 type Gone = (keys: readonly FieldKey[]) => boolean;
 
-// Whether a value at `keys` survives the drops as the writer sees it: not taken itself, and an empty container or
-// one with a surviving entry, since the fold takes only a container every entry of which goes.
-function survives(value: unknown, keys: readonly FieldKey[], gone: Gone): boolean {
-  if (gone(keys)) return false;
-
-  const entries = entriesOf(value);
-  if (entries === undefined) return true;
-
-  return (
-    entries.length === 0 || entries.some(([key, item]) => survives(item, [...keys, key], gone))
-  );
-}
-
-// Whether a part's extras are there for the writer, which then gives blocks: present, and not emptied by the drops.
+// Whether a part's extras are there for the writer, which then gives blocks: present and not taken by the drops
+// (checkPartPayload names extras they leave with no key, so an emptied record is taken too).
 export function extrasStand(part: ContentPart, partAt: readonly FieldKey[], gone: Gone): boolean {
   const extras = (part.extensions?.[NAMESPACE] as { extras?: unknown } | undefined)?.extras;
 
-  return (
-    extras !== undefined && survives(extras, [...partAt, "extensions", NAMESPACE, "extras"], gone)
-  );
+  return extras !== undefined && !gone([...partAt, "extensions", NAMESPACE, "extras"]);
 }
 
 // What this pass takes off a part: the leaves the encoding names, and whatever the part's own judgment named.

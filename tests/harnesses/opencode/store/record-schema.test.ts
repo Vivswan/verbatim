@@ -307,6 +307,8 @@ test("a record off the reader's shape fails with the schema's first error as the
       ],
       ["user", { ...user, files: [null] }, "/files/0 must be object"],
       ["assistant", { ...idled, idle: [null, "bad"] }, "/idle/0 must be object"],
+      // The reader gives a step its idle list only where a row stands, so an emptied list is off its shape.
+      ["assistant", { ...idled, idle: [] }, "/idle must NOT have fewer than 1 items"],
       ["assistant", { ...assistant, content: "oops" }, "/content must be array"],
       ["assistant", { ...assistant, native: "x" }, "/native must be object"],
       [

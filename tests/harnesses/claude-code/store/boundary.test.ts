@@ -1421,8 +1421,8 @@ test.each([
 // A call the edit leaves unanswered (its output and record gone) writes no result row; a carried row answering it
 // would then be the first result row in the file for the call, which the harness sends and the reader pulls onto
 // the chain (GAPS forked-chain), so the walk names it, and the file written without it reads back with the call
-// unanswered. Here it is the only row carried at its place, so the record goes whole (the shared fold would take
-// the emptied list with the record's shape, and the CLI's one drop must write); the control keeps the output.
+// unanswered. Here it is the only row carried at its place, so the record goes whole by the walk's own rule (a
+// record standing with the place emptied is unmeasured), and the CLI's one drop must write; the control keeps the output.
 test("a carried result row answering a call the edit left unanswered, the only row at its place, takes its record with it, and the file written without it reads back with the call unanswered", async () => {
   const lines = [
     ...PARALLEL_HEAD,

@@ -756,6 +756,77 @@ test("a named container keeps its reason and takes its children's once, at every
   ]);
 });
 
+// A payload under a namespace is the store's own data, written by a reader that decides what an empty list or
+// record there means (a row list with no row, a block's extras with no key): the drops leave a container there
+// empty, named by its children's paths, where a container outside a payload, or the payload itself, goes whole.
+// The incident: a carried row list refused to its last row went whole with the record's shape around it.
+test("foldEmptied leaves a container inside a namespace payload to its children's paths, and folds the payload itself and every container outside it", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const ns = JSON.stringify("com.github.vivswan.verbatim");
+  const step: Step = {
+    source: "agent",
+    content: [
+      {
+        type: "text",
+        text: "x",
+        extensions: { "com.github.vivswan.verbatim": { extras: { n: -0 } } },
+      },
+    ],
+    actions: [{ action_id: "c1", name: "t", arguments: { only: -0 } }],
+    metrics: { input_tokens: 1, extensions: { "com.github.vivswan.verbatim": { tail: -0 } } },
+    extensions: {
+      "com.github.vivswan.verbatim": { record: { rows: [{ n: -0 }], meta: { k: -0 } } },
+    },
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [step] }],
+  };
+  const inside = [
+    `steps[0].extensions[${ns}].record.rows[0].n`,
+    `steps[0].extensions[${ns}].record.meta.k`,
+    `steps[0].content[0].extensions[${ns}].extras.n`,
+  ];
+  const named: UnsupportedField[] = [
+    ...inside.map((path) => ({ path, why: "a negative zero" })),
+    { path: `steps[0].metrics.extensions[${ns}].tail`, why: "a negative zero" },
+    { path: "steps[0].actions[0].arguments.only", why: "a negative zero" },
+  ];
+  expect(foldEmptied(given, named)).toEqual([
+    ...inside.map((path) => ({ path, why: "a negative zero" })),
+    { path: "steps[0].metrics.extensions", why: "none of it would stand, so it goes whole" },
+    { path: "steps[0].metrics.extensions", why: `[${ns}].tail: a negative zero` },
+    { path: "steps[0].actions[0].arguments", why: "none of it would stand, so it goes whole" },
+    { path: "steps[0].actions[0].arguments", why: "only: a negative zero" },
+  ]);
+  // The drop leaves the emptied containers inside the payload as they are, and takes the ones outside.
+  const walk = (current: AtifTrajectory): UnsupportedField[] => {
+    const out: UnsupportedField[] = [];
+    refuseEncoding(out, current, { strings: "any", times: "text" });
+
+    return out;
+  };
+  const refusal = refusalOf("example", given, walk);
+  expect(refusal?.paths).toEqual([
+    `steps[0].content[0].extensions[${ns}].extras.n`,
+    "steps[0].actions[0].arguments",
+    "steps[0].metrics.extensions",
+    `steps[0].extensions[${ns}].record.rows[0].n`,
+    `steps[0].extensions[${ns}].record.meta.k`,
+  ]);
+  const left = withoutFields(given, refusal?.paths ?? []).trajectories[1]?.steps[0];
+  expect(left).toEqual({
+    source: "agent",
+    content: [
+      { type: "text", text: "x", extensions: { "com.github.vivswan.verbatim": { extras: {} } } },
+    ],
+    actions: [{ action_id: "c1", name: "t" }],
+    metrics: { input_tokens: 1 },
+    extensions: { "com.github.vivswan.verbatim": { record: { rows: [{}], meta: {} } } },
+  });
+});
+
 // A lone-surrogate key a writer has named on its own is not named again by the encoding walk.
 test("refuseEncoding leaves a key its caller already named alone", () => {
   const document = twoTrajectories();

@@ -94,7 +94,8 @@ const TOOL_ITEM = {
 const MESSAGE_SHARED = {
   ...MESSAGE_IDENTITY.properties,
   metadata: OBJECT,
-  idle: { type: "array", items: { $ref: "#/$defs/IdleMessage" } },
+  // A step gets its idle list only where a row stands (read.ts), so an emptied list is off the shape.
+  idle: { type: "array", items: { $ref: "#/$defs/IdleMessage" }, minItems: 1 },
 } as const;
 // What a compaction row carries in every state (2.7.0 CompactionBase), and the usage the settled states may.
 const COMPACTION_SHARED = {
@@ -413,8 +414,7 @@ export const RECORD_SCHEMA = {
         resume_attempts: NUMBER,
         doorbell: NUMBER,
         model: { $ref: "#/$defs/MessageModel" },
-        // The reader writes the list, empty or not; a drop of its last row removes the key (a list every entry of
-        // which goes, goes whole), and the writer reads none as none, so the key is not required.
+        // The reader writes the list, empty or not, and the writer reads none as none, so the key is not required.
         leading_idle: { type: "array", items: { $ref: "#/$defs/IdleMessage" } },
         project: { $ref: "#/$defs/ProjectRow" },
         event_sequence: {

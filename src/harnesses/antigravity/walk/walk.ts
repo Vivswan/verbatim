@@ -197,8 +197,6 @@ const EMPTIED_HEADER_RECORD =
 const WORKSPACE_TWIN =
   "agy spells the workspace twice, as the first workspace URI (the cwd the reader gives back; none where the list is absent) and as the first entry's folder URI, both set from the placement on write, " +
   "so a URI here that is not the first workspace URI would go in silence";
-const NO_RECORD_LEFT =
-  "its first workspace entry names a URI that is not the first workspace URI (none where the list is absent; the writer sets both from the placement), and no record agy's reader wrote is left once that URI goes";
 const READ_BACK =
   "agy's reader would not give it back as given: the wire or the reader's rendering drops or reshapes it";
 const RETAINED_RESULT =
@@ -1320,25 +1318,21 @@ function stepRefusals(
 
 // The reader reads the first workspace URI alone and the writer sets both spellings, so the first entry's folder
 // URI is held to the first URI, its twin. An absent URI is filled from the placement, nothing of the document lost.
-// An entry of that key alone folds away under the shared drop and the next one stands first, so the entries are
-// held in turn until one stays.
+// A later entry is written as given, so its URI is nobody's twin and stands.
 function workspaceTwinRefusal(
   out: Out,
   metadata: TrajectoryMetadata,
   at: readonly FieldKey[],
 ): void {
   const first = metadata.workspace_uris?.[0];
-  for (const [index, entry] of (metadata.workspaces ?? []).entries()) {
-    const uri = entry.workspace_folder_absolute_uri;
-    if (uri === undefined || uri === first) return;
+  const uri = metadata.workspaces?.[0]?.workspace_folder_absolute_uri;
+  if (uri === undefined || uri === first) return;
 
-    refuseField(
-      out,
-      [...at, ...RECORD_KEYS, "metadata", "workspaces", index, "workspace_folder_absolute_uri"],
-      WORKSPACE_TWIN,
-    );
-    if (Object.keys(entry).length > 1) return;
-  }
+  refuseField(
+    out,
+    [...at, ...RECORD_KEYS, "metadata", "workspaces", 0, "workspace_folder_absolute_uri"],
+    WORKSPACE_TWIN,
+  );
 }
 
 // The header's start is judged with its rules and before its record is, by the shared leaf check that would otherwise
@@ -1357,9 +1351,8 @@ function headerStart(out: Out, document: AtifTrajectory, header: Trajectory): vo
 }
 
 // The header's record is judged on the header as its own drops leave it. Unchanged since read, the record is
-// written back, so its first workspace entry is held to the first URI, and what that drop leaves must still be a
-// record (a metadata the fold empties is none). Changed, the record renders anew, and one holding an emptied
-// message is named.
+// written back, so its first workspace entry is held to the first URI (the entry stays, filled on write). Changed,
+// the record renders anew, and one holding an emptied message is named.
 function headerRecordRefusals(out: Out, document: AtifTrajectory, at: readonly FieldKey[]): void {
   const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
   const kept = left === undefined ? undefined : verbatimExtension("trajectory", left)?.record;
@@ -1372,17 +1365,7 @@ function headerRecordRefusals(out: Out, document: AtifTrajectory, at: readonly F
     return;
   }
 
-  const named = out.length;
   workspaceTwinRefusal(out, header.metadata, at);
-  if (out.length === named) return;
-
-  const reduced = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
-  const defect =
-    reduced === undefined
-      ? undefined
-      : headerRecordDefect(verbatimExtension("trajectory", reduced)?.record);
-  if (defect !== undefined)
-    refuseWhole(out, [...at, ...RECORD_KEYS], `${NO_RECORD_LEFT}: ${defect}`);
 }
 
 /**

@@ -28,6 +28,7 @@ import { WITHIN_MODEL_SWITCH } from "../../../../src/harnesses/opencode/harness/
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { edited, keysTo } from "../../census/record-contract.ts";
 import { FRESH, FRESH_TRAJECTORY, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
@@ -1338,32 +1339,12 @@ function switching(
     rows.map((row) =>
       isSwitch(row) ? { ...row, ...(id === undefined ? {} : { id }), model, previous } : row,
     );
-  const swapped = (owner: { extensions?: Record<string, unknown> }, key: string) => {
-    const payload = owner.extensions?.[NS] as JsonObject;
-    const record = payload.record as JsonObject;
+  const paths = keysTo(RECORD_KEYS);
 
-    return {
-      [NS]: { ...payload, record: { ...record, [key]: swap(record[key] as JsonObject[]) } },
-    };
-  };
-  const [entry, ...rest] = document.trajectory.trajectories;
-  if (entry === undefined) throw new Error("the fixture has no trajectory");
-  if (holder === -1) {
-    const header = { ...entry.trajectory, extensions: swapped(entry.trajectory, "leading_idle") };
-
-    return {
-      ...document,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: [{ ...entry, trajectory: header }, ...rest],
-      },
-    };
-  }
-
-  return editStep(
+  return edited(
     document,
-    (step) => step === entry.steps[holder],
-    (step) => ({ ...step, extensions: swapped(step, "idle") }),
+    holder === -1 ? paths.header("leading_idle") : paths.step(holder, "idle"),
+    swap,
   );
 }
 
@@ -1395,7 +1376,7 @@ const SWITCHES = [
 // A model-switched row within one provider and model is one the reader refuses (2.7.0 replays it as an effort
 // note this plug-in has no step for), so the walk names it by its path with the reader's reason and `to` drops
 // the row alone, never writing one the reader would refuse back: beside a surviving idle row on a step; as the
-// header's only leading row, where the drop empties the list and the fold takes the key, which the schema lets go;
+// header's only leading row, where the drop leaves the list empty, as the reader writes it with no leading row;
 // and under another row's id, which the dropped row then reserves for no one.
 test("a within-model switch is refused by its path through `to`, and the store writes once the row is dropped", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-within-"));
@@ -1421,12 +1402,28 @@ test("a within-model switch is refused by its path through `to`, and the store w
   ]);
   await writes(within, [path], "within-dropped");
 
+  // The switch as the step's only idle row: the reader gives a step its idle list only where a row stands, so the
+  // drop of the row alone would lose the list in silence; the list goes whole.
+  const lone = edited(
+    onStep.document,
+    keysTo(RECORD_KEYS).step(onStep.holder, "idle"),
+    (rows: JsonObject[]) => rows.filter(isSwitch),
+  );
+  const only = switching(lone, onStep.holder, low, high);
+  const list = [fieldPath("steps", onStep.holder, "extensions", NS, "record", "idle")];
+  expect(refusedPaths(await refusalOf(only, join(root.path, "only")))).toEqual(list);
+  await writes(only, list, "only-dropped");
+  // A list refused whole reserves none of its rows' ids, as a refused row does: the switch sharing the second
+  // prompt's id leaves that prompt's own id unnamed.
+  const onlyClashing = switching(lone, onStep.holder, low, high, U2);
+  expect(refusedPaths(await refusalOf(onlyClashing, join(root.path, "only-clash")))).toEqual(list);
+
   const leading = await switchedDocument(join(root.path, "leading"), LEADING, U1);
   expect([leading.holder, leading.position]).toEqual([-1, 0]);
   const alone = switching(leading.document, -1, low, high);
-  const folded = [fieldPath("extensions", NS, "record", "leading_idle")];
-  expect(refusedPaths(await refusalOf(alone, join(root.path, "alone")))).toEqual(folded);
-  await writes(alone, folded, "alone-dropped");
+  const leadingPath = [fieldPath("extensions", NS, "record", "leading_idle", 0)];
+  expect(refusedPaths(await refusalOf(alone, join(root.path, "alone")))).toEqual(leadingPath);
+  await writes(alone, leadingPath, "alone-dropped");
 
   const clashing = switching(onStep.document, onStep.holder, low, high, U2);
   expect(refusedPaths(await refusalOf(clashing, join(root.path, "clash")))).toEqual([path]);

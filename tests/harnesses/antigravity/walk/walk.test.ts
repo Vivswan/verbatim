@@ -1164,11 +1164,11 @@ test("a header record the store could not take back is refused whole, and the he
 });
 
 // The writer restamps the first workspace entry's folder URI from the placement, so one that is not the first
-// workspace URI was replaced in silence; the walk names it by its path, each entry in turn while the one before
-// folds away under the shared drop. The cases hold what comes back (an entry with another key keeps it, filled;
-// one of the URI alone folds away with its list), the record whole when the fold empties its metadata, and a
-// changed header's record whole by the emptied-message rule with nothing named beneath it.
-test("a first workspace entry naming another URI than the first workspace URI is refused by path, in turn while the one before folds away; equal or absent, it passes and comes back filled from the placement", async () => {
+// workspace URI was replaced in silence; the walk names it by its path, and a later entry is written as given. The
+// cases hold what comes back (an entry with another key keeps it, filled; one of the URI alone stays as the emptied
+// entry, filled; a second entry as given), and a changed header's record whole by the emptied-message rule with
+// nothing named beneath it.
+test("a first workspace entry naming another URI than the first workspace URI is refused by path and comes back filled from the placement; equal or absent, it passes; a later entry stands as given", async () => {
   const profile = profileFixture();
   const cwd = `file://${WORKSPACE}`;
   const other = "file:///home/user/other";
@@ -1228,21 +1228,21 @@ test("a first workspace entry naming another URI than the first workspace URI is
       written: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
     },
     {
-      name: "an entry of the URI alone, then one twinned to the second URI, which stands first once the drop folds the other away",
+      name: "an entry of the URI alone, then one twinned to the second URI, which stays second and is written as given",
       metadata: (metadata) => ({
         ...metadata,
         workspace_uris: [cwd, other],
         workspaces: [lone, twinned],
       }),
-      refused: [entryPath(0), entryPath(1)],
-      written: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+      refused: [entryPath(0)],
+      written: [{ workspace_folder_absolute_uri: cwd }, twinned],
     },
     {
-      name: "a metadata of the entry alone, which the fold empties to no record",
+      name: "a metadata of the entry alone, whose emptied entry stays and is filled",
       metadata: () => ({ workspaces: [lone] }),
       header: (header) => omit(header, ["start_time"]),
-      refused: [RECORD],
-      written: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
+      refused: [entryPath(0)],
+      written: [{ workspace_folder_absolute_uri: cwd }],
     },
     {
       name: "a changed header, whose record goes whole for its emptied message, the entry named under it by nothing",

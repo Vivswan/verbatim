@@ -931,8 +931,8 @@ const CARRIED_CASES: Case[] = [
     refused: [{ path: "steps[15]", why: SUMMARY_FOLDED }],
     same: [0, 14],
   },
-  // Extras the encoding empties a leaf of still stand where a container of theirs stays, empty or not, since the
-  // fold takes only a container every entry of which goes; the writer then gives blocks, which the reader never folds.
+  // Extras the encoding empties a leaf of still stand where a key of theirs stays, since checkPartPayload and
+  // refuseEmptied name extras only where every key goes; the writer then gives blocks, which the reader never folds.
   {
     name: "a compact summary step whose text carries extras the encoding empties a leaf of, beside an empty one",
     edit: (document) =>
@@ -1340,11 +1340,16 @@ const CARRIED_CASES: Case[] = [
   // A media source's extras come back only as an object with a key beside the digest.
   ...(
     [
-      ["a media source's extras that are no object", "lost"],
-      ["a media source's extras with no key", {}],
+      ["a media source's extras that are no object", "lost", SOURCE_EXTRAS],
+      ["a media source's extras with no key", {}, SOURCE_EXTRAS],
+      [
+        "a media source's extras of a built key alone, which the drops empty",
+        { type: "base64" },
+        `${SOURCE_EXTRAS} (type: ${BUILT_KEY})`,
+      ],
     ] as const
   ).map(
-    ([name, source]): Case => ({
+    ([name, source, taken]): Case => ({
       name,
       edit: (document) => ({
         ...withStep(document, 8, (step) => ({
@@ -1363,7 +1368,7 @@ const CARRIED_CASES: Case[] = [
       refused: [
         {
           path: "steps[8].content[1].extensions",
-          why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].extras.source: ${SOURCE_EXTRAS}`,
+          why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].extras: ${EMPTY_EXTRAS} (source: ${taken})`,
         },
       ],
       same: [0, 8],

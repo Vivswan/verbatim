@@ -210,7 +210,7 @@ function checkAgent(out: Out, agent: AgentMetadata, at: readonly FieldKey[]): vo
 // parts the turn rules, the encoding check, and the fold leave, one text part without extras and nothing else.
 function writtenAsString(step: Step, at: readonly FieldKey[], walk: Walk): boolean {
   const parts = step.content ?? [];
-  const { judged, openers } = judgedParts(step, [...parts.keys()], at, walk.blobs, true);
+  const { judged, openers } = judgedParts(step, [...parts.keys()], at, walk, true);
   const left = judged.filter(({ index, stands }) => stands && !openers.includes(index));
   const [only] = left;
   if (left.length !== 1 || only === undefined) return false;
@@ -499,8 +499,8 @@ function carriedPlacesOf(
 // the first off the chain in), and the harness answers the call with it on resume, so the written file would
 // give back a conversation the document does not hold; the row goes by its path, and the call stays unanswered.
 // A record is judged over every place it carries rows at: where every row left at one place answers so, the
-// record goes whole and nothing is named beneath it, since the record lists the place and the shared fold would
-// take the emptied list with the record's shape. A record going whole is a verdict the walk is run again with
+// record goes whole and nothing is named beneath it, since a record standing with that place emptied is
+// unmeasured (CARRIED_ANSWERS says what goes with each kind). A record going whole is a verdict the walk is run again with
 // (judged), so every rule that read the record sees it gone on the one pass; the rows by path need no second run,
 // since no rule reads a carried row.
 function checkCarriedAnswers(

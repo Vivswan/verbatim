@@ -27,6 +27,7 @@ import {
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
+  documentKeys,
   type FieldKey,
   fieldPath,
   rootIndex,
@@ -50,6 +51,8 @@ import {
   refuseLeaves,
   refuseNamespaceKeys,
   refuseNamespaces,
+  type Skip,
+  skipNamed,
   storeSession,
   UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
@@ -68,6 +71,7 @@ import {
   FLAG_FALSE_WITH_ERROR,
   FLAG_WITHOUT_ERROR,
   HARNESS_NAME,
+  type IdleEntry,
   INLINE_PART,
   idleRecords,
   isAttachment,
@@ -180,6 +184,8 @@ const NATIVE_BOUND =
   "the row's native replay data describes the text the row had; beside another text it would stand in for that text's";
 const MEDIA_REF_UNMEASURED =
   "the store's media reference to its blob directory is unmeasured in a default run; without it the attachment is written inline, its bytes in the row";
+const IDLE_LIST_EMPTIED =
+  "a step's idle list none of whose rows stands: the reader gives a step its list only where a row stands, so it goes whole";
 const NO_BLOB =
   "the store holds an attachment by its bytes, and the document carries no blob under its digest";
 const NO_MODEL_NAME =
@@ -1081,14 +1087,14 @@ function reachable(document: AtifTrajectory): Reach {
 // edited id is a document edit; without it the writer mints one); a step refused whole gets nothing named beneath,
 // and a row already refused by its path (heldSwitches, before this pass) reserves no id.
 function knownMessageIds(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
-  const whole = new Set(out.map((field) => field.path));
+  const skip = skipNamed(out, document);
   const seen = new Set<string>();
   for (const [index, entry] of document.trajectories.entries()) {
     if (!walked.has(index)) continue;
 
     const at = trajectoryKeys(document, index);
     for (const { id, keys } of recordedMessageIds(entry)) {
-      if (namedAbove(whole, at, keys)) continue;
+      if (namedAt(skip, document, at, keys)) continue;
 
       const why = idFault(id, seen);
       if (why !== undefined) refuseField(out, [...at, ...keys], why);
@@ -1104,43 +1110,61 @@ function idFault(id: string, seen: ReadonlySet<string>): string | undefined {
   return seen.has(id) ? DUPLICATE_MESSAGE_ID : undefined;
 }
 
-// Whether an id's step or its own row (the keys less `id`) is already named in `whole`, the paths named so far.
-function namedAbove(
-  whole: ReadonlySet<string>,
+// Whether keys from the trajectory at `at` sit at or under a path the walk already named (the shared skipNamed,
+// over the document's own keys): nothing is named beneath a step, a record, or a list refused whole, and a
+// discarded row or list reserves no id.
+function namedAt(
+  skip: Skip,
+  document: AtifTrajectory,
   at: readonly FieldKey[],
   keys: readonly FieldKey[],
 ): boolean {
-  const step = keys[0] === "steps" && whole.has(fieldPath(...at, ...keys.slice(0, 2)));
-
-  return step || whole.has(fieldPath(...at, ...keys.slice(0, -1)));
+  return skip(documentKeys(document, fieldPath(...at, ...keys)));
 }
 
-// Whether an idle entry's keys sit beneath a step or a record already refused whole (`whole`, the paths named so far).
-function beneathWhole(
-  whole: ReadonlySet<string>,
+// One idle list's switched rows (`switched`, of its `rows`): each by its path, or a step's list whole where
+// every row of it goes, with what took each row.
+function refuseSwitchedList(
+  out: Out,
   at: readonly FieldKey[],
-  keys: readonly FieldKey[],
-): boolean {
-  const owner = keys[0] === "steps" ? keys.slice(0, 2) : [];
-  const step = owner.length > 0 && whole.has(fieldPath(...at, ...owner));
+  rows: readonly IdleEntry[],
+  switched: readonly IdleEntry[],
+): void {
+  const [first] = switched;
+  if (first === undefined) return;
 
-  return step || whole.has(fieldPath(...at, ...owner, ...RECORD_KEYS));
+  const list = first.keys.slice(0, -1);
+  if (list[0] !== "steps" || switched.length < rows.length) {
+    for (const { keys } of switched)
+      refuseField(out, [...at, ...keys], `the row ${WITHIN_MODEL_SWITCH}`);
+    return;
+  }
+
+  const taken = switched.map(
+    ({ keys }) => `${fieldPath(keys.at(-1) as FieldKey)}: the row ${WITHIN_MODEL_SWITCH}`,
+  );
+  refuseField(out, [...at, ...list], `${IDLE_LIST_EMPTIED} (${taken.join("; ")})`);
 }
 
 // A model-switched row within one provider and model (switchesWithinModel) is refused by its path with the
-// reader's reason, so the writer gives back nothing the reader refuses and `to` drops the row alone (a list it
-// empties goes whole, which the schemas allow); one under a step or a record refused whole gets nothing named beneath.
+// reader's reason, so the writer gives back nothing the reader refuses and `to` drops the row alone; a step's idle
+// list every row of which so goes is named whole instead, since the reader gives a step its list only where a row
+// stands (the header's leading list it writes empty); nothing is named beneath a step or a record refused whole.
 function heldSwitches(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
-  const whole = new Set(out.map((field) => field.path));
+  const skip = skipNamed(out, document);
   for (const [index, entry] of document.trajectories.entries()) {
     if (!walked.has(index)) continue;
 
     const at = trajectoryKeys(document, index);
-    for (const { record, keys } of idleRecords(entry)) {
-      const within = record.type === "model-switched" && switchesWithinModel(record);
-      if (within && !beneathWhole(whole, at, keys)) {
-        refuseField(out, [...at, ...keys], `the row ${WITHIN_MODEL_SWITCH}`);
-      }
+    const lists = Map.groupBy(idleRecords(entry), ({ keys }) => fieldPath(...keys.slice(0, -1)));
+    for (const rows of lists.values()) {
+      const switched = rows.filter(
+        ({ record, keys }) =>
+          record.type === "model-switched" &&
+          switchesWithinModel(record) &&
+          !namedAt(skip, document, at, keys),
+      );
+      refuseSwitchedList(out, at, rows, switched);
     }
   }
 }

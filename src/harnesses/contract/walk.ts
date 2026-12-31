@@ -911,15 +911,28 @@ export function unspelledIds(
   return new Set([...carried].filter(unspelled));
 }
 
+// Whether `keys` sit inside a namespace's payload: under a key of an extensions map the schema types as
+// namespaces, read by position (a `modified_fields` entry named `extensions` is a record, not such a map).
+function insidePayload(keys: readonly FieldKey[]): boolean {
+  return keys.some(
+    (key, index) =>
+      key === EXTENSIONS &&
+      index + 2 < keys.length &&
+      schemaAt(keys.slice(0, index + 1)) === "namespaces",
+  );
+}
+
 // A container the pass's drops would leave empty: a list or record under a step or a header (never the step, the
-// header, or a record list itself) whose every element or own key the pass names.
+// header, or a record list itself) whose every element or own key the pass names. One inside a namespace payload
+// is never such a container: the payload is its reader's own data, and that reader's rule says what an emptied
+// list or record there means, so the drops leave it as it is.
 function emptiedBy(
   document: AtifTrajectory,
   parent: readonly FieldKey[],
   named: ReadonlySet<string>,
 ): boolean {
   const record = parent[2] === STEPS ? 4 : 3;
-  if (parent[0] !== TRAJECTORIES || parent.length <= record) return false;
+  if (parent[0] !== TRAJECTORIES || parent.length <= record || insidePayload(parent)) return false;
 
   const holder = valueAt(document, parent);
   const children: FieldKey[] = [];
@@ -982,8 +995,10 @@ function foldedOnce(document: AtifTrajectory, fields: readonly Folding[]): Foldi
 /**
  * The fields with every container the drops would leave empty named in its children's place: the only part of a
  * content, the last call of a list, the one key of an arguments record go as the container whole, with each
- * child's reason folded in by its place under it, once, since no reader gives an empty container back. One rule
- * for every walk, applied to each pass of `refusalOf` and to the one-pass assertion of the differentials.
+ * child's reason folded in by its place under it, once, since no reader gives an empty container back; inside a
+ * namespace payload the children go by their paths and the container stays, its reader judging what is left
+ * (emptiedBy). One rule for every walk, applied to each pass of `refusalOf` and to the one-pass assertion of
+ * the differentials.
  */
 export function foldEmptied(
   document: AtifTrajectory,
