@@ -1,22 +1,21 @@
 // The chain the harness reads out of a session file on resume and the rows it leaves beside it (GAPS
-// `forked-chain`): two result rows for one call, a fork under a last-prompt row, a parallel call's results, a
-// compaction's boundary, a prefix cut, a sidechain off the chain, the carried rows' links and times, every edit a
-// forked file admits, and the notices and state rows the writer places back among the rows. Each file reads as the
-// harness resumes it, the rows off the chain riding on the next step's record, and writes back byte for byte; a
-// writer that hung a carried branch from the chain, or moved a row placed back, would hand the harness another
-// conversation in silence.
+// `forked-chain`). Each file reads as the harness resumes it, the rows off the chain riding on the next step's
+// record or, trailing the file, on the trajectory's.
+//
+// Each file writes back as read, but for a last last-prompt row naming a missing row, which the writer points at
+// the chain's last; a writer that hung a carried branch from the chain, or moved a row placed back, would hand the
+// harness another conversation in silence.
+//
+// The cases: two result rows for one call; a fork under a last-prompt row; a parallel call's results; a
+// compaction's boundary; a prefix cut; a sidechain off the chain; the carried rows' links and times; every edit a
+// forked file admits; the notices and state rows the writer places back among the rows.
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
-import {
-  type Action,
-  type Step,
-  VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../../src/atif/document/records.ts";
+import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   COMPACT_BOUNDARY,
@@ -44,22 +43,31 @@ import type {
 } from "../../../../src/harnesses/contract/records/records.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { refusalOf } from "../../../../src/harnesses/contract/walk/walk.ts";
+import { toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
+import { metaPathOf, plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
   FORKED_SESSION,
   FULL_SESSION,
   profile,
   rowsOf,
   SESSION_ID,
+  SESSION_MODEL,
+  sourcesOf,
+  stepsOf,
+  textBlock,
   WORKSPACE,
   withScratch,
+  wrapped,
   writeChecked,
   writeUnder,
 } from "../harness/fixtures.ts";
+import { expectWrittenByteEqual } from "../harness/hand-built.ts";
 import {
   APPENDED,
+  callBlock,
   notice,
   OTHER_ID,
   placed,
@@ -67,11 +75,31 @@ import {
   responseMessage,
   row,
   shape,
+  timeAt,
   UUIDS,
   uuid,
   withSession,
 } from "../harness/lines.ts";
-import { withAction, withStep, withTrajectory } from "../harness/refusal-cases.ts";
+import {
+  entriesOf,
+  extensionsOf,
+  recordOf as recordAsGiven,
+  recordPath,
+  stepOf,
+  walkPaths,
+  withAction,
+  withEntry,
+  withHeader,
+  withRecord,
+  withRow,
+  withStep,
+  withTrajectory,
+} from "../harness/refusal-cases.ts";
+
+// The main trajectory's system instructions as the document carries them.
+function systemInstructionsOf(read: SessionDocument): string | undefined {
+  return read.trajectory.trajectories[0]?.trajectory.agent.system_instructions;
+}
 
 // A real store written by 2.1.299 held two result rows answering one call under the call's row: a permission
 // denial, then on that branch a response, a person's turn and a notice, then the call run again, the file
@@ -91,19 +119,14 @@ test("two result rows answering one call under one row read as the last row's ch
     call: response({
       uuid: call,
       parentUuid: prompt,
-      message: responseMessage({
-        type: "tool_use",
-        id: "toolu_dup",
-        name: "Bash",
-        input: { command: "rm -r build" },
-      }),
+      message: responseMessage(callBlock("toolu_dup", "rm -r build")),
       apiBlockIndex: 0,
       ...written,
     }),
     denied: row({
       uuid: denied,
       parentUuid: call,
-      timestamp: "2026-03-04T09:00:01.000Z",
+      timestamp: timeAt(1),
       message: {
         role: "user",
         content: [
@@ -123,9 +146,9 @@ test("two result rows answering one call under one row read as the last row's ch
     reply: response({
       uuid: reply,
       parentUuid: denied,
-      timestamp: "2026-03-04T09:00:02.000Z",
+      timestamp: timeAt(2),
       message: {
-        ...responseMessage({ type: "text", text: "Understood, the build folder stays." }),
+        ...responseMessage(textBlock("Understood, the build folder stays.")),
         id: "msg_e2",
         stop_reason: "end_turn",
       },
@@ -174,7 +197,7 @@ test("two result rows answering one call under one row read as the last row's ch
       parentUuid: rerun,
       type: "attachment",
       attachment: { type: "date", date: "2026-03-04" },
-      rendered: [{ content: "<system-reminder>\nToday's date is 2026-03-04.\n</system-reminder>" }],
+      rendered: [{ content: wrapped("Today's date is 2026-03-04.") }],
       renderedRole: "system",
       message: undefined,
       timestamp: "2026-03-04T09:01:14.000Z",
@@ -196,7 +219,7 @@ test("two result rows answering one call under one row read as the last row's ch
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const steps = stepsOf(document);
     expect(steps.map((step) => step.source)).toEqual(["user", "agent", "system"]);
     const [action] = steps[1]?.actions ?? [];
     expect([action?.action_id, action?.errored, action?.output]).toEqual([
@@ -210,11 +233,10 @@ test("two result rows answering one call under one row read as the last row's ch
         ({ line, before }) => [line, before],
       ),
     ).toEqual([[9, lines.slice(2, 8).map((line) => JSON.parse(line))]]);
-    expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+    expect(walkPaths(document)).toEqual([]);
     expect(document.writtenBy).toEqual(["2.1.299"]);
     await withScratch(async (home) => {
-      const files = await writeChecked(document, profile(), placed(home));
-      expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      await expectWrittenByteEqual(document, path, home);
     });
   });
 
@@ -241,7 +263,7 @@ test("two result rows answering one call under one row read as the last row's ch
 
   await withSession([chain.prompt, chain.call, chain.rerun, chain.after], async (path) => {
     const document = await readSession(path);
-    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const steps = stepsOf(document);
     expect(steps.map((step) => step.source)).toEqual(["user", "agent", "system"]);
     expect(
       steps[1]?.actions?.map((action) => [action.action_id, action.errored, action.output]),
@@ -253,7 +275,7 @@ test("two result rows answering one call under one row read as the last row's ch
 
 // The first text of each step, by which a chain's turns are told apart.
 function firstTexts(document: SessionDocument): (string | undefined)[] {
-  return (document.trajectory.trajectories[0]?.steps ?? []).map((step) => {
+  return stepsOf(document).map((step) => {
     const [part] = step.content ?? [];
 
     return part?.type === "text" ? part.text : undefined;
@@ -272,7 +294,7 @@ function textResponse(
     uuid,
     parentUuid,
     timestamp: time,
-    message: { ...responseMessage({ type: "text", text }), id, stop_reason: "end_turn" },
+    message: { ...responseMessage(textBlock(text)), id, stop_reason: "end_turn" },
     apiBlockIndex: 0,
   });
 }
@@ -286,7 +308,7 @@ function lastPrompt(leafUuid: string, text: string): string {
 // prompt and a reply each, `fruit` and `animal`, the fruit turn carrying the later times.
 const FORK_HEAD = [
   row({ uuid: UUIDS[0] }),
-  textResponse(UUIDS[1], UUIDS[0], "msg_h1", "Blue.", "2026-03-04T09:00:01.000Z"),
+  textResponse(UUIDS[1], UUIDS[0], "msg_h1", "Blue.", timeAt(1)),
 ];
 const FRUIT = [
   row({
@@ -363,7 +385,7 @@ test.each([
     await withSession(lines, async (path) => {
       const document = await readSession(path);
       const main = document.trajectory.trajectories[0];
-      const steps = main?.steps ?? [];
+      const steps = stepsOf(document);
       expect(firstTexts(document)).toEqual([...texts]);
       const parsed = lines.map((line) => JSON.parse(line) as StoreRow);
       const before = steps.flatMap((step, index) =>
@@ -373,7 +395,7 @@ test.each([
       expect(main === undefined ? undefined : recordOfTrajectory(main.trajectory)?.after).toEqual(
         trailing.map((at) => Arr.getUnsafe(parsed, at)),
       );
-      expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+      expect(walkPaths(document)).toEqual([]);
       await withScratch(async (home) => {
         const files = await writeChecked(document, profile(), placed(home));
         const expected = [...lines.slice(0, -1), writtenLast ?? lines.at(-1)].join("\n");
@@ -388,9 +410,9 @@ function callResponse(uuid: string, parentUuid: string, id: string, index: numbe
   return response({
     uuid,
     parentUuid,
-    timestamp: "2026-03-04T09:00:01.000Z",
+    timestamp: timeAt(1),
     message: {
-      ...responseMessage({ type: "tool_use", id, name: "Bash", input: { command: id } }),
+      ...responseMessage(callBlock(id)),
       id: "msg_p1",
     },
     apiBlockIndex: index,
@@ -415,21 +437,27 @@ const PARALLEL_HEAD = [
   response({
     uuid: UUIDS[1],
     parentUuid: UUIDS[0],
-    timestamp: "2026-03-04T09:00:01.000Z",
-    message: { ...responseMessage({ type: "text", text: "Running both." }), id: "msg_p1" },
+    timestamp: timeAt(1),
+    message: { ...responseMessage(textBlock("Running both.")), id: "msg_p1" },
     apiBlockIndex: 0,
   }),
   callResponse(UUIDS[2], UUIDS[1], "toolu_pa", 1),
   callResponse(UUIDS[3], UUIDS[2], "toolu_pb", 2),
 ];
-const SECOND_RESULT = resultRow(UUIDS[6], UUIDS[3], "toolu_pb", "two", "2026-03-04T09:00:03.000Z");
-const PARALLEL_DONE = textResponse(
-  UUIDS[7],
-  UUIDS[6],
-  "msg_p2",
-  "Both printed.",
-  "2026-03-04T09:00:04.000Z",
-);
+const SECOND_RESULT = resultRow(UUIDS[6], UUIDS[3], "toolu_pb", "two", timeAt(3));
+const PARALLEL_DONE = textResponse(UUIDS[7], UUIDS[6], "msg_p2", "Both printed.", timeAt(4));
+
+// The parallel-call fixture with `stray` between the first result row and the second call's: a second row
+// answering the first call, a notice, or a row with a source of its own.
+function linesWith(stray: string): string[] {
+  return [
+    ...PARALLEL_HEAD,
+    resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "first", "2026-03-04T09:00:02.500Z"),
+    stray,
+    SECOND_RESULT,
+    PARALLEL_DONE,
+  ];
+}
 
 // Measured on the harness's own file at 2.1.353 (GAPS forked-chain): each result row of a parallel call hangs from
 // its own call's row, so the first result is off the last row's chain, and the harness pulls it in by its call;
@@ -442,7 +470,7 @@ test.each([
     name: "each result row hanging from its own call's row",
     lines: [
       ...PARALLEL_HEAD,
-      resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "one", "2026-03-04T09:00:02.000Z"),
+      resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "one", timeAt(2)),
       SECOND_RESULT,
       PARALLEL_DONE,
     ],
@@ -452,13 +480,7 @@ test.each([
   },
   {
     name: "two result rows off the chain answering the first call, the first in the file pulled",
-    lines: [
-      ...PARALLEL_HEAD,
-      resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "first", "2026-03-04T09:00:02.500Z"),
-      resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "second", "2026-03-04T09:00:02.000Z"),
-      SECOND_RESULT,
-      PARALLEL_DONE,
-    ],
+    lines: linesWith(resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "second", timeAt(2))),
     outputs: ["first", "two"],
     parts: ["text", "action", "action"],
     carried: [5],
@@ -472,12 +494,12 @@ test.each([
       response({
         uuid: UUIDS[3],
         parentUuid: UUIDS[2],
-        timestamp: "2026-03-04T09:00:01.000Z",
-        message: { ...responseMessage({ type: "text", text: "Running both." }), id: "msg_p1" },
+        timestamp: timeAt(1),
+        message: { ...responseMessage(textBlock("Running both.")), id: "msg_p1" },
         apiBlockIndex: 2,
       }),
-      resultRow(UUIDS[4], UUIDS[1], "toolu_pa", "one", "2026-03-04T09:00:02.000Z"),
-      resultRow(UUIDS[6], UUIDS[2], "toolu_pb", "two", "2026-03-04T09:00:03.000Z"),
+      resultRow(UUIDS[4], UUIDS[1], "toolu_pa", "one", timeAt(2)),
+      resultRow(UUIDS[6], UUIDS[2], "toolu_pb", "two", timeAt(3)),
       PARALLEL_DONE,
     ],
     outputs: ["one", "two"],
@@ -495,13 +517,13 @@ test.each([
         message: {
           role: "user",
           content: [
-            { type: "text", text: "A note first." },
+            textBlock("A note first."),
             { tool_use_id: "toolu_pa", type: "tool_result", content: "not a result row" },
           ],
         },
         sourceToolAssistantUUID: UUIDS[2],
       }),
-      resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "one", "2026-03-04T09:00:02.000Z"),
+      resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "one", timeAt(2)),
       SECOND_RESULT,
       PARALLEL_DONE,
     ],
@@ -514,7 +536,7 @@ test.each([
     name: "a reply hanging below the pulled result, which stays off the chain",
     lines: [
       ...PARALLEL_HEAD,
-      resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "one", "2026-03-04T09:00:02.000Z"),
+      resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "one", timeAt(2)),
       textResponse(UUIDS[5], UUIDS[4], "msg_x1", "A stray reply.", "2026-03-04T09:00:02.500Z"),
       SECOND_RESULT,
       PARALLEL_DONE,
@@ -528,7 +550,7 @@ test.each([
   async ({ lines, outputs, parts, carried, holder = "toolu_pb" }) => {
     await withSession(lines, async (path) => {
       const document = await readSession(path);
-      const steps = document.trajectory.trajectories[0]?.steps ?? [];
+      const steps = stepsOf(document);
       expect(steps.map((step) => step.source)).toEqual(["user", "agent", "agent"]);
       expect(steps[1]?.content?.map((part) => part.type)).toEqual([...parts]);
       expect(steps[1]?.actions?.map((action) => action.output)).toEqual(
@@ -539,16 +561,14 @@ test.each([
       expect(
         (second === undefined ? undefined : recordOfAction(second))?.entries[0]?.before,
       ).toEqual(carried.map((at) => Arr.getUnsafe(parsed, at)));
-      expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+      expect(walkPaths(document)).toEqual([]);
       await withScratch(async (home) => {
         const files = await writeChecked(document, profile(), placed(home));
         expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(`${lines.join("\n")}\n`);
         const back = await readSession(files.paths[0] ?? "");
-        expect(
-          back.trajectory.trajectories[0]?.steps.map((step) =>
-            step.actions?.map((action) => action.output),
-          ),
-        ).toEqual(steps.map((step) => step.actions?.map((action) => action.output)));
+        expect(stepsOf(back).map((step) => step.actions?.map((action) => action.output))).toEqual(
+          steps.map((step) => step.actions?.map((action) => action.output)),
+        );
       });
     });
   },
@@ -578,16 +598,11 @@ test.each([
       JSON.stringify({ ...(JSON.parse(line) as StoreRow), parentUuid });
     const lines = [
       ...PARALLEL_HEAD,
-      linkedTo(
-        resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "one", "2026-03-04T09:00:02.000Z"),
-        firstParent,
-      ),
+      linkedTo(resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "one", timeAt(2)), firstParent),
       linkedTo(SECOND_RESULT, secondParent),
       PARALLEL_DONE,
       lastPrompt(UUIDS[4], "Print one and two."),
     ];
-    const sourcesOf = (document: SessionDocument) =>
-      document.trajectory.trajectories[0]?.steps.map((step) => step.source);
     await withSession(lines, async (path) => {
       const document = await readSession(path);
       expect(sourcesOf(document)).toEqual([...sources]);
@@ -699,7 +714,7 @@ test.each([
     await withSession(lines, async (path) => {
       const document = await readSession(path);
       const main = document.trajectory.trajectories[0];
-      const steps = main?.steps ?? [];
+      const steps = stepsOf(document);
       expect(firstTexts(document)).toEqual([...texts]);
       if (summaryAt !== undefined) {
         expect(steps[summaryAt]?.compaction?.summary).toBe("Colors and more were named.");
@@ -712,10 +727,9 @@ test.each([
       expect(main === undefined ? undefined : recordOfTrajectory(main.trajectory)?.after).toEqual(
         trailing.map((at) => Arr.getUnsafe(parsed, at)),
       );
-      expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+      expect(walkPaths(document)).toEqual([]);
       await withScratch(async (home) => {
-        const files = await writeChecked(document, profile(), placed(home));
-        expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+        await expectWrittenByteEqual(document, path, home);
       });
     });
   },
@@ -802,40 +816,24 @@ test("a record out of shape among the rows off the chain carries nothing: no rul
   const lines = [...FORK_HEAD, FRUIT[0] ?? "", spawn, ...ANIMAL];
   await withSession(lines, async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
-    mkdirSync(subagents, { recursive: true });
-    writeFileSync(
-      join(subagents, "agent-ab.jsonl"),
+    await plantLines(join(subagents, "agent-ab.jsonl"), [
       `${row({ isSidechain: true, agentId: "ab", message: { role: "user", content: "Name a fruit." } })}\n`,
-    );
+    ]);
     writeFileSync(
-      join(subagents, "agent-ab.meta.json"),
+      metaPathOf(join(subagents, "agent-ab.jsonl")),
       JSON.stringify({ agentType: "general-purpose", toolUseId: "toolu_agent" }),
     );
     const document = await readSession(path);
     // The animal prompt's record carries the fruit branch; a row that is no row among them puts the record out of shape.
     const broken = withStep(document, 2, (step) => {
-      const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as JsonObject;
-      const record = payload.record as JsonObject;
-      const entries = record.entries as JsonObject[];
-      const entry = Arr.getUnsafe(entries, 0);
-
-      return {
-        ...step,
-        extensions: {
-          ...step.extensions,
-          [VERBATIM_EXTENSION_NAMESPACE]: {
-            ...payload,
-            record: { ...record, entries: [{ ...entry, before: [null] }] },
-          },
-        },
-      };
+      return withRecord(
+        step,
+        withEntry(recordAsGiven(step), (entry) => ({ ...entry, before: [null] })),
+      );
     });
-    const paths = unsupportedFields(broken.trajectory, WORKSPACE, broken.blobs).map(
-      (field) => field.path,
-    );
-    expect(paths).toEqual([
-      `steps[2].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`,
-      `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+    expect(walkPaths(broken)).toEqual([
+      recordPath("steps[2]"),
+      `${recordPath("trajectories[1]")}.meta`,
     ]);
   });
 });
@@ -848,9 +846,7 @@ test("a step's response id that a row off the chain carries is refused by its pa
     ...step,
     metrics: { ...step.metrics, response_id: "msg_703" },
   }));
-  expect(
-    unsupportedFields(edited.trajectory, WORKSPACE, edited.blobs).map((field) => field.path),
-  ).toEqual(["steps[3].metrics.response_id"]);
+  expect(walkPaths(edited)).toEqual(["steps[3].metrics.response_id"]);
 });
 
 // A step moved ahead of the row its carried rows hung from: the carried rows keep the link they were read with,
@@ -891,42 +887,26 @@ test("a trailing row repeating a uuid is refused by its path", async () => {
   const lines = [...FORK_HEAD, ...FRUIT, ...ANIMAL, lastPrompt(UUIDS[3], "Name a fruit.")];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const doubled = withTrajectory(document, 0, (trajectory) => {
-      const header = trajectory.trajectory;
-      const payload = header.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as JsonObject;
-      const record = payload.record as JsonObject;
+    const doubled = withHeader(document, (header) => {
+      const record = recordAsGiven(header);
       const after = record.after as JsonObject[];
 
-      return {
-        ...trajectory,
-        trajectory: {
-          ...header,
-          extensions: {
-            ...header.extensions,
-            [VERBATIM_EXTENSION_NAMESPACE]: {
-              ...payload,
-              record: {
-                ...record,
-                after: [
-                  Arr.getUnsafe(after, 0),
-                  Arr.getUnsafe(after, 1),
-                  Arr.getUnsafe(after, 1),
-                  Arr.getUnsafe(after, 2),
-                ],
-              },
-            },
-          },
-        },
-      };
+      return withRecord(header, {
+        ...record,
+        after: [
+          Arr.getUnsafe(after, 0),
+          Arr.getUnsafe(after, 1),
+          Arr.getUnsafe(after, 1),
+          Arr.getUnsafe(after, 2),
+        ],
+      });
     });
     expect(
       unsupportedFields(doubled.trajectory, WORKSPACE, doubled.blobs).map((field) => [
         field.path,
         field.why,
       ]),
-    ).toEqual([
-      [`extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.after[2]`, TRAILING_DUPLICATE],
-    ]);
+    ).toEqual([[`${recordPath()}.after[2]`, TRAILING_DUPLICATE]]);
   });
 });
 
@@ -952,13 +932,11 @@ test("a sidechain spawned on a branch off the chain keeps its meta, names no par
   const lines = [...FORK_HEAD, FRUIT[0] ?? "", spawn, ...ANIMAL];
   await withSession(lines, async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
-    mkdirSync(subagents, { recursive: true });
-    writeFileSync(
-      join(subagents, "agent-ab.jsonl"),
+    await plantLines(join(subagents, "agent-ab.jsonl"), [
       `${row({ isSidechain: true, agentId: "ab", message: { role: "user", content: "Name a fruit." } })}\n`,
-    );
-    const meta = { agentType: "general-purpose", toolUseId: "toolu_agent", model: "example-model" };
-    writeFileSync(join(subagents, "agent-ab.meta.json"), JSON.stringify(meta));
+    ]);
+    const meta = { agentType: "general-purpose", toolUseId: "toolu_agent", model: SESSION_MODEL };
+    writeFileSync(metaPathOf(join(subagents, "agent-ab.jsonl")), JSON.stringify(meta));
     const document = await readSession(path);
     const [, sidechain] = document.trajectory.trajectories;
     expect(sidechain?.trajectory.parent_trajectory_id).toBe(OTHER_ID);
@@ -967,11 +945,10 @@ test("a sidechain spawned on a branch off the chain keeps its meta, names no par
     expect(
       sidechain === undefined ? undefined : recordOfTrajectory(sidechain.trajectory)?.meta,
     ).toEqual(meta);
-    expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+    expect(walkPaths(document)).toEqual([]);
     await withScratch(async (home) => {
-      const files = await writeChecked(document, profile(), placed(home));
+      const files = await expectWrittenByteEqual(document, path, home);
       expect(files.paths).toHaveLength(3);
-      expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
       expect(JSON.parse(readFileSync(files.paths[2] ?? "", "utf8"))).toEqual(meta);
     });
   });
@@ -986,7 +963,7 @@ test("a step whose record the edit dropped keeps the conversation selected: the 
   await withSession(lines, async (path) => {
     const document = await readSession(path);
     const fresh = withStep(document, 3, (step) => omit(step, ["extensions"]));
-    expect(unsupportedFields(fresh.trajectory, WORKSPACE, fresh.blobs)).toEqual([]);
+    expect(walkPaths(fresh)).toEqual([]);
     await withScratch(async (home) => {
       const files = await writeChecked(fresh, profile(), placed(home));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
@@ -1032,25 +1009,10 @@ test.each([
   {
     name: "the last-prompt row dropped while the other branch trails the file",
     edit: (document: SessionDocument) =>
-      withTrajectory(document, 0, (trajectory) => {
-        const header = trajectory.trajectory;
-        const payload = header.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as JsonObject;
-        const record = payload.record as JsonObject;
-        const after = record.after as JsonObject[];
+      withHeader(document, (header) => {
+        const record = recordAsGiven(header);
 
-        return {
-          ...trajectory,
-          trajectory: {
-            ...header,
-            extensions: {
-              ...header.extensions,
-              [VERBATIM_EXTENSION_NAMESPACE]: {
-                ...payload,
-                record: { ...record, after: after.slice(0, 2) },
-              },
-            },
-          },
-        };
+        return withRecord(header, { ...record, after: (record.after as JsonObject[]).slice(0, 2) });
       }),
     refused: new RegExp(
       `row ${UUIDS[2]} \\(line 3\\) is a step's row, which the reader would now leave off the chain`,
@@ -1063,12 +1025,11 @@ test.each([
     await withSession(lines, async (path) => {
       const document = await readSession(path);
       const edited = edit(document);
-      expect(unsupportedFields(edited.trajectory, WORKSPACE, edited.blobs)).toEqual([]);
+      expect(walkPaths(edited)).toEqual([]);
       await withScratch(async (home) => {
         await expect(writeUnder(edited, profile(), placed(home))).rejects.toThrow(refused);
         expect(readdirSync(home)).toEqual([]);
-        const files = await writeChecked(document, profile(), placed(home));
-        expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+        await expectWrittenByteEqual(document, path, home);
       });
     });
   },
@@ -1080,30 +1041,24 @@ test.each([
 // unanswered. Here it is the only row carried at its place, so the record goes whole by the walk's own rule (a
 // record standing with the place emptied is unmeasured), and the CLI's one drop must write; the control keeps the output.
 test("a carried result row answering a call the edit left unanswered, the only row at its place, takes its record with it, and the file written without it reads back with the call unanswered", async () => {
-  const lines = [
-    ...PARALLEL_HEAD,
-    resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "first", "2026-03-04T09:00:02.500Z"),
-    resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "second", "2026-03-04T09:00:02.000Z"),
-    SECOND_RESULT,
-    PARALLEL_DONE,
-  ];
+  const lines = linesWith(resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "second", timeAt(2)));
   await withSession(lines, async (path) => {
     const document = await readSession(path);
     const unanswered = withStep(document, 1, (step) =>
       withAction(step, 0, (action) => omit(action, ["output", "end_time", "extensions"])),
     );
-    const recordAt = `steps[1].actions[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`;
+    const recordAt = recordPath("steps[1].actions[1]");
     expect(
       unsupportedFields(unanswered.trajectory, WORKSPACE, unanswered.blobs).map((field) => [
         field.path,
         field.why,
       ]),
     ).toEqual([[recordAt, CARRIED_ANSWERS.action]]);
-    expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+    expect(walkPaths(document)).toEqual([]);
     const refusal = refusalOf(harness.name, unanswered.trajectory, (trajectory) =>
       unsupportedFields(trajectory, WORKSPACE, unanswered.blobs),
     );
-    expect(refusal?.paths).toEqual(["steps[1].actions[1].extensions"]);
+    expect(refusal?.paths).toEqual([extensionsOf("steps[1].actions[1]")]);
     const reduced = {
       ...unanswered,
       trajectory: withoutFields(unanswered.trajectory, refusal?.paths ?? []),
@@ -1114,7 +1069,7 @@ test("a carried result row answering a call the edit left unanswered, the only r
       expect(rows.flatMap(resultIdsOf)).toEqual(["toolu_pb"]);
       const back = await readSession(files.paths[0] ?? "");
       expect(
-        back.trajectory.trajectories[0]?.steps[1]?.actions?.map((action) => [
+        stepOf(back.trajectory, [0, 1])?.actions?.map((action) => [
           action.action_id,
           action.output,
         ]),
@@ -1134,16 +1089,16 @@ test("a carried answer riding on a record whose entries the document lists in an
   const lines = [
     row({ uuid: hello }),
     callResponse(call, hello, "toolu_x", 0),
-    resultRow(one, call, "toolu_x", "one", "2026-03-04T09:00:02.000Z"),
+    resultRow(one, call, "toolu_x", "one", timeAt(2)),
     resultRow(two, call, "toolu_x", "two", "2026-03-04T09:00:02.500Z"),
     textResponse(stray, two, "msg_s", "A stray reply.", "2026-03-04T09:00:02.750Z"),
-    textResponse(done, one, "msg_b", "Done.", "2026-03-04T09:00:03.000Z"),
+    textResponse(done, one, "msg_b", "Done.", timeAt(3)),
     response({
       uuid: more,
       parentUuid: done,
-      timestamp: "2026-03-04T09:00:03.000Z",
+      timestamp: timeAt(3),
       message: {
-        ...responseMessage({ type: "text", text: "More." }),
+        ...responseMessage(textBlock("More.")),
         id: "msg_b",
         stop_reason: "end_turn",
       },
@@ -1152,30 +1107,20 @@ test("a carried answer riding on a record whose entries the document lists in an
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const steps = stepsOf(document);
     expect(
       steps[2] === undefined
         ? undefined
         : recordOf(steps[2])?.entries.map((entry) => entry.before.length),
     ).toEqual([2, 0]);
-    const reversed = withStep(
-      document,
-      2,
-      (step) =>
-        updateInUnsafe(
-          step,
-          ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "entries"],
-          (entries: readonly unknown[]) => [...entries].reverse(),
-        ) as Step,
-    );
+    const reversed = withStep(document, 2, (step) => {
+      const record = recordAsGiven(step);
+
+      return withRecord(step, { ...record, entries: [...entriesOf(record)].reverse() });
+    });
     // The step's end went with its one result row, so it goes too; the carried row is the one finding left.
-    const unanswered = withStep(reversed, 1, (step) =>
-      omit(
-        withAction(step, 0, (action) => omit(action, ["output", "end_time", "extensions"])),
-        ["end_time"],
-      ),
-    );
-    const carriedAt = `steps[2].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[1].before[0]`;
+    const unanswered = unansweredCall(reversed);
+    const carriedAt = `${recordPath("steps[2]")}.entries[1].before[0]`;
     expect(
       unsupportedFields(unanswered.trajectory, WORKSPACE, unanswered.blobs).map((field) => [
         field.path,
@@ -1194,8 +1139,7 @@ test("a carried answer riding on a record whose entries the document lists in an
       const files = await writeChecked(reduced, profile(), placed(home));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.flatMap(resultIdsOf)).toEqual([]);
-      const back =
-        (await readSession(files.paths[0] ?? "")).trajectory.trajectories[0]?.steps ?? [];
+      const back = stepsOf(await readSession(files.paths[0] ?? ""));
       expect(back[1]?.actions?.map((action) => [action.action_id, action.output])).toEqual([
         ["toolu_x", undefined],
       ]);
@@ -1213,22 +1157,12 @@ test("a carried answer riding on a record whose entries the document lists in an
 test("a record out of shape under an actions list refused whole is read by no rule: the list's refusal comes back and the step writes without it", async () => {
   await withSession(FORK_HEAD, async (path) => {
     const document = await readSession(path);
-    const call = (action_id: string): Action => ({
-      action_id,
-      name: "Bash",
-      arguments: { command: "true" },
-      output: [{ type: "text", text: "ok" }],
-    });
+    const call = (action_id: string): Action =>
+      toolAction(action_id, "Bash", { command: "true" }, "ok");
     const misordered = withStep(document, 1, (step) => ({
       ...step,
       content: [...(step.content ?? []), { type: "action", action_id: "toolu_y" }],
-      actions: [
-        {
-          ...call("toolu_x"),
-          extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { entries: "not-an-array" } } },
-        },
-        call("toolu_y"),
-      ],
+      actions: [withRecord(call("toolu_x"), { entries: "not-an-array" }), call("toolu_y")],
     }));
     const refused = unsupportedFields(misordered.trajectory, WORKSPACE, misordered.blobs);
     expect(refused.map((field) => [field.path, field.why])).toEqual([
@@ -1257,17 +1191,17 @@ test("a record carrying a lone answer at one place and an answer among other row
   const lines = [
     row({ uuid: hello }),
     callResponse(call, hello, "toolu_x", 0),
-    resultRow(one, call, "toolu_x", "one", "2026-03-04T09:00:02.000Z"),
+    resultRow(one, call, "toolu_x", "one", timeAt(2)),
     resultRow(two, call, "toolu_x", "two", "2026-03-04T09:00:02.500Z"),
-    textResponse(done, one, "msg_b", "Done.", "2026-03-04T09:00:03.000Z"),
+    textResponse(done, one, "msg_b", "Done.", timeAt(3)),
     resultRow(three, call, "toolu_x", "three", "2026-03-04T09:00:03.250Z"),
     textResponse(stray, three, "msg_s", "A stray reply.", "2026-03-04T09:00:03.500Z"),
     response({
       uuid: more,
       parentUuid: done,
-      timestamp: "2026-03-04T09:00:04.000Z",
+      timestamp: timeAt(4),
       message: {
-        ...responseMessage({ type: "text", text: "More." }),
+        ...responseMessage(textBlock("More.")),
         id: "msg_b",
         stop_reason: "end_turn",
       },
@@ -1276,14 +1210,14 @@ test("a record carrying a lone answer at one place and an answer among other row
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const steps = stepsOf(document);
     expect(
       steps[2] === undefined
         ? undefined
         : recordOf(steps[2])?.entries.map((entry) => entry.before.length),
     ).toEqual([1, 2]);
     const unanswered = unansweredCall(document);
-    const recordAt = `steps[2].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`;
+    const recordAt = recordPath("steps[2]");
     expect(
       unsupportedFields(unanswered.trajectory, WORKSPACE, unanswered.blobs).map((field) => [
         field.path,
@@ -1295,7 +1229,7 @@ test("a record carrying a lone answer at one place and an answer among other row
       unanswered.trajectory,
       "a lone answer at one place, one among others at another",
     );
-    expect(paths).toEqual(["steps[2].extensions"]);
+    expect(paths).toEqual([extensionsOf("steps[2]")]);
   });
 });
 
@@ -1319,7 +1253,7 @@ test.each([
     extra: (): string => shape("Be brief."),
     sidechain: false,
     edit: (document: SessionDocument): SessionDocument => document,
-    paths: ["agent.system_instructions", "agent.tools", "steps[2].extensions"],
+    paths: ["agent.system_instructions", "agent.tools", extensionsOf("steps[2]")],
   },
   {
     name: "a call on the carried branch that spawned a sidechain, whose meta names it",
@@ -1341,10 +1275,7 @@ test.each([
       }),
     sidechain: true,
     edit: (document: SessionDocument): SessionDocument => document,
-    paths: [
-      "steps[2].extensions",
-      `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
-    ],
+    paths: [extensionsOf("steps[2]"), `${recordPath("trajectories[1]")}.meta`],
   },
   {
     name: "a response on the carried branch whose id a live step is given",
@@ -1356,7 +1287,7 @@ test.each([
         ...step,
         metrics: { ...step.metrics, response_id: "msg_dup" },
       })),
-    paths: ["steps[2].extensions"],
+    paths: [extensionsOf("steps[2]")],
   },
 ])(
   "a record taken whole for its carried answer is gone to the later rules on the same pass: $name",
@@ -1365,16 +1296,16 @@ test.each([
     const lines = [
       row({ uuid: hello }),
       callResponse(call, hello, "toolu_x", 0),
-      resultRow(one, call, "toolu_x", "one", "2026-03-04T09:00:02.000Z"),
+      resultRow(one, call, "toolu_x", "one", timeAt(2)),
       resultRow(two, call, "toolu_x", "two", "2026-03-04T09:00:02.500Z"),
-      textResponse(done, one, "msg_b", "Done.", "2026-03-04T09:00:03.000Z"),
+      textResponse(done, one, "msg_b", "Done.", timeAt(3)),
       extra(other, two),
       response({
         uuid: more,
         parentUuid: done,
-        timestamp: "2026-03-04T09:00:04.000Z",
+        timestamp: timeAt(4),
         message: {
-          ...responseMessage({ type: "text", text: "More." }),
+          ...responseMessage(textBlock("More.")),
           id: "msg_b",
           stop_reason: "end_turn",
         },
@@ -1384,18 +1315,16 @@ test.each([
     await withSession(lines, async (path) => {
       if (sidechain) {
         const subagents = join(path.replace(".jsonl", ""), "subagents");
-        mkdirSync(subagents, { recursive: true });
-        writeFileSync(
-          join(subagents, "agent-ab.jsonl"),
+        await plantLines(join(subagents, "agent-ab.jsonl"), [
           `${row({ isSidechain: true, agentId: "ab", message: { role: "user", content: "Look." } })}\n`,
-        );
+        ]);
         writeFileSync(
-          join(subagents, "agent-ab.meta.json"),
+          metaPathOf(join(subagents, "agent-ab.jsonl")),
           JSON.stringify({ agentType: "general-purpose", toolUseId: "toolu_agent" }),
         );
       }
       const document = await readSession(path);
-      expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+      expect(walkPaths(document)).toEqual([]);
       const edited = edit(unansweredCall(document));
       const found = expectOnePass(
         (trajectory) => unsupportedFields(trajectory, WORKSPACE, edited.blobs),
@@ -1418,48 +1347,46 @@ test.each([
       row({ uuid: UUIDS[0] }),
       callResponse(UUIDS[1], UUIDS[0], "toolu_a", 0),
       callResponse(UUIDS[2], UUIDS[1], "toolu_b", 1),
-      resultRow(UUIDS[3], UUIDS[1], "toolu_a", "A", "2026-03-04T09:00:02.000Z"),
+      resultRow(UUIDS[3], UUIDS[1], "toolu_a", "A", timeAt(2)),
       resultRow(UUIDS[4], UUIDS[1], "toolu_a", "A2", "2026-03-04T09:00:02.500Z"),
       row({
         uuid: UUIDS[5],
         parentUuid: UUIDS[3],
-        timestamp: "2026-03-04T09:00:03.000Z",
+        timestamp: timeAt(3),
         message: {
           role: "user",
           content: [
             { tool_use_id: "toolu_b", type: "tool_result", content: "B" },
-            { type: "text", text: "and then" },
+            textBlock("and then"),
           ],
         },
         sourceToolAssistantUUID: UUIDS[2],
       }),
     ],
     sources: ["user", "agent", "user"],
-    paths: ["steps[1].actions[1].extensions", "steps[2].extensions"],
+    paths: [extensionsOf("steps[1].actions[1]"), extensionsOf("steps[2]")],
   },
   {
     name: "an attachment whose record carried the lone answer",
     lines: [
       row({ uuid: UUIDS[0] }),
       callResponse(UUIDS[1], UUIDS[0], "toolu_a", 0),
-      resultRow(UUIDS[2], UUIDS[1], "toolu_a", "A", "2026-03-04T09:00:02.000Z"),
+      resultRow(UUIDS[2], UUIDS[1], "toolu_a", "A", timeAt(2)),
       resultRow(UUIDS[3], UUIDS[1], "toolu_a", "A2", "2026-03-04T09:00:02.500Z"),
       row({
         uuid: UUIDS[4],
         parentUuid: UUIDS[2],
         type: "attachment",
         attachment: { type: "date", date: "2026-03-04" },
-        rendered: [
-          { content: "<system-reminder>\nToday's date is 2026-03-04.\n</system-reminder>" },
-        ],
+        rendered: [{ content: wrapped("Today's date is 2026-03-04.") }],
         renderedRole: "system",
         message: undefined,
-        timestamp: "2026-03-04T09:00:03.000Z",
+        timestamp: timeAt(3),
       }),
     ],
     sources: ["user", "agent", "system"],
     // The response's one result went with the answer, so its end has no row: the walk's own rule, on the same pass.
-    paths: ["steps[1].end_time", "steps[2].content[0].extensions", "steps[2].extensions"],
+    paths: ["steps[1].end_time", extensionsOf("steps[2].content[0]"), extensionsOf("steps[2]")],
   },
   {
     name: "a response whose end moves with the rows its record placed",
@@ -1469,20 +1396,20 @@ test.each([
         uuid: UUIDS[1],
         parentUuid: UUIDS[0],
         timestamp: "2026-03-04T09:00:00.500Z",
-        message: { ...responseMessage({ type: "text", text: "Running both." }), id: "msg_p1" },
+        message: { ...responseMessage(textBlock("Running both.")), id: "msg_p1" },
         apiBlockIndex: 0,
       }),
       callResponse(UUIDS[2], UUIDS[1], "toolu_a", 1),
       callResponse(UUIDS[3], UUIDS[2], "toolu_b", 2),
-      resultRow(UUIDS[4], UUIDS[2], "toolu_a", "A", "2026-03-04T09:00:01.000Z"),
-      resultRow(UUIDS[5], UUIDS[3], "toolu_b", "B", "2026-03-04T09:00:02.000Z"),
-      resultRow(UUIDS[6], UUIDS[2], "toolu_a", "A2", "2026-03-04T09:00:03.000Z"),
+      resultRow(UUIDS[4], UUIDS[2], "toolu_a", "A", timeAt(1)),
+      resultRow(UUIDS[5], UUIDS[3], "toolu_b", "B", timeAt(2)),
+      resultRow(UUIDS[6], UUIDS[2], "toolu_a", "A2", timeAt(3)),
       response({
         uuid: UUIDS[7],
         parentUuid: UUIDS[5],
-        timestamp: "2026-03-04T09:00:04.000Z",
+        timestamp: timeAt(4),
         message: {
-          ...responseMessage({ type: "text", text: "Done." }),
+          ...responseMessage(textBlock("Done.")),
           id: "msg_p1",
           stop_reason: "end_turn",
         },
@@ -1490,17 +1417,15 @@ test.each([
       }),
     ],
     sources: ["user", "agent"],
-    paths: ["steps[1].end_time", "steps[1].extensions"],
+    paths: ["steps[1].end_time", extensionsOf("steps[1]")],
   },
 ])(
   "a step rule that read a record the carried-answers rule takes names its field on the same pass: $name",
   async ({ lines, sources, paths }) => {
     await withSession(lines, async (path) => {
       const document = await readSession(path);
-      expect((document.trajectory.trajectories[0]?.steps ?? []).map((step) => step.source)).toEqual(
-        [...sources],
-      );
-      expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+      expect(sourcesOf(document)).toEqual([...sources]);
+      expect(walkPaths(document)).toEqual([]);
       const edited = withStep(document, 1, (step) =>
         withAction(step, 0, (action) => omit(action, ["output", "end_time", "extensions"])),
       );
@@ -1524,20 +1449,15 @@ test("a sidechain whose record goes for its carried answer and whose id names no
     response({
       uuid: uuid(12),
       parentUuid: uuid(11),
-      timestamp: "2026-03-04T09:00:01.000Z",
-      message: responseMessage({
-        type: "tool_use",
-        id: "toolu_sa",
-        name: "Bash",
-        input: { command: "ls" },
-      }),
+      timestamp: timeAt(1),
+      message: responseMessage(callBlock("toolu_sa", "ls")),
       apiBlockIndex: 0,
       ...sidechain,
     }),
     row({
       uuid: uuid(13),
       parentUuid: uuid(12),
-      timestamp: "2026-03-04T09:00:02.000Z",
+      timestamp: timeAt(2),
       message: {
         role: "user",
         content: [{ tool_use_id: "toolu_sa", type: "tool_result", content: "A" }],
@@ -1549,9 +1469,9 @@ test("a sidechain whose record goes for its carried answer and whose id names no
     response({
       uuid: uuid(14),
       parentUuid: uuid(13),
-      timestamp: "2026-03-04T09:00:03.000Z",
+      timestamp: timeAt(3),
       message: {
-        ...responseMessage({ type: "text", text: "Done." }),
+        ...responseMessage(textBlock("Done.")),
         id: "msg_sb",
         stop_reason: "end_turn",
       },
@@ -1561,7 +1481,7 @@ test("a sidechain whose record goes for its carried answer and whose id names no
     row({
       uuid: uuid(15),
       parentUuid: uuid(12),
-      timestamp: "2026-03-04T09:00:04.000Z",
+      timestamp: timeAt(4),
       message: {
         role: "user",
         content: [{ tool_use_id: "toolu_sa", type: "tool_result", content: "A2" }],
@@ -1572,15 +1492,14 @@ test("a sidechain whose record goes for its carried answer and whose id names no
   ];
   await withSession([row({ uuid: UUIDS[0] })], async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
-    mkdirSync(subagents, { recursive: true });
-    writeFileSync(join(subagents, "agent-ok.jsonl"), `${lines.join("\n")}\n`);
+    await plantLines(join(subagents, "agent-ok.jsonl"), [`${lines.join("\n")}\n`]);
     const document = await readSession(path);
     const [, aside] = document.trajectory.trajectories;
     expect(aside?.trajectory_id).toBe("bad/id");
     expect(
       aside === undefined ? undefined : recordOfTrajectory(aside.trajectory)?.after,
     ).toHaveLength(1);
-    expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+    expect(walkPaths(document)).toEqual([]);
     const edited = withStep(
       document,
       1,
@@ -1611,10 +1530,10 @@ test("a lone carried answer trailing the file takes the trajectory's record with
   const lines = [
     row({ uuid: UUIDS[0] }),
     callResponse(UUIDS[1], UUIDS[0], "toolu_x", 0),
-    resultRow(UUIDS[2], UUIDS[1], "toolu_x", "A", "2026-03-04T09:00:02.000Z"),
+    resultRow(UUIDS[2], UUIDS[1], "toolu_x", "A", timeAt(2)),
     lastPrompt(UUIDS[3], "hello"),
-    textResponse(UUIDS[3], UUIDS[2], "msg_b", "Done.", "2026-03-04T09:00:03.000Z"),
-    resultRow(UUIDS[4], UUIDS[1], "toolu_x", "A2", "2026-03-04T09:00:04.000Z"),
+    textResponse(UUIDS[3], UUIDS[2], "msg_b", "Done.", timeAt(3)),
+    resultRow(UUIDS[4], UUIDS[1], "toolu_x", "A2", timeAt(4)),
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
@@ -1623,7 +1542,7 @@ test("a lone carried answer trailing the file takes the trajectory's record with
       main === undefined ? undefined : recordOfTrajectory(main.trajectory)?.after,
     ).toHaveLength(1);
     const edited = unansweredCall(document);
-    const recordAt = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`;
+    const recordAt = recordPath();
     expect(
       unsupportedFields(edited.trajectory, WORKSPACE, edited.blobs).map((field) => [
         field.path,
@@ -1645,8 +1564,7 @@ test("a lone carried answer trailing the file takes the trajectory's record with
         "last-prompt",
         "assistant",
       ]);
-      const back =
-        (await readSession(files.paths[0] ?? "")).trajectory.trajectories[0]?.steps ?? [];
+      const back = stepsOf(await readSession(files.paths[0] ?? ""));
       expect(back[1]?.actions?.map((action) => [action.action_id, action.output])).toEqual([
         ["toolu_x", undefined],
       ]);
@@ -1662,20 +1580,13 @@ test("a carried result row's source link is written as read: kept where it names
     row({
       uuid: UUIDS[5],
       parentUuid: UUIDS[2],
-      timestamp: "2026-03-04T09:00:02.000Z",
+      timestamp: timeAt(2),
       message: {
         role: "user",
         content: [{ tool_use_id: "toolu_pa", type: "tool_result", content: "second" }],
       },
       sourceToolAssistantUUID: source,
     });
-  const linesWith = (stray: string): string[] => [
-    ...PARALLEL_HEAD,
-    resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "first", "2026-03-04T09:00:02.500Z"),
-    stray,
-    SECOND_RESULT,
-    PARALLEL_DONE,
-  ];
   const sourceOf = (rows: readonly StoreRow[]): unknown =>
     rows.find((kept) => kept.uuid === UUIDS[5])?.sourceToolAssistantUUID;
   // UUIDS[7] is the last reply's row, which holds no call; uuid(99) is no row of the file.
@@ -1741,30 +1652,29 @@ test("a carried boundary's logical parent follows the row it names when that row
 // last row, never on a stray reply carried among them, and an untimed notice placed back takes the time of the
 // chain row before it, never a carried row's.
 test("a carried row among a response's rows keeps its time: the response's end never lands on it, and an untimed notice never takes its time", async () => {
-  const at = (second: number) => `2026-03-04T09:00:0${second}.000Z`;
-  const stray = textResponse(UUIDS[2], UUIDS[1], "msg_x1", "A stray reply.", at(9));
+  const stray = textResponse(UUIDS[2], UUIDS[1], "msg_x1", "A stray reply.", timeAt(9));
   const ended = [
-    row({ uuid: UUIDS[0], timestamp: at(0) }),
+    row({ uuid: UUIDS[0], timestamp: timeAt(0) }),
     response({
       uuid: UUIDS[1],
       parentUuid: UUIDS[0],
-      message: responseMessage({ type: "text", text: "One." }),
+      message: responseMessage(textBlock("One.")),
       apiBlockIndex: 0,
-      timestamp: at(1),
+      timestamp: timeAt(1),
     }),
     stray,
     response({
       uuid: UUIDS[3],
       parentUuid: UUIDS[1],
-      message: responseMessage({ type: "text", text: "Two." }),
+      message: responseMessage(textBlock("Two.")),
       apiBlockIndex: 1,
-      timestamp: at(3),
+      timestamp: timeAt(3),
     }),
     row({
       uuid: UUIDS[4],
       parentUuid: UUIDS[3],
       message: { role: "user", content: "next" },
-      timestamp: at(4),
+      timestamp: timeAt(4),
     }),
   ];
   await withSession(ended, async (path) => {
@@ -1779,10 +1689,10 @@ test("a carried row among a response's rows keeps its time: the response's end n
       const files = await writeChecked(shortened, profile(), placed(home));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.map((kept) => [kept.type, kept.timestamp])).toEqual([
-        ["user", at(0)],
-        ["assistant", at(1)],
-        ["assistant", at(9)],
-        ["user", at(4)],
+        ["user", timeAt(0)],
+        ["assistant", timeAt(1)],
+        ["assistant", timeAt(9)],
+        ["user", timeAt(4)],
       ]);
       expect(firstTexts(await readSession(files.paths[0] ?? ""))).toEqual([
         "hello",
@@ -1793,33 +1703,28 @@ test("a carried row among a response's rows keeps its time: the response's end n
   });
 
   const noticed = [
-    row({ uuid: UUIDS[0], timestamp: at(0) }),
+    row({ uuid: UUIDS[0], timestamp: timeAt(0) }),
     response({
       uuid: UUIDS[1],
       parentUuid: UUIDS[0],
-      message: responseMessage({ type: "text", text: "Looking." }),
+      message: responseMessage(textBlock("Looking.")),
       apiBlockIndex: 0,
-      timestamp: at(1),
+      timestamp: timeAt(1),
     }),
     stray,
     response({
       uuid: UUIDS[3],
       parentUuid: UUIDS[1],
-      message: responseMessage({
-        type: "tool_use",
-        id: "toolu_e1",
-        name: "Bash",
-        input: { command: "true" },
-      }),
+      message: responseMessage(callBlock("toolu_e1", "true")),
       apiBlockIndex: 1,
-      timestamp: at(2),
+      timestamp: timeAt(2),
     }),
     notice(
       "informational",
       UUIDS[4],
       UUIDS[3],
       { content: "A note.", level: "info", isMeta: false },
-      at(3),
+      timeAt(3),
     ),
     row({
       uuid: UUIDS[5],
@@ -1829,7 +1734,7 @@ test("a carried row among a response's rows keeps its time: the response's end n
         content: [{ tool_use_id: "toolu_e1", type: "tool_result", content: "ok" }],
       },
       sourceToolAssistantUUID: UUIDS[3],
-      timestamp: at(4),
+      timestamp: timeAt(4),
     }),
   ];
   await withSession(noticed, async (path) => {
@@ -1846,16 +1751,16 @@ test("a carried row among a response's rows keeps its time: the response's end n
         .slice(0, noticeAt)
         .findLast((kept) => kept.type === "assistant" && kept.uuid !== UUIDS[2]);
       expect(rows[noticeAt - 1]?.uuid).toBe(UUIDS[2]);
-      expect(rows[noticeAt - 1]?.timestamp).toBe(at(9));
+      expect(rows[noticeAt - 1]?.timestamp).toBe(timeAt(9));
       expect(rows[noticeAt]?.timestamp).toBe(liveBefore?.timestamp);
-      expect(rows[noticeAt]?.timestamp).not.toBe(at(9));
+      expect(rows[noticeAt]?.timestamp).not.toBe(timeAt(9));
     });
   });
 });
 
 /** The conversation a document holds, as the harness and the derive read it: each step's source, texts, calls with their answers, and summary. */
 function skeletonOf(document: SessionDocument): unknown[] {
-  return (document.trajectory.trajectories[0]?.steps ?? []).map((step) => [
+  return stepsOf(document).map((step) => [
     step.source,
     (step.content ?? []).map((part) => (part.type === "text" ? part.text : part.type)),
     (step.actions ?? []).map((action) => [
@@ -1907,19 +1812,10 @@ const EDITS: Readonly<Record<string, EditKind>> = {
   "the recorded effort changed": {
     edit: (step) =>
       step.source === "agent" && recordOf(step) !== undefined
-        ? (setInUnsafe(
+        ? withRecord(
             step,
-            [
-              "extensions",
-              VERBATIM_EXTENSION_NAMESPACE,
-              "record",
-              "entries",
-              0,
-              "row",
-              "perTurnEffort",
-            ],
-            EDITED_EFFORT,
-          ) as Step)
+            withRow(recordAsGiven(step), (row) => ({ ...row, perTurnEffort: EDITED_EFFORT })),
+          )
         : undefined,
     kept: (step) => recordOf(step)?.entries[0]?.row.perTurnEffort,
     value: EDITED_EFFORT,
@@ -1966,12 +1862,10 @@ async function expectEditHeld(
 
   const back = await readSession(written.paths[0] ?? "");
   expect(skeletonOf(back), label).toEqual(skeletonOf(reduced));
-  const stepOf = (held: SessionDocument): Step | undefined =>
-    held.trajectory.trajectories[0]?.steps[index];
-  const given = stepOf(reduced);
+  const given = stepOf(reduced.trajectory, [0, index]);
   if (kind.kept === undefined || given === undefined || kind.kept(given) !== kind.value) return;
 
-  const held = stepOf(back);
+  const held = stepOf(back.trajectory, [0, index]);
   expect(held === undefined ? undefined : kind.kept(held), label).toEqual(kind.value);
 }
 
@@ -1990,13 +1884,7 @@ test.each([
   },
   {
     name: "a parallel call with two result rows off the chain answering one call",
-    lines: [
-      ...PARALLEL_HEAD,
-      resultRow(UUIDS[4], UUIDS[2], "toolu_pa", "first", "2026-03-04T09:00:02.500Z"),
-      resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "second", "2026-03-04T09:00:02.000Z"),
-      SECOND_RESULT,
-      PARALLEL_DONE,
-    ],
+    lines: linesWith(resultRow(UUIDS[5], UUIDS[2], "toolu_pa", "second", timeAt(2))),
     cases: 11,
   },
   {
@@ -2016,7 +1904,7 @@ test.each([
   async ({ lines, cases }) => {
     const run = async (path: string): Promise<void> => {
       const document = await readSession(path);
-      const steps = document.trajectory.trajectories[0]?.steps ?? [];
+      const steps = stepsOf(document);
       await withScratch(async (home) => {
         let count = 0;
         for (const [name, kind] of Object.entries(EDITS)) {
@@ -2055,14 +1943,8 @@ test("a request shape after a notice placed back among a response's rows stays t
       uuid: call,
       parentUuid: first,
       message: {
+        ...responseMessage(callBlock("toolu_n1", "true")),
         id: "msg_n1",
-        type: "message",
-        role: "assistant",
-        model: "example-model",
-        content: [{ type: "tool_use", id: "toolu_n1", name: "Bash", input: { command: "true" } }],
-        stop_reason: "tool_use",
-        stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 1 },
       },
       apiBlockIndex: 0,
     }),
@@ -2081,12 +1963,9 @@ test("a request shape after a notice placed back among a response's rows stays t
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    expect(document.trajectory.trajectories[0]?.trajectory.agent.system_instructions).toBe(
-      "Second prompt.",
-    );
+    expect(systemInstructionsOf(document)).toBe("Second prompt.");
     await withScratch(async (home) => {
-      const written = await writeChecked(document, profile(), placed(home));
-      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      await expectWrittenByteEqual(document, path, home);
     });
   });
 });
@@ -2103,7 +1982,7 @@ test("an edited response keeps the request shapes around a notice in their order
     response({
       uuid: text,
       parentUuid: first,
-      message: responseMessage({ type: "text", text: "Looking." }),
+      message: responseMessage(textBlock("Looking.")),
       apiBlockIndex: 0,
     }),
     shape("First prompt."),
@@ -2112,12 +1991,7 @@ test("an edited response keeps the request shapes around a notice in their order
     response({
       uuid: call,
       parentUuid: note,
-      message: responseMessage({
-        type: "tool_use",
-        id: "toolu_e1",
-        name: "Bash",
-        input: { command: "true" },
-      }),
+      message: responseMessage(callBlock("toolu_e1", "true")),
       apiBlockIndex: 1,
     }),
     row({
@@ -2132,16 +2006,13 @@ test("an edited response keeps the request shapes around a notice in their order
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const instructions = (read: typeof document) =>
-      read.trajectory.trajectories[0]?.trajectory.agent.system_instructions;
-    expect(instructions(document)).toBe("Second prompt.");
+    expect(systemInstructionsOf(document)).toBe("Second prompt.");
     const edited = withStep(document, 1, (step) => ({
       ...step,
       content: [...(step.content ?? []), APPENDED],
     }));
     await withScratch(async (home) => {
-      const control = await writeChecked(document, profile(), placed(join(home, "control")));
-      expect(readFileSync(control.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      await expectWrittenByteEqual(document, path, join(home, "control"));
       const written = await writeChecked(edited, profile(), placed(join(home, "edited")));
       const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
       expect(
@@ -2156,7 +2027,9 @@ test("an edited response keeps the request shapes around a notice in their order
         "Second prompt.",
         "user",
       ]);
-      expect(instructions(await readSession(written.paths[0] ?? ""))).toBe("Second prompt.");
+      expect(systemInstructionsOf(await readSession(written.paths[0] ?? ""))).toBe(
+        "Second prompt.",
+      );
     });
   });
 });
@@ -2167,34 +2040,28 @@ test("an edited response keeps the request shapes around a notice in their order
 // the clock, the result's time one row later.
 test("an untimed notice placed back after a rendered response takes the time of the chain row before it, not the result's", async () => {
   const [first, text, call, note, result] = UUIDS;
-  const at = (second: number) => `2026-03-04T09:00:0${second}.000Z`;
   const lines = [
-    row({ uuid: first, timestamp: at(0) }),
+    row({ uuid: first, timestamp: timeAt(0) }),
     response({
       uuid: text,
       parentUuid: first,
-      message: responseMessage({ type: "text", text: "Looking." }),
+      message: responseMessage(textBlock("Looking.")),
       apiBlockIndex: 0,
-      timestamp: at(1),
+      timestamp: timeAt(1),
     }),
     response({
       uuid: call,
       parentUuid: text,
-      message: responseMessage({
-        type: "tool_use",
-        id: "toolu_e1",
-        name: "Bash",
-        input: { command: "true" },
-      }),
+      message: responseMessage(callBlock("toolu_e1", "true")),
       apiBlockIndex: 1,
-      timestamp: at(2),
+      timestamp: timeAt(2),
     }),
     notice(
       "informational",
       note,
       call,
       { content: "A note.", level: "info", isMeta: false },
-      at(3),
+      timeAt(3),
     ),
     row({
       uuid: result,
@@ -2204,7 +2071,7 @@ test("an untimed notice placed back after a rendered response takes the time of 
         content: [{ tool_use_id: "toolu_e1", type: "tool_result", content: "ok" }],
       },
       sourceToolAssistantUUID: call,
-      timestamp: at(4),
+      timestamp: timeAt(4),
     }),
   ];
   await withSession(lines, async (path) => {
@@ -2222,7 +2089,7 @@ test("an untimed notice placed back after a rendered response takes the time of 
         return [rows[index - 1]?.timestamp, rows[index]?.timestamp, rows.at(-1)?.timestamp];
       };
       // The control: the response restored as recorded, the notice taking the call row's time.
-      expect(await times(untimed, "control")).toEqual([at(2), at(2), at(4)]);
+      expect(await times(untimed, "control")).toEqual([timeAt(2), timeAt(2), timeAt(4)]);
       const [before, own, last] = await times(edited, "edited");
       expect(own).toBe(before);
       expect(own).not.toBe(last);
@@ -2242,14 +2109,13 @@ test("a notice the next row's parent skips rides on that row's record and stays 
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const steps = stepsOf(document);
     expect(steps.map((step) => step.source)).toEqual(["user", "user"]);
     expect(recordOf(Arr.getUnsafe(steps, 1))?.entries[0]?.before).toEqual([
       JSON.parse(Arr.getUnsafe(lines, 1)),
     ]);
     await withScratch(async (home) => {
-      const written = await writeChecked(document, profile(), placed(home));
-      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      await expectWrittenByteEqual(document, path, home);
     });
   });
 });
@@ -2260,22 +2126,15 @@ test("a notice the next row's parent skips rides on that row's record and stays 
 // takes the result's time, not the notice's.
 test("a notice between a call and its result keeps its place and its links on write; the trajectory ends at the result and a step appended after takes its time", async () => {
   const [first, call, note, result] = UUIDS;
-  const at = (second: number) => `2026-03-04T09:00:0${second}.000Z`;
   const lines = [
     row({ uuid: first }),
     response({
       uuid: call,
       parentUuid: first,
-      timestamp: at(1),
+      timestamp: timeAt(1),
       message: {
+        ...responseMessage(callBlock("toolu_n1", "true")),
         id: "msg_n1",
-        type: "message",
-        role: "assistant",
-        model: "example-model",
-        content: [{ type: "tool_use", id: "toolu_n1", name: "Bash", input: { command: "true" } }],
-        stop_reason: "tool_use",
-        stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 1 },
       },
       apiBlockIndex: 0,
     }),
@@ -2284,12 +2143,12 @@ test("a notice between a call and its result keeps its place and its links on wr
       note,
       call,
       { content: "A note.", level: "info", isMeta: false },
-      at(2),
+      timeAt(2),
     ),
     row({
       uuid: result,
       parentUuid: note,
-      timestamp: at(3),
+      timestamp: timeAt(3),
       message: {
         role: "user",
         content: [{ tool_use_id: "toolu_n1", type: "tool_result", content: "ok" }],
@@ -2300,14 +2159,13 @@ test("a notice between a call and its result keeps its place and its links on wr
   await withSession(lines, async (path) => {
     const document = await readSession(path);
     const main = document.trajectory.trajectories[0];
-    expect(main?.steps.map((step) => step.source)).toEqual(["user", "agent", "system"]);
-    expect(main?.trajectory.end_time).toBe(at(3));
+    expect(sourcesOf(document)).toEqual(["user", "agent", "system"]);
+    expect(main?.trajectory.end_time).toBe(timeAt(3));
     await withScratch(async (home) => {
-      const written = await writeChecked(document, profile(), placed(home));
-      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      await expectWrittenByteEqual(document, path, home);
     });
 
-    const asked = { source: "user" as const, content: [{ type: "text" as const, text: "And?" }] };
+    const asked = userStep("And?");
     const appended = {
       ...document,
       trajectory: {
@@ -2321,7 +2179,13 @@ test("a notice between a call and its result keeps its place and its links on wr
     await withScratch(async (home) => {
       const written = await writeChecked(appended, profile(), placed(home));
       const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
-      expect(rows.map((kept) => kept.timestamp)).toEqual([at(0), at(1), at(2), at(3), at(3)]);
+      expect(rows.map((kept) => kept.timestamp)).toEqual([
+        timeAt(0),
+        timeAt(1),
+        timeAt(2),
+        timeAt(3),
+        timeAt(3),
+      ]);
     });
   });
 });
@@ -2354,7 +2218,7 @@ test("the session's state rows ride before the chain row that follows them and w
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const second = document.trajectory.trajectories[0]?.steps[1];
+    const second = stepOf(document.trajectory, [0, 1]);
     if (second === undefined) throw new Error("no second step");
 
     expect(recordOf(second)?.entries[0]?.before.map((kept) => kept.type)).toEqual(
@@ -2362,8 +2226,7 @@ test("the session's state rows ride before the chain row that follows them and w
     );
 
     await withScratch(async (home) => {
-      const written = await writeChecked(document, profile(), placed(home));
-      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      await expectWrittenByteEqual(document, path, home);
     });
   });
 });
@@ -2375,7 +2238,7 @@ test("the session's state rows ride before the chain row that follows them and w
 test("a skipped notice left first by a prefix cut keeps its link and stays off the chain; a notice opening the file is the row a fresh step hangs from", async () => {
   const [first, duration, second] = UUIDS;
   // The notice at the first row's time, so the cut moves no trajectory start.
-  const at = "2026-03-04T09:00:00.000Z";
+  const at = timeAt(0);
   const cut = [
     row({ uuid: first }),
     notice(
@@ -2401,7 +2264,7 @@ test("a skipped notice left first by a prefix cut keeps its link and stays off t
         ["user", null],
       ]);
       const back = await readSession(written.paths[0] ?? "");
-      expect(back.trajectory.trajectories[0]?.steps.map((step) => step.source)).toEqual(["user"]);
+      expect(sourcesOf(back)).toEqual(["user"]);
     });
   });
   const opening = [
@@ -2409,7 +2272,7 @@ test("a skipped notice left first by a prefix cut keeps its link and stays off t
   ];
   await withSession(opening, async (path) => {
     const document = await readSession(path);
-    const asked: Step = { source: "user", content: [{ type: "text", text: "hi" }] };
+    const asked = userStep("hi");
     const appended = withTrajectory(document, 0, (trajectory) => ({
       ...trajectory,
       steps: [...trajectory.steps, asked],

@@ -1,14 +1,18 @@
-// The store boundary, row by row: a session another Claude Code wrote reads and keeps that version, while an
-// unknown row kind, a row out of shape (a result's content, an attachment's fragments, a response's block index and
-// flags, a result row's block order, a notice's subtype and text), a result for no call, and a sidechain file that
-// is not JSON are each refused by name with the row's version beside the plug-in's; the line reader assembles a row
-// from pieces and holds its memory to the rows, not the file. A boundary that let one of these through would
+// The store boundary, row by row: a session another Claude Code wrote reads and keeps that version; a row the store
+// cannot hold is refused by name, the row's version beside the plug-in's. A boundary that let one through would
 // surface as a wrong document far from its cause; one that refused by version alone turned away every real session
-// written before or after the pin. The chain the harness reads and the rows beside it are chain.test.ts; where a
-// session is found under a home is session/locate.test.ts.
+// written before or after the pin.
+//
+// The cases: an unknown row kind; a row out of shape (a result's content, an attachment's fragments, a response's
+// block index and flags, a result row's block order, a notice's subtype and text); a result for no call; a
+// sidechain file that is not JSON; the line reader, which assembles a row from pieces and holds its memory to the
+// rows, not the file.
+//
+// The chain the harness reads and the rows beside it are chain.test.ts; where a session is found under a home is
+// session/locate.test.ts.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
@@ -21,19 +25,22 @@ import { composeMessages } from "../../../../src/harnesses/claude-code/request/w
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { recordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import { versionNotice } from "../../../../src/harnesses/contract/harness/harness.ts";
-import { profile, WORKSPACE, withScratch, writeChecked } from "../harness/fixtures.ts";
+import { metaPathOf, plantLines } from "../../../helpers/sessions/claude_code.ts";
+import { SESSION_MODEL, stepsOf, textBlock, withScratch } from "../harness/fixtures.ts";
+import { expectWrittenByteEqual } from "../harness/hand-built.ts";
 import {
+  callBlock,
   notice,
   OTHER_ID,
-  placed,
   response,
   responseMessage,
+  resultBlock,
   row,
   UUIDS,
   withSession,
 } from "../harness/lines.ts";
+import { walkPaths } from "../harness/refusal-cases.ts";
 
 // A version stamp is not a shape: the rows of another version are held to the one row shape, and the version they
 // were written by rides on the trajectory and its mark, where `from` names it against the verified one and the
@@ -54,7 +61,7 @@ test("a session written by another version reads, carries that version, is named
     expect(versionNotice(harness, document.writtenBy)).toBe(
       `claude-code session written by 2.1.300; this plug-in is verified at ${STORE_VERSION}`,
     );
-    expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
+    expect(walkPaths(document)).toEqual([]);
   });
 });
 
@@ -62,8 +69,8 @@ test("a session written by another version reads, carries that version, is named
 // notice names the other where it falls outside the plug-in's line, as 2.1.301 falls below the floor.
 test("a session resumed by a version below the floor carries its first row's version and names the other", async () => {
   const resumed = row({
-    uuid: "00000000-0000-4000-8000-000000000002",
-    parentUuid: "00000000-0000-4000-8000-000000000001",
+    uuid: UUIDS[1],
+    parentUuid: UUIDS[0],
     version: "2.1.301",
   });
   await withSession([row({}), resumed], async (path) => {
@@ -119,24 +126,11 @@ test.each([
   [[null], "message.content[0].content[0]"],
   [[{}], "message.content[0].content[0].type"],
 ])("a tool result whose content is %j is refused at its row", async (content, field) => {
-  const result = row({
-    uuid: "00000000-0000-4000-8000-000000000003",
-    parentUuid: "00000000-0000-4000-8000-000000000002",
-    message: {
-      role: "user",
-      content: [{ tool_use_id: "toolu_dup", type: "tool_result", content }],
-    },
-  });
+  const result = resultRow([{ tool_use_id: "toolu_dup", type: "tool_result", content }]);
   const call = response({
     message: {
+      ...responseMessage({ type: "tool_use", id: "toolu_dup", name: "Read", input: {} }),
       id: "msg_c1",
-      type: "message",
-      role: "assistant",
-      model: "example-model",
-      content: [{ type: "tool_use", id: "toolu_dup", name: "Read", input: {} }],
-      stop_reason: "tool_use",
-      stop_sequence: null,
-      usage: { input_tokens: 1, output_tokens: 1 },
     },
     apiBlockIndex: 0,
   });
@@ -151,8 +145,8 @@ test.each([
 
 test("a tool result that answers no call is refused with the call id", async () => {
   const result = row({
-    uuid: "00000000-0000-4000-8000-000000000002",
-    parentUuid: "00000000-0000-4000-8000-000000000001",
+    uuid: UUIDS[1],
+    parentUuid: UUIDS[0],
     message: {
       role: "user",
       content: [{ tool_use_id: "toolu_404", type: "tool_result", content: "x" }],
@@ -170,8 +164,8 @@ test("a tool result that answers no call is refused with the call id", async () 
 test("an attachment whose rendered field is not a fragment list is refused", async () => {
   const attachment = row({
     type: "attachment",
-    uuid: "00000000-0000-4000-8000-000000000002",
-    parentUuid: "00000000-0000-4000-8000-000000000001",
+    uuid: UUIDS[1],
+    parentUuid: UUIDS[0],
     attachment: { type: "date", date: "2026-03-04" },
     rendered: "Today's date is 2026-03-04.",
     renderedRole: "system",
@@ -187,8 +181,8 @@ test("an attachment whose rendered field is not a fragment list is refused", asy
 test("an attachment fragment with a key beside its content is refused", async () => {
   const attachment = row({
     type: "attachment",
-    uuid: "00000000-0000-4000-8000-000000000002",
-    parentUuid: "00000000-0000-4000-8000-000000000001",
+    uuid: UUIDS[1],
+    parentUuid: UUIDS[0],
     attachment: { type: "date", date: "2026-03-04" },
     rendered: [{ content: "Today's date is 2026-03-04.", extra: 1 }],
     renderedRole: "system",
@@ -227,10 +221,10 @@ test("a blob row whose wire message is a plain string reads, and rides on the tr
 // synthetic model) is no response at all (GAPS synthetic-row, read.test.ts), whatever index it carries.
 test("a response row with no apiBlockIndex reads as one agent step, and one the harness made up as the harness's own step", async () => {
   const synthetic = response({
-    uuid: "00000000-0000-4000-8000-000000000003",
-    parentUuid: "00000000-0000-4000-8000-000000000002",
+    uuid: UUIDS[2],
+    parentUuid: UUIDS[1],
     message: {
-      ...responseMessage({ type: "text", text: "No response requested." }),
+      ...responseMessage(textBlock("No response requested.")),
       model: "<synthetic>",
       stop_reason: "stop_sequence",
     },
@@ -239,7 +233,7 @@ test("a response row with no apiBlockIndex reads as one agent step, and one the 
     const [main] = (await readSession(path)).trajectory.trajectories;
     expect(main?.steps.map((step) => step.source)).toEqual(["user", "agent", "system"]);
     expect(main?.steps[1]).toMatchObject({
-      model: { name: "example-model" },
+      model: { name: SESSION_MODEL },
       metrics: { response_id: "msg_s1" },
       content: [{ type: "text", text: "Nothing to do." }],
     });
@@ -247,7 +241,7 @@ test("a response row with no apiBlockIndex reads as one agent step, and one the 
       type: "text",
       text: "No response requested.",
     });
-    expect(main?.trajectory.agent.model).toEqual({ name: "example-model" });
+    expect(main?.trajectory.agent.model).toEqual({ name: SESSION_MODEL });
   });
 });
 
@@ -255,7 +249,7 @@ test("a response row with no apiBlockIndex reads as one agent step, and one the 
 // such a row would give an agent step the store cannot hold; the schema holds the floor where the row is read.
 test("an assistant row with no block is refused at its row", async () => {
   const empty = response({
-    message: { ...responseMessage({ type: "text", text: "none" }), content: [] },
+    message: { ...responseMessage(textBlock("none")), content: [] },
   });
   await withSession([row({}), empty], async (path) => {
     await expect(readSession(path)).rejects.toMatchObject({
@@ -281,8 +275,8 @@ test("an assistant row whose isApiErrorMessage is no boolean is refused at its r
 
 test("two rows of one response for the same block are refused with the response named", async () => {
   const second = response({
-    uuid: "00000000-0000-4000-8000-000000000003",
-    parentUuid: "00000000-0000-4000-8000-000000000002",
+    uuid: UUIDS[2],
+    parentUuid: UUIDS[1],
     apiBlockIndex: 0,
   });
   await withSession([row({}), response({ apiBlockIndex: 0 }), second], async (path) => {
@@ -293,34 +287,31 @@ test("two rows of one response for the same block are refused with the response 
   });
 });
 
+// The user row at UUIDS[2] under UUIDS[1] holding `content`: the result row after the call row of a three-row session.
+function resultRow(content: Record<string, unknown>[]): string {
+  return row({ uuid: UUIDS[2], parentUuid: UUIDS[1], message: { role: "user", content } });
+}
+
 // A result row's head run of results answers calls and the blocks after it are the turn after it (GAPS
 // several-block-result-row), as the harness sends a message's results first; a result past that run would be lost
 // in the turn, so the row is refused by its shape. The control is the same blocks with the results first.
 test("a tool result row with a result after its other blocks is refused at that row; the same results ahead of the blocks read", async () => {
-  const call = (id: string) => ({ type: "tool_use", id, name: "Bash", input: { command: "ls" } });
   const calls = response({
     message: {
       id: "msg_c2",
       type: "message",
       role: "assistant",
-      model: "example-model",
-      content: [call("toolu_a"), call("toolu_b")],
+      model: SESSION_MODEL,
+      content: [callBlock("toolu_a", "ls"), callBlock("toolu_b", "ls")],
       stop_reason: "tool_use",
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 },
     },
     apiBlockIndex: 0,
   });
-  const result = (id: string) => ({ tool_use_id: id, type: "tool_result", content: id });
-  const text = { type: "text", text: "and then" };
-  const results = (content: Record<string, unknown>[]) =>
-    row({
-      uuid: "00000000-0000-4000-8000-000000000003",
-      parentUuid: "00000000-0000-4000-8000-000000000002",
-      message: { role: "user", content },
-    });
+  const text = textBlock("and then");
   await withSession(
-    [row({}), calls, results([result("toolu_a"), text, result("toolu_b")])],
+    [row({}), calls, resultRow([resultBlock("toolu_a"), text, resultBlock("toolu_b")])],
     async (path) => {
       await expect(readSession(path)).rejects.toMatchObject({
         name: "StoreError",
@@ -330,9 +321,9 @@ test("a tool result row with a result after its other blocks is refused at that 
     },
   );
   await withSession(
-    [row({}), calls, results([result("toolu_a"), result("toolu_b"), text])],
+    [row({}), calls, resultRow([resultBlock("toolu_a"), resultBlock("toolu_b"), text])],
     async (path) => {
-      const steps = (await readSession(path)).trajectory.trajectories[0]?.steps ?? [];
+      const steps = stepsOf(await readSession(path));
       expect(steps.map((step) => step.source)).toEqual(["user", "agent", "user"]);
       expect(steps[1]?.actions?.map((action) => action.output)).toEqual([
         [{ type: "text", text: "toolu_a" }],
@@ -348,7 +339,6 @@ test("a tool result row with a result after its other blocks is refused at that 
 // One result row is one record on one call of one response; a row answering two responses has no step to sit on,
 // so the reader refuses it by name. The control is the same results in one response.
 test("a tool result row answering two responses is refused at that row; the same results answering one response read", async () => {
-  const call = (id: string) => ({ type: "tool_use", id, name: "Bash", input: { command: id } });
   const responseRow = (uuid: string, parentUuid: string, messageId: string, calls: string[]) =>
     response({
       uuid,
@@ -357,8 +347,8 @@ test("a tool result row answering two responses is refused at that row; the same
         id: messageId,
         type: "message",
         role: "assistant",
-        model: "example-model",
-        content: calls.map(call),
+        model: SESSION_MODEL,
+        content: calls.map((id) => callBlock(id)),
         stop_reason: "tool_use",
         stop_sequence: null,
         usage: { input_tokens: 1, output_tokens: 1 },
@@ -371,31 +361,13 @@ test("a tool result row answering two responses is refused at that row; the same
       parentUuid,
       message: {
         role: "user",
-        content: ids.map((id) => ({ tool_use_id: id, type: "tool_result", content: id })),
+        content: ids.map((id) => resultBlock(id)),
       },
     });
-  const first = responseRow(
-    "00000000-0000-4000-8000-000000000002",
-    "00000000-0000-4000-8000-000000000001",
-    "msg_t1",
-    ["toolu_a"],
-  );
-  const firstResult = results(
-    "00000000-0000-4000-8000-000000000003",
-    "00000000-0000-4000-8000-000000000002",
-    ["toolu_a"],
-  );
-  const second = responseRow(
-    "00000000-0000-4000-8000-000000000004",
-    "00000000-0000-4000-8000-000000000003",
-    "msg_t2",
-    ["toolu_b"],
-  );
-  const spanning = results(
-    "00000000-0000-4000-8000-000000000005",
-    "00000000-0000-4000-8000-000000000004",
-    ["toolu_b", "toolu_a"],
-  );
+  const first = responseRow(UUIDS[1], UUIDS[0], "msg_t1", ["toolu_a"]);
+  const firstResult = results(UUIDS[2], UUIDS[1], ["toolu_a"]);
+  const second = responseRow(UUIDS[3], UUIDS[2], "msg_t2", ["toolu_b"]);
+  const spanning = results(UUIDS[4], UUIDS[3], ["toolu_b", "toolu_a"]);
   await withSession([row({}), first, firstResult, second, spanning], async (path) => {
     await expect(readSession(path)).rejects.toMatchObject({
       name: "StoreError",
@@ -404,23 +376,9 @@ test("a tool result row answering two responses is refused at that row; the same
     });
   });
 
-  const both = responseRow(
-    "00000000-0000-4000-8000-000000000002",
-    "00000000-0000-4000-8000-000000000001",
-    "msg_t1",
-    ["toolu_a", "toolu_b"],
-  );
-  const twoResponses = responseRow(
-    "00000000-0000-4000-8000-000000000003",
-    "00000000-0000-4000-8000-000000000002",
-    "msg_t2",
-    ["toolu_c"],
-  );
-  const across = results(
-    "00000000-0000-4000-8000-000000000004",
-    "00000000-0000-4000-8000-000000000003",
-    ["toolu_a", "toolu_c"],
-  );
+  const both = responseRow(UUIDS[1], UUIDS[0], "msg_t1", ["toolu_a", "toolu_b"]);
+  const twoResponses = responseRow(UUIDS[2], UUIDS[1], "msg_t2", ["toolu_c"]);
+  const across = results(UUIDS[3], UUIDS[2], ["toolu_a", "toolu_c"]);
   await withSession([row({}), both, twoResponses, across], async (path) => {
     await expect(readSession(path)).rejects.toMatchObject({
       name: "StoreError",
@@ -429,16 +387,9 @@ test("a tool result row answering two responses is refused at that row; the same
     });
   });
   await withSession(
-    [
-      row({}),
-      both,
-      results("00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000002", [
-        "toolu_a",
-        "toolu_b",
-      ]),
-    ],
+    [row({}), both, results(UUIDS[2], UUIDS[1], ["toolu_a", "toolu_b"])],
     async (path) => {
-      const steps = (await readSession(path)).trajectory.trajectories[0]?.steps ?? [];
+      const steps = stepsOf(await readSession(path));
       expect(steps[1]?.actions?.map((action) => action.output)).toEqual([
         [{ type: "text", text: "toolu_a" }],
         [{ type: "text", text: "toolu_b" }],
@@ -459,15 +410,13 @@ test("a dangling symlink under subagents/ is passed over, not read", async () =>
 test("a sidechain meta file that is not JSON is refused with its path", async () => {
   await withSession([row({})], async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
-    mkdirSync(subagents, { recursive: true });
-    writeFileSync(
-      join(subagents, "agent-x.jsonl"),
+    await plantLines(join(subagents, "agent-x.jsonl"), [
       `${row({ isSidechain: true, agentId: "x" })}\n`,
-    );
-    writeFileSync(join(subagents, "agent-x.meta.json"), "{not json");
+    ]);
+    writeFileSync(metaPathOf(join(subagents, "agent-x.jsonl")), "{not json");
     await expect(readSession(path)).rejects.toMatchObject({
       name: "StoreError",
-      where: { file: join(subagents, "agent-x.meta.json"), line: 1 },
+      where: { file: metaPathOf(join(subagents, "agent-x.jsonl")), line: 1 },
       refusal: { rule: "not-json" },
     });
   });
@@ -478,14 +427,13 @@ test("a sidechain meta file that is not JSON is refused with its path", async ()
 test("a sidechain meta path that is a directory is refused as unreadable, not as non-JSON", async () => {
   await withSession([row({})], async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
-    mkdirSync(join(subagents, "agent-x.meta.json"), { recursive: true });
-    writeFileSync(
-      join(subagents, "agent-x.jsonl"),
+    mkdirSync(metaPathOf(join(subagents, "agent-x.jsonl")), { recursive: true });
+    await plantLines(join(subagents, "agent-x.jsonl"), [
       `${row({ isSidechain: true, agentId: "x" })}\n`,
-    );
+    ]);
     await expect(readSession(path)).rejects.toMatchObject({
       name: "StoreError",
-      where: { file: join(subagents, "agent-x.meta.json"), line: 1 },
+      where: { file: metaPathOf(join(subagents, "agent-x.jsonl")), line: 1 },
       refusal: { rule: "unreadable" },
     });
   });
@@ -539,7 +487,7 @@ test("a notice row reads as a system step with its whole row retained, a text on
   ];
   await withSession(lines, async (path) => {
     const document = await readSession(path);
-    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const steps = stepsOf(document);
     expect(steps.map((step) => [step.source, step.content, step.compaction])).toEqual([
       ["user", [{ type: "text", text: "hello" }], undefined],
       ["system", undefined, undefined],
@@ -575,8 +523,7 @@ test("a notice row reads as a system step with its whole row retained, a text on
     ]);
 
     await withScratch(async (home) => {
-      const written = await writeChecked(document, profile(), placed(home));
-      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      await expectWrittenByteEqual(document, path, home);
     });
   });
 });
@@ -651,7 +598,7 @@ test("a row whose text holds a Unicode line separator reads as one step with the
   const escaped = separated.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
   const contentOf = (line: string) =>
     withSession([line], async (path) =>
-      (await readSession(path)).trajectory.trajectories[0]?.steps.map((step) => step.content),
+      stepsOf(await readSession(path)).map((step) => step.content),
     );
 
   expect(await contentOf(escaped)).toEqual([[{ type: "text", text }]]);

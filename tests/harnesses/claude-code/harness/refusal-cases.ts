@@ -2,6 +2,7 @@
 // given, the paths the refusal must name for it, and the assertion that runs each case (the typed refusal, the
 // one-pass contract, and the document less the refused paths writing and reading back as the rule claims), with
 // the edits more than one suite spells.
+
 import { expect } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -34,6 +35,7 @@ import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
+import { mainSteps } from "../store/invariants.ts";
 import {
   FULL_SESSION,
   profile,
@@ -42,6 +44,7 @@ import {
   writeChecked,
   writeUnder,
 } from "./fixtures.ts";
+import { placed } from "./lines.ts";
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 /** The version the fixture session's chain rows are stamped with, the rows the reader consults for the version it hands back as the harness's. */
@@ -76,8 +79,8 @@ export type Edit<T> = (value: T) => T;
 export type Header = TrajectoryWithSteps["trajectory"];
 export type Extended = { readonly extensions?: Readonly<Record<string, JsonObject>> };
 
-export function recordPath(at: string): string {
-  return `${at}.extensions["${NS}"].record`;
+export function recordPath(at = ""): string {
+  return `${at === "" ? "" : `${at}.`}extensions["${NS}"].record`;
 }
 
 /**
@@ -335,24 +338,17 @@ export async function expectRefused({
     await expectRefusal(
       name,
       given,
-      () =>
-        writeUnder(given, profile(), {
-          home: join(home, "given"),
-          userHome: join(home, "given"),
-          workspace: WORKSPACE,
-          tree: WORKSPACE,
-        }),
+      () => writeUnder(given, profile(), placed(join(home, "given"))),
       // A table's case holds its refused paths as a set: the rule names them, not their order.
       { refused: new Set(refused), walked, within },
     );
 
     const { reduced } = expectOnePass(walk, given.trajectory, name);
-    const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
-      home: join(home, "reduced"),
-      userHome: join(home, "reduced"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(
+      { ...given, trajectory: reduced },
+      profile(),
+      placed(join(home, "reduced")),
+    );
     const read = (await readSession(written.paths[0] ?? "")).trajectory;
     if (same !== undefined) {
       expect(withoutNamespace(stepOf(read, same), ["steps", 0]), name).toEqual(
@@ -405,11 +401,11 @@ export function expectOwnRow(
     const text = stepOf(back, [0, 15])?.content?.[0];
     const mark = (text?.extensions?.[NS] as { injected?: { kind?: unknown } } | undefined)
       ?.injected;
-    expect([
-      back.trajectories[0]?.steps.length,
-      stepOf(back, [0, 14])?.compaction?.summary,
-      mark,
-    ]).toEqual([reduced.trajectories[0]?.steps.length, undefined, { kind }]);
+    expect([mainSteps(back).length, stepOf(back, [0, 14])?.compaction?.summary, mark]).toEqual([
+      mainSteps(reduced).length,
+      undefined,
+      { kind },
+    ]);
   };
 }
 

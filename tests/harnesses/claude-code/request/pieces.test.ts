@@ -1,31 +1,35 @@
 // The pieces the derive sends beside the conversation and the per-turn control, each read off the profile's own
-// body and the session's rows: the task reminder once enough rows stand since the last call or boundary, the token
-// budget and the auto-mode note in the order the profile's system turn shows them, that turn's pieces bare or each
-// in a reminder, the rules row a session in auto mode carries and the refusal of a session whose rows record the
-// mode, and the control with the effort the rows record, the written file's last as the launcher reads it. A drift
-// in the rendered request here is exactly the diff `request --check` would print.
+// body and the session's rows. A drift in the rendered request here is exactly the diff `request --check` would
+// print.
+//
+// The pieces: the task reminder once enough rows stand since the last call or boundary; the token budget and the
+// auto-mode note in the order the profile's system turn shows them, the note again over a row the compaction
+// carries; that turn's pieces bare or each in a reminder.
+//
+// The rows that steer them: the rules row a session in auto mode carries, and the refusal of a session whose rows
+// record the mode; the control with the effort the rows record, the written file's last as the launcher reads it.
 
-import { omit } from "es-toolkit";
 import { expect, test } from "bun:test";
-import { cpSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { projectPathToHash } from "cc-session-io";
-import {
-  type ContentPart,
-  type Step,
-  VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../../src/atif/document/records.ts";
+import { join } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
+import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
+import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { recordOf, resultBlocksOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastRowEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import type {
+  Placement,
+  SessionDocument,
+  Turn,
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
-import { isJsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { edited } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
   attachmentStep,
@@ -38,18 +42,27 @@ import {
   CONTROL,
   controlsOf,
   conversation,
+  definedControls,
   derive,
+  deriveUnder,
   FULL_SESSION,
   fixtureValues,
+  fullHomeWith,
+  MIXED_STRINGS_SESSION_ID,
   NOTE_ROW,
   PIECES,
   placementsUnder,
   profile,
+  reminderOf,
   remindersProfile,
   rowsOf,
-  SESSION_ID,
+  sourcesOf,
+  stepsOf,
   suiteDocument,
+  systemTexts,
   systemTurnsProfile,
+  systemTurnText,
+  textBlock,
   texts,
   underSessionModel,
   WORKSPACE,
@@ -64,6 +77,8 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { placed, responseMessage, rowObject, uuid } from "../harness/lines.ts";
+import { entriesOf, recordOf as recordAsGiven, withRecord } from "../harness/refusal-cases.ts";
 
 // A document whose first response makes a task call and then says `after` more things, then one more response: the
 // rows the task reminder counts are `after + 1`, the call's own row excluded.
@@ -107,32 +122,38 @@ function afterBoundary(responses: number, after = 1): SessionDocument {
   return suiteDocument("boundary-doc", steps);
 }
 
+// The texts of the last message of a one-exchange conversation derived under `profile` at `placement` for `turn`:
+// the system turn, as the dialect places it.
+function lastTexts(profile: Profile, placement: Placement, turn: Turn): string[] {
+  return systemTexts(deriveUnder(conversation(1), profile, turn, placement));
+}
+
 // The count restarts after a task call's own row (the blocks after it in the same response count) and at a
 // compaction boundary, a written one as the harness's own (measured under claude-sonnet-4-5: ten rows, a written
 // boundary, one row, a turn drew no reminder; the same eleven rows without the boundary drew it). With a task on
 // file the reminder carries the list after the cloned text, as 2.1.353 renders it (GAPS `task-list`).
 test("the task reminder's count restarts after a task call's row, counting the blocks after it, and at a compaction boundary; a task on file puts the list after the text", async () => {
   await withScratch((scratch) => {
-    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const { placement } = placementsUnder(scratch);
     const turn = { type: "user", text: "Next." } as const;
     const profile = remindersProfile("claude-sonnet-4-5");
-    const lastTexts = (document: SessionDocument): string[] =>
-      texts(
+    const lastTextsOf = (document: SessionDocument): string[] =>
+      systemTexts(
         deriveRequest(
           document,
           profile,
           turn,
           placement,
           fixtureValues(placement, { model: "claude-sonnet-4-5" }),
-        ).messages?.at(-1),
+        ),
       );
     const listed = wrapped(`${PIECES.task}\n\nHere are the existing tasks:\n\n#1. [pending] Count`);
 
-    expect(lastTexts(afterTaskCall(8)).filter((text) => text.includes("task tools"))).toEqual([]);
-    expect(lastTexts(afterTaskCall(9))).toContain(listed);
-    expect(lastTexts(afterBoundary(10))).not.toContain(wrapped(PIECES.task));
-    expect(lastTexts(afterBoundary(10, 10))).toContain(wrapped(PIECES.task));
-    expect(lastTexts(conversation(10))).toContain(wrapped(PIECES.task));
+    expect(lastTextsOf(afterTaskCall(8)).filter((text) => text.includes("task tools"))).toEqual([]);
+    expect(lastTextsOf(afterTaskCall(9))).toContain(listed);
+    expect(lastTextsOf(afterBoundary(10))).not.toContain(wrapped(PIECES.task));
+    expect(lastTextsOf(afterBoundary(10, 10))).toContain(wrapped(PIECES.task));
+    expect(lastTextsOf(conversation(10))).toContain(wrapped(PIECES.task));
   });
 });
 
@@ -147,13 +168,7 @@ test("the per-turn control a profile's system message carries goes on the system
     );
 
     // An empty history: the turn's own message comes first and the context system turn follows it, its text kept.
-    const opening = deriveRequest(
-      suiteDocument("empty-doc", []),
-      controlled,
-      turn,
-      placement,
-      fixtureValues(placement, {}),
-    );
+    const opening = deriveUnder(suiteDocument("empty-doc", []), controlled, turn, placement);
     expect(wireRoles(opening)).toEqual(["user", "system"]);
     expect(controlsOf(opening)).toEqual([undefined, CONTROL]);
     expect(texts(opening.messages?.[1])[0]).toStartWith(PIECES.environment);
@@ -161,13 +176,7 @@ test("the per-turn control a profile's system message carries goes on the system
 
     // A history verbatim wrote: the response follows the first prompt, so a content-less message stands between;
     // the unanswered result draws the harness's own response before the turn.
-    const history = deriveRequest(
-      conversation(1),
-      controlled,
-      turn,
-      placement,
-      fixtureValues(placement, {}),
-    );
+    const history = deriveUnder(conversation(1), controlled, turn, placement);
     expect(wireRoles(history)).toEqual([
       "user",
       "system",
@@ -185,12 +194,11 @@ test("the per-turn control a profile's system message carries goes on the system
 
     // After the harness's own compaction the summary is the first message and a preserved response follows it;
     // the fixture's rows record high through `effort`, so the control carries the session's own over the profile's.
-    const reopened = deriveRequest(
+    const reopened = deriveUnder(
       await readSession(FULL_SESSION),
       controlled,
       { type: "user", text: "And now?" },
       fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
     );
     expect(texts(reopened.messages?.[0])[0]).toStartWith("This session is being continued");
     expect(wireRoles(reopened).slice(0, 3)).toEqual(["user", "system", "assistant"]);
@@ -202,13 +210,7 @@ test("the per-turn control a profile's system message carries goes on the system
     // The compaction prompt: the inserted message carries the compaction body's control and nothing else; the cache
     // mark stays on the message before the prompt's, past the inserted one; the date follows the prompt as its own
     // system turn.
-    const compact = deriveRequest(
-      conversation(1),
-      controlled,
-      { type: "compact" },
-      placement,
-      fixtureValues(placement, {}),
-    );
+    const compact = deriveUnder(conversation(1), controlled, { type: "compact" }, placement);
     expect(wireRoles(compact)).toEqual(["user", "system", "assistant", "user", "system"]);
     expect(wireMessagesOf(compact)[1]).toEqual({
       role: "system",
@@ -222,12 +224,11 @@ test("the per-turn control a profile's system message carries goes on the system
     });
 
     // A profile whose system message carries no key: nothing is added.
-    const plain = deriveRequest(
+    const plain = deriveUnder(
       conversation(1),
       systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]),
       turn,
       placement,
-      fixtureValues(placement, {}),
     );
     expect(wireRoles(plain)).toEqual(["user", "assistant", "user", "assistant", "user", "system"]);
     expect(controlsOf(plain)).toEqual(Array(6).fill(undefined));
@@ -250,15 +251,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       const turn = { type: "user", text: "Next." } as const;
       const tail = `${note}\n\n${PIECES.date}`;
 
-      const opening = texts(
-        deriveRequest(
-          conversation(1),
-          noted,
-          turn,
-          placement,
-          fixtureValues(placement, {}),
-        ).messages?.at(-1),
-      );
+      const opening = lastTexts(noted, placement, turn);
       expect(opening).toHaveLength(1);
       expect(opening[0]).toStartWith(PIECES.environment);
       expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
@@ -266,38 +259,27 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       // The carried rows sit after the last response and before the boundary, which is not read: they ride as the
       // compaction's tail (Composer#addCompaction), so the note row's own rendering heads the system turn, and the
       // listings, the model piece, and the note go out again after it.
-      const reopened = deriveRequest(
+      const reopened = deriveUnder(
         withRowsBeforeCompaction(await readSession(FULL_SESSION), CARRIED_ROWS),
         underSessionModel(noted),
         { type: "user", text: "And now?" },
         fixturePlacement,
-        fixtureValues(fixturePlacement, {}),
       );
-      expect(texts(reopened.messages?.at(-1))).toHaveLength(1);
-      expect(texts(reopened.messages?.at(-1))[0]).toStartWith(
-        `${PIECES.autoMode}\n\n${PIECES.model}`,
-      );
-      expect(texts(reopened.messages?.at(-1))[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
+      expect(systemTexts(reopened)).toHaveLength(1);
+      expect(systemTexts(reopened)[0]).toStartWith(`${PIECES.autoMode}\n\n${PIECES.model}`);
+      expect(systemTexts(reopened)[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
-      const compact = deriveRequest(
-        conversation(1),
-        noted,
-        { type: "compact" },
-        placement,
-        fixtureValues(placement, {}),
-      );
-      expect(texts(compact.messages?.at(-1))).toEqual([PIECES.date]);
+      expect(lastTexts(noted, placement, { type: "compact" })).toEqual([PIECES.date]);
 
-      const continuing = deriveRequest(
+      const continuing = deriveUnder(
         withRows(await readSession(await beforeCompaction(scratch)), CARRIED_ROWS),
         underSessionModel(noted),
         turn,
         fixturePlacement,
-        fixtureValues(fixturePlacement, {}),
       );
       // The turn's own system turn carries no note; the row's rendering, the fixture profile's note whichever one
       // the profile here shows, stands before the last response.
-      expect(texts(continuing.messages?.at(-1)).join("\n\n")).not.toContain(note);
+      expect(systemTurnText(continuing)).not.toContain(note);
     });
   },
 );
@@ -321,7 +303,7 @@ test("a user turn after the harness's own boundary sends the note again over the
       PIECES.date,
     ]);
     const stored = await readSession(AFTER_COMPACTION_SESSION);
-    const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+    const steps = stepsOf(stored);
     const afterSummary = steps.findIndex((step) => step.compaction !== undefined) + 1;
     const carried = withStepsBefore(
       stored,
@@ -330,22 +312,20 @@ test("a user turn after the harness's own boundary sends the note again over the
     );
     const rendered = withRowsBefore(stored, [NOTE_ROW], afterSummary);
     const request = (document: SessionDocument): Request =>
-      deriveRequest(
+      deriveUnder(
         document,
         underSessionModel(noteFirst),
         { type: "user", text: "Next." },
         fixturePlacement,
-        fixtureValues(fixturePlacement, {}),
       );
-    const system = (derived: Request): string => texts(derived.messages?.at(-1)).join("\n\n");
 
     const overCarried = request(carried);
-    expect(system(overCarried)).toEndWith(
+    expect(systemTurnText(overCarried)).toEndWith(
       `${PIECES.skills}\n\n${PIECES.autoMode}\n\n${PIECES.budget}\n\n${PIECES.date}`,
     );
     expect(requestText(overCarried)).toIncludeRepeated(PIECES.autoMode, 1);
     const overRendered = request(rendered);
-    expect(system(overRendered)).toEndWith(
+    expect(systemTurnText(overRendered)).toEndWith(
       `${PIECES.skills}\n\n${PIECES.budget}\n\n${PIECES.date}`,
     );
     expect(requestText(overRendered)).toIncludeRepeated(PIECES.autoMode, 1);
@@ -366,34 +346,24 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
     const turn = { type: "user", text: "Next." } as const;
     const tail = `${PIECES.autoMode}\n\n${PIECES.budget}\n\n${PIECES.date}`;
 
-    const opening = texts(
-      deriveRequest(
-        conversation(1),
-        noteFirst,
-        turn,
-        placement,
-        fixtureValues(placement, {}),
-      ).messages?.at(-1),
-    );
+    const opening = lastTexts(noteFirst, placement, turn);
     expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
-    const reopened = deriveRequest(
+    const reopened = deriveUnder(
       withRowsBeforeCompaction(await readSession(FULL_SESSION), CARRIED_ROWS),
       underSessionModel(noteFirst),
       { type: "user", text: "And now?" },
       fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
     );
-    expect(texts(reopened.messages?.at(-1))[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
+    expect(systemTexts(reopened)[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
-    const continuing = deriveRequest(
+    const continuing = deriveUnder(
       withRows(await readSession(await beforeCompaction(scratch)), CARRIED_ROWS),
       underSessionModel(noteFirst),
       turn,
       fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
     );
-    expect(texts(continuing.messages?.at(-1))).toEqual([PIECES.budget]);
+    expect(systemTexts(continuing)).toEqual([PIECES.budget]);
   });
 });
 
@@ -414,21 +384,11 @@ test("a profile whose system turn wraps each piece in a reminder sends the syste
       PIECES.date,
     ];
     const turn = { type: "user", text: "Next." } as const;
-    const lastTexts = (profile: Profile): string[] =>
-      texts(
-        deriveRequest(
-          conversation(1),
-          profile,
-          turn,
-          placement,
-          fixtureValues(placement, {}),
-        ).messages?.at(-1),
-      );
 
-    expect(lastTexts(systemTurnsProfile(pieces.map(wrapped)))).toEqual([
+    expect(lastTexts(systemTurnsProfile(pieces.map(wrapped)), placement, turn)).toEqual([
       pieces.map(wrapped).join("\n\n"),
     ]);
-    expect(lastTexts(systemTurnsProfile(pieces))).toEqual([pieces.join("\n\n")]);
+    expect(lastTexts(systemTurnsProfile(pieces), placement, turn)).toEqual([pieces.join("\n\n")]);
   });
 });
 
@@ -499,48 +459,30 @@ test("an unrendered auto_mode_rules row goes out first in its message under the 
     const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]);
     const turn = { type: "user", text: "Next." } as const;
 
-    const withRules = deriveRequest(
-      openedByHarness(true),
-      profile,
-      turn,
-      placement,
-      fixtureValues(placement, {}),
-    );
+    const withRules = deriveUnder(openedByHarness(true), profile, turn, placement);
     expect(texts(withRules.messages?.[0])).toEqual([
       wrapped(`## Auto mode rules\n${RULES_TEXT}`),
       wrapped(INSTRUCTIONS_TEXT),
-      `${wrapped(GIT_CONTEXT)}\n`,
+      reminderOf(GIT_CONTEXT),
       "Read it.",
     ]);
     expect(withRules.messages?.[0]?.parts[0]?.origin).toEqual({ from: "step", step: 2 });
     expect(texts(withRules.messages?.[1])).toEqual([`${PIECES.environment}\n\n${PIECES.date}`]);
 
     // The control: without the row, the list is the two reminders, the seam still on the second.
-    const without = deriveRequest(
-      openedByHarness(false),
-      profile,
-      turn,
-      placement,
-      fixtureValues(placement, {}),
-    );
+    const without = deriveUnder(openedByHarness(false), profile, turn, placement);
     expect(texts(without.messages?.[0])).toEqual([
       wrapped(INSTRUCTIONS_TEXT),
-      `${wrapped(GIT_CONTEXT)}\n`,
+      reminderOf(GIT_CONTEXT),
       "Read it.",
     ]);
 
     // Two file-reference notes take the seam between them, the second none before the next reminder.
-    const noted = deriveRequest(
-      fileNotes(),
-      profile,
-      turn,
-      placement,
-      fixtureValues(placement, {}),
-    );
+    const noted = deriveUnder(fileNotes(), profile, turn, placement);
     expect(texts(noted.messages?.[0])).toEqual([
-      `${wrapped(NOTE_A)}\n`,
+      reminderOf(NOTE_A),
       wrapped(NOTE_B),
-      `${wrapped(GIT_CONTEXT)}\n`,
+      reminderOf(GIT_CONTEXT),
       "Read it.",
     ]);
   });
@@ -552,12 +494,7 @@ async function writtenEffort(
   profile: Profile,
   home: string,
 ): Promise<string | undefined> {
-  const written = await writeChecked(document, profile, {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const written = await writeChecked(document, profile, placed(home));
 
   return lastRowEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
 }
@@ -565,30 +502,27 @@ async function writtenEffort(
 // `document` with every retained record's entries reversed, so a record's array order no longer agrees with its
 // rows' file order: what a reader of another make could hand the derive.
 function withReversedEntries(document: SessionDocument): SessionDocument {
-  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const steps = stepsOf(document);
 
   return withSteps(
     document,
-    steps.map((step) =>
-      isJsonObject(step.extensions?.[VERBATIM_EXTENSION_NAMESPACE])
-        ? updateInUnsafe(
-            step,
-            ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "entries"],
-            (entries: readonly unknown[]) => [...entries].reverse(),
-          )
-        : step,
-    ),
+    steps.map((step) => {
+      if (recordOf(step) === undefined) return step;
+      const record = recordAsGiven(step);
+
+      return withRecord(step, { ...record, entries: [...entriesOf(record)].reverse() });
+    }),
   );
 }
 
 // `document` with `steps` appended to its first trajectory.
 function appended(document: SessionDocument, steps: readonly Step[]): SessionDocument {
-  return withSteps(document, [...(document.trajectory.trajectories[0]?.steps ?? []), ...steps]);
+  return withStepsBefore(document, steps, stepsOf(document).length);
 }
 
 // The per-turn control's value follows the session's own rows (hand-authored sessions at xhigh checked under the
 // fence's high on 2.1.353): a turn's effort is the last effort the rows the writer gives the response that answered
-// it record (response-rows.test.ts pins which field a row records it in), the new turn's the session's last, which
+// it record (round-trip.test.ts pins which field a row records it in), the new turn's the session's last, which
 // the launcher passes as `--effort` off the written file (the profile's where the session has none); the control
 // goes on the system message after a user message whose effort
 // differs from the one before, a system message with no content inserted where none follows, the first message's
@@ -607,8 +541,6 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
       },
     };
     const turn = { type: "user", text: "Next." } as const;
-    const controlsSet = (request: Request): (JsonValue | undefined)[] =>
-      controlsOf(request).filter((control) => control !== undefined);
 
     // The first turn's responses at medium, the second's at xhigh: medium at the first system message, a
     // content-less system message after the second prompt with xhigh, nothing on the new turn at xhigh.
@@ -618,15 +550,9 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
     const written = (document: SessionDocument, name: string) =>
       writtenEffort(document, atMedium, join(scratch, name));
     const twoTurns = await stored("a", efforts);
-    const two = deriveRequest(
-      twoTurns,
-      atMedium,
-      turn,
-      fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
-    );
+    const two = deriveUnder(twoTurns, atMedium, turn, fixturePlacement);
     expect(controlsOf(two)[1]).toEqual(CONTROL);
-    expect(controlsSet(two)).toEqual([CONTROL, { effort: "xhigh" }]);
+    expect(definedControls(two)).toEqual([CONTROL, { effort: "xhigh" }]);
     const messages = wireMessagesOf(two);
     const inserted = messages.findIndex(
       (message) => Array.isArray(message.content) && message.content.length === 0,
@@ -640,14 +566,8 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
     // prompt, the new turn and the body at medium, as the written file's last row says.
     const atXhigh = await stored("b", Array(6).fill("xhigh"));
     const fresh = appended(atXhigh, [userStep("Thanks."), agentStep("Welcome.")]);
-    const answered = deriveRequest(
-      fresh,
-      atMedium,
-      turn,
-      fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
-    );
-    expect(controlsSet(answered)).toEqual([{ effort: "xhigh" }, CONTROL]);
+    const answered = deriveUnder(fresh, atMedium, turn, fixturePlacement);
+    expect(definedControls(answered)).toEqual([{ effort: "xhigh" }, CONTROL]);
     expect(bodyEffortOf(answered)).toBe("medium");
     expect(await written(fresh, "written-b")).toBe("medium");
 
@@ -659,25 +579,14 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
     const perRow = await rowsOf<Indexed>(FULL_SESSION);
     const twoRows = perRow.filter((row) => row.type === "assistant").map((row) => row.message?.id);
     const second = [...new Set(twoRows)][1];
-    const reversedPath = await beforeCompaction(join(scratch, "d"));
-    const reversedRows = await rowsOf<Indexed>(reversedPath);
-    await writeRows(
-      reversedPath,
-      reversedRows.map((row) =>
-        row.type === "assistant" && row.message?.id === second
-          ? { ...row, perTurnEffort: row.apiBlockIndex === 0 ? "high" : "xhigh" }
-          : row,
-      ),
+    const reversedPath = await beforeCompaction(join(scratch, "d"), [], (row: Indexed) =>
+      row.type === "assistant" && row.message?.id === second
+        ? { ...row, perTurnEffort: row.apiBlockIndex === 0 ? "high" : "xhigh" }
+        : row,
     );
     const reversedDocument = withReversedEntries(await readSession(reversedPath));
-    const reversedRequest = deriveRequest(
-      reversedDocument,
-      atMedium,
-      turn,
-      fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
-    );
-    expect(controlsSet(reversedRequest)).toEqual([
+    const reversedRequest = deriveUnder(reversedDocument, atMedium, turn, fixturePlacement);
+    expect(definedControls(reversedRequest)).toEqual([
       { effort: "high" },
       { effort: "xhigh" },
       { effort: "high" },
@@ -688,48 +597,28 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
     // The same reversed record with a text block appended to the response whose call a result answers: the rows
     // are rendered anew from the first file row, so they keep their place before the result and the written
     // session reads back, its effort the derive's.
-    const firstResponse = reversedDocument.trajectory.trajectories[0]?.steps.findIndex(
-      (step) => step.source === "agent",
-    );
+    const firstResponse = stepsOf(reversedDocument).findIndex((step) => step.source === "agent");
     const also: ContentPart = { type: "text", text: "Also." };
-    const grown = updateInUnsafe(
+    const grown = edited(
       reversedDocument,
-      ["trajectory", "trajectories", 0, "steps", firstResponse ?? -1, "content"],
+      ["trajectories", 0, "steps", firstResponse, "content"],
       (content: readonly ContentPart[] = []) => [...content, also],
     );
-    const grownRequest = deriveRequest(
-      grown,
-      atMedium,
-      turn,
-      fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
-    );
+    const grownRequest = deriveUnder(grown, atMedium, turn, fixturePlacement);
     expect(bodyEffortOf(grownRequest)).toBe((await written(grown, "written-e")) ?? "");
 
     // An unanswered prompt after rows at xhigh writes no response row: the session stays at xhigh, the harness's
     // own answer carries no effort of its own, and the body says xhigh, as the file does.
     const pending = appended(atXhigh, [userStep("Thanks.")]);
-    const unanswered = deriveRequest(
-      pending,
-      atMedium,
-      turn,
-      fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
-    );
-    expect(controlsSet(unanswered)).toEqual([{ effort: "xhigh" }]);
+    const unanswered = deriveUnder(pending, atMedium, turn, fixturePlacement);
+    expect(definedControls(unanswered)).toEqual([{ effort: "xhigh" }]);
     expect(bodyEffortOf(unanswered)).toBe("xhigh");
     expect(await written(pending, "written-c")).toBe("xhigh");
 
     // A document with no rows of its own: every response is written from the exemplar, so the first message's
     // control alone goes out (as the 5-5 builds measured) and the body is at the exemplar's effort.
-    const bare = deriveRequest(
-      conversation(1),
-      atMedium,
-      turn,
-      placement,
-      fixtureValues(placement, {}),
-    );
-    expect(controlsSet(bare)).toEqual([CONTROL]);
+    const bare = deriveUnder(conversation(1), atMedium, turn, placement);
+    expect(definedControls(bare)).toEqual([CONTROL]);
     expect(bodyEffortOf(bare)).toBe("medium");
   });
 });
@@ -742,36 +631,29 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
   await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
     const turn = { type: "user", text: "Next." } as const;
-    const dir = join(scratch, "projects", projectPathToHash(WORKSPACE));
-    cpSync(dirname(FULL_SESSION), dir, { recursive: true });
-    const path = join(dir, `${SESSION_ID}.jsonl`);
-    const derived = async () => derive(await readSession(path), turn, fixturePlacement);
     const rows = await rowsOf<StoreRow & { permissionMode?: string }>(FULL_SESSION);
     const withMode = (mode: string): StoreRow[] =>
       rows.map((row) =>
         row.permissionMode === undefined ? row : { ...row, permissionMode: mode },
       );
+    const derived = async (written: readonly StoreRow[]) =>
+      derive(
+        await readSession(await fullHomeWith(scratch, "main", written)),
+        turn,
+        fixturePlacement,
+      );
 
-    await writeRows(path, withMode("auto"));
-    await expect(derived()).rejects.toThrow(/safeguards/);
-    await writeRows(path, withMode("bypassPermissions"));
-    await expect(derived()).resolves.toBeDefined();
+    await expect(derived(withMode("auto"))).rejects.toThrow(/safeguards/);
+    await expect(derived(withMode("bypassPermissions"))).resolves.toBeDefined();
 
     // The mode on a tool result's user row alone, which the reader retains on the result's action, refuses too.
-    const isResult = (row: StoreRow): boolean => {
-      const content = (row.message as { content?: unknown } | undefined)?.content;
-
-      return Array.isArray(content) && content.some((block) => block?.type === "tool_result");
-    };
     const result = withMode("bypassPermissions").findIndex(
-      (row) => row.type === "user" && isResult(row),
+      (row) => row.type === "user" && resultBlocksOf(row).length > 0,
     );
     expect(result).toBeGreaterThan(-1);
-    await writeRows(
-      path,
-      setInUnsafe(withMode("bypassPermissions"), [result, "permissionMode"], "auto"),
-    );
-    await expect(derived()).rejects.toThrow(/safeguards/);
+    await expect(
+      derived(setInUnsafe(withMode("bypassPermissions"), [result, "permissionMode"], "auto")),
+    ).rejects.toThrow(/safeguards/);
 
     const noted = (bypass: boolean): SessionDocument =>
       suiteDocument("note-doc", [
@@ -798,21 +680,12 @@ test("the session's effort follows the written file's last perTurnEffort, a row 
         assistant: { ...fixture.exemplars.assistant, perTurnEffort: "medium" },
       },
     };
-    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-    const chain = (over: Record<string, unknown>): StoreRow => ({
-      parentUuid: null,
-      isSidechain: false,
-      type: "user",
-      uuid: uuid(1),
-      timestamp: "2026-03-04T09:00:00.000Z",
-      userType: "external",
-      entrypoint: "cli",
-      cwd: WORKSPACE,
-      sessionId: "99999999-9999-4999-8999-999999999999",
-      version: "2.1.353",
-      gitBranch: "main",
-      ...over,
-    });
+    const chain = (over: Record<string, unknown>): StoreRow =>
+      rowObject({
+        sessionId: MIXED_STRINGS_SESSION_ID,
+        version: "2.1.353",
+        ...over,
+      }) as StoreRow;
     const reply = (n: number, parent: number, id: string, text: string, effort: string): StoreRow =>
       chain({
         type: "assistant",
@@ -821,16 +694,7 @@ test("the session's effort follows the written file's last perTurnEffort, a row 
         timestamp: `2026-03-04T09:0${n}:00.000Z`,
         apiBlockIndex: 0,
         perTurnEffort: effort,
-        message: {
-          id,
-          type: "message",
-          role: "assistant",
-          model: "example-model",
-          content: [{ type: "text", text }],
-          stop_reason: "end_turn",
-          stop_sequence: null,
-          usage: { input_tokens: 1, output_tokens: 1 },
-        },
+        message: { ...responseMessage(textBlock(text)), id, stop_reason: "end_turn" },
       });
     const prompt = (n: number, parent: number, text: string): StoreRow =>
       chain({
@@ -851,31 +715,19 @@ test("the session's effort follows the written file's last perTurnEffort, a row 
         type: "last-prompt",
         lastPrompt: "Name a fruit.",
         leafUuid: uuid(4),
-        sessionId: "99999999-9999-4999-8999-999999999999",
+        sessionId: MIXED_STRINGS_SESSION_ID,
       },
     ];
-    const path = join(
-      scratch,
-      "forked",
-      "projects",
-      "-home-example-project",
-      "99999999-9999-4999-8999-999999999999.jsonl",
-    );
+    const path = sessionPath(join(scratch, "forked"), WORKSPACE, MIXED_STRINGS_SESSION_ID);
     await writeRows(path, rows);
     const document = await readSession(path);
-    expect(document.trajectory.trajectories[0]?.steps.map((step) => step.source)).toEqual([
-      "user",
-      "agent",
-      "user",
-      "agent",
-    ]);
+    expect(sourcesOf(document)).toEqual(["user", "agent", "user", "agent"]);
 
-    const derived = deriveRequest(
+    const derived = deriveUnder(
       document,
       atMedium,
       { type: "user", text: "Next." },
       fixturePlacement,
-      fixtureValues(fixturePlacement, {}),
     );
     expect(bodyEffortOf(derived)).toBe("high");
     expect(await writtenEffort(document, atMedium, join(scratch, "written"))).toBe("high");
@@ -908,47 +760,58 @@ function budgetsOf(request: Request): string[] {
 // of 1540 left 14999700, one of 1040 after it 14999700 still, where the first turn's 1240 from nothing had left
 // 14998760), so a batch's rows carry the full budget less the most any response of the turn has counted over the
 // latest response before the prompt, none before the first.
-test("under the continuous history the budget after a batch of results counts the turn's peak over the response before its prompt: the first turn's from nothing, a later turn's from its predecessor, which refuses without metrics; a fall never raises the figure", async () => {
-  await withScratch((scratch) => {
-    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
-    const turn = { type: "user", text: "Next." } as const;
-    const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
-    const steps = (closing: Step): Step[] => [
-      userStep("Read it."),
-      readingStep("call_1", 1200),
-      closing,
-      userStep("Again."),
-      readingStep("call_2", 1550),
-      readingStep("call_3", 1100),
-      readingStep("call_4", 1400),
-      readingStep("call_5", 1700),
-      agentStep("Done again."),
-    ];
-    const derived = (document: SessionDocument): Request =>
-      deriveRequest(document, profile, turn, placement, fixtureValues(placement, {}), "continuous");
+test(
+  "under the continuous history the budget after a batch of results counts the turn's peak over the response before its prompt: " +
+    "the first turn's from nothing, a later turn's from its predecessor, which refuses without metrics; a fall never raises the figure",
+  async () => {
+    await withScratch((scratch) => {
+      const { placement } = placementsUnder(scratch);
+      const turn = { type: "user", text: "Next." } as const;
+      const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
+      const steps = (closing: Step): Step[] => [
+        userStep("Read it."),
+        readingStep("call_1", 1200),
+        closing,
+        userStep("Again."),
+        readingStep("call_2", 1550),
+        readingStep("call_3", 1100),
+        readingStep("call_4", 1400),
+        readingStep("call_5", 1700),
+        agentStep("Done again."),
+      ];
+      const derived = (document: SessionDocument): Request =>
+        deriveRequest(
+          document,
+          profile,
+          turn,
+          placement,
+          fixtureValues(placement, {}),
+          "continuous",
+        );
 
-    const closing: Step = {
-      ...agentStep("Done."),
-      metrics: { input_tokens: 1300, output_tokens: 50 },
-    };
-    const request = derived(suiteDocument("anchored-budget", steps(closing)));
-    // The opening's budget; the first batch's, 1210 from nothing; the second prompt's; the second turn's four
-    // batches over the 1350 before its prompt: 1560 counts 210, 1110 and 1410 leave the 210 standing, 1710 counts
-    // 360; and the new turn's.
-    expect(budgetsOf(request)).toEqual([
-      "15000000",
-      "14998790",
-      "15000000",
-      "14999790",
-      "14999790",
-      "14999790",
-      "14999640",
-      "15000000",
-    ]);
+      const closing: Step = {
+        ...agentStep("Done."),
+        metrics: { input_tokens: 1300, output_tokens: 50 },
+      };
+      const request = derived(suiteDocument("anchored-budget", steps(closing)));
+      // The opening's budget; the first batch's, 1210 from nothing; the second prompt's; the second turn's four
+      // batches over the 1350 before its prompt: 1560 counts 210, 1110 and 1410 leave the 210 standing, 1710 counts
+      // 360; and the new turn's.
+      expect(budgetsOf(request)).toEqual([
+        "15000000",
+        "14998790",
+        "15000000",
+        "14999790",
+        "14999790",
+        "14999790",
+        "14999640",
+        "15000000",
+      ]);
 
-    const unmetered = suiteDocument("bare-anchor", steps(omit(agentStep("Done."), ["metrics"])));
-    expect(() => derived(unmetered)).toThrow(
-      /^step 3's response carries no input and output token metrics, which the budget after a batch of results counts under the continuous history/,
-    );
-  });
-});
+      const unmetered = suiteDocument("bare-anchor", steps(omit(agentStep("Done."), ["metrics"])));
+      expect(() => derived(unmetered)).toThrow(
+        /^step 3's response carries no input and output token metrics, which the budget after a batch of results counts under the continuous history/,
+      );
+    });
+  },
+);

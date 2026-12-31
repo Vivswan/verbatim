@@ -1,15 +1,16 @@
 // The two reminders that quote files, the project's CLAUDE.md and the auto-memory file, in the harness's own
-// wording; the paths a placement is read at (the config directory for the skills and the memory file, the user
-// home's .claude.json for the device id, the project root's slug for the memory directory, the live layout's
-// copy of each); the git status of the tree as the harness renders it; and what a resume announces of a placement
-// that changed since the session's rows were written: the environment update, the date line, and the instruction
-// files re-read, measured in the fence at 2.1.353 (GAPS `resume-announcements`); a drift in the rendered request
-// here is exactly the diff `request --check` prints.
+// wording; the paths a placement is read at; the git status of the tree as the harness renders it; and what a
+// resume announces of a placement that changed since the session's rows were written. A drift in the rendered
+// request here is exactly the diff `request --check` prints.
+//
+// The placement cases: the skills, the memory file and the device id from the config directory where one is set;
+// the device id from the user home's .claude.json under a default install; the memory directory under the project
+// root's slug; the live layout's copy of each. The resume's announcements: the environment update, the date line,
+// the instruction files re-read, measured in the fence at 2.1.353 (GAPS `resume-announcements`).
 
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { projectPathToHash } from "cc-session-io";
 import { omit } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
@@ -22,6 +23,7 @@ import {
   type LaunchEnvironment,
   launchSplices,
   memoryPath,
+  USER_FILE,
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -41,7 +43,11 @@ import {
   rendererOf,
 } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
-import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import {
+  PROBE_MODEL,
+  type Profile,
+  type SlotValues,
+} from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { makeHome } from "../../../../src/sandbox/process/home.ts";
@@ -50,7 +56,8 @@ import { runCollectedSync } from "../../../../src/sandbox/process/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
-import { scratchRepositories } from "../../../helpers/host/git.ts";
+import { gitEnv, scratchRepositories } from "../../../helpers/host/git.ts";
+import { plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
   answeredForeign,
   COMPACTION_PROMPT_BARE,
@@ -59,36 +66,41 @@ import {
   derive,
   FULL_SESSION,
   FULL_SLOTS,
-  FULL_TREE,
   fixtureValues,
   foreignDocument,
   fullHomeWith,
+  fullRowsAtBoundary,
   LISTING_ATTACHMENTS,
+  layFile,
   placementsUnder,
   profile,
+  reminderOf,
   rowsOf,
   SESSION_ID,
+  SESSION_MODEL,
+  settingsPlacement,
   suiteDocument,
+  systemTexts,
+  textBlock,
   texts,
+  turnTexts,
   UNFINISHED,
   WORKSPACE,
+  wireMessagesOf,
   withRows,
   withRowsBeforeCompaction,
   withScratch,
   wrapped,
 } from "../harness/fixtures.ts";
 
-// The fixture's rows name example-model, so a derive under it announces no model switch and the announcements
-// stand alone; the probe's own model string draws the switch beside them.
-const SESSION_MODEL = "example-model";
-const PROBE_MODEL = "probe-model";
 const TURN: Turn = { type: "user", text: "And now?" };
 
 // Where the session is resumed: the recorded workspace, or another, whose files the scratch tree holds.
 const ELSEWHERE = "/home/example/elsewhere";
 const PROJECT_CONTENT = "# Example project\n\nAnswer tersely.\n";
-const STORED_MEMORY_PATH = "/home/example/.claude/projects/-home-example-project/memory/MEMORY.md";
-const STORED_USER_PATH = "/home/example/.claude/CLAUDE.md";
+const STORED_CONFIG = "/home/example/.claude";
+const STORED_MEMORY_PATH = join(STORED_CONFIG, memoryPath(WORKSPACE));
+const STORED_USER_PATH = join(STORED_CONFIG, USER_FILE);
 const MEMORY_CONTENT = "# Memory\n\n- remembered\n";
 const USER_CONTENT = "# User rules\n\nBe brief.\n";
 const USER_CONTENT_CHANGED = "# User rules\n\nBe thorough.\n";
@@ -142,9 +154,9 @@ function memoryReplaced(home: string): string {
 
 /** The last two messages' texts: the user message the turn joins, then the system turn where there is one. */
 function tail(request: Request): { user: string[]; system: string[] | undefined } {
-  const messages = request.messages ?? [];
-  const last = messages.at(-1);
-  if (last?.extras?.role === "system") return { user: texts(messages.at(-2)), system: texts(last) };
+  const last = request.messages?.at(-1);
+  if (last?.extras?.role === "system")
+    return { user: turnTexts(request), system: systemTexts(request) };
 
   return { user: texts(last), system: undefined };
 }
@@ -183,10 +195,9 @@ function withListingRows(rows: readonly (StoreRow & { subtype?: string })[]): St
 // The full fixture written under `home` up to its compaction boundary (`whole` keeps the boundary and the rows
 // after it), each attachment row through `edit`, the listing rows where the harness would have written them.
 async function written(home: string, edit: RowEdit, whole = false): Promise<SessionDocument> {
-  const all = await rowsOf<StoreRow & { subtype?: string; attachment?: JsonObject }>(FULL_SESSION);
-  const boundary = all.findIndex(
-    (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
-  );
+  const { rows: all, boundary } = await fullRowsAtBoundary<
+    StoreRow & { subtype?: string; attachment?: JsonObject }
+  >();
   const rows = (whole ? all : all.slice(0, boundary)).map((row) =>
     row.type === "attachment" && row.attachment !== undefined
       ? { ...row, attachment: edit(row.attachment) }
@@ -256,18 +267,13 @@ const GONE_SUB = `Instructions no longer present: ${STORED_SUB.path}`;
 function placed(home: string, workspace: string, files: Files): Placement {
   const tree = join(home, "tree");
   mkdirSync(tree, { recursive: true });
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(tree, path)), { recursive: true });
-    writeFileSync(join(tree, path), text);
-  }
+  for (const [path, text] of Object.entries(files)) layUnder(tree, path, text);
 
   return { home, userHome: home, workspace, tree };
 }
 
-function layUnderHome(home: string, path: string, text: string): void {
-  const file = join(home, path);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, text);
+function layUnder(root: string, path: string, text: string): void {
+  layFile(join(root, path), text);
 }
 
 // The derive with the day and environment the rows record, so only the case's own change is announced.
@@ -277,9 +283,7 @@ function derivedAt(
   slots: SlotValues = {},
   turn: Turn = TURN,
 ): Request {
-  const values = fixtureValues(placement, { ...FULL_SLOTS, model: SESSION_MODEL, ...slots });
-
-  return deriveRequest(document, profile(), turn, placement, values);
+  return derive(document, turn, placement, { ...FULL_SLOTS, model: SESSION_MODEL, ...slots });
 }
 
 // Measured each field alone (the cwd moved by the fence in every run): the working directory and the git state
@@ -314,7 +318,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] }>([
 
       expect(tail(derivedAt(document, placement, slots))).toEqual({
         user: [
-          `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+          reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`),
           UNFINISHED,
           "And now?",
         ],
@@ -330,7 +334,7 @@ test("an OS version other than the snapshot's draws the whole environment piece 
   await withScratch(async (home) => {
     const document = await written(home, asIs);
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = placementsUnder(home).fixturePlacement;
     const marked = JSON.parse(
       JSON.stringify(profile()).replaceAll("Linux 6.6.0-example", "{os-version}"),
     ) as Profile;
@@ -362,7 +366,7 @@ function launchingWith(home: string, named: (dirs: Directories) => readonly stri
   const dirs = { alpha: join(home, "dirs", "alpha"), beta: join(home, "dirs", "beta") };
   mkdirSync(dirs.alpha, { recursive: true });
   mkdirSync(dirs.beta, { recursive: true });
-  layUnderHome(
+  layUnder(
     home,
     "settings.json",
     JSON.stringify({ permissions: { additionalDirectories: named(dirs) } }),
@@ -504,7 +508,7 @@ test("the environment piece lists the launch's directories after its git line, a
     ]);
 
     const document = await written(home, asIs);
-    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = placementsUnder(home).fixturePlacement;
     expect(tail(derivedAt(document, here)).system).toEqual([
       [UPDATE_HEADING, ADDED, entry(dirs.beta), entry(dirs.alpha)].join("\n"),
     ]);
@@ -633,7 +637,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] | undefined }>([
 test("a day other than the date row's adds the date line last in the system turn, after a model switch's pieces; the row's day adds none", async () => {
   await withScratch(async (home) => {
     const document = await written(home, asIs);
-    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = placementsUnder(home).fixturePlacement;
 
     expect(tail(derivedAt(document, here, { date: "2026-03-05" }))).toEqual({
       user: [UNFINISHED, "And now?"],
@@ -662,14 +666,14 @@ test.each<{
     files: [STORED_PROJECT],
     tree: NO_FILES,
     memory: false,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD}.\n\n${GONE_PROJECT}`), UNFINISHED, "And now?"],
   },
   {
     name: "no stored file and a project file at the new workspace",
     files: [],
     tree: PROJECT_FILE,
     memory: false,
-    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}`), UNFINISHED, "And now?"],
   },
   {
     name: "a stored project file and a memory file the rows never stored",
@@ -701,7 +705,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: false,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`),
       UNFINISHED,
       "And now?",
     ],
@@ -712,7 +716,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: false,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_MEMORY}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_MEMORY}\n\n${GONE_PROJECT}`),
       UNFINISHED,
       "And now?",
     ],
@@ -724,7 +728,9 @@ test.each<{
     memory: false,
     userFile: USER_CONTENT,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(
+        `${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`,
+      ),
       UNFINISHED,
       "And now?",
     ],
@@ -736,7 +742,9 @@ test.each<{
     memory: false,
     userFile: USER_CONTENT_CHANGED,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\nUSER_CHANGED\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(
+        `${REREAD_CHANGED}\n\nUSER_CHANGED\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`,
+      ),
       UNFINISHED,
       "And now?",
     ],
@@ -747,7 +755,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: false,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`),
       UNFINISHED,
       "And now?",
     ],
@@ -759,7 +767,7 @@ test.each<{
     memory: false,
     userFile: USER_CONTENT,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`),
       UNFINISHED,
       "And now?",
     ],
@@ -770,7 +778,7 @@ test.each<{
     tree: DOT_FILE,
     memory: false,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`),
       UNFINISHED,
       "And now?",
     ],
@@ -781,7 +789,9 @@ test.each<{
     tree: { ...PROJECT_FILE, ...DOT_FILE },
     memory: false,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${CONTENTS_DOT}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(
+        `${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${CONTENTS_DOT}\n\n${GONE_PROJECT}`,
+      ),
       UNFINISHED,
       "And now?",
     ],
@@ -792,7 +802,7 @@ test.each<{
     tree: { "AGENTS.md": "# Agents project\n\nAnswer kindly.\n" },
     memory: false,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}\n\n${GONE_PROJECT}`),
       UNFINISHED,
       "And now?",
     ],
@@ -801,8 +811,8 @@ test.each<{
   await withScratch(async (home) => {
     const document = await written(home, withFiles(files));
     const placement = placed(home, ELSEWHERE, tree);
-    if (memory) layUnderHome(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
-    if (userFile !== undefined) layUnderHome(home, "CLAUDE.md", userFile);
+    if (memory) layUnder(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
+    if (userFile !== undefined) layUnder(home, "CLAUDE.md", userFile);
 
     expect(tail(derivedAt(document, placement))).toEqual({
       user: user.map((text) =>
@@ -838,26 +848,26 @@ test.each<{
     name: "the stored project file gone",
     files: [STORED_PROJECT],
     tree: NO_FILES,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD}.\n\n${GONE_PROJECT}`), UNFINISHED, "And now?"],
   },
   {
     name: "the stored project file with other content",
     files: [STORED_PROJECT],
     tree: CHANGED_FILE,
-    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}`), UNFINISHED, "And now?"],
   },
   {
     name: "the stored .claude/CLAUDE.md gone",
     files: [STORED_DOT],
     tree: NO_FILES,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_DOT}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD}.\n\n${GONE_DOT}`), UNFINISHED, "And now?"],
   },
   {
     name: "a stored AGENTS.md with a CLAUDE.md standing now",
     files: [STORED_AGENTS],
     tree: PROJECT_FILE,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE}\n\n${GONE_AGENTS}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_HERE}\n\n${GONE_AGENTS}`),
       UNFINISHED,
       "And now?",
     ],
@@ -867,7 +877,7 @@ test.each<{
     files: [STORED_PROJECT],
     tree: AGENTS_ONLY,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS_HERE}\n\n${GONE_PROJECT}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS_HERE}\n\n${GONE_PROJECT}`),
       UNFINISHED,
       "And now?",
     ],
@@ -876,14 +886,14 @@ test.each<{
     name: "a stored project file at an ancestor's location, the cwd's own the same",
     files: [STORED_ANCESTOR, STORED_PROJECT],
     tree: PROJECT_FILE,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_ANCESTOR}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD}.\n\n${GONE_ANCESTOR}`), UNFINISHED, "And now?"],
   },
   {
     name: "a stored project file at an ancestor's location, the cwd's own changed",
     files: [STORED_ANCESTOR, STORED_PROJECT],
     tree: CHANGED_FILE,
     user: [
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}\n\n${GONE_ANCESTOR}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}\n\n${GONE_ANCESTOR}`),
       UNFINISHED,
       "And now?",
     ],
@@ -892,20 +902,20 @@ test.each<{
     name: "a stored project file at a subdirectory's location, standing there with the same content",
     files: [STORED_PROJECT, STORED_SUB],
     tree: WITH_SUB,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD}.\n\n${GONE_SUB}`), UNFINISHED, "And now?"],
   },
   {
     name: "a stored project file at a subdirectory's location, absent",
     files: [STORED_PROJECT, STORED_SUB],
     tree: PROJECT_FILE,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD}.\n\n${GONE_SUB}`), UNFINISHED, "And now?"],
   },
   {
     name: "the stored project file gone beside a dropped additional working directory",
     files: [STORED_PROJECT],
     tree: NO_FILES,
     snapshot: { additionalWorkingDirectories: ["/home/example/other"] },
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, UNFINISHED, "And now?"],
+    user: [reminderOf(`${REREAD}.\n\n${GONE_PROJECT}`), UNFINISHED, "And now?"],
     system: [`${UPDATE_HEADING}\n${REMOVED}\n${entry("/home/example/other")}`],
   },
 ])(
@@ -930,14 +940,14 @@ test("the memory file is keyed by the project slot's root: a stored AutoMem path
   await withScratch(async (home) => {
     const root = dirname(ELSEWHERE);
     const memory = join(home, memoryPath(root));
-    layUnderHome(home, memoryPath(root), MEMORY_CONTENT);
+    layUnder(home, memoryPath(root), MEMORY_CONTENT);
     const stored = { path: memory, type: "AutoMem", content: STORED_MEMORY.content };
     const document = await written(home, withFiles([STORED_PROJECT, stored]));
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
     expect(tail(derivedAt(document, placement, { project: root }))).toEqual({
       user: [
-        `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+        reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`),
         UNFINISHED,
         "And now?",
       ],
@@ -962,27 +972,24 @@ test("the turn message goes out as a list of text blocks: the notice, the memory
   await withScratch(async (home) => {
     const document = await written(home, withFiles([STORED_PROJECT, STORED_MEMORY]));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    layUnderHome(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
-    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    layUnder(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
+    const here: Placement = placementsUnder(home).fixturePlacement;
     const turnOf = (request: Request): JsonValue | undefined =>
-      (anthropic.render(request).messages as JsonObject[]).at(-2)?.content;
+      wireMessagesOf(request).at(-2)?.content;
 
     expect(turnOf(derivedAt(document, moved))).toEqual([
-      {
-        type: "text",
-        text: wrapped(
-          `${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`,
-        ),
-      },
-      { type: "text", text: `${memoryReplaced(home)}\n` },
-      { type: "text", text: UNFINISHED },
-      { type: "text", text: "And now?" },
+      textBlock(
+        wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`),
+      ),
+      textBlock(`${memoryReplaced(home)}\n`),
+      textBlock(UNFINISHED),
+      textBlock("And now?"),
     ]);
     const unmoved = await written(home, withFiles([STORED_PROJECT]));
-    const control = anthropic.render(derivedAt(unmoved, here)).messages as JsonObject[];
+    const control = wireMessagesOf(derivedAt(unmoved, here));
     expect(control.at(-1)?.content).toEqual([
-      { type: "text", text: UNFINISHED },
-      { type: "text", text: "And now?", cache_control: { type: "ephemeral" } },
+      textBlock(UNFINISHED),
+      { ...textBlock("And now?"), cache_control: { type: "ephemeral" } },
     ]);
   });
 });
@@ -1030,7 +1037,7 @@ test("a fence opening the file after a byte-order mark keeps its comment, and a 
     const document = await written(home, withFiles([]));
     const body = "```\n<!-- kept: a comment in a fence -->\n```\n";
     const placement = placed(home, ELSEWHERE, { "CLAUDE.md": `\uFEFF${body}` });
-    layUnderHome(
+    layUnder(
       home,
       memoryPath(ELSEWHERE),
       "---\n---\n# Keep\n\n- kept after an empty frontmatter.\n",
@@ -1055,7 +1062,7 @@ test("a regular file at .claude/rules holds no rules, and a directory named CLAU
     const placement = placed(home, ELSEWHERE, { ".claude/rules": "not a directory\n" });
     mkdirSync(join(placement.tree, "CLAUDE.md"), { recursive: true });
     const expected = {
-      user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}`)}\n`, UNFINISHED, "And now?"],
+      user: [reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}`), UNFINISHED, "And now?"],
       system: [`${UPDATE_HEADING}\n${CWD_LINE}`],
     };
     writeFileSync(join(placement.tree, "AGENTS.md"), "# Agents project\n\nAnswer kindly.\n");
@@ -1089,12 +1096,9 @@ test("the environment update's former working directory is the latest environmen
   await withScratch(async (home) => {
     const first = "/repo/old";
     const latest = "/repo/new";
-    const all = await rowsOf<StoreRow & { subtype?: string; attachment?: JsonObject }>(
-      FULL_SESSION,
-    );
-    const boundary = all.findIndex(
-      (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
-    );
+    const { rows: all, boundary } = await fullRowsAtBoundary<
+      StoreRow & { subtype?: string; attachment?: JsonObject }
+    >();
     const rows = all.slice(0, boundary).flatMap((row): StoreRow[] => {
       if (row.type !== "attachment" || row.attachment === undefined) return [row];
       if (row.attachment.type === "instructions") {
@@ -1122,7 +1126,9 @@ test("the environment update's former working directory is the latest environmen
     expect(document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe(first);
     expect(tail(derivedAt(document, placement))).toEqual({
       user: [
-        `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\nInstructions no longer present: ${latest}/CLAUDE.md`)}\n`,
+        reminderOf(
+          `${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\nInstructions no longer present: ${latest}/CLAUDE.md`,
+        ),
         UNFINISHED,
         "And now?",
       ],
@@ -1140,11 +1146,10 @@ test("a read .claude/CLAUDE.md is quoted under the workspace with the config dir
     mkdirSync(home, { recursive: true });
     const document = await written(scratch, withFiles([STORED_DOT]));
     const placement: Placement = { home, userHome: scratch, workspace: ELSEWHERE, tree };
-    mkdirSync(join(tree, ".claude"), { recursive: true });
-    writeFileSync(join(tree, ".claude", "CLAUDE.md"), "# Dot project\n\nAnswer softly.\n");
+    layUnder(tree, ".claude/CLAUDE.md", "# Dot project\n\nAnswer softly.\n");
 
     expect(tail(derivedAt(document, placement)).user[0]).toBe(
-      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`,
+      reminderOf(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`),
     );
   });
 });
@@ -1153,10 +1158,9 @@ test("a read .claude/CLAUDE.md is quoted under the workspace with the config dir
 test("an opening quotes the config directory's CLAUDE.md before the workspace's under one header", async () => {
   await withScratch((home) => {
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
-    layUnderHome(home, "CLAUDE.md", USER_CONTENT);
-    const values = fixtureValues(placement, FULL_SLOTS);
-    const opening = deriveRequest(foreignDocument(), profile(), TURN, placement, values);
-    const [instructions] = texts(opening.messages?.at(-2));
+    layUnder(home, "CLAUDE.md", USER_CONTENT);
+    const opening = derive(foreignDocument(), TURN, placement, FULL_SLOTS);
+    const [instructions] = turnTexts(opening);
 
     expect(instructions).toBe(
       wrapped(
@@ -1282,7 +1286,7 @@ test.each<{ name: string; type: string; laid: string | undefined }>([
     const stored = { path: join(home, under), type, content: content.trimEnd() };
     const document = await written(home, withFiles([STORED_PROJECT, stored]));
     const placement = placed(home, WORKSPACE, PROJECT_FILE);
-    if (laid !== undefined) layUnderHome(home, under, laid);
+    if (laid !== undefined) layUnder(home, under, laid);
     const reason =
       laid === undefined ? "is gone from its own path" : "has other content at its own path";
 
@@ -1291,7 +1295,7 @@ test.each<{ name: string; type: string; laid: string | undefined }>([
     );
     expect(() => derivedAt(document, placement)).toThrow(/GAPS resume-announcements/);
 
-    layUnderHome(home, under, content);
+    layUnder(home, under, content);
     expect(tail(derivedAt(document, placement))).toEqual({
       user: [UNFINISHED, "And now?"],
       system: undefined,
@@ -1307,7 +1311,7 @@ test("the turn after the harness's compaction announces an environment change wi
   await withScratch(async (home) => {
     const document = await written(home, asIs, true);
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = placementsUnder(home).fixturePlacement;
 
     const elsewhere = tail(derivedAt(document, moved, { date: "2026-03-05" }));
     expect(elsewhere.system?.[0]).toStartWith("# Environment update");
@@ -1333,7 +1337,7 @@ test("a compaction turn announces nothing: the request elsewhere on a later day 
   await withScratch(async (home) => {
     const document = await written(home, asIs);
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = placementsUnder(home).fixturePlacement;
     const compact: Turn = { type: "compact" };
 
     const elsewhere = derivedAt(document, moved, { date: "2026-03-05" }, compact);
@@ -1351,7 +1355,7 @@ test("a reminder for a file the placement lacks is left out rather than quoted e
       placementsUnder(scratch).placement,
       {},
     );
-    expect(texts(request.messages?.at(-2)).map((text) => text.slice(0, 29))).toEqual([
+    expect(turnTexts(request).map((text) => text.slice(0, 29))).toEqual([
       "<system-reminder>\nAttribution",
       "Next.",
     ]);
@@ -1360,21 +1364,18 @@ test("a reminder for a file the placement lacks is left out rather than quoted e
 
 test("the memory reminder quotes the first 200 lines of the memory file, frontmatter and block comments gone, and says what it cut", async () => {
   await withScratch((home) => {
-    const memoryDir = join(home, "projects", projectPathToHash(WORKSPACE), "memory");
-    mkdirSync(memoryDir, { recursive: true });
     const lines = Array.from({ length: 250 }, (_line, index) => `- note ${index + 1}`);
-    writeFileSync(
-      join(memoryDir, "MEMORY.md"),
+    layUnder(
+      home,
+      memoryPath(WORKSPACE),
       `---\ntitle: memory\n---\n<!-- a note to the maintainer -->\n# Memory\n\n${lines.join("\n")}\n`,
     );
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
     );
-    const memory = texts(request.messages?.at(-2)).find((text) =>
-      text.includes("Auto-memory is shown below."),
-    );
+    const memory = turnTexts(request).find((text) => text.includes("Auto-memory is shown below."));
     const quoted = (memory ?? "").split("\n").filter((line) => line.startsWith("> "));
     expect(quoted.slice(0, 2)).toEqual(["> # Memory", "> "]);
     expect(quoted.slice(-3)).toEqual([
@@ -1389,9 +1390,9 @@ test("the memory reminder quotes the first 200 lines of the memory file, frontma
 test("a block-level HTML comment leaves the instruction reminder with the blank line after it, the text after its closer kept as it is; one in a code fence, one indented, one inside a line, and one never closed stay", async () => {
   await withScratch((home) => {
     const workspace = join(home, "work");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(
-      join(workspace, "CLAUDE.md"),
+    layUnder(
+      workspace,
+      "CLAUDE.md",
       [
         "<!-- hidden -->",
         "",
@@ -1416,7 +1417,7 @@ test("a block-level HTML comment leaves the instruction reminder with the blank 
       { type: "user", text: "Next." },
       { home, userHome: home, workspace, tree: workspace },
     );
-    const instructions = texts(request.messages?.at(-2)).find((text) =>
+    const instructions = turnTexts(request).find((text) =>
       text.includes("Codebase and user instructions"),
     );
     expect(instructions).toContain(
@@ -1429,9 +1430,9 @@ test("a block-level HTML comment leaves the instruction reminder with the blank 
 test("a code fence closes only on its own character, at least its length, with nothing after it", async () => {
   await withScratch((home) => {
     const workspace = join(home, "work");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(
-      join(workspace, "CLAUDE.md"),
+    layUnder(
+      workspace,
+      "CLAUDE.md",
       [
         "````md",
         "```",
@@ -1450,7 +1451,7 @@ test("a code fence closes only on its own character, at least its length, with n
       { type: "user", text: "Next." },
       { home, userHome: home, workspace, tree: workspace },
     );
-    const instructions = texts(request.messages?.at(-2)).find((text) =>
+    const instructions = turnTexts(request).find((text) =>
       text.includes("Codebase and user instructions"),
     );
     expect(instructions).toContain("<!-- kept one -->");
@@ -1462,8 +1463,6 @@ test("a code fence closes only on its own character, at least its length, with n
 
 test("the memory reminder stops at 25,000 characters before the 200th line, cut at a line end, and previews the first line it dropped", async () => {
   await withScratch((home) => {
-    const memoryDir = join(home, "projects", projectPathToHash(WORKSPACE), "memory");
-    mkdirSync(memoryDir, { recursive: true });
     // 177-character lines (178 bytes: one two-byte letter), 141 of them under the cap with their newlines, as
     // the binary kept them; a byte count would have stopped at 140.
     const lines = Array.from(
@@ -1471,18 +1470,17 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
       (_line, index) =>
         `- line ${String(index + 1).padStart(3, "0")} ${"abcdefghij".repeat(16)} cab\u00e9`,
     );
-    writeFileSync(
-      join(memoryDir, "MEMORY.md"),
+    layUnder(
+      home,
+      memoryPath(WORKSPACE),
       `# Memory\n- The probe likes short answers.\n${lines.join("\n")}\n- the final line\n`,
     );
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
     );
-    const memory = texts(request.messages?.at(-2)).find((text) =>
-      text.includes("Auto-memory is shown below."),
-    );
+    const memory = turnTexts(request).find((text) => text.includes("Auto-memory is shown below."));
     const quoted = (memory ?? "").split("\n").filter((line) => line.startsWith("> "));
     expect(quoted).toHaveLength(145);
     expect(quoted[142]).toBe(`> ${lines[140]}`);
@@ -1498,22 +1496,14 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
 // a live run shows the tree there, so the reminder's path is the one the harness prints.
 test("the instruction reminder reads CLAUDE.md under the tree and names it under the workspace the session claims", async () => {
   await withScratch((scratch) => {
-    const tree = join(scratch, "tree");
-    mkdirSync(tree, { recursive: true });
-    writeFileSync(join(tree, "CLAUDE.md"), "Keep it short.\n");
-
-    const text = instructionsText({
-      home: scratch,
-      userHome: scratch,
-      workspace: "/home/example/project",
-      tree,
-    });
+    const placement = placed(scratch, WORKSPACE, { "CLAUDE.md": "Keep it short.\n" });
+    const text = instructionsText(placement);
 
     expect(text).toContain(
-      "Contents of /home/example/project/CLAUDE.md (project instructions, checked into the codebase):",
+      `Contents of ${WORKSPACE}/CLAUDE.md (project instructions, checked into the codebase):`,
     );
     expect(text).toContain("Keep it short.");
-    expect(text).not.toContain(tree);
+    expect(text).not.toContain(placement.tree);
   });
 });
 
@@ -1521,47 +1511,31 @@ test("the instruction reminder reads CLAUDE.md under the tree and names it under
 // the device id all come from the config directory, and nothing under the user home's `.claude` is read.
 test("a real placement: the skills, the memory reminder, and the device id come from the config directory, and the same files under the user home's .claude are not read", async () => {
   const foreign = foreignDocument();
-  await withScratch((userHome) => {
-    const home = join(userHome, "cfg");
-    const workspace = join(userHome, "work");
-    const slug = projectPathToHash(workspace);
-    mkdirSync(workspace, { recursive: true });
+  await withScratch(async (userHome) => {
+    const { placement, files } = settingsPlacement(userHome);
+    const { home, workspace } = placement;
     for (const [path, text] of [
       [join(home, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Mine\n---\n"],
       [
         join(userHome, ".claude", "skills", "decoy", "SKILL.md"),
         "---\nname: decoy\ndescription: Decoy\n---\n",
       ],
-      [
-        join(home, "projects", slug, "memory", "MEMORY.md"),
-        "# Memory\n\n- from the config directory\n",
-      ],
-      [
-        join(userHome, ".claude", "projects", slug, "memory", "MEMORY.md"),
-        "# Memory\n\n- from the user home\n",
-      ],
-      [join(home, ".claude.json"), JSON.stringify({ userID: "cfg-device" })],
+      [join(home, memoryPath(workspace)), "# Memory\n\n- from the config directory\n"],
+      [join(userHome, ".claude", memoryPath(workspace)), "# Memory\n\n- from the user home\n"],
+      [files.config, JSON.stringify({ userID: "cfg-device" })],
       [join(userHome, ".claude.json"), JSON.stringify({ userID: "os-device" })],
     ] as const) {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
+      await plantLines(path, [text]);
     }
 
-    const request = derive(
-      foreign,
-      { type: "user", text: "Next." },
-      { home, userHome, workspace, tree: workspace },
-      {},
-    );
-    const first = request.messages?.at(-2);
-    const systemTurn = request.messages?.at(-1);
-    const memory = texts(first).find((text) => text.includes("Auto-memory")) ?? "";
-    const listing = texts(systemTurn)[0] ?? "";
+    const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
+    const memory = turnTexts(request).find((text) => text.includes("Auto-memory")) ?? "";
+    const listing = systemTexts(request)[0] ?? "";
     const rendered = JSON.stringify(anthropic.render(request));
 
     expect(listing).toContain("- mine: Mine");
     expect(listing).not.toContain("decoy");
-    expect(memory).toContain(`Contents of ${join(home, "projects", slug, "memory", "MEMORY.md")}`);
+    expect(memory).toContain(`Contents of ${join(home, memoryPath(workspace))}`);
     expect(memory).toContain("from the config directory");
     expect(memory).not.toContain("from the user home");
     expect(rendered).toContain("cfg-device");
@@ -1595,8 +1569,7 @@ test("the live layout lays the memory file from the slug of the caller's project
     [join(source.home, memoryPath(repository)), "# Memory\n"],
     [join(source.home, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Mine\n---\n"],
   ] as const) {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text);
+    await plantLines(path, [text]);
   }
 
   const laid = (await placementLayout(harness, source))(sandbox);
@@ -1621,8 +1594,7 @@ test("the live sandbox lays a linked worktree's memory file under the main check
     workspace: linked,
     tree: linked,
   };
-  mkdirSync(dirname(join(source.home, memoryPath(repository))), { recursive: true });
-  writeFileSync(join(source.home, memoryPath(repository)), "# Memory\n");
+  layUnder(source.home, memoryPath(repository), "# Memory\n");
   await using sandbox = await makeHome(
     layoutOf(harness, source),
     harness.launch.homeUnder,
@@ -1669,10 +1641,9 @@ test("a default install's placement, the config directory at its place under the
   await withScratch((userHome) => {
     const home = join(userHome, ".claude");
     const workspace = join(userHome, "work");
-    mkdirSync(home, { recursive: true });
     mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(userHome, ".claude.json"), JSON.stringify({ userID: "os-device" }));
-    writeFileSync(join(home, ".claude.json"), JSON.stringify({ userID: "cfg-device" }));
+    layUnder(userHome, ".claude.json", JSON.stringify({ userID: "os-device" }));
+    layUnder(home, ".claude.json", JSON.stringify({ userID: "cfg-device" }));
 
     const rendered = JSON.stringify(
       anthropic.render(
@@ -1687,22 +1658,6 @@ test("a default install's placement, the config directory at its place under the
 
     expect(rendered).toContain("os-device");
     expect(rendered).not.toContain("cfg-device");
-  });
-});
-
-test("a reminder for a file the placement lacks is left out rather than quoted empty", async () => {
-  const foreign = foreignDocument();
-  await withScratch((scratch) => {
-    const request = derive(
-      foreign,
-      { type: "user", text: "Next." },
-      { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
-      {},
-    );
-    expect(texts(request.messages?.at(-2)).map((text) => text.slice(0, 29))).toEqual([
-      "<system-reminder>\nAttribution",
-      "Next.",
-    ]);
   });
 });
 
@@ -1722,6 +1677,8 @@ const REPOSITORY_CAP = scaled(60_000);
 
 // A hand-made repository, built by git itself under a fixed identity and clock, so its shas are the ones the
 // expectations name; the home is the scratch directory, so nothing of this host's configuration reaches it.
+// rewrittenRepository (tests/helpers/host/git.ts) commits under the run's clock behind a rewriting .gitconfig, so
+// the shas and the status the expectations name need this runner.
 function git(
   cwd: string,
   home: string,
@@ -1731,9 +1688,7 @@ function git(
   const result = runCollectedSync(["git", ...args], {
     cwd,
     env: {
-      PATH: process.env.PATH ?? "",
-      HOME: home,
-      GIT_CONFIG_NOSYSTEM: "1",
+      ...gitEnv(home),
       GIT_AUTHOR_NAME: "Example User",
       GIT_AUTHOR_EMAIL: "example-user@example.com",
       GIT_COMMITTER_NAME: "Example User",
@@ -1765,10 +1720,7 @@ function oneCommitRepository(scratch: string, name = "work"): Placement {
 // The git status block of a derive of `document` for the next user turn in `placement`: the first text of the
 // opening message, where the reminders stand.
 function statusOf(document: SessionDocument, placement: Placement): string {
-  return (
-    texts(derive(document, { type: "user", text: "Next." }, placement, {}).messages?.at(-2))[0] ??
-    ""
-  );
+  return turnTexts(derive(document, { type: "user", text: "Next." }, placement, {}))[0] ?? "";
 }
 
 // The one-commit repository with a second commit, a remote whose HEAD names develop beside a local branch named
@@ -1806,7 +1758,7 @@ test(
     await withScratch((scratch) => {
       const placement = authoredRepository(scratch);
       const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
-      const opening = texts(request.messages?.at(-2));
+      const opening = turnTexts(request);
       expect(opening.map((text) => text.slice(0, 29))).toEqual([
         "<system-reminder>\nCodebase an",
         "<system-reminder>\nAs you answ",
@@ -1833,7 +1785,7 @@ test(
         ].join("\n"),
       );
       expect(opening[1]?.endsWith("\n")).toBe(false);
-      expect(texts(request.messages?.at(-1))[0]).toContain(" - Is a git repository: true");
+      expect(systemTexts(request)[0]).toContain(" - Is a git repository: true");
     });
   },
   REPOSITORY_CAP,
@@ -1880,7 +1832,7 @@ test(
       const placement = oneCommitRepository(scratch, "detached");
       git(placement.tree, scratch, ["checkout", "-q", "74d0105"]);
       const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
-      expect(texts(request.messages?.at(-2))[0]).toBe(
+      expect(turnTexts(request)[0]).toBe(
         [
           GIT_STATUS_OPENING,
           `This is the git status at the start of the conversation. ${GIT_STATUS_NOTE}`,
@@ -1909,7 +1861,7 @@ test(
         { home: scratch, userHome: scratch, workspace: many, tree: many },
         {},
       );
-      const [status] = texts(wide.messages?.at(-2));
+      const [status] = turnTexts(wide);
       expect(status).toContain("\nCurrent branch: main\n");
       expect(status).toContain("\nStatus:\n?? f001.txt\n?? f002.txt\n");
       expect(status).toEndWith(
@@ -2268,11 +2220,9 @@ test(
       expect(texts(results)[1]).toBe(COMPACTION_PROMPT_BARE);
 
       // A session holding a boundary words the status for the compaction, one the harness never opened too.
-      const compacted =
-        derive(answeredForeign(), { type: "compact" }, placement, {}).messages ?? [];
-      const compactedStatus = texts(compacted.at(-2)).find((text) =>
-        text.startsWith(GIT_STATUS_OPENING),
-      );
+      const compactedStatus = turnTexts(
+        derive(answeredForeign(), { type: "compact" }, placement, {}),
+      ).find((text) => text.startsWith(GIT_STATUS_OPENING));
       expect(compactedStatus).toStartWith(
         `${GIT_STATUS_OPENING}\nThis is the git status after the conversation was compacted.`,
       );

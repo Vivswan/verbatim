@@ -3,27 +3,29 @@
 // the harness wrote it, which is none and so are its files, never a path that does not exist.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   files,
   locate,
   sessionPath,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
-import { FULL_HOME, FULL_SESSION, SESSION_ID, withScratch } from "../harness/fixtures.ts";
+import { plantSession } from "../../../helpers/sessions/claude_code.ts";
+import {
+  FULL_HOME,
+  FULL_SESSION,
+  SESSION_ID,
+  WORKSPACE,
+  withScratch,
+} from "../harness/fixtures.ts";
 import { OTHER_ID, row, withSession } from "../harness/lines.ts";
 
 test("the one session in a home is located with or without its id; an id not written yet is none; two need the id; none is an error", async () => {
   expect(locate(FULL_HOME)).toBe(FULL_SESSION);
   expect(locate(FULL_HOME, SESSION_ID)).toBe(FULL_SESSION);
   expect(locate(FULL_HOME, OTHER_ID)).toBeUndefined();
-  await withSession([row({})], (path) => {
+  await withSession([row({})], async (path) => {
     const home = join(path, "..", "..", "..");
-    mkdirSync(join(home, "projects", "-other-work"), { recursive: true });
-    writeFileSync(
-      join(home, "projects", "-other-work", `${SESSION_ID}.jsonl`),
-      `${row({ sessionId: SESSION_ID })}\n`,
-    );
+    await plantSession(home, "/other/work", SESSION_ID, [`${row({ sessionId: SESSION_ID })}\n`]);
     expect(() => locate(home)).toThrow(/2 sessions.*--id/);
     expect(locate(home, SESSION_ID)).toEndWith(`-other-work/${SESSION_ID}.jsonl`);
   });
@@ -42,7 +44,7 @@ test("two workspaces alike in their first 200 converted characters get session f
   expect(first.slice(0, 201)).toBe(`${one.replace(/[^A-Za-z0-9]/g, "-").slice(0, 200)}-`);
   expect(second.slice(0, 201)).toBe(first.slice(0, 201));
   expect(second).not.toBe(first);
-  expect(sessionPath(home, "/home/example/project", SESSION_ID)).toBe(
+  expect(sessionPath(home, WORKSPACE, SESSION_ID)).toBe(
     `${home}/projects/-home-example-project/${SESSION_ID}.jsonl`,
   );
 });

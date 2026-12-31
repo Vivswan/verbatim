@@ -6,40 +6,30 @@
 // before it.
 
 import { expect } from "bun:test";
-import { mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { projectPathToHash } from "cc-session-io";
+import { readFileSync } from "node:fs";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import {
   type Block,
   STORE_VERSION,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { sessionPath as storeSessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import type {
+  SessionDocument,
+  SessionFiles,
+} from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { profile, WORKSPACE, writeChecked } from "./fixtures.ts";
+import { profile, textBlock, WORKSPACE, writeChecked } from "./fixtures.ts";
+import { placed, responseMessage, resultBlock, rowObject, timeAt, uuid } from "./lines.ts";
 import { recordOf, withAction, withRecord, withRow } from "./refusal-cases.ts";
 
 const SHARED_ROW_ID = "55555555-5555-4555-8555-555555555555";
 
 // A chain row of a hand-built session: the fields every chain row carries, the ones given over them.
 function chainRow(over: Record<string, unknown>): StoreRow {
-  return {
-    parentUuid: null,
-    isSidechain: false,
-    type: "user",
-    uuid: "00000000-0000-4000-8000-000000000001",
-    timestamp: "2026-03-04T09:00:00.000Z",
-    userType: "external",
-    entrypoint: "cli",
-    cwd: WORKSPACE,
-    sessionId: SHARED_ROW_ID,
-    version: STORE_VERSION,
-    gitBranch: "main",
-    ...over,
-  };
+  return rowObject({ sessionId: SHARED_ROW_ID, ...over }) as StoreRow;
 }
 
 function callRow(index: number, id: string, uuid: string, parentUuid: string): StoreRow {
@@ -49,23 +39,21 @@ function callRow(index: number, id: string, uuid: string, parentUuid: string): S
     parentUuid,
     apiBlockIndex: index,
     message: {
+      ...responseMessage({
+        type: "tool_use",
+        id,
+        name: "Bash",
+        caller: { type: "direct" },
+        input: { command: id },
+      }),
       id: "msg_shared",
-      type: "message",
-      role: "assistant",
-      model: "example-model",
-      content: [
-        { type: "tool_use", id, name: "Bash", caller: { type: "direct" }, input: { command: id } },
-      ],
-      stop_reason: "tool_use",
-      stop_sequence: null,
-      usage: { input_tokens: 1, output_tokens: 1 },
     },
   });
 }
 
 // The uuid of the hand-built session's chain row `index` (the prompt first, then one row per call, then the result rows).
 export function uuidAt(index: number): string {
-  return `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+  return uuid(index + 1);
 }
 
 /** One result row of a hand-built session: the calls it answers, the blocks after their results, the fields over the row's, and the rows the file holds just before it (a notice, a side row). */
@@ -84,11 +72,7 @@ function resultRow(
   parentUuid: string,
   time: string,
 ): StoreRow {
-  const results: Block[] = spec.ids.map((id) => ({
-    tool_use_id: id,
-    type: "tool_result",
-    content: id,
-  }));
+  const results = spec.ids.map((id) => resultBlock(id) as Block);
 
   return chainRow({
     uuid,
@@ -125,7 +109,7 @@ export function shapeRow(text: string, time: string): StoreRow {
     timestamp: time,
     version: STORE_VERSION,
     shape: {
-      system: [{ type: "text", text }],
+      system: [textBlock(text)],
       tools: [
         {
           name: "Bash",
@@ -154,16 +138,7 @@ export function textRow(
     uuid,
     timestamp: time,
     apiBlockIndex: index,
-    message: {
-      id,
-      type: "message",
-      role: "assistant",
-      model: "example-model",
-      content: [{ type: "text", text }],
-      stop_reason: "end_turn",
-      stop_sequence: null,
-      usage: { input_tokens: 1, output_tokens: 1 },
-    },
+    message: { ...responseMessage(textBlock(text)), id, stop_reason: "end_turn" },
   });
 }
 
@@ -200,7 +175,7 @@ export function summaryRow(uuid: string, time: string, text: string): StoreRow {
 
 // The transcript a hand-built session is written to under `home`.
 export function sessionPath(home: string): string {
-  return join(home, "projects", projectPathToHash(WORKSPACE), `${SHARED_ROW_ID}.jsonl`);
+  return storeSessionPath(home, WORKSPACE, SHARED_ROW_ID);
 }
 
 // A hand-built session of one response holding one call per row, the measured form, answered by the result rows
@@ -235,31 +210,27 @@ export async function callsSession(
     for (const row of spec.before ?? []) link(row);
     const uuid = uuidAt(calls.length + 1 + index);
     const holder = uuidAt(calls.indexOf(spec.ids[0] ?? "") + 1);
-    const time = `2026-03-04T09:00:0${2 + index}.000Z`;
+    const time = timeAt(2 + index);
     chain.push(resultRow(spec, uuid, holder, interleaved ? parent : holder, time));
     parent = uuid;
   }
   for (const row of after) link(row);
   const path = sessionPath(home);
-  mkdirSync(dirname(path), { recursive: true });
   await writeRows(path, chain);
 
   return readSession(path);
 }
 
-// The session written from `document` under `home`, byte for byte the file `original` was read from.
+// The session written from `document` under `home`, byte for byte the file `original` was read from; the files written.
 export async function expectWrittenByteEqual(
   document: SessionDocument,
   original: string,
   home: string,
-): Promise<void> {
-  const written = await writeChecked(document, profile(), {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+): Promise<SessionFiles> {
+  const written = await writeChecked(document, profile(), placed(home));
   expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(original, "utf8"));
+
+  return written;
 }
 
 // A two-call session answered by one row of both results (`shared`), or by one row per result (the control).

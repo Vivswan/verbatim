@@ -1,20 +1,21 @@
-// The next-turn request's conversation: the profile's live request cloned with its slots filled, the history
-// recomposed from the session's steps with the new turn placed as the harness places it (an opening, a continuing
-// turn, a compaction, the turn after the harness's own boundary), what each message names as its origin, the
-// request index's hash of a repeated text, the billing header's suffix, the wire model, and the histories and fills
-// the derive refuses by name. A drift in the rendered request here is exactly the diff `request --check` would
-// print. The pieces and the per-turn control beside the conversation are pieces.test.ts, the reminders and the git
-// status regenerated from the placement blocks.test.ts, what the process left unfinished unfinished.test.ts.
+// The next-turn request's conversation: the profile's live request cloned with its slots filled and the history
+// recomposed from the session's steps, the new turn placed as the harness places it. A drift in the rendered
+// request here is exactly the diff `request --check` would print.
+//
+// The cases: the turn's place (an opening, a continuing turn, a compaction, the turn after the harness's own
+// boundary); what each message names as its origin; the request index's hash of a repeated text; the billing
+// header's suffix; the wire model; the histories and fills the derive refuses by name.
+//
+// The pieces and the per-turn control beside the conversation are pieces.test.ts, the reminders and the git status
+// regenerated from the placement blocks.test.ts, what the process left unfinished unfinished.test.ts.
 
-import { censusNotes } from "../../../helpers/profile/census.ts";
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { projectPathToHash } from "cc-session-io";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import type { Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { shellRule } from "../../../../src/harnesses/claude-code/launch/shell.ts";
@@ -30,8 +31,6 @@ import {
   localDate,
   type MeasuredFields,
   rendererOf,
-  undeclaredSiteGap,
-  undeclaredSites,
 } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
@@ -43,6 +42,8 @@ import {
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
+import { censusNotes } from "../../../helpers/profile/census.ts";
+import { plantLines, plantSession } from "../../../helpers/sessions/claude_code.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
@@ -60,6 +61,7 @@ import {
   conversation,
   DEFERRED_ATTACHMENT,
   derive,
+  deriveUnder,
   FIXTURE_FINAL,
   FULL_SESSION,
   FULL_SLOTS,
@@ -68,25 +70,44 @@ import {
   foreignDocument,
   kept,
   LISTING_ATTACHMENTS,
+  OWN_ROWS_SESSION_ID,
   PIECES,
   placementsUnder,
   profile,
   remindersProfile,
   rowsOf,
+  SESSION_ID,
   SESSION_MODEL,
+  SEVERAL_BLOCK_SESSION_ID,
   settingsLab,
+  stepsOf,
   suiteDocument,
+  systemTexts,
   systemTurnsProfile,
+  systemTurnText,
+  textBlock,
+  textStep,
   texts,
+  turnTexts,
   UNFINISHED,
   WORKSPACE,
+  wireRoles,
   withRows,
   withRowsBefore,
   withRowsBeforeCompaction,
   withScratch,
   withSteps,
+  withStepsBefore,
+  wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { OTHER_ID, responseMessage } from "../harness/lines.ts";
+import {
+  recordOf as recordAsGiven,
+  withRecord,
+  withRow,
+  withStep,
+} from "../harness/refusal-cases.ts";
 
 // The probe's own first text, whose live billing suffix the fixture's header carries.
 const PROBE_FIRST_TEXT = "Read notes.txt, run hello.sh, then fix the greeting in it.";
@@ -152,10 +173,7 @@ async function summaryAsBlocks(home: string): Promise<string> {
         ...row,
         message: {
           ...row.message,
-          content: [
-            { type: "text", text: head },
-            { type: "text", text: rest.join("\n\n") },
-          ],
+          content: [textBlock(head), textBlock(rest.join("\n\n"))],
         },
       };
     }),
@@ -170,7 +188,7 @@ test("a session the store wrote: its messages composed from the store's rows in 
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       {},
     );
     const messages = request.messages ?? [];
@@ -203,9 +221,9 @@ test("a session the store wrote: its messages composed from the store's rows in 
       "assistant",
       "user",
     ]);
-    expect(texts(messages[12])).toEqual(["The folder is missing; the count is delegated."]);
+    expect(texts(messages[12])).toEqual([FIXTURE_FINAL]);
     expect(messages.at(-2)).toMatchObject({ role: "user", origin: { from: "turn" } });
-    expect(texts(messages.at(-2))[0]).toStartWith("<system-reminder>\nAttribution");
+    expect(turnTexts(request)[0]).toStartWith("<system-reminder>\nAttribution");
     expect(messages.at(-2)?.parts.at(-1)).toEqual({
       type: "text",
       text: "And now?",
@@ -217,7 +235,7 @@ test("a session the store wrote: its messages composed from the store's rows in 
       origin: { from: "injected", kind: "system-turn" },
       parts: [{ extras: { cache_control: { type: "ephemeral" } } }],
     });
-    expect(texts(messages.at(-1))).toEqual([
+    expect(systemTexts(request)).toEqual([
       "You are powered by the model probe-model.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch\n\nAvailable agent types for the Agent tool:\n- general-purpose: General-purpose agent.",
     ]);
   });
@@ -229,7 +247,7 @@ test("every message and system block names what it renders: a written session's 
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       {},
     );
     const messages = request.messages ?? [];
@@ -251,11 +269,10 @@ test("every message and system block names what it renders: a written session's 
     expect(messages.at(-1)?.origin).toEqual({ from: "injected", kind: "system-turn" });
   });
   const foreign = answeredForeign();
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const workspace = join(scratch, "work");
     const home = join(scratch, "home");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
+    await plantLines(join(workspace, "CLAUDE.md"), ["# Mine\n\nBe brief.\n"]);
     const request = derive(
       foreign,
       { type: "compact" },
@@ -285,7 +302,7 @@ test("a compaction turn after a background launch keeps the response after the l
     const request = derive(
       document,
       { type: "compact" },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       {},
     );
     // The fixture's last turn ends in a launch's result and a response: both stay, and the prompt follows them.
@@ -301,7 +318,7 @@ test("a compaction turn after a background launch keeps the response after the l
     const request = derive(
       foreign,
       { type: "compact" },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       {},
     );
     const [waiting, date] = (request.messages ?? []).slice(-2);
@@ -317,7 +334,7 @@ test("a compaction turn after a background launch keeps the response after the l
 // `compaction-prompt`): the reminders and the date follow the attachment rows since the boundary, not the turns.
 test("a compaction after the harness's own boundary: the reminders before the prompt, the date after it, the prompt naming the summary; a row since the boundary withdraws its piece, one more turn changes the prompt's sentence alone", async () => {
   const stored = await readSession(AFTER_COMPACTION_SESSION);
-  const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+  const steps = stepsOf(stored);
   const instructionsRow = { type: "instructions", files: [] };
   const dateRow = { type: "date", date: "2026-03-04" };
   const cases: readonly (CompactionPieces & {
@@ -363,9 +380,8 @@ test("a compaction after the harness's own boundary: the reminders before the pr
   await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const memory = join(home, memoryPath(WORKSPACE));
-    mkdirSync(dirname(memory), { recursive: true });
-    writeFileSync(memory, "# Memory\n\n- Keep it short.\n");
-    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    await plantLines(memory, ["# Memory\n\n- Keep it short.\n"]);
+    const placement = placementsUnder(home).fixturePlacement;
     for (const { name, document, ...expected } of cases) {
       const messages = derive(document, { type: "compact" }, placement, {}).messages ?? [];
       expectCompactionPieces(messages, expected, name);
@@ -381,7 +397,6 @@ test("a compaction after the harness's own boundary: the reminders before the pr
     );
 
     // A profile whose compaction prompt lacks either sentence the passage joins is another version's wording.
-    const values = fixtureValues(placement);
     const marked = profile();
     if (marked.request.compact === null) throw new Error("the fixture profile has no compaction");
     const anchors = [
@@ -393,10 +408,9 @@ test("a compaction after the harness's own boundary: the reminders before the pr
         text.replaceAll(anchor, "elsewhere"),
       ) as LiveRequest;
       const plain: Profile = { ...marked, request: { ...marked.request, compact } };
-      expect(
-        () => deriveRequest(stored, plain, { type: "compact" }, placement, values),
-        anchor,
-      ).toThrow(/lacks the sentences the earlier-summary passage joins/);
+      expect(() => deriveUnder(stored, plain, { type: "compact" }, placement), anchor).toThrow(
+        /lacks the sentences the earlier-summary passage joins/,
+      );
     }
   });
 });
@@ -407,7 +421,7 @@ test("a compaction after the harness's own boundary: the reminders before the pr
 // instructions row there storing a type the derive does not lay included, which the same row since it refuses.
 test("a user turn after the harness's own boundary reads the rows since it: a piece goes again where its row is missing, the changed-date line over a date row, a snapshot row changes nothing, and a row before the boundary is not read", async () => {
   const stored = await readSession(AFTER_COMPACTION_SESSION);
-  const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+  const steps = stepsOf(stored);
   const summaryAt = steps.findIndex((step) => step.compaction !== undefined);
   const dateRow = { type: "date", date: "2026-03-04" };
   const modelRow = {
@@ -424,12 +438,11 @@ test("a user turn after the harness's own boundary reads the rows since it: a pi
   // Rows right after the summary, before the hand-written turn.
   const afterSummary = (rows: readonly JsonObject[]): SessionDocument =>
     withRowsBefore(stored, rows, summaryAt + 1);
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const memory = join(home, memoryPath(WORKSPACE));
-    mkdirSync(dirname(memory), { recursive: true });
-    writeFileSync(memory, "# Memory\n\n- Keep it short.\n");
-    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    await plantLines(memory, ["# Memory\n\n- Keep it short.\n"]);
+    const placement = placementsUnder(home).fixturePlacement;
     // An instructions row quoting the placement's two files as the harness stores them, trimmed, so a continuing
     // read re-reads nothing.
     const instructionsRow = {
@@ -612,11 +625,9 @@ test("a user turn after the harness's own boundary under another model string se
     },
   };
   await withScratch((home) => {
-    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const placement = placementsUnder(home).fixturePlacement;
     const systemOf = (document: SessionDocument, slots: SlotValues): string =>
-      texts(
-        derive(document, { type: "user", text: "Next." }, placement, slots).messages?.at(-1),
-      ).join("\n\n");
+      systemTurnText(derive(document, { type: "user", text: "Next." }, placement, slots));
     for (const document of [stored, withRows(stored, [matchingRow])]) {
       const system = systemOf(document, {});
       expect(system).toStartWith("# Environment\n");
@@ -638,12 +649,12 @@ test("a user turn after the harness's own boundary under another model string se
 
 test("a compaction whose history as sent holds no response is refused by name: the summary alone, an unanswered prompt after it, and a document from elsewhere whose boundary a prompt follows unanswered", async () => {
   const stored = await readSession(AFTER_COMPACTION_SESSION);
-  const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+  const steps = stepsOf(stored);
   const boundary = steps.findIndex((step) => step.compaction !== undefined);
   const summaryAlone = withSteps(stored, steps.slice(0, boundary + 1));
   const unanswered = withSteps(stored, [...steps.slice(0, boundary + 1), userStep("Continue.")]);
   await withScratch((home) => {
-    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const placement = placementsUnder(home).fixturePlacement;
     for (const document of [summaryAlone, unanswered, foreignDocument()]) {
       expect(() => derive(document, { type: "compact" }, placement, {})).toThrow(
         /holds no response, and the harness makes no model call/,
@@ -655,14 +666,12 @@ test("a compaction whose history as sent holds no response is refused by name: t
 
 test("a document from elsewhere opens on the new turn: the reminders regenerated from the placement before its text, then the system turn, the unanswered prompt before it answered by the harness's own response", async () => {
   const foreign = foreignDocument();
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const workspace = join(scratch, "work");
     const home = join(scratch, "home");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
-    const memoryDir = join(home, "projects", projectPathToHash(workspace), "memory");
-    mkdirSync(memoryDir, { recursive: true });
-    writeFileSync(join(memoryDir, "MEMORY.md"), "# Memory\n\n- likes tests\n");
+    await plantLines(join(workspace, "CLAUDE.md"), ["# Mine\n\nBe brief.\n"]);
+    const memory = join(home, memoryPath(workspace));
+    await plantLines(memory, ["# Memory\n\n- likes tests\n"]);
 
     const request = derive(
       foreign,
@@ -677,32 +686,32 @@ test("a document from elsewhere opens on the new turn: the reminders regenerated
     const opening = texts(first);
     expect(opening).toHaveLength(4);
     expect(opening[0]).toBe(
-      [
-        "<system-reminder>",
-        "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.",
-        "",
-        `Contents of ${workspace}/CLAUDE.md (project instructions, checked into the codebase):`,
-        "",
-        "# Mine",
-        "",
-        "Be brief.",
-        "</system-reminder>",
-      ].join("\n"),
+      wrapped(
+        [
+          "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.",
+          "",
+          `Contents of ${workspace}/CLAUDE.md (project instructions, checked into the codebase):`,
+          "",
+          "# Mine",
+          "",
+          "Be brief.",
+        ].join("\n"),
+      ),
     );
     expect(opening[1]).toBe(
-      [
-        "<system-reminder>",
-        "Auto-memory is shown below.",
-        "",
-        `Contents of ${join(memoryDir, "MEMORY.md")} (user's auto-memory, persists across conversations):`,
-        "",
-        `Each line's leading "> " was added here: leave it out of edits to the file.`,
-        "",
-        "> # Memory",
-        "> ",
-        "> - likes tests",
-        "</system-reminder>",
-      ].join("\n"),
+      wrapped(
+        [
+          "Auto-memory is shown below.",
+          "",
+          `Contents of ${memory} (user's auto-memory, persists across conversations):`,
+          "",
+          `Each line's leading "> " was added here: leave it out of edits to the file.`,
+          "",
+          "> # Memory",
+          "> ",
+          "> - likes tests",
+        ].join("\n"),
+      ),
     );
     expect(opening[2]).toStartWith("<system-reminder>\nAttribution");
     expect(systemTurn).toMatchObject({ extras: { role: "system" } });
@@ -731,11 +740,11 @@ test("a slot the caller fixes wins over the rule: the date and the model as give
     const request = derive(
       foreign,
       { type: "user", text: "Next." },
-      { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
+      placementsUnder(scratch).placement,
       slots,
     );
     expect(request.model).toBe("other-model");
-    const turn = texts(request.messages?.at(-1))[0] ?? "";
+    const turn = systemTexts(request)[0] ?? "";
     expect(turn).toContain("You are powered by the model other-model.");
     expect(turn).toEndWith("Today's date is 2026-03-04.");
   });
@@ -745,18 +754,17 @@ test("a session whose last request follows the opening attachments gets one syst
   const lines = readFileSync(FULL_SESSION, "utf8").split("\n");
   const firstResponse = lines.findIndex((line) => line.includes('"type":"assistant"'));
   await withScratch(async (home) => {
-    const dir = join(home, "projects", projectPathToHash(WORKSPACE));
-    mkdirSync(dir, { recursive: true });
-    const path = join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
-    writeFileSync(path, `${lines.slice(0, firstResponse + 2).join("\n")}\n`);
+    const path = await plantSession(home, WORKSPACE, SESSION_ID, [
+      `${lines.slice(0, firstResponse + 2).join("\n")}\n`,
+    ]);
     const request = derive(
       withRows(await readSession(path), LISTING_ATTACHMENTS),
       { type: "user", text: "Go on." },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       { model: SESSION_MODEL },
     );
     // The cut ends in the first Read call with no result row, which the resume answers (GAPS `dangling-call`).
-    const roles = (request.messages ?? []).map((message) => message.extras?.role ?? message.role);
+    const roles = wireRoles(request);
     expect(roles).toEqual(["user", "system", "assistant", "user", "assistant", "user"]);
   });
 });
@@ -766,8 +774,7 @@ test("a document written here and read back still opens with the reminders and t
   await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
+    await plantLines(join(workspace, "CLAUDE.md"), ["# Mine\n\nBe brief.\n"]);
     // The session's cwd is the workspace written to, so the document's environment says the same.
     const here = {
       ...foreign,
@@ -855,7 +862,7 @@ test("after a compaction the conversation restarts with the summary, then the ro
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       { model: SESSION_MODEL },
     );
     const messages = request.messages ?? [];
@@ -863,7 +870,7 @@ test("after a compaction the conversation restarts with the summary, then the ro
     expect(
       messages.slice(1).map((message) => message.parts.map((part) => part.type).join("+")),
     ).toEqual(["tool_call", "tool_result", "text", "text+text+text+text+text+text", "text"]);
-    expect(texts(messages[3])).toEqual(["The folder is missing; the count is delegated."]);
+    expect(texts(messages[3])).toEqual([FIXTURE_FINAL]);
     expect(texts(messages[4])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(texts(messages[4])[1]).toStartWith("<system-reminder>\nAttribution");
     expect(texts(messages[4])[2]).toStartWith("<local-command-caveat>");
@@ -883,7 +890,7 @@ test("after a compaction the conversation restarts with the summary, then the ro
 // without its result does, so no request carries a result before its call (the pairing holds in both directions).
 test("a result the boundary kept without its call is left out of the request after the compaction", async () => {
   const document = await readSession(FULL_SESSION);
-  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const steps = stepsOf(document);
   const compaction = steps.findIndex((step) => step.compaction !== undefined);
   // The row of the result the boundary keeps, read off its action's record, as the fixture carries it.
   const answered = steps
@@ -893,31 +900,25 @@ test("a result the boundary kept without its call is left out of the request aft
     answered === undefined ? undefined : recordOfAction(answered)?.entries[0]?.row.uuid;
   if (typeof result !== "string" || result === "")
     throw new Error("the fixture lost toolu_004's result row");
-  const kept: SessionDocument = setInUnsafe(
-    document,
-    [
-      "trajectory",
-      "trajectories",
-      0,
-      "steps",
-      compaction,
-      "extensions",
-      VERBATIM_EXTENSION_NAMESPACE,
-      "record",
-      "entries",
-      0,
-      "row",
-      "compactMetadata",
-      "preservedMessages",
-      "uuids",
-    ],
-    [result],
+  const kept = withStep(document, compaction, (step) =>
+    withRecord(
+      step,
+      withRow(
+        recordAsGiven(step),
+        (row) =>
+          setInUnsafe(
+            row,
+            ["compactMetadata", "preservedMessages", "uuids"],
+            [result],
+          ) as JsonObject,
+      ),
+    ),
   );
   await withScratch((home) => {
     const request = derive(
       kept,
       { type: "user", text: "And now?" },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       {},
     );
     const kinds = (request.messages ?? []).flatMap((message) =>
@@ -934,11 +935,10 @@ test("a result the boundary kept without its call is left out of the request aft
 // user turn opens with; its history holds the boundary's summary, which the prompt names.
 test("a compact turn on a session the harness never opened carries the instruction files before the prompt and the date alone after it", async () => {
   const foreign = answeredForeign();
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
+    await plantLines(join(workspace, "CLAUDE.md"), ["# Mine\n\nBe brief.\n"]);
     const request = derive(
       foreign,
       { type: "compact" },
@@ -962,40 +962,25 @@ test("a read session edited before its last request is derived from the edit, no
     if (main === undefined) throw new Error("no main trajectory");
 
     const edit = (index: number, text: string) =>
-      planted(read, ["trajectories", 0, "steps", index, "content"], [{ type: "text", text }]);
+      planted(read, ["trajectories", 0, "steps", index, "content"], [textBlock(text)]);
     const prompt = derive(
       edit(0, "An edited first prompt."),
       { type: "user", text: "Next." },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       {},
     );
     expect(texts(prompt.messages?.[0]).at(-1)).toBe("An edited first prompt.");
     const reply = derive(
       edit(7, "An edited reply."),
       { type: "user", text: "Next." },
-      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      placementsUnder(home).fixturePlacement,
       {},
     );
     expect(texts(reply.messages?.[4])).toEqual(["An edited reply."]);
 
-    const inserted = {
-      ...read,
-      trajectory: {
-        ...read.trajectory,
-        trajectories: [
-          {
-            ...main,
-            steps: [
-              ...main.steps.slice(0, 8),
-              { source: "user" as const, content: [{ type: "text" as const, text: "Inserted." }] },
-              ...main.steps.slice(8),
-            ],
-          },
-        ],
-      },
-    };
+    const inserted = withStepsBefore(read, [userStep("Inserted.")], 8);
     const turn = { type: "user" as const, text: "Next." };
-    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const placement = placementsUnder(home).fixturePlacement;
     const whole = derive(read, turn, placement).messages ?? [];
     const grown = derive(inserted, turn, placement).messages ?? [];
     // The inserted prompt and the user step after it go as one message, as the harness merges adjacent user rows.
@@ -1007,10 +992,6 @@ test("a read session edited before its last request is derived from the edit, no
   });
 });
 
-function textStep(source: "user" | "agent", text: string, extensions: Step["extensions"]): Step {
-  return { source, content: [{ type: "text", text }], extensions };
-}
-
 // A response row the writer restores from: its message with the usage the counts come from, around `text`.
 function responseRow(uuid: string, text: string): StoreRow {
   return {
@@ -1018,14 +999,9 @@ function responseRow(uuid: string, text: string): StoreRow {
     uuid,
     apiBlockIndex: 0,
     message: {
+      ...responseMessage(textBlock(text)),
       id: `msg_${uuid}`,
-      type: "message",
-      role: "assistant",
-      model: "example-model",
-      content: [{ type: "text", text }],
       stop_reason: "end_turn",
-      stop_sequence: null,
-      usage: { input_tokens: 1, output_tokens: 1 },
     },
   };
 }
@@ -1050,8 +1026,8 @@ test("two user turns of one text share a hash in the harness's request index, an
       trajectories: [
         {
           type: "trajectory",
-          trajectory_id: "33333333-3333-4333-8333-333333333333",
-          trajectory: { agent: { name: "claude-code", model: { name: "example-model" } } },
+          trajectory_id: OTHER_ID,
+          trajectory: { agent: { name: "claude-code", model: { name: SESSION_MODEL } } },
           steps: [
             textStep("user", "continue", kept({ type: "user", uuid: "u1" })),
             textStep("agent", "ok", kept(responseRow("a1", "ok"), [first])),
@@ -1066,7 +1042,7 @@ test("two user turns of one text share a hash in the harness's request index, an
     const request = derive(
       document,
       { type: "user", text: "Next." },
-      { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
+      placementsUnder(scratch).placement,
     );
 
     expect(request.messages?.map((message) => message.origin)).toEqual([
@@ -1088,19 +1064,19 @@ test("the merged system turn names the first step that gives it a text: a system
     content: [{ type: "image", source: { media_type: "image/png", digest } }],
     extensions: kept({ type: "attachment", uuid: "t1", renderedRole: "system" }),
   };
-  const environment: Step = {
-    source: "system",
-    content: [{ type: "text", text: "# Environment\nShell: bash" }],
-    extensions: kept({ type: "attachment", uuid: "t2", renderedRole: "system" }),
-  };
+  const environment = textStep(
+    "system",
+    "# Environment\nShell: bash",
+    kept({ type: "attachment", uuid: "t2", renderedRole: "system" }),
+  );
   const document: SessionDocument = {
     trajectory: {
       ...foreignDocument().trajectory,
       trajectories: [
         {
           type: "trajectory",
-          trajectory_id: "55555555-5555-4555-8555-555555555555",
-          trajectory: { agent: { name: "claude-code", model: { name: "example-model" } } },
+          trajectory_id: OWN_ROWS_SESSION_ID,
+          trajectory: { agent: { name: "claude-code", model: { name: SESSION_MODEL } } },
           steps: [
             picture,
             environment,
@@ -1116,7 +1092,7 @@ test("the merged system turn names the first step that gives it a text: a system
     const request = derive(
       withRows(document, LISTING_ATTACHMENTS),
       { type: "user", text: "Next." },
-      { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
+      placementsUnder(scratch).placement,
     );
 
     // The system turn follows the user message, as every measured turn showed; the unanswered prompt draws the
@@ -1146,8 +1122,8 @@ test("an image block in a reminder the user's message carries names the step and
       trajectories: [
         {
           type: "trajectory",
-          trajectory_id: "44444444-4444-4444-8444-444444444444",
-          trajectory: { agent: { name: "claude-code", model: { name: "example-model" } } },
+          trajectory_id: SEVERAL_BLOCK_SESSION_ID,
+          trajectory: { agent: { name: "claude-code", model: { name: SESSION_MODEL } } },
           steps: [reminder, textStep("user", "What is this?", kept({ type: "user", uuid: "u1" }))],
         },
       ],
@@ -1159,7 +1135,7 @@ test("an image block in a reminder the user's message carries names the step and
     const request = derive(
       document,
       { type: "user", text: "Next." },
-      { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
+      placementsUnder(scratch).placement,
     );
     const [first] = request.messages ?? [];
 
@@ -1173,15 +1149,11 @@ test("an image block in a reminder the user's message carries names the step and
 
 // The first message's steps of the foreign fixture, before its compaction, opening with `text`; none for an empty history.
 function openingWith(document: SessionDocument, text: string, count = 4): SessionDocument {
-  const steps = document.trajectory.trajectories[0]?.steps.slice(0, count) ?? [];
+  const steps = stepsOf(document).slice(0, count);
   const opened = withSteps(document, steps);
   if (count === 0) return opened;
 
-  return setInUnsafe(
-    opened,
-    ["trajectory", "trajectories", 0, "steps", 0, "content"],
-    [{ type: "text", text }],
-  );
+  return planted(opened, ["trajectories", 0, "steps", 0, "content"], [textBlock(text)]);
 }
 
 // The suffix hashes the version with the first message's characters, and the fixture's header is 2.1.358's, so a
@@ -1224,47 +1196,32 @@ test("the billing header's version suffix follows the conversation's first messa
   ];
   const header = (request: Request): string => request.system?.[0]?.text ?? "";
   await withScratch(async (scratch) => {
-    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const { placement, fixturePlacement: full } = placementsUnder(scratch);
     for (const [version, text, suffix] of measured) {
       const opened = openingWith(foreign, text);
       const versioned = headerAt(profile(), version);
-      const next = deriveRequest(
-        opened,
-        versioned,
-        { type: "user", text: "Next." },
-        placement,
-        fixtureValues(placement, {}),
-      );
-      const compact = deriveRequest(
-        opened,
-        versioned,
-        { type: "compact" },
-        placement,
-        fixtureValues(placement, {}),
-      );
+      const next = deriveUnder(opened, versioned, { type: "user", text: "Next." }, placement);
+      const compact = deriveUnder(opened, versioned, { type: "compact" }, placement);
       expect(header(next)).toContain(`cc_version=${version}.${suffix}; cc_entrypoint=`);
       expect(header(compact)).toContain(`cc_version=${version}.${suffix}; cc_entrypoint=`);
     }
 
     const empty = openingWith(foreign, "", 0);
-    const fresh = deriveRequest(
+    const fresh = deriveUnder(
       empty,
       headerAt(profile(), "2.1.353"),
       { type: "user", text: "Say hello." },
       placement,
-      fixtureValues(placement, {}),
     );
     expect(header(fresh)).toContain("cc_version=2.1.353.741;");
 
-    const full = { ...placement, workspace: WORKSPACE, tree: FULL_TREE };
     const session = await readSession(FULL_SESSION);
     for (const [version, suffix] of summaries) {
-      const compacted = deriveRequest(
+      const compacted = deriveUnder(
         session,
         headerAt(profile(), version),
         { type: "user", text: "And now?" },
         full,
-        fixtureValues(full, {}),
       );
       expect(header(compacted)).toContain(`cc_version=${version}.${suffix};`);
     }
@@ -1275,16 +1232,16 @@ test("the billing header's version suffix follows the conversation's first messa
 // body's model wins over the requested string at the request boundary; the pair here is synthetic.
 test("the wire model is the captured body's where it differs from the string the profile was built under", async () => {
   await withScratch((scratch) => {
-    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const placement = placementsUnder(scratch).placement;
     const request = deriveRequest(
       conversation(1),
-      remindersProfile("example-model[1m]", "example-model"),
+      remindersProfile(`${SESSION_MODEL}[1m]`, SESSION_MODEL),
       { type: "user", text: "Next." },
       placement,
-      { model: "example-model[1m]" },
+      { model: `${SESSION_MODEL}[1m]` },
     );
 
-    expect(request.model).toBe("example-model");
+    expect(request.model).toBe(SESSION_MODEL);
   });
 });
 
@@ -1315,10 +1272,7 @@ test("a response's reasoning parts go out as stored under its row's own model st
       ...(model === undefined ? {} : { model: { name: model } }),
     });
     const reasoning = (document: SessionDocument, profile: Profile): number[] => {
-      return (
-        deriveRequest(document, profile, turn, placement, fixtureValues(placement, {})).messages ??
-        []
-      )
+      return (deriveUnder(document, profile, turn, placement).messages ?? [])
         .filter((message) => message.role === "assistant")
         .map((message) => message.parts.filter((part) => part.type === "reasoning").length);
     };
@@ -1330,11 +1284,11 @@ test("a response's reasoning parts go out as stored under its row's own model st
     const own = suiteDocument("own-thinking", [
       userStep("Think."),
       modelRow,
-      thought("example-model"),
+      thought(SESSION_MODEL),
     ]);
     const nameless = suiteDocument("nameless-thinking", [userStep("Think."), thought()]);
 
-    expect(reasoning(own, under("example-model"))).toEqual([1]);
+    expect(reasoning(own, under(SESSION_MODEL))).toEqual([1]);
     expect(reasoning(own, under("other-model"))).toEqual([0]);
     // The writer gives a response naming no model the agent's (the suite document's is the probe name).
     expect(reasoning(nameless, under(PROBE_MODEL))).toEqual([1]);
@@ -1355,9 +1309,9 @@ test("the derive refuses a file's alias target under a profile whose model strin
     const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
     const aliased: Profile = { ...base, model: "sonnet" };
     const turn = { type: "user", text: "Next." } as const;
-    expect(() =>
-      deriveRequest(foreign, aliased, turn, placement, fixtureValues(placement, {})),
-    ).toThrow("the alias sonnet resolves to");
+    expect(() => deriveUnder(foreign, aliased, turn, placement)).toThrow(
+      "the alias sonnet resolves to",
+    );
   });
 });
 
@@ -1375,20 +1329,15 @@ test.each([
   "a workspace spelling %j in its path leaves the system turn's pieces where they stand",
   async (opening) => {
     const foreign = foreignDocument();
-    await withScratch((scratch) => {
+    await withScratch(async (scratch) => {
       const tree = join(scratch, "tree");
       const home = join(scratch, "home");
-      mkdirSync(tree, { recursive: true });
-      writeFileSync(join(tree, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
-      const plain = { home, userHome: home, workspace: "/home/example/project", tree };
+      await plantLines(join(tree, "CLAUDE.md"), ["# Mine\n\nBe brief.\n"]);
+      const plain = { home, userHome: home, workspace: WORKSPACE, tree };
       const planted = { ...plain, workspace: `/home/example/${opening}/project` };
       const turn = { type: "user", text: "Next." } as const;
       const rendered = (placement: typeof plain): string =>
-        JSON.stringify(
-          anthropic.render(
-            deriveRequest(foreign, profile(), turn, placement, fixtureValues(placement, {})),
-          ),
-        );
+        JSON.stringify(anthropic.render(derive(foreign, turn, placement)));
 
       const control = rendered(plain);
       const under = rendered(planted);
@@ -1404,20 +1353,12 @@ test.each([
 // goes. The control is the same derivation under a model string that overlaps nothing.
 test("a model string equal to the probe skill's name drops its entry as the plain model string does", async () => {
   await withScratch((scratch) => {
-    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const placement = placementsUnder(scratch).placement;
     const turn = { type: "user", text: "Next." } as const;
     const control = "claude-control-1";
     const planted = JSON.parse(JSON.stringify(profile()).replaceAll("greet", "{model}")) as Profile;
 
-    const plain = anthropic.render(
-      deriveRequest(
-        conversation(1),
-        profile(),
-        turn,
-        placement,
-        fixtureValues(placement, { model: control }),
-      ),
-    );
+    const plain = anthropic.render(derive(conversation(1), turn, placement, { model: control }));
     const marked = anthropic.render(
       deriveRequest(
         conversation(1),
@@ -1440,7 +1381,7 @@ test("a fill without a shell value refuses by claude-code's own shell rule", asy
     const home = join(scratch, "home");
     const tree = join(scratch, "tree");
     mkdirSync(tree, { recursive: true });
-    const placement = { home, userHome: home, workspace: "/home/example/project", tree };
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree };
     const { shell: _shell, ...values } = fixtureValues(placement, {});
 
     expect(() =>
@@ -1474,7 +1415,7 @@ test("the model-IDs listing is prose: a build under a listed string or a prefix 
         turn: {
           query: "",
           headers: {},
-          body: { model: "{model}", system: [{ type: "text", text }] },
+          body: { model: "{model}", system: [textBlock(text)] },
         },
         compact: null,
         members: {},

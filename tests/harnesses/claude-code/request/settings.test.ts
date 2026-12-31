@@ -18,16 +18,15 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { attempt } from "es-toolkit";
-import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import type { SessionDocument, Turn } from "../../../../src/harnesses/contract/records/records.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
-import type { Request } from "../../../../src/request/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import { PINNED_AT_ANY_STRING } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { ExternalRunError } from "../../../../src/harnesses/contract/harness/harness.ts";
+import type { SessionDocument, Turn } from "../../../../src/harnesses/contract/records/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
+import type { Request } from "../../../../src/request/records.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import {
@@ -38,20 +37,20 @@ import {
   beforeCompaction,
   bodyEffortOf,
   CONTROL,
-  fixtureValues,
+  deriveUnder,
   foreignDocument,
   LAB_SKILLS,
   PIECES,
   PROFILE_ATTRIBUTION_LINES,
+  reminderOf,
   settingsLab,
   settingsPlacement,
   systemTurnsProfile,
-  texts,
+  turnTexts,
   UNFINISHED,
   withRows,
   withRowsBeforeCompaction,
   withScratch,
-  wrapped,
 } from "../harness/fixtures.ts";
 
 // The settings keys read, each at the values the reader keeps (every one measured; a capture measured a few more,
@@ -1524,9 +1523,7 @@ test(
       const lab = await settingsLab(scratch);
       const { files, set, at, placement } = lab;
       writeFileSync(join(placement.tree, "CLAUDE.md"), "# Probe\n");
-      // The turn's message, before the system turn: the harness opens the session at the new turn.
-      const opening = (request: Request): string[] => texts(request.messages?.at(-2));
-      const [instructions = "", control, text] = opening(at(foreign));
+      const [instructions = "", control, text] = turnTexts(at(foreign));
       expect(instructions).toStartWith("<system-reminder>\nCodebase and user instructions");
       // The fixture profile's reminder, its five lines read back out of the wrapper and the seam newline.
       const reminder = attributionAgain(PROFILE_ATTRIBUTION_LINES.commit);
@@ -1536,28 +1533,25 @@ test(
         .slice("<system-reminder>\n".length, -"\n</system-reminder>\n".length)
         .split("\n");
       const [opener = "", commitHeading = "", , prHeading = ""] = lines;
+      // A document's turn message under the lab's fixture placement.
+      const turnOf = (document: SessionDocument): string[] =>
+        turnTexts(at(document, lab.fixturePlacement));
 
       set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
-      expect(opening(at(foreign))).toEqual([
+      expect(turnTexts(at(foreign))).toEqual([
         instructions,
-        `${wrapped(lines.with(2, "Probe trailer").with(4, "Probe footer").join("\n"))}\n`,
+        reminderOf(...lines.with(2, "Probe trailer").with(4, "Probe footer")),
         "Next.",
       ]);
       set(files.user, { attribution: { commit: "", pr: "Probe footer" } });
-      expect(opening(at(foreign))[1]).toBe(
-        `${wrapped([opener, prHeading, "Probe footer"].join("\n"))}\n`,
-      );
+      expect(turnTexts(at(foreign))[1]).toBe(reminderOf(opener, prHeading, "Probe footer"));
       set(files.user, { attribution: { commit: "Probe trailer", pr: "" } });
-      expect(opening(at(foreign))[1]).toBe(
-        `${wrapped([opener, commitHeading, "Probe trailer"].join("\n"))}\n`,
-      );
+      expect(turnTexts(at(foreign))[1]).toBe(reminderOf(opener, commitHeading, "Probe trailer"));
       set(files.user, { attribution: { commit: "", pr: "" } });
-      expect(opening(at(foreign))).toEqual([`${instructions}\n`, "Next."]);
+      expect(turnTexts(at(foreign))).toEqual([`${instructions}\n`, "Next."]);
       // A commit string that reads like the PR heading is a line, never the heading: the PR pair still goes.
       set(files.user, { attribution: { commit: prHeading, pr: "" } });
-      expect(opening(at(foreign))[1]).toBe(
-        `${wrapped([opener, commitHeading, prHeading].join("\n"))}\n`,
-      );
+      expect(turnTexts(at(foreign))[1]).toBe(reminderOf(opener, commitHeading, prHeading));
 
       // The reminder without its PR heading: the strings have no line to replace.
       const headless = updateInUnsafe(
@@ -1567,13 +1561,7 @@ test(
       ) as Profile;
       set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
       expect(() =>
-        deriveRequest(
-          foreign,
-          headless,
-          { type: "user", text: "Next." },
-          placement,
-          fixtureValues(placement, {}),
-        ),
+        deriveUnder(foreign, headless, { type: "user", text: "Next." }, placement),
       ).toThrow(`carries no ${JSON.stringify(prHeading)} line`);
 
       // The stored fixture ends in the harness's own compaction, so its next turn reopens; the session before that
@@ -1585,9 +1573,6 @@ test(
       const strings = (commit: string, pr: string): void =>
         set(files.fixtureUser, { attribution: { commit, pr } });
       const continuing = await readSession(await beforeCompaction(scratch));
-      const turnOf = (document: SessionDocument): string[] =>
-        texts(at(document, lab.fixturePlacement).messages?.at(-2));
-      const reminderOf = (...kept: string[]): string => `${wrapped(kept.join("\n"))}\n`;
       const withStrings = reminderOf(
         opener,
         commitHeading,
@@ -1628,17 +1613,9 @@ test(
       // The reopening: the fixture's compacted session with the harness's attribution row before the boundary.
       strings("Probe trailer", "Probe footer");
       const compacted = withRowsBeforeCompaction(lab.stored(), [ATTRIBUTION_ATTACHMENT]);
-      expect(texts(at(compacted, lab.fixturePlacement).messages?.at(-2))).toContainEqual(
-        withStrings,
-      );
+      expect(turnOf(compacted)).toContainEqual(withStrings);
       const compaction = (document: SessionDocument): Request =>
-        deriveRequest(
-          document,
-          lab.profile,
-          { type: "compact" },
-          lab.fixturePlacement,
-          fixtureValues(lab.fixturePlacement, {}),
-        );
+        deriveUnder(document, lab.profile, { type: "compact" }, lab.fixturePlacement);
       for (const document of [continuing, answeredForeign()]) {
         expect(JSON.stringify(compaction(document))).not.toContain("Probe trailer");
       }
@@ -1646,7 +1623,7 @@ test(
       // 2.1.353), and sends nothing where no row stands or where it reopens the session.
       strings("", "");
       expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
-        `${wrapped(ATTRIBUTION_WITHDRAWN)}\n`,
+        reminderOf(ATTRIBUTION_WITHDRAWN),
         UNFINISHED,
         "Next.",
       ]);
@@ -1708,26 +1685,17 @@ test("enableWorkflows false takes the Workflow tool out at an opening and a reop
       },
     };
     const under = (document: SessionDocument, turn: Turn): string[] =>
-      lab.toolNames(
-        deriveRequest(
-          document,
-          switched,
-          turn,
-          lab.fixturePlacement,
-          fixtureValues(lab.fixturePlacement, {}),
-        ),
-      );
+      lab.toolNames(deriveUnder(document, switched, turn, lab.fixturePlacement));
     expect(under(continuing, { type: "user", text: "Next." })).toContain("Workflow");
     expect(under(continuing, { type: "compact" })).toContain("Workflow");
     expect(under(lab.stored(), { type: "user", text: "Next." })).not.toContain("Workflow");
     // A continued session with no skill_listing row announces the listing again, the entry gone from it while
     // the tool stays (measured in the fence, the harness's own session with that row removed).
-    const announced = deriveRequest(
+    const announced = deriveUnder(
       continuing,
       switched,
       { type: "user", text: "Next." },
       lab.fixturePlacement,
-      fixtureValues(lab.fixturePlacement, {}),
     );
     expect(lab.listing(announced)).toContain(PIECES.skills);
     expect(lab.listing(announced)).not.toContain("workflow-authoring");
@@ -1744,13 +1712,7 @@ test("enableWorkflows false takes the Workflow tool out at an opening and a reop
     );
     set(files.user, { enableWorkflows: false });
     expect(() =>
-      deriveRequest(
-        foreign,
-        deferred,
-        { type: "user", text: "Next." },
-        lab.placement,
-        fixtureValues(lab.placement, {}),
-      ),
+      deriveUnder(foreign, deferred, { type: "user", text: "Next." }, lab.placement),
     ).toThrow(/listing the Workflow tool among the deferred tools/);
   });
 });

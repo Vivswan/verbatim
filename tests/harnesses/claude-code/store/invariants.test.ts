@@ -1,22 +1,27 @@
 // The checker and the differential test seen failing on each class the writer once got wrong, so a green run means
 // the guards would have caught it: each relationship the checker owns is broken once in a written file and the
 // checker names it; each writer bug is re-introduced on a written file and the read-back comparison fails.
+
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
-import type { Action } from "../../../../src/atif/document/records.ts";
+import type { Step } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { callIdsOf, resultBlocksOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { result as toolResult } from "../../../helpers/profile/batch.ts";
 import {
   FULL_SESSION,
   profile,
   rowsOf,
   SESSION_ID,
-  WORKSPACE,
+  textBlock,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { placed } from "../harness/lines.ts";
+import { stepOf, withStep } from "../harness/refusal-cases.ts";
 import { contentViolationsOf, violationsOf } from "./invariants.ts";
 
 type Row = Record<string, unknown> & {
@@ -33,18 +38,11 @@ interface Control {
 }
 
 function isResult(row: Row): boolean {
-  const content = row.message?.content;
-
-  return Array.isArray(content) && (content as Row[])[0]?.type === "tool_result";
+  return resultBlocksOf(row).length > 0;
 }
 
 function isCall(row: Row, id: string): boolean {
-  const content = row.message?.content;
-
-  return (
-    Array.isArray(content) &&
-    (content as Row[]).some((block) => block.type === "tool_use" && block.id === id)
-  );
+  return callIdsOf(row).includes(id);
 }
 
 function at(rows: Row[], predicate: (row: Row) => boolean, skip = 0): number {
@@ -199,7 +197,7 @@ const CONTROLS: Control[] = [
       const message = rows[index]?.message as Record<string, unknown>;
 
       return replace(rows, index, {
-        message: { ...message, content: [{ type: "text", text: "no call" }] },
+        message: { ...message, content: [textBlock("no call")] },
       });
     },
     names: /toolUseId names no call[\s\S]*tool_result toolu_003 answers no earlier call/,
@@ -225,12 +223,7 @@ test.each(CONTROLS.map((control) => [control.name, control] as const))(
   "the checker names %s",
   async (_name, control) => {
     await withScratch(async (home) => {
-      const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
-        home,
-        userHome: home,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
       const path = written.paths[0] ?? "";
       await writeRows(path, control.corrupt(await rowsOf<Row>(path)));
       expect(violationsOf(path).join("\n")).toMatch(control.names);
@@ -242,12 +235,7 @@ test.each(CONTROLS.map((control) => [control.name, control] as const))(
 // writer that emitted one.
 test("the checker names a blank line between two rows", async () => {
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
     const path = written.paths[0] ?? "";
     const lines = readFileSync(path, "utf8").split("\n");
     writeFileSync(path, [...lines.slice(0, 3), "", ...lines.slice(3)].join("\n"));
@@ -263,14 +251,9 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
     hash: "0000000000000000000000000000000000000000000000000000000000000000",
     message,
   });
-  const resultBlock = (id: string) => ({ type: "tool_result", tool_use_id: id, content: "x" });
+  const resultBlock = (id: string) => toolResult(id, "x");
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, isResult);
@@ -296,12 +279,7 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
 // The writer's own past bugs, re-introduced on a written file: the guards that own them fail.
 test("a response regenerated without relinking the next row is named by the checker", async () => {
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
@@ -315,25 +293,14 @@ test("a usage count written from the record while the step speaks is named again
   const [main] = read.trajectory.trajectories;
   if (main === undefined) throw new Error("no main trajectory");
 
-  const edited = {
-    ...read,
-    trajectory: {
-      ...read.trajectory,
-      trajectories: [
-        {
-          ...main,
-          steps: setInUnsafe(main.steps, [6, "metrics", "output_tokens"], 777),
-        },
-      ],
-    },
-  };
+  const mainOnly = { ...read, trajectory: { ...read.trajectory, trajectories: [main] } };
+  const edited = withStep(
+    mainOnly,
+    6,
+    (step) => setInUnsafe(step, ["metrics", "output_tokens"], 777) as Step,
+  );
   await withScratch(async (home) => {
-    const written = await writeChecked(edited, profile(), {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(edited, profile(), placed(home));
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
@@ -352,19 +319,14 @@ test("a usage count written from the record while the step speaks is named again
 test("a text block written from its block's old text instead of the part is named against the document", async () => {
   const read = await readSession(FULL_SESSION);
   await withScratch(async (home) => {
-    const written = await writeChecked(read, profile(), {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(read, profile(), placed(home));
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
     const message = rows[index]?.message as Record<string, unknown>;
     await writeRows(
       path,
-      replace(rows, index, { message: { ...message, content: [{ type: "text", text: "old" }] } }),
+      replace(rows, index, { message: { ...message, content: [textBlock("old")] } }),
     );
     expect(contentViolationsOf(read.trajectory, path).join("\n")).toMatch(
       /text "Reading it." is not in its rows/,
@@ -383,40 +345,21 @@ test("a tool input carrying reference-shaped keys and uuid-shaped values is writ
     anchorUuid: "abc",
     customer: "00000000-0000-4000-8000-00000000c0de",
   };
-  const edited = {
-    ...read,
-    trajectory: {
-      ...read.trajectory,
-      trajectories: [
-        {
-          ...main,
-          steps: updateInUnsafe(main.steps, [6, "actions"], (actions: readonly Action[]) =>
-            actions.map((action) => ({ ...action, arguments: input })),
-          ),
-        },
-      ],
-    },
-  };
+  const mainOnly = { ...read, trajectory: { ...read.trajectory, trajectories: [main] } };
+  const edited = withStep(mainOnly, 6, (step) => ({
+    ...step,
+    actions: (step.actions ?? []).map((action) => ({ ...action, arguments: input })),
+  }));
   await withScratch(async (home) => {
-    const written = await writeChecked(edited, profile(), {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
-    const back = (await readSession(written.paths[0] ?? "")).trajectory.trajectories[0]?.steps[6];
+    const written = await writeChecked(edited, profile(), placed(home));
+    const back = stepOf((await readSession(written.paths[0] ?? "")).trajectory, [0, 6]);
     expect(back?.actions?.[0]?.arguments).toEqual(input);
   });
 });
 
 test("the checker names a sidechain meta whose call the main session does not make", async () => {
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
     const [main, sidechain, meta] = written.paths;
     if (main === undefined || sidechain === undefined || meta === undefined) {
       throw new Error("the fixture's sidechain was not written");

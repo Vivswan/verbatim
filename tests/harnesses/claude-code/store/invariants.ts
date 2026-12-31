@@ -3,8 +3,9 @@
 // a row before it (a branch the harness left hangs from an earlier row too, GAPS forked-chain), a result sits with
 // its call before the next boundary, a sidechain's rows are marked, and what the writer took from the document is
 // in the rows. Tool input and text are opaque, as the schema says. A writer that
-// regenerated some rows and not the references to them would pass every content test and fail here; the negative
-// controls beside this file see each check fail by name.
+// regenerated some rows and not the references to them would pass every content test and fail here;
+// invariants.test.ts beside this file sees each check fail by name.
+
 import { existsSync, readFileSync } from "node:fs";
 import { getInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
@@ -18,7 +19,12 @@ import {
   referencesOf,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deadLinesOf } from "../../../../src/harnesses/claude-code/store/chain.ts";
+import {
+  callIdsOf,
+  recordedBlocksOf,
+} from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
+import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 
 // The chain row kind that carries each block kind; a wire message a side row carries is not a row of the chain.
 const BLOCK_ROWS = { tool_use: "assistant", tool_result: "user" } as const;
@@ -60,23 +66,12 @@ function rowsOf(path: string): { readonly rows: Row[]; readonly blank: string[] 
   return { rows, blank };
 }
 
-function blocksOf(row: Row): readonly Block[] {
-  const content = row.message?.content;
-
-  return Array.isArray(content) ? (content as Block[]) : [];
-}
-
-// The blocks of one kind the row carries on the chain; every rule that reads calls or results reads them here.
+// The blocks of one kind a row carries on the chain, for the rules that read a row's calls or results; a file's call
+// ids come from callIdsOf.
 function chainBlocksOf(row: Row, kind: keyof typeof BLOCK_ROWS): readonly Block[] {
   if (row.type !== BLOCK_ROWS[kind]) return [];
 
-  return blocksOf(row).filter((block) => block.type === kind);
-}
-
-function callIdsOf(rows: readonly Row[]): string[] {
-  return rows
-    .flatMap((row) => chainBlocksOf(row, "tool_use"))
-    .flatMap((block) => (block.id === undefined ? [] : [block.id]));
+  return (recordedBlocksOf(row) as readonly Block[]).filter((block) => block.type === kind);
 }
 
 function isBoundary(row: Row): boolean {
@@ -146,7 +141,7 @@ function namedIn(rows: readonly Row[]): Named {
     requests: new Set(
       rows.filter((row) => row.type === "api-request").map((row) => String(row.id)),
     ),
-    calls: new Set(callIdsOf(rows)),
+    calls: new Set(rows.flatMap(callIdsOf)),
     position: new Map(rows.map((row, index) => [row.uuid ?? "", index])),
   };
 }
@@ -309,7 +304,7 @@ function sidechainViolations(rows: readonly Row[], sidechain: boolean): string[]
 // A sidechain's meta file names the call that spawned it under this field; an unlinked one (an in-process
 // teammate's, a forked skill's; GAPS `unlinked-sidechain`) has no key for it, and anything else there is the store's fault.
 function metaViolations(path: string, mainRows: readonly Row[]): string[] {
-  const metaPath = path.replace(/\.jsonl(\.record)?$/, ".meta.json");
+  const metaPath = metaPathOf(path);
   if (!existsSync(metaPath)) return [];
 
   let meta: unknown;
@@ -324,7 +319,7 @@ function metaViolations(path: string, mainRows: readonly Row[]): string[] {
   const call = meta[META_CALL_FIELD];
   if (typeof call !== "string") return [`meta: ${META_CALL_FIELD} is no string`];
 
-  const calls = new Set(callIdsOf(mainRows));
+  const calls = new Set(mainRows.flatMap(callIdsOf));
 
   return calls.has(call) ? [] : [`meta: ${META_CALL_FIELD} ${call} names no call of the session`];
 }
@@ -409,7 +404,7 @@ function contentViolations(steps: readonly Step[], rows: readonly Row[]): string
     }
 
     const texts = group
-      .flatMap(blocksOf)
+      .flatMap((row) => recordedBlocksOf(row) as readonly Block[])
       .flatMap((block) => (block.type === "text" ? [block.text] : []));
     for (const part of step.content ?? []) {
       if (part.type === "text" && !texts.includes(part.text)) {
@@ -423,9 +418,12 @@ function contentViolations(steps: readonly Step[], rows: readonly Row[]): string
   return violations;
 }
 
+/** The main trajectory's steps, none for a trajectory without one. */
+export function mainSteps(trajectory: AtifTrajectory): readonly Step[] {
+  return trajectory.trajectories[0]?.steps ?? [];
+}
+
 /** Every way the main file at `path` fails to carry what `document`'s main trajectory says, by name. */
 export function contentViolationsOf(document: AtifTrajectory, path: string): string[] {
-  const steps = document.trajectories[0]?.steps ?? [];
-
-  return contentViolations(steps, rowsOf(path).rows);
+  return contentViolations(mainSteps(document), rowsOf(path).rows);
 }

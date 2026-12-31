@@ -1,13 +1,14 @@
-// What a resume meets that the process left unfinished, measured in the fence on hand-authored sessions: a tool
-// result pending under a max-turns stop, which the new turn joins instead of answering (GAPS `max-turns-stop`); a
-// call the last response made with no result row, which the resume answers with its own interrupted result (GAPS
-// `dangling-call`); and the background agents launched and never heard back from, named last before the turn's text
-// (GAPS `resume-announcements`). A drift in the rendered request here is exactly the diff `request --check` would
-// print.
+// What a resume meets that the process left unfinished, measured in the fence on hand-authored sessions. A drift in
+// the rendered request here is exactly the diff `request --check` would print.
+//
+// The cases: a tool result pending under a max-turns stop, which the new turn joins instead of answering (GAPS
+// `max-turns-stop`); a call the last response made with no result row, which the resume answers with its own
+// interrupted result (GAPS `dangling-call`); the background agents launched and never heard back from, named last
+// before the turn's text (GAPS `resume-announcements`).
 
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Step } from "../../../../src/atif/document/records.ts";
@@ -22,7 +23,9 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { planted } from "../../census/record-contract.ts";
 import {
+  AGENT_ID,
   ATTRIBUTION_ATTACHMENT,
   attachmentStep,
   CONTEXT_PIECES,
@@ -45,14 +48,19 @@ import {
   remindersProfile,
   SESSION_ID,
   STORED_BUDGET,
+  systemTexts,
   systemTurnsProfile,
+  textBlock,
+  textStep,
   texts,
+  turnTexts,
   UNCOMMITTED_STOP,
   UNFINISHED,
   WORKSPACE,
   wireRoles,
   withScratch,
   withSteps,
+  withStepsBefore,
   wrapped,
 } from "../harness/fixtures.ts";
 
@@ -85,7 +93,7 @@ const MIXED_ROW: Step = {
     rendered: [
       {
         content: [
-          { type: "text", text: MIXED_NOTE },
+          textBlock(MIXED_NOTE),
           {
             type: "image",
             source: { type: "base64", media_type: "image/png", data: PNG.toString("base64") },
@@ -154,7 +162,7 @@ test(
         expect(content.split("<system-reminder>")).toHaveLength(2);
         expect(texts(joined)).toEqual([expect.stringMatching(ATTRIBUTION_OPENING), "And now?"]);
         expect(texts(joined)[0]).toEndWith("</system-reminder>\n");
-        const systemTurn = texts(systemTurns.messages?.at(-1))[0] ?? "";
+        const systemTurn = systemTexts(systemTurns)[0] ?? "";
         expect(systemTurn).toStartWith(`${STORED_BUDGET}\n\n`);
         expect(systemTurn).toContain(PIECES.budget);
         expect(systemTurn.includes("The date has changed")).toBe(later);
@@ -222,14 +230,14 @@ test("a committed stop, no stop, or a stop after a response: the pending result 
       expect(texts(request.messages?.at(-3))).toEqual([NO_RESPONSE]);
       expect(resultContent(request.messages?.at(-5))).toBe("1\tprobe notes\n2\t");
       expect(texts(request.messages?.at(-4))).toEqual([STORED_BUDGET]);
-      expect(texts(request.messages?.at(-2))).toEqual(turnBlocks);
+      expect(turnTexts(request)).toEqual(turnBlocks);
     }
 
     const answered = afterStop(afterResponse, profile, scratch);
     expect(JSON.stringify(answered.messages)).not.toContain(NO_RESPONSE);
     expect(wireRoles(answered).slice(-3)).toEqual(["assistant", "user", "system"]);
-    expect(texts(answered.messages?.at(-2))).toEqual(turnBlocks);
-    expect(texts(answered.messages?.at(-1))[0]).toStartWith(`${STORED_BUDGET}\n\n`);
+    expect(turnTexts(answered)).toEqual(turnBlocks);
+    expect(systemTexts(answered)[0]).toStartWith(`${STORED_BUDGET}\n\n`);
 
     const pictured = afterStop(mixed, profile, scratch);
     expect(JSON.stringify(pictured.messages)).not.toContain(NO_RESPONSE);
@@ -259,10 +267,10 @@ const SEVERAL_NOTE =
   "<note>They were running when the previous Claude Code process exited and did not complete. Their in-process state was lost. Check each agent's worktree/output for partial work before assuming the tasks landed.</note>";
 const NOTES_THEN_BYTES = [
   `${NOTIFICATION_REMINDER_OPENING}<task-notification>`,
-  "<task-id>aaaa000000000001</task-id>",
+  `<task-id>${AGENT_ID}</task-id>`,
   "<task-id>aaaa000000000002</task-id>",
   "<status>failed</status>",
-  `<summary>2 background agents didn't finish before the previous session ended: "Count the notes" (aaaa000000000001), "Count the bytes" (aaaa000000000002).</summary>`,
+  `<summary>2 background agents didn't finish before the previous session ended: "Count the notes" (${AGENT_ID}), "Count the bytes" (aaaa000000000002).</summary>`,
   SEVERAL_NOTE,
   "</task-notification>",
   "</system-reminder>",
@@ -271,9 +279,9 @@ const NOTES_THEN_BYTES = [
 const BYTES_THEN_NOTES = [
   `${NOTIFICATION_REMINDER_OPENING}<task-notification>`,
   "<task-id>aaaa000000000002</task-id>",
-  "<task-id>aaaa000000000001</task-id>",
+  `<task-id>${AGENT_ID}</task-id>`,
   "<status>failed</status>",
-  `<summary>2 background agents didn't finish before the previous session ended: "Count the bytes" (aaaa000000000002), "Count the notes" (aaaa000000000001).</summary>`,
+  `<summary>2 background agents didn't finish before the previous session ended: "Count the bytes" (aaaa000000000002), "Count the notes" (${AGENT_ID}).</summary>`,
   SEVERAL_NOTE,
   "</task-notification>",
   "</system-reminder>",
@@ -287,7 +295,7 @@ const DELIVERED = (id: string): string =>
 function notificationStep(text: string): Step {
   const row = { type: "user", uuid: "notification-row", isMeta: true } as unknown as StoreRow;
 
-  return { source: "system", content: [{ type: "text", text }], extensions: kept(row) };
+  return textStep("system", text, kept(row));
 }
 
 /** A row of the full fixture's file, by the fields the launches below read and copy. */
@@ -363,7 +371,7 @@ function launchesWritten(home: string, shape: Launches): Promise<SessionDocument
           {
             tool_use_id: "toolu_005",
             type: "tool_result",
-            content: [{ type: "text", text: "Async agent launched successfully." }],
+            content: [textBlock("Async agent launched successfully.")],
           },
         ],
       },
@@ -398,13 +406,12 @@ test("a resume names the background agents never heard back from, last before th
     step.actions?.some((action) => action.name === "Agent"),
   );
   const one = withSteps(document, before);
-  const withStep = (step: Step): SessionDocument =>
-    withSteps(document, before.toSpliced(launch + 1, 0, step));
-  const edited = setInUnsafe(
+  const withStep = (step: Step): SessionDocument => withStepsBefore(one, [step], launch + 1);
+  const edited = planted(
     one,
-    ["trajectory", "trajectories", 0, "steps", launch, "actions", 0, "output", 0, "text"],
+    ["trajectories", 0, "steps", launch, "actions", 0, "output", 0, "text"],
     "Launched.",
-  ) as SessionDocument;
+  );
   const turn = { type: "user", text: "And now?" } as const;
   const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
   await withScratch(async (scratch) => {
@@ -422,12 +429,12 @@ test("a resume names the background agents never heard back from, last before th
         await launchesWritten(scratch, "reversed"),
         BYTES_THEN_NOTES,
       ],
-      ["delivered bare", withStep(notificationStep(DELIVERED("aaaa000000000001"))), undefined],
+      ["delivered bare", withStep(notificationStep(DELIVERED(AGENT_ID))), undefined],
       [
         "delivered wrapped",
         withStep(
           notificationStep(
-            `${NOTIFICATION_REMINDER_OPENING}${DELIVERED("aaaa000000000001")}\n</system-reminder>`,
+            `${NOTIFICATION_REMINDER_OPENING}${DELIVERED(AGENT_ID)}\n</system-reminder>`,
           ),
         ),
         undefined,
@@ -437,14 +444,14 @@ test("a resume names the background agents never heard back from, last before th
         "another id's notification beside the bare id",
         withStep(
           notificationStep(
-            `${DELIVERED("aaaa000000000009")}\nStill waiting for <task-id>aaaa000000000001</task-id>`,
+            `${DELIVERED("aaaa000000000009")}\nStill waiting for <task-id>${AGENT_ID}</task-id>`,
           ),
         ),
         undefined,
       ],
       [
         "the bare id with no notification",
-        withStep(notificationStep("Still waiting for <task-id>aaaa000000000001</task-id>")),
+        withStep(notificationStep(`Still waiting for <task-id>${AGENT_ID}</task-id>`)),
         UNFINISHED,
       ],
       ["an edited launch output", edited, undefined],
@@ -482,8 +489,8 @@ test("a resume names the background agents never heard back from, last before th
 // A call the conversation's last response made with no result row (GAPS `dangling-call`), measured in the fence at
 // 2.1.358 on hand-authored sessions cut from the full fixture: the resume keeps the call and answers it with its own
 // error result, which a user turn then meets as `dangling-user-turn` says and a compaction's prompt joins; the
-// result row present, or a response after the unanswered call, changes nothing; a call under a stop row or kept by a
-// compaction without its result is stripped too, and a synthetic row's tool_result is no call.
+// result row present answers as before; a call a response follows, one under a stop row, and one a compaction kept
+// without its result are stripped, and a synthetic row's tool_result is no call.
 test("a call the last response made with no result row: the resume answers it with the interrupted result before the next turn; a present result row answers as before; a call a response, a stop row, or a boundary follows is stripped", async () => {
   const turn = { type: "user", text: "And now?" } as const;
   const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
@@ -532,7 +539,7 @@ test("a call the last response made with no result row: the resume answers it wi
       });
       expect(resultContent(messages.at(-4)), name).toBe(INTERRUPTED_RESULT);
       expect(texts(messages.at(-3)), name).toEqual([NO_RESPONSE]);
-      expect(texts(messages.at(-2)).at(-1), name).toBe(turn.text);
+      expect(turnTexts(request).at(-1), name).toBe(turn.text);
       // No launch result row, so no background agent to announce (GAPS `resume-announcements`).
       expect(JSON.stringify(messages), name).not.toContain("<task-notification>");
     }
