@@ -66,7 +66,7 @@ export type FieldKey = string | number;
 /** The element each list lost in a strip: the list's keys, JSON-spelled, to the indices on the document given. */
 export type Removed = ReadonlyMap<string, ReadonlySet<number>>;
 
-/** A document less some fields, and what each of its lists lost, as `keysBefore` reads a path on it back. */
+/** A document less some fields, and what each of its lists lost, as `removalOf` reads a path on it back. */
 export interface Stripped {
   readonly document: AtifTrajectory;
   readonly removed: Removed;
@@ -430,38 +430,24 @@ export function pathOfKeys(document: AtifTrajectory, keys: readonly FieldKey[]):
   return section === HEADER ? fieldPath(...at, ...rest) : fieldPath(...at, section, ...rest);
 }
 
-/**
- * The keys on the document before `removed` left it of a path on the document after, as a function prepared once
- * for every path read through one removal: each index counts the elements the list kept before it, so every
- * element removed at or before its place moves it one on. `removed` maps a list's keys, JSON-spelled, to the
- * indices dropped from it.
- */
-export function keysBeforeRemoval(removed: Removed): (keys: readonly FieldKey[]) => FieldKey[] {
-  const indexBefore = indexBeforeRemoval(removed);
+/** The readings back through one removal (`Removed`), each prepared once from the lists' lost indices. */
+export interface Removal {
+  /** The index on a list before the removal of the element at `index` after it: `list` is the list's keys on the document given (JSON-spelled in `Removed`), and every element removed at or before the place moves it one on. */
+  readonly indexBefore: (list: readonly FieldKey[], index: number) => number;
 
-  return (keys) => {
-    const before: FieldKey[] = [];
-    for (const key of keys) {
-      before.push(typeof key === "number" ? indexBefore(before, key) : key);
-    }
+  /** The keys on the document before the removal of a path on the document after it: each index read through `indexBefore` under the keys before it. */
+  readonly keysBefore: (keys: readonly FieldKey[]) => FieldKey[];
 
-    return before;
-  };
+  /** The spelling on the document before the removal, `given`, of a path on the document `written` after it: the keys the path names on `written`, read back through `keysBefore`, spelled on `given`; throws when the path is not in the grammar. */
+  readonly pathBefore: (given: AtifTrajectory, written: AtifTrajectory) => (path: string) => string;
 }
 
-/**
- * The index on a list before `removed` left it of the element at `index` after, as a function prepared once for
- * every index read through one removal: `list` is the list's keys on the document given (JSON-spelled in
- * `removed`), and every element removed at or before the place moves it one on.
- */
-export function indexBeforeRemoval(
-  removed: Removed,
-): (list: readonly FieldKey[], index: number) => number {
+/** The readings back through `removed`, prepared once for every index, key list and path read through it. */
+export function removalOf(removed: Removed): Removal {
   const ascending = new Map(
     [...removed].map(([list, lost]) => [list, [...lost].toSorted((a, b) => a - b)]),
   );
-
-  return (list, index) => {
+  const indexBefore = (list: readonly FieldKey[], index: number): number => {
     let before = index;
     for (const gone of ascending.get(JSON.stringify(list)) ?? []) {
       if (gone > before) break;
@@ -470,26 +456,19 @@ export function indexBeforeRemoval(
 
     return before;
   };
-}
+  const keysBefore = (keys: readonly FieldKey[]): FieldKey[] => {
+    const before: FieldKey[] = [];
+    for (const key of keys) {
+      before.push(typeof key === "number" ? indexBefore(before, key) : key);
+    }
 
-/** `keysBeforeRemoval` for one path. */
-export function keysBefore(removed: Removed, keys: readonly FieldKey[]): FieldKey[] {
-  return keysBeforeRemoval(removed)(keys);
-}
+    return before;
+  };
 
-/**
- * The spelling on the document before `removed` left it, `given`, of a path on the document `written` after it: the
- * keys the path names on `written`, read back through the removals, spelled on `given`. Prepared once for every
- * path read through one removal.
- *
- * @throws {Error} the path is not in the grammar
- */
-export function pathBeforeRemoval(
-  given: AtifTrajectory,
-  written: AtifTrajectory,
-  removed: Removed,
-): (path: string) => string {
-  const before = keysBeforeRemoval(removed);
-
-  return (path) => pathOfKeys(given, before(documentKeys(written, path)));
+  return {
+    indexBefore,
+    keysBefore,
+    pathBefore: (given, written) => (path) =>
+      pathOfKeys(given, keysBefore(documentKeys(written, path))),
+  };
 }

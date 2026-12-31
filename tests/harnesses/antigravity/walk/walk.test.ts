@@ -50,6 +50,7 @@ import {
   FIXTURES,
   fixtureDb,
   profileFixture,
+  unanswered,
   withScratch,
   withSteps,
   withTwinCall,
@@ -1914,15 +1915,17 @@ test.each([
         const planner = stepAt(steps, CALL);
         const first = firstAction(planner);
         const repeat = Arr.getUnsafe(planner.actions, 1);
-        const unrun = (action: Action): Action =>
-          omit(action, ["output", "start_time", "end_time", "extensions"]);
         // Neither call ran; the repeat holds a bare record the reader pairs with the first call, which leaves the
         // repeat itself unanswered.
         const kept: Step = {
           ...planner,
           actions: [
-            withFirst(unrun(first)),
-            setInUnsafe(unrun(repeat), [...RECORD_KEYS], bareGenericRecord(3, { id: "call_1" })),
+            withFirst(unanswered(first)),
+            setInUnsafe(
+              unanswered(repeat),
+              [...RECORD_KEYS],
+              bareGenericRecord(3, { id: "call_1" }),
+            ),
           ],
         };
         // The first call's result record moves to a tool step of its own right after, as the reader reads an

@@ -10,10 +10,8 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { markedStep, rootTrajectory } from "../../../atif/document/model.ts";
-import type { Trajectory, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { admitByWalk } from "../../contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
@@ -21,10 +19,10 @@ import type {
   SessionTarget,
 } from "../../contract/records/records.ts";
 import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
-
+import { admit as admitWalk } from "../../contract/walk/walk.ts";
 import type {
   Conversation,
-  KeptHeader,
+  ProtoTimestamp,
   TrajectoryMetadata,
   TrajectoryRow,
 } from "../harness/records.ts";
@@ -38,11 +36,12 @@ import {
 } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { writeConversation } from "../store/store.ts";
-import { walk } from "../walk/walk.ts";
+import { admission } from "../walk/walk.ts";
+import type { AdmittedTrajectory } from "./admitted.ts";
 import { locate } from "./locate.ts";
 import { agentModelOf, generationsOf, stepNamesOf, stepsOf, trajectoryHeader } from "./read.ts";
-import { type Identity, storedStepsOf, throughWire, withAgentModel } from "./render.ts";
-import { contentOf, exemplarRecord, keptHeaderOf } from "./retained.ts";
+import { comparedSteps, type Identity, storedStepsOf, throughWire } from "./render.ts";
+import { contentOf, exemplarRecord } from "./retained.ts";
 import { isoToTimestamp } from "./util.ts";
 
 /** The project agy files a CLI conversation under when the metadata names none. */
@@ -66,19 +65,15 @@ function refuse(keys: readonly FieldKey[], detail: string): never {
 // extensions aside and times by instant, each under the grammar's root so a tool's JSON is known by its position.
 // The first field that is not is refused by its path, so a loss shows whichever conversion makes it and whichever
 // step boundary it crosses.
-function verified(
-  trajectory: TrajectoryWithSteps,
-  conversation: Conversation,
-  kept: KeptHeader,
-): void {
+function verified(admitted: AdmittedTrajectory, conversation: Conversation): void {
   const wired = throughWire(conversation);
   const header = contentOf(trajectoryHeader(wired, "trajectory"));
   const names = stepNamesOf(generationsOf(wired.tables.gen_metadata));
-  const model = trajectory.trajectory.agent.model;
+  const model = admitted.root.trajectory.agent.model;
   const produced = stepsOf(wired.steps, names);
-  const given = withAgentModel(trajectory.steps.map(markedStep), model?.name, kept.names);
+  const given = comparedSteps(admitted.steps, model?.name, admitted.kept.names);
   const difference =
-    firstDifference(contentOf(trajectory.trajectory), header, []) ??
+    firstDifference(contentOf(admitted.root.trajectory), header, []) ??
     (model === undefined
       ? undefined
       : firstDifference(model, agentModelOf(produced), ["agent", "model"])) ??
@@ -134,10 +129,10 @@ function rowOf(retained: TrajectoryRow | undefined, identity: Identity): Traject
 }
 
 function metadataOf(
-  header: Trajectory,
   base: TrajectoryMetadata,
   identity: Identity,
   target: SessionTarget,
+  start: ProtoTimestamp | undefined,
 ): TrajectoryMetadata {
   const workspace = workspaceUri(target);
   const { created_at: _retained, ...own } = base;
@@ -150,7 +145,7 @@ function metadataOf(
     const [first, ...more] = base.workspaces;
     metadata.workspaces = [{ ...first, workspace_folder_absolute_uri: workspace }, ...more];
   }
-  if (header.start_time !== undefined) metadata.created_at = isoToTimestamp(header.start_time);
+  if (start !== undefined) metadata.created_at = start;
 
   return metadata as TrajectoryMetadata;
 }
@@ -181,14 +176,25 @@ export function startConversation(id: string, target: SessionTarget): string {
 }
 
 /**
- * Admit the document for `writeTrajectory`, nothing created: the store's refusal, whole.
+ * The document as the walk admits it, nothing created: the store's refusal, whole, else the root trajectory as
+ * the last pass admitted it (admitted.ts; the contract's admit runs the passes to the fixed point), the one way to
+ * the renderer for `writeTrajectory` and the derivation.
  *
  * @throws {UnsupportedFieldsError} the document carries a field the store has no home for or a value a field
  *   cannot hold, every one named, or a trajectory record past the root
  * @throws {UnwritableDocumentError} the document holds no trajectory
  */
-export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
-  admitByWalk(HARNESS_NAME, walk, document, target);
+export function admitted(document: SessionDocument): AdmittedTrajectory {
+  return admitWalk(HARNESS_NAME, document.trajectory, admission);
+}
+
+/**
+ * Admit the document for `writeTrajectory`, nothing created: the store's refusal, whole.
+ *
+ * @throws as `admitted`
+ */
+export function admit(document: SessionDocument, _profile: Profile, _target: SessionTarget): void {
+  admitted(document);
 }
 
 /**
@@ -204,18 +210,16 @@ export async function writeTrajectory(
   profile: Profile,
   target: Placement,
 ): Promise<SessionFiles> {
-  admit(document, profile, target);
-
-  const trajectory = rootTrajectory(document.trajectory);
-  const header = trajectory.trajectory;
-  const identity = identityOf(trajectory);
-  const kept = keptHeaderOf(header);
+  const walked = admitted(document);
+  const { root, kept } = walked;
+  const header = root.trajectory;
+  const identity = identityOf(root);
   const base: TrajectoryMetadata = kept.retained?.metadata ?? {
     project_id: DEFAULT_PROJECT,
     ...(profile.exemplars[EXEMPLAR.trajectoryMetadata] as TrajectoryMetadata | undefined),
   };
   const stored = storedStepsOf(
-    trajectory.steps,
+    walked.steps,
     (kind) => exemplarRecord(profile, kind),
     identity,
     kept,
@@ -223,11 +227,11 @@ export async function writeTrajectory(
   );
   const conversation: Conversation = {
     trajectory: rowOf(kept.retained?.trajectory, identity),
-    metadata: metadataOf(header, base, identity, target),
+    metadata: metadataOf(base, identity, target, walked.start),
     tables: stored.tables,
     steps: stored.steps,
   };
-  verified(trajectory, conversation, kept);
+  verified(walked, conversation);
 
   const path = locate(target.home, identity.conversationId);
   mkdirSync(dirname(path), { recursive: true });

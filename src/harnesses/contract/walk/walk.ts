@@ -5,6 +5,8 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe } from "@thi.ng/paths";
+import { fromUnixTime } from "date-fns";
+import { Result } from "effect";
 import { difference, isEmptyObject, omit, pick, remove, uniq } from "es-toolkit";
 import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
@@ -31,10 +33,10 @@ import {
   goneIds,
   HEADER,
   holds,
-  keysBeforeRemoval,
   META,
   pathOfKeys,
   pathUnder,
+  removalOf,
   rootIndex,
   SESSION,
   SESSION_ID,
@@ -259,30 +261,27 @@ export interface NestedKeys {
 }
 
 /** How a store reads the record its reader kept at the `record` key under verbatim's namespace. */
-export interface RecordKeyRule {
+export interface RecordKeyRule<Record = unknown> {
   readonly at: "record";
   /** When a record is there: `defined`, the key's value is not undefined; `own`, the key exists. */
   readonly present: "defined" | "own";
   /** What a faulty record leaves of the holder: `key`, the holder with the record key alone removed; `none`, the holder as given. */
   readonly strip: "key" | "none";
-  /** Why the record goes whole, given the record and the holder's keys; nothing where it stands. */
-  readonly fault: (record: unknown, at: readonly FieldKey[]) => string | undefined;
+  /** The record held to the store's shape, given the record and the holder's keys: as its type where it stands, or why it goes whole. */
+  readonly held: (record: unknown, at: readonly FieldKey[]) => Result.Result<Record, string>;
 }
 
 /** How a store whose record is the whole payload under verbatim's namespace reads it at a holder: present by the namespace key's existence on the extensions map; a faulty one leaves the holder without the payload, and without the map that empties. */
-export interface NamespaceRecordRule {
+export interface NamespaceRecordRule<Record = unknown> {
   readonly at: "namespace";
   /** The strip is the payload's and the map's, never a choice: no namespace rule carries one. */
   readonly strip?: never;
-  /** Why the payload goes whole, given the payload and the holder's keys; nothing where it stands. */
-  readonly fault: (payload: unknown, at: readonly FieldKey[]) => string | undefined;
+  /** The payload held to the store's shape, given the payload and the holder's keys: as its type where it stands, or why it goes whole. */
+  readonly held: (payload: unknown, at: readonly FieldKey[]) => Result.Result<Record, string>;
 }
 
-/** How a store reads its retained record: at the record key, or as the namespace payload. */
-export type RetainedRule = RecordKeyRule | NamespaceRecordRule;
-
-/** A holder after its record key was stripped: its own fields, the extensions map no longer promising the key. */
-export type Stripped<Holder extends NamespaceOwner> = Omit<Holder, "extensions"> & NamespaceOwner;
+/** How a store reads its retained record: at the record key, or as the namespace payload; `Record` is the type its `held` gives the standing record. */
+export type RetainedRule<Record = unknown> = RecordKeyRule<Record> | NamespaceRecordRule<Record>;
 
 /** A holder without its payload under verbatim's namespace: its own fields as they are, the extensions map without that key (a union member by member, the modifiers kept). */
 export type Unrecorded<Holder extends NamespaceOwner> = {
@@ -291,20 +290,43 @@ export type Unrecorded<Holder extends NamespaceOwner> = {
     : Holder[Key];
 };
 
-/** The holder a refused record leaves under the rule: as given under the record key rule with strip `none`, without the key under strip `key`, without the payload under the namespace rule. */
-export type Left<Holder extends NamespaceOwner, Rule extends RetainedRule> = Rule extends {
-  readonly at: "record";
-  readonly strip: "none";
+/**
+ * A holder after its record key was stripped: as given where its type promises no record under verbatim's
+ * namespace (every ATIF holder, whose extensions map is JSON), else with the record key gone from the payload's
+ * type, so the holder promises nothing the strip took.
+ */
+export type Stripped<Holder extends NamespaceOwner> = Holder extends {
+  readonly extensions: infer Extensions extends {
+    readonly [VERBATIM_EXTENSION_NAMESPACE]: { readonly [RECORD_KEY]: unknown };
+  };
 }
-  ? Holder
-  : Rule extends { readonly at: "namespace" }
-    ? Unrecorded<Holder>
+  ? Omit<Holder, "extensions"> & {
+      readonly extensions: Omit<Extensions, typeof VERBATIM_EXTENSION_NAMESPACE> & {
+        readonly [VERBATIM_EXTENSION_NAMESPACE]: Omit<
+          Extensions[typeof VERBATIM_EXTENSION_NAMESPACE],
+          typeof RECORD_KEY
+        >;
+      };
+    }
+  : Holder;
+
+/**
+ * The holder a refused record leaves under the rule: as given under the record key rule with strip `none` alone,
+ * less the record key's promise under strip `key` or a strip the rule's type leaves open (`Stripped`), without the
+ * payload under the namespace rule (`Unrecorded`).
+ */
+export type Left<Holder extends NamespaceOwner, Rule extends RetainedRule> = Rule extends {
+  readonly at: "namespace";
+}
+  ? Unrecorded<Holder>
+  : Rule extends { readonly at: "record"; readonly strip: "none" }
+    ? Holder
     : Stripped<Holder>;
 
-/** A retained record judged: absent or standing with the record as read, the holder as given; or refused with why, the holder as the rule's strip leaves it (`Refused`). */
-export type JudgedRecord<Holder, Refused = Holder> =
+/** A retained record judged: absent or standing with the record as the rule's `held` typed it (`Record`), the holder as given; or refused with why, the holder as the rule's strip leaves it (`Refused`). */
+export type JudgedRecord<Holder, Refused = Holder, Record = unknown> =
   | { readonly kind: "absent"; readonly holder: Holder }
-  | { readonly kind: "standing"; readonly holder: Holder; readonly record: unknown }
+  | { readonly kind: "standing"; readonly holder: Holder; readonly record: Record }
   | { readonly kind: "refused"; readonly holder: Refused; readonly fault: string };
 
 /** The sweep half of a store's rule for verbatim's namespace: whether its reader writes a payload at a holder, given the holder's keys from `trajectories` down; the visit half is the namespace words a known record carries (KnownRecordRule). */
@@ -566,25 +588,32 @@ export function unrecorded<Holder extends NamespaceOwner>(holder: Holder): Unrec
 }
 
 /**
- * The record under verbatim's namespace at `at`, read where and as the rule says and judged by `rule.fault`: the
- * holder comes back as the rule's strip leaves it, the owner itself where nothing is stripped and a copy where
- * something is, never a mutation; nothing is named here.
+ * The record under verbatim's namespace at `at`, read where and as the rule says and judged by `rule.held`, which
+ * types it in the one check (`Record`): the holder comes back as the rule's strip leaves it, the owner itself
+ * where nothing is stripped and a copy where something is, never a mutation; nothing is named here.
  */
-export function judgedRecord<Holder extends NamespaceOwner, Rule extends RetainedRule>(
+export function judgedRecord<
+  Holder extends NamespaceOwner,
+  Record,
+  Rule extends RetainedRule<Record>,
+>(
   owner: Holder,
   at: readonly FieldKey[],
-  rule: Rule,
-): JudgedRecord<Holder, Left<Holder, Rule>> {
+  rule: Rule & RetainedRule<Record>,
+): JudgedRecord<Holder, Left<Holder, Rule>, Record> {
   const extensions = owner.extensions;
   if (rule.at === "namespace") {
     if (!isJsonObject(extensions) || !Object.hasOwn(extensions, VERBATIM_EXTENSION_NAMESPACE)) {
       return { kind: "absent", holder: owner };
     }
-    const payload = extensions[VERBATIM_EXTENSION_NAMESPACE];
-    const fault = rule.fault(payload, at);
-    if (fault === undefined) return { kind: "standing", holder: owner, record: payload };
+    const held = rule.held(extensions[VERBATIM_EXTENSION_NAMESPACE], at);
+    if (Result.isSuccess(held)) return { kind: "standing", holder: owner, record: held.success };
 
-    return { kind: "refused", holder: unrecorded(owner) as Left<Holder, Rule>, fault };
+    return {
+      kind: "refused",
+      holder: unrecorded(owner) as Left<Holder, Rule>,
+      fault: held.failure,
+    };
   }
 
   const payload = extensions?.[VERBATIM_EXTENSION_NAMESPACE];
@@ -595,17 +624,16 @@ export function judgedRecord<Holder extends NamespaceOwner, Rule extends Retaine
       : payload[RECORD_KEY] !== undefined);
   if (!present) return { kind: "absent", holder: owner };
 
-  const record = payload[RECORD_KEY];
-  const fault = rule.fault(record, at);
-  if (fault === undefined) return { kind: "standing", holder: owner, record };
+  const held = rule.held(payload[RECORD_KEY], at);
+  if (Result.isSuccess(held)) return { kind: "standing", holder: owner, record: held.success };
 
-  // The strip's branch is the type's: as given under none, the key removed under key.
+  // The strip's branch is the type's: as given under none, the key removed under key (Stripped).
   const holder = (rule.strip === "none" ? owner : deleteInUnsafe(owner, RECORD_KEYS)) as Left<
     Holder,
     Rule
   >;
 
-  return { kind: "refused", holder, fault };
+  return { kind: "refused", holder, fault: held.failure };
 }
 
 /** The refusal of a retained record, where the rule reads it: at the record key, or at the namespace payload. */
@@ -625,12 +653,16 @@ export function refuseRetained(
 }
 
 /** judgedRecord with a refused record's fault named where the rule reads it. */
-export function heldRecord<Holder extends NamespaceOwner, Rule extends RetainedRule>(
+export function heldRecord<
+  Holder extends NamespaceOwner,
+  Record,
+  Rule extends RetainedRule<Record>,
+>(
   out: UnsupportedField[],
   owner: Holder,
   at: readonly FieldKey[],
-  rule: Rule,
-): JudgedRecord<Holder, Left<Holder, Rule>> {
+  rule: Rule & RetainedRule<Record>,
+): JudgedRecord<Holder, Left<Holder, Rule>, Record> {
   const judged = judgedRecord(owner, at, rule);
   if (judged.kind === "refused") refuseRetained(out, at, rule, judged.fault);
 
@@ -765,7 +797,7 @@ export function refuseDerived(
     out.map((field) => field.path),
   );
   // Each kept record's place on the document as given, the records dropped whole counted back in.
-  const before = keysBeforeRemoval(removed);
+  const before = removalOf(removed).keysBefore;
   // The document as the file gives it back: each trajectory's steps and start as the store views them, so the
   // session's start and every rollup count from what the file will hold.
   const views = kept.trajectories.map((entry) => viewOf(entry));
@@ -914,7 +946,7 @@ function counted(text: string, count: TimeCount): boolean {
   if (parsed === undefined || parsed.leap) return false;
   if (/[1-9]/.test(parsed.fraction.slice(COUNT_DIGITS[count]))) return false;
 
-  const year = new Date(parsed.seconds * 1000).getUTCFullYear();
+  const year = fromUnixTime(parsed.seconds).getUTCFullYear();
 
   return year >= 0 && year <= LAST_SPELLED_YEAR;
 }
@@ -1418,7 +1450,7 @@ export function refusalOf(
       found.map((field) => field.path),
     );
     const earlier = before;
-    const translate = keysBeforeRemoval(next.removed);
+    const translate = removalOf(next.removed).keysBefore;
     before = (keys) => earlier(translate(keys));
     current = next.document;
   }

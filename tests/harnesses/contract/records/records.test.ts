@@ -20,8 +20,8 @@ import {
   fieldKeys,
   fieldPath,
   isFieldPath,
-  keysBefore,
   PATH_PATTERN,
+  removalOf,
   schemaAt,
   trajectoryKeys,
   withoutFields,
@@ -192,12 +192,12 @@ test("a child's field drops under its record, a path named twice drops once, an 
 
 // The keys a reduced path had on the document before the drops: an index counts the elements its list kept
 // before it, at every depth of the path.
-test("keysBefore maps a reduced path through nested removals in one step", () => {
+test("removalOf's keysBefore maps a reduced path through nested removals in one step", () => {
   const removed = new Map<string, Set<number>>([
     [JSON.stringify(["steps", 0, "actions"]), new Set([0])],
     [JSON.stringify(["steps", 0, "actions", 1, "output"]), new Set([0])],
   ]);
-  expect(keysBefore(removed, ["steps", 0, "actions", 0, "output", 0, "text"])).toEqual([
+  expect(removalOf(removed).keysBefore(["steps", 0, "actions", 0, "output", 0, "text"])).toEqual([
     "steps",
     0,
     "actions",
@@ -206,8 +206,13 @@ test("keysBefore maps a reduced path through nested removals in one step", () =>
     1,
     "text",
   ]);
-  expect(keysBefore(removed, ["steps", 0, "content", 0])).toEqual(["steps", 0, "content", 0]);
-  expect(keysBefore(new Map(), ["steps", 2])).toEqual(["steps", 2]);
+  expect(removalOf(removed).keysBefore(["steps", 0, "content", 0])).toEqual([
+    "steps",
+    0,
+    "content",
+    0,
+  ]);
+  expect(removalOf(new Map()).keysBefore(["steps", 2])).toEqual(["steps", 2]);
 });
 
 const CONFIG_UNDER = (userHome: string): string => join(userHome, ".cfg");

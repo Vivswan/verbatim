@@ -26,6 +26,7 @@ import {
   type TrajectoryRow,
 } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
+import type { RecordedStep } from "./admitted.ts";
 import {
   generationsOf,
   type Placing,
@@ -44,7 +45,11 @@ export function isStoredStep(value: unknown): value is StoredStep {
   return isJsonObject(value) && isJsonObject(value.payload) && isJsonObject(value.columns);
 }
 
-/** The store record a step or an action retained from the read, when it carries one. */
+/**
+ * The store record a step or an action retained from the read, when it carries one, read off the raw document:
+ * the walk's accessor (recordFaults judges the shape, the lifts read it past the drop); every reader after the
+ * walk takes the typed `record` (admitted.ts).
+ */
 export function storedRecord(owner: Step | Action): StoredStep | undefined {
   const record = verbatimExtension("step", owner)?.record;
 
@@ -68,14 +73,13 @@ export interface Held {
  * A tool step read as a step of its own holds its record itself, and its actions' records are none of the
  * reader's.
  */
-export function heldOf(step: Step): readonly [Held, ...Held[]] | undefined {
-  const own = storedRecord(step);
+export function heldOf(step: RecordedStep): readonly [Held, ...Held[]] | undefined {
+  const own = step.record;
   if (own === undefined) return undefined;
   if (own.payload.type === STEP_TYPE.generic) return [{ owner: OWN, record: own }];
 
   const results: Held[] = [];
-  for (const [index, action] of (step.actions ?? []).entries()) {
-    const record = storedRecord(action);
+  for (const [index, { action, record }] of step.actions.entries()) {
     if (record !== undefined) results.push({ owner: index, record });
     else if (ran(action)) return undefined;
   }
@@ -88,7 +92,7 @@ export function heldOf(step: Step): readonly [Held, ...Held[]] | undefined {
 }
 
 /** The records a step retained from the read, in the reader's order (`heldOf`), when the reader reads them. */
-export function retainedOf(step: Step): readonly [StoredStep, ...StoredStep[]] | undefined {
+export function retainedOf(step: RecordedStep): readonly [StoredStep, ...StoredStep[]] | undefined {
   const held = heldOf(step);
   if (held === undefined) return undefined;
 
@@ -120,7 +124,7 @@ export interface Kept {
  * keeps the rows), produces this very step, times by instant and extensions aside as the read-back compares; none
  * where it would refuse them.
  */
-export function unchangedSinceRead(step: Step, names: StepNames): Kept | undefined {
+export function unchangedSinceRead(step: RecordedStep, names: StepNames): Kept | undefined {
   const records = retainedOf(step);
   if (records === undefined) return undefined;
   // A record the reader refuses where it places it (a call without an id or a name) produces no step at all.
@@ -130,7 +134,7 @@ export function unchangedSinceRead(step: Step, names: StepNames): Kept | undefin
   const [produced, ...rest] = stepsOfPlaced(placing.success.all, names);
   if (rest.length > 0) return undefined;
 
-  return firstDifference(markedStep(step), produced, STEP_POSITION) === undefined
+  return firstDifference(markedStep(step.step), produced, STEP_POSITION) === undefined
     ? { records, placing: placing.success }
     : undefined;
 }
@@ -230,8 +234,8 @@ function pairedResults(actions: readonly Action[], kept: Kept): WrittenResult[] 
  * The actions of a written step with the result steps the writer writes for them, by position: on a step kept as
  * read (`kept`), what the reader's placing pairs with each; on a step written anew, a result where the action ran.
  */
-export function writtenResultsOf(step: Step, kept: Kept | undefined): WrittenResult[] {
-  const actions = step.actions ?? [];
+export function writtenResultsOf(step: RecordedStep, kept: Kept | undefined): WrittenResult[] {
+  const actions = step.actions.map((entry) => entry.action);
   if (kept !== undefined) return pairedResults(actions, kept);
 
   return actions.map((action) => ({

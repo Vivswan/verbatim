@@ -43,6 +43,7 @@ import {
   generatorRow,
   profileFixture,
   respellings,
+  unanswered,
   withBodiedCompact,
   withoutRecords,
   withScratch,
@@ -1313,11 +1314,6 @@ function withFirstCall(
     ...document,
     trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
   };
-}
-
-/** The action without a result or a trace of running, so the call is left unanswered. */
-function unanswered(action: Action): Action {
-  return omit(action, ["output", "start_time", "end_time", "extensions"]);
 }
 
 // A retained copy of a result sits right after the model's step and names its call; whether the reader would fold

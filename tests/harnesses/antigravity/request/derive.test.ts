@@ -9,7 +9,11 @@ import { join, sep } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { attempt, cloneDeepWith, omit } from "es-toolkit";
-import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import {
+  markedStep,
+  modelOf,
+  UnwritableDocumentError,
+} from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type {
@@ -35,7 +39,10 @@ import type {
   Placement,
   SessionDocument,
 } from "../../../../src/harnesses/contract/records/records.ts";
-import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
+import {
+  RECORD_KEYS,
+  UnsupportedFieldsError,
+} from "../../../../src/harnesses/contract/walk/walk.ts";
 import {
   fillSlots,
   findSlots,
@@ -63,6 +70,7 @@ import {
   generatorRow,
   profileFixture,
   type RowModel,
+  requestFor,
   withBodiedCompact,
   withScratch,
   withSteps,
@@ -257,7 +265,9 @@ test("a workspace without rule files gets no user_rules block, and an empty hist
     const empty = emptyDocument();
     const { profile, values } = filledFor(profileFixture(), empty, placement);
 
-    const request = deriveRequest(
+    // A stepless document's model has no model step to ride, so the walk refuses it by name and the one drop
+    // (requestFor, as the CLI's request and the build derive) asks under the slot's model, the document's own.
+    const request = await requestFor(
       empty,
       profile,
       { type: "user", text: "Hello." },
@@ -306,11 +316,13 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
     const [noTrajectory] = attempt(() => deriveRequest(none, profile, turn, placement, values));
     expect(noTrajectory).toBeInstanceOf(UnwritableDocumentError);
     expect(noTrajectory).toMatchObject({ harness: undefined, path: undefined });
+    // A second trajectory, the same record listed twice included, is the walk's to refuse by its path
+    // (ONE_CONVERSATION), the derive admitting the document as the writer does.
     const [twoTrajectories] = attempt(() =>
       deriveRequest(doubled, profile, turn, placement, values),
     );
-    expect(twoTrajectories).toBeInstanceOf(UnwritableDocumentError);
-    expect(twoTrajectories).toMatchObject({ harness: "antigravity", path: undefined });
+    expect(twoTrajectories).toBeInstanceOf(UnsupportedFieldsError);
+    expect((twoTrajectories as UnsupportedFieldsError).paths).toEqual(["trajectories[1]"]);
     expect(() =>
       deriveRequest(document, uncompacted, { type: "compact" }, placement, values),
     ).toThrow("no compaction request");
@@ -1422,8 +1434,20 @@ test("a step whose store holds two calls under one id derives one tool call and 
     // The repeat gets the result the store never held, so that it has a result step to be sent with.
     const repeat: Action = { ...second, output: first.output };
     const other: Action = { ...first, action_id: "call_other" };
+    // The markers follow the calls, as the reader places them (markedStep appends one per call the content does
+    // not name, in the calls' order), so the changed step is admitted whole and rendered anew.
     const sentOf = (actions: readonly Action[]): string[] => {
-      const changed = withSteps(document, (steps) => setInUnsafe(steps, [1, "actions"], actions));
+      const changed = withSteps(document, (steps) =>
+        setInUnsafe(
+          steps,
+          [1],
+          markedStep({
+            ...(steps[1] as Step),
+            content: (steps[1]?.content ?? []).filter((part) => part.type !== "action"),
+            actions,
+          }),
+        ),
+      );
       const sent = deriveRequest(changed, profile, SAY_HELLO, placement, values);
 
       return (sent.messages?.find((message) => message.role === "assistant")?.parts ?? []).flatMap(
@@ -2390,7 +2414,8 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
 });
 
 // The reader refuses a store whose generator row is not agy's protobuf and the walk a header record holding one
-// (`side-tables`), so the derive, which runs no walk, meets one only on a document edited after the read.
+// (`side-tables`), so the derive, which admits the document first, meets one only on a document edited after the
+// read.
 test("a retained gen_metadata row that is not agy's protobuf refuses the derive by its index", async () => {
   const fixture = profileFixture();
   await withScratch(async (dir) => {
@@ -2412,9 +2437,11 @@ test("a retained gen_metadata row that is not agy's protobuf refuses the derive 
       () => [{ idx: 0, data: "/w==", size: 1 }],
     ) as SessionDocument;
     const { profile, values } = filledFor(fixture, garbage, placement, { model: "probe-model" });
-    expect(() => deriveRequest(garbage, profile, SAY_HELLO, placement, values)).toThrow(
-      /^gen_metadata row 0 does not decode\b/,
-    );
+    // The record is the walk's to refuse by path, naming the row (checkedHeader, through generatorRowsDefect), the
+    // derive admitting the document first.
+    const derive = () => deriveRequest(garbage, profile, SAY_HELLO, placement, values);
+    expect(derive).toThrow(UnsupportedFieldsError);
+    expect(derive).toThrow(/\bgen_metadata row 0 does not decode\b/);
   });
 });
 
@@ -2429,15 +2456,17 @@ test("a step time that is not RFC 3339 refuses by name, and the turn's time is m
       ["trajectory", "trajectories", 0, "steps", 0, "start_time"],
       "yesterday",
     ) as SessionDocument;
-    expect(() =>
+    // The walk refuses the time by its path (the shared leaf check), the derive admitting the document first.
+    const derive = () =>
       deriveRequest(
         broken,
         filled.profile,
         { type: "user", text: "Hi." },
         placement,
         filled.values,
-      ),
-    ).toThrow('start_time "yesterday"');
+      );
+    expect(derive).toThrow(UnsupportedFieldsError);
+    expect(derive).toThrow("steps[0].start_time:");
 
     const turnLine = (date: string): string => {
       const dated = filledFor(fixture, document, placement, { date });
@@ -2582,12 +2611,16 @@ test("the prompt names the conversation the session is written under, in place o
     const document = await readTrajectory(fixtureDb(dir));
     const [trajectory] = document.trajectory.trajectories;
     if (trajectory === undefined) throw new Error("the fixture has no trajectory");
-    const systemFor = (session: SessionDocument): string => {
+    // A session record left behind by a trajectory that no longer names it is the walk's to refuse by path; the
+    // one drop (requestFor) takes it, and the conversation is named as the writer would file the trajectory.
+    const systemFor = async (session: SessionDocument): Promise<string> => {
       const { profile, values } = filledFor(named, session, placement);
-      return deriveRequest(session, profile, SAY_HELLO, placement, values).system?.[0]?.text ?? "";
+      const request = await requestFor(session, profile, SAY_HELLO, placement, values);
+
+      return request.system?.[0]?.text ?? "";
     };
 
-    const bySession = systemFor(document);
+    const bySession = await systemFor(document);
     expect(bySession).toContain("Conversation ID: c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0");
     expect(bySession).toContain(`${placement.home}/brain/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/`);
     expect(bySession).not.toContain(probeId);
@@ -2602,8 +2635,10 @@ test("the prompt names the conversation the session is written under, in place o
         trajectories: [{ ...unsessioned, trajectory_id: trajectoryId }],
       },
     });
-    expect(systemFor(withTrajectoryId("fresh"))).toContain("Conversation ID: fresh");
-    expect(systemFor(withTrajectoryId("not one/segment"))).toContain(`Conversation ID: ${probeId}`);
+    expect(await systemFor(withTrajectoryId("fresh"))).toContain("Conversation ID: fresh");
+    expect(await systemFor(withTrajectoryId("not one/segment"))).toContain(
+      `Conversation ID: ${probeId}`,
+    );
   });
 });
 

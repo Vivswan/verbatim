@@ -6,15 +6,22 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join, sep } from "node:path";
-import { attempt } from "es-toolkit";
+import { attemptAsync } from "es-toolkit";
 import { externalRuns } from "../../../../src/harnesses/antigravity/request/config.ts";
-import { deriveRequest } from "../../../../src/harnesses/antigravity/request/derive.ts";
 import {
   type ExternalRun,
   ExternalRunError,
 } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
-import { emptyDocument, filledFor, lay, profileFixture, withScratch } from "../harness/shared.ts";
+import type { Request } from "../../../../src/request/records.ts";
+import {
+  emptyDocument,
+  filledFor,
+  lay,
+  profileFixture,
+  requestFor,
+  withScratch,
+} from "../harness/shared.ts";
 
 const RULES = "# AGENTS.md\n\nAnswer in one short line.\n";
 const HANDLER = { type: "command", command: "./scripts/init.sh" };
@@ -32,11 +39,12 @@ function placementIn(dir: string): Placement {
   return { home, userHome: home, workspace, tree: workspace };
 }
 
-function derive(placement: Placement) {
+// The derive as the CLI reaches it: the document less what the store refuses (the one drop), then the derivation.
+function derive(placement: Placement): Promise<Request> {
   const document = emptyDocument();
   const { profile, values } = filledFor(profileFixture(), document, placement);
 
-  return deriveRequest(document, profile, { type: "user", text: "Hello." }, placement, values);
+  return requestFor(document, profile, { type: "user", text: "Hello." }, placement, values);
 }
 
 const keysOf = (runs: readonly ExternalRun[]): (readonly [string, string | undefined])[] =>
@@ -376,9 +384,9 @@ test("a home-relative manifest entry under the claimed workspace is read where t
 });
 
 test("the derive refuses the first run as ExternalRunError, the file and key named and --live pointed at, and the same placement without it derives with the rule file quoted", async () => {
-  await withScratch((dir) => {
+  await withScratch(async (dir) => {
     const placement = placementIn(dir);
-    const control = derive(placement);
+    const control = await derive(placement);
     expect(control.system?.[0]?.text).toContain("<user_rules>");
     expect(control.system?.[0]?.text).toContain(RULES.trim());
 
@@ -386,7 +394,7 @@ test("the derive refuses the first run as ExternalRunError, the file and key nam
     lay(placement.workspace, {
       ".agents/hooks.json": JSON.stringify({ "my-hooks": { SessionStart: [HANDLER] } }),
     });
-    const [refused] = attempt(() => derive(placement));
+    const [refused] = await attemptAsync(() => derive(placement));
     expect(refused).toBeInstanceOf(ExternalRunError);
     expect((refused as Error).message).toBe(
       `${hooks} sets ["my-hooks"].SessionStart, whose handlers the hooks page says inject steps once the session starts, before the first model call; ` +
@@ -400,11 +408,11 @@ test("the derive refuses the first run as ExternalRunError, the file and key nam
         off: { enabled: false, SessionStart: [HANDLER] },
       }),
     });
-    expect(derive(placement).system?.[0]?.text).toContain("<user_rules>");
+    expect((await derive(placement)).system?.[0]?.text).toContain("<user_rules>");
 
     const plugin = join(placement.workspace, ".agents", "plugins", "alpha", "plugin.json");
     lay(placement.workspace, { ".agents/plugins/alpha/plugin.json": MANIFEST });
-    const [plugged] = attempt(() => derive(placement));
+    const [plugged] = await attemptAsync(() => derive(placement));
     expect(plugged).toBeInstanceOf(ExternalRunError);
     expect((plugged as ExternalRunError).run).toMatchObject({ kind: "plug-in", file: plugin });
     expect((plugged as Error).message).toMatch(

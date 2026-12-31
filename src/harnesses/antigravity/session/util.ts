@@ -3,6 +3,7 @@
 // text of an ATIF step's content, which actions left a result or a trace, and the counts agy stores for a step's
 // metrics.
 
+import { fromUnixTime } from "date-fns";
 import type { Action, ContentPart, StepMetrics } from "../../../atif/document/records.ts";
 import { type Mutable, parseTimestamp } from "../../../atif/document/util.ts";
 import type { ProtoTimestamp, UsageCounts } from "../harness/records.ts";
@@ -29,7 +30,7 @@ export function timestampToIso(timestamp: ProtoTimestamp): string {
     throw new Error(`timestamp nanos ${JSON.stringify(timestamp.nanos)} are outside one second`);
   }
 
-  const whole = new Date(seconds * 1000).toISOString().slice(0, 19);
+  const whole = fromUnixTime(seconds).toISOString().slice(0, 19);
 
   return `${whole}.${String(nanos).padStart(9, "0")}Z`;
 }

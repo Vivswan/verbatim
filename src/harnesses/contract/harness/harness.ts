@@ -619,7 +619,7 @@ export function withDropped(error: unknown, dropped: readonly UnsupportedField[]
 
 /**
  * What the store makes of the document less its writer's refusal: the document as the store writes it, the fields
- * dropped, and the element each list lost, which `keysBeforeRemoval` reads a path on the document as written back
+ * dropped, and the element each list lost, which `removalOf` reads a path on the document as written back
  * through.
  */
 export interface Reduced {

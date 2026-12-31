@@ -3,6 +3,7 @@
 // tail's place among the rows before, and the plan of a response's result rows. Nothing is named under a record
 // refused whole.
 
+import { Result } from "effect";
 import { takeWhile } from "es-toolkit";
 import type {
   Action,
@@ -142,13 +143,17 @@ export function retained(
     at: "record",
     present: "defined",
     strip: "none",
-    fault: (held) =>
-      walk.verdicts.get(fieldPath(...recordKeys(at))) ??
-      recordRefusal(recordFault(kind, held, agentId), recordKeys(at), faults) ??
-      also?.(held as RowRecord),
+    held: (record) => {
+      const fault =
+        walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+        recordRefusal(recordFault(kind, record, agentId), recordKeys(at), faults) ??
+        also?.(record as RowRecord);
+
+      return fault === undefined ? Result.succeed(record as RowRecord) : Result.fail(fault);
+    },
   });
 
-  return judged.kind === "standing" ? (judged.record as RowRecord) : undefined;
+  return judged.kind === "standing" ? judged.record : undefined;
 }
 
 // A record whose rows the file will write claims their uuids; one under uuids the file already has goes whole,
@@ -197,12 +202,16 @@ export function retainedOfTrajectory(
     at: "record",
     present: "defined",
     strip: "none",
-    fault: (held) =>
-      walk.verdicts.get(fieldPath(...recordKeys(at))) ??
-      recordRefusal(trajectoryRecordFault(held, sidechain), recordKeys(at), walk.faults),
+    held: (record) => {
+      const fault =
+        walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+        recordRefusal(trajectoryRecordFault(record, sidechain), recordKeys(at), walk.faults);
+
+      return fault === undefined ? Result.succeed(record as TrajectoryRecord) : Result.fail(fault);
+    },
   });
 
-  return judged.kind === "standing" ? (judged.record as TrajectoryRecord) : undefined;
+  return judged.kind === "standing" ? judged.record : undefined;
 }
 
 // A result's content is blocks like a message's, less calls: a marker read out of a tool_result goes whole. The

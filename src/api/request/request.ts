@@ -36,12 +36,7 @@ import type {
 } from "../../harnesses/contract/records/records.ts";
 import { printHarnessRef } from "../../harnesses/contract/records/records.ts";
 import type { FieldKey, Removed } from "../../harnesses/contract/walk/paths.ts";
-import {
-  documentKeys,
-  keysBeforeRemoval,
-  pathBeforeRemoval,
-  stripFields,
-} from "../../harnesses/contract/walk/paths.ts";
+import { documentKeys, removalOf, stripFields } from "../../harnesses/contract/walk/paths.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
 import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk/walk.ts";
 import { fetchForFence } from "../../profile/build/build.ts";
@@ -612,7 +607,7 @@ export function callerOrigin(
   const steps = documentKeys(written, "steps");
   const first = stepIdAt(rootTrajectory(written), 0);
   const root = rootTrajectory(given);
-  const beforeRemoval = keysBeforeRemoval(removed);
+  const beforeRemoval = removalOf(removed).keysBefore;
 
   return (origin) => {
     if (!("step" in origin)) return origin;
@@ -674,15 +669,15 @@ export function callerRefusal(
   removed: Removed,
   error: unknown,
 ): unknown {
+  const toCaller = removalOf(removed).pathBefore(given, written);
   if (error instanceof UnsupportedFieldsError) {
-    const toCaller = pathBeforeRemoval(given, written, removed);
     const fields = error.fields.map((field) => ({ ...field, path: toCaller(field.path) }));
 
     return new UnsupportedFieldsError(error.harness, fields, error.of);
   }
 
   if (error instanceof UnwritableDocumentError && error.path !== undefined) {
-    const path = pathBeforeRemoval(given, written, removed)(error.path);
+    const path = toCaller(error.path);
 
     return new UnwritableDocumentError(error.why, { harness: error.harness, path });
   }

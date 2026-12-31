@@ -8,7 +8,7 @@
 
 import { resolve, sep } from "node:path";
 import { sortBy, unionBy, uniq } from "es-toolkit";
-import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
+import { modelOf } from "../../../atif/document/model.ts";
 import {
   fillProfile,
   fillSpliced,
@@ -34,7 +34,6 @@ import {
   COMPACT_TURN,
   compactCommandOf,
   EXEMPLAR,
-  HARNESS_NAME,
   homeOf,
   modelDisplayOf,
   modelIdOf,
@@ -42,7 +41,7 @@ import {
   UUID_SOURCE,
 } from "../harness/records.ts";
 import { exemplarRecord } from "../session/retained.ts";
-import { conversationIdOf } from "../session/write.ts";
+import { admitted, conversationIdOf } from "../session/write.ts";
 import { CONFIG_PATHS, refuseExternalRuns } from "./config.ts";
 import {
   HOME_PATHS,
@@ -527,15 +526,16 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
 /**
  * The request agy would send for `turn` on the document's trajectory, in the neutral shape.
  *
- * @throws {UnwritableDocumentError} the document holds more than one trajectory, or a kept user step's record
- *   holds a scope item that is no slash command, named by the item's path
+ * @throws {UnsupportedFieldsError} the document carries a field the store has no home for, every one named (the
+ *   walk admits the document first, as the writer does)
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or a kept user step's record holds a scope
+ *   item that is no slash command, named by the item's path
  * @throws {ExternalRunError} the placement names a hook whose output enters the first model call, an MCP server, or
  *   a plug-in, which agy would start outside the process and the derive never does
- * @throws {Error} the placement's harness home is not its user home, the trajectory names no model and the slots give
- *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, either renders a year
- *   outside 0000 to 9999 in local or UTC time, the profile holds no compaction request for a compaction turn, the
- *   last reply reported more input tokens than the build measured under a model whose context bound is unmeasured,
- *   or a background task of the conversation was canceled, whose queued message the store does not carry
+ * @throws {Error} the harness home is not the user home, no model is named by the slots or the trajectory, the date
+ *   slot is not a calendar date, a year outside 0000 to 9999 renders in local or UTC time, the profile holds no
+ *   compaction request for a compaction turn, the last reply reported more input tokens than measured under a model
+ *   whose context bound is unmeasured, or a background task was canceled, whose queued message the store does not carry
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -544,15 +544,8 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
-  // A document with no trajectory is unwritable the way every plug-in says it; one with more is agy's own limit.
-  const { trajectories } = document.trajectory;
-  const trajectory = rootTrajectory(document.trajectory);
-  if (trajectories.length > 1) {
-    throw new UnwritableDocumentError(
-      `antigravity derives one trajectory per conversation; the document has ${trajectories.length}`,
-      { harness: HARNESS_NAME },
-    );
-  }
+  // The walk admits the document first, as the writer does: the history is built from the trajectory as admitted.
+  const trajectory = admitted(document);
   // agy has one home, which the home slot already filled; a placement with two is for a run it cannot make.
   homeOf(placement);
   refuseExternalRuns(placement);
@@ -606,7 +599,7 @@ export function deriveRequest(
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
-  const conversation = conversationNameOf(filled, conversationIdOf(trajectory));
+  const conversation = conversationNameOf(filled, conversationIdOf(trajectory.root));
   // The body's model is the filled profile's, a label resolved to its first id (`model-labels`).
   const request = {
     ...base,

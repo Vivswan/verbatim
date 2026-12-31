@@ -9,7 +9,12 @@ import { setInUnsafe, updateIn } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
 import { modelOf } from "../../../../src/atif/document/model.ts";
-import type { AtifTrajectory, Extensible, Step } from "../../../../src/atif/document/records.ts";
+import type {
+  Action,
+  AtifTrajectory,
+  Extensible,
+  Step,
+} from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
@@ -17,14 +22,18 @@ import type {
   Conversation,
   SizedRow,
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
+import { deriveRequest } from "../../../../src/harnesses/antigravity/request/derive.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
+import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
+  Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
 import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
@@ -127,6 +136,24 @@ export function filledFor(
   return { profile, values };
 }
 
+/**
+ * The request the CLI derives for `document`: the document less what the store refuses under the profile (the one
+ * drop `request --drop-unsupported` takes and the build's turn derive shares, reduceSession), then the derivation,
+ * which admits the reduced document itself.
+ */
+export async function requestFor(
+  document: SessionDocument,
+  profile: Profile,
+  turn: Turn,
+  placement: Placement,
+  values: SlotValues,
+): Promise<Request> {
+  const target = { home: placement.home, workspace: placement.workspace };
+  const { document: reduced } = await reduceSession(harness, document, profile, target, true);
+
+  return deriveRequest(reduced, profile, turn, placement, values);
+}
+
 function withoutRecord<T extends Extensible>(owner: T): T {
   const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
   if (payload === undefined || !("record" in payload)) return owner;
@@ -204,6 +231,11 @@ export function withTwinCall(fixture: Conversation): Conversation {
     ["steps", 1, "payload", "planner_response", "tool_calls"],
     [call, twin],
   );
+}
+
+/** The action without a result or a trace of running (its output, times and extensions), so its call is left unanswered. */
+export function unanswered(action: Action): Action {
+  return omit(action, ["output", "start_time", "end_time", "extensions"]);
 }
 
 /**

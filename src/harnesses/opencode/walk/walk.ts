@@ -9,6 +9,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { diffArrays } from "diff";
+import { Result } from "effect";
 import { intersection } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
@@ -1031,7 +1032,11 @@ function refuseRecord(
     at: "record",
     present: "own",
     strip: "none",
-    fault: (record) => (kind === undefined ? NO_RECORD_OF_KIND : recordFault(kind, record)),
+    held: (record) => {
+      const fault = kind === undefined ? NO_RECORD_OF_KIND : recordFault(kind, record);
+
+      return fault === undefined ? Result.succeed(record) : Result.fail(fault);
+    },
   });
 }
 

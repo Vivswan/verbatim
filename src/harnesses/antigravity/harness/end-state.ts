@@ -23,6 +23,8 @@ const STOP_REASONS: readonly StopReasonRow[] = [
 ];
 
 /** The stop reason a planner's enum name reads as, on a step with calls or without; a name off the table is its own word. */
+export function stopReasonOf(name: string, call: boolean): string;
+export function stopReasonOf(name: string | undefined, call: boolean): string | undefined;
 export function stopReasonOf(name: string | undefined, call: boolean): string | undefined {
   if (name === undefined) return undefined;
 

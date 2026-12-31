@@ -5,13 +5,13 @@
 // the context summary that replaces everything before it, an injected system message wrapped as one. Every message
 // names the step it renders.
 
-import { format } from "date-fns";
+import { format, fromUnixTime } from "date-fns";
 import { uniqBy } from "es-toolkit";
 import stableStringify from "json-stable-stringify";
 import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.ts";
-import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Action, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { parseTimestamp, textOf } from "../../../atif/document/util.ts";
+import { textOf } from "../../../atif/document/util.ts";
 import { ISO_TIMESTAMP } from "../../../profile/measure/unstable.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import {
@@ -30,12 +30,14 @@ import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
+  type ProtoTimestamp,
   STEP_STATUS,
   type StoredStep,
   type UserInput,
 } from "../harness/records.ts";
+import type { AdmittedStep, AdmittedTrajectory } from "../session/admitted.ts";
 import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
-import { capturedOf, exemplarRecord, keptHeaderOf, writtenResultsOf } from "../session/retained.ts";
+import { capturedOf, exemplarRecord, writtenResultsOf } from "../session/retained.ts";
 
 const SYSTEM_MESSAGE_PREAMBLE =
   "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n";
@@ -393,13 +395,13 @@ export function settingsChange(change: SettingsChange, from: string, to: string)
  * The steps are placed as the writer places them (`storedStepsOf`). A row's indices are written rows. Each step's
  * retention is the writer's, whether or not the header changed. A conversation read back after a write derives the same.
  */
-export function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Generations {
+export function keptGenerations(trajectory: AdmittedTrajectory, profile: Profile): Generations {
   const stored = storedStepsOf(
     trajectory.steps,
     (kind) => exemplarRecord(profile, kind),
     RENDERING_IDENTITY,
-    keptHeaderOf(trajectory.trajectory),
-    trajectory.trajectory.agent.model?.name,
+    trajectory.kept,
+    trajectory.root.trajectory.agent.model?.name,
   );
   const calls = stored.generations.flatMap((generation) => {
     if (generation === undefined) return [];
@@ -471,12 +473,19 @@ function taskOf(record: StoredStep | undefined): BackgroundTask | undefined {
 // ordinal is left out of an unchanged step; a changed step is written as its actions name their calls, each id its
 // own. The steps stand in written order, so which of two records the written conversation holds later is their
 // steps' order.
-function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
+function writtenStep(admitted: AdmittedStep, place: WrittenPlace | undefined): WrittenStep {
+  const { step } = admitted;
   const retained = place?.retained;
-  const calls = uniqBy(writtenResultsOf(step, retained), (result) => result.id).flatMap((result) =>
-    result.kind === "unanswered"
-      ? []
-      : [{ action: result.action, record: result.kind === "retained" ? result.record : undefined }],
+  const calls = uniqBy(writtenResultsOf(admitted, retained), (result) => result.id).flatMap(
+    (result) =>
+      result.kind === "unanswered"
+        ? []
+        : [
+            {
+              action: result.action,
+              record: result.kind === "retained" ? result.record : undefined,
+            },
+          ],
   );
 
   return {
@@ -541,16 +550,12 @@ export function fourDigitYears(date: Date, what: string): Date {
   );
 }
 
-// agy prints the time to the second, so the Date is the whole seconds the text names (a leap second as the next),
-// never a millisecond count a finer fraction could carry over the second.
-function timeOf(field: string, iso: string): Date {
-  const parsed = parseTimestamp(iso);
-  if (parsed === undefined)
-    throw new Error(`${field} ${JSON.stringify(iso)} is not an RFC 3339 date-time`);
-
+// agy prints the time to the second: the Date is the whole seconds of the instant the walk parsed, and the year
+// is held to four digits in local time and UTC alike, which the walk's UTC bound leaves open.
+function startOf(admitted: AdmittedStep, instant: ProtoTimestamp): Date {
   return fourDigitYears(
-    new Date((parsed.seconds + (parsed.leap ? 1 : 0)) * 1000),
-    `${field} ${JSON.stringify(iso)}`,
+    fromUnixTime(Number(instant.seconds ?? "0")),
+    `start_time ${JSON.stringify(admitted.step.start_time)}`,
   );
 }
 
@@ -702,16 +707,16 @@ function isInjectedSystemMessage(step: Step): boolean {
 }
 
 // A step's own time where it has one, else the derive's clock.
-function stepTime(step: Step, now: Date): WrittenTime {
-  return ownTime(step) ?? { from: "clock", at: now };
+function stepTime(admitted: AdmittedStep, now: Date): WrittenTime {
+  return ownTime(admitted) ?? { from: "clock", at: now };
 }
 
 // A step's own time as a written time where the step has one, else nothing: a user step then gets no time line, a
 // compaction the derive's clock (`stepTime`).
-function ownTime(step: Step): WrittenTime | undefined {
-  return step.start_time === undefined
-    ? undefined
-    : { from: "session", at: timeOf("start_time", step.start_time) };
+function ownTime(admitted: AdmittedStep): WrittenTime | undefined {
+  const start = admitted.times.created_at;
+
+  return start === undefined ? undefined : { from: "session", at: startOf(admitted, start) };
 }
 
 // A placeholder is the current model's where a generator row names it by the current name, or, where no row names
@@ -747,9 +752,16 @@ function stepSettingsChange(history: History, snapshot: Snapshot): string {
 // One step's messages, each naming the step: a compaction replaces everything before it with its summary, a user
 // step is wrapped with its time and its settings change where one is due, a model step is itself and its results,
 // and an injected system message is wrapped as one.
-function addStep(history: History, step: Step, stepId: number, now: Date, index: number): void {
+function addStep(
+  history: History,
+  admitted: AdmittedStep,
+  stepId: number,
+  now: Date,
+  index: number,
+): void {
+  const { step } = admitted;
   const origin: Origin = { from: "step", step: stepId };
-  const written = writtenStep(step, history.places[index]);
+  const written = writtenStep(admitted, history.places[index]);
   history.written.push(written);
   refuseCanceled(written);
   // The checkpoint's record as the writer places it carries the list: a kept one's as stored, a rendered one's by
@@ -762,7 +774,7 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
         contextSummary(
           step.compaction.summary ?? "",
           captured.map((request) => request.text ?? ""),
-          stepTime(step, now),
+          stepTime(admitted, now),
         ),
         origin,
       ),
@@ -779,7 +791,9 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
     const response = written.input?.user_response ?? userText;
     const change = stepSettingsChange(history, snapshotOf(written.input));
     const mentions = mentionsOf(written.input, index);
-    added.push(text(joinedText(userRequest(response, ownTime(step), mentions), change), origin));
+    added.push(
+      text(joinedText(userRequest(response, ownTime(admitted), mentions), change), origin),
+    );
   } else if (step.source === "agent") {
     added.push(...assistantMessages(written, stepId, history.callExtras));
   } else if (isInjectedSystemMessage(step)) {
@@ -798,7 +812,7 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
  * placeholder a rendered user step carries.
  */
 export function historyMessages(
-  trajectory: TrajectoryWithSteps,
+  trajectory: AdmittedTrajectory,
   generations: Generations,
   context: WalkContext,
 ): HistoryWalk {
@@ -813,8 +827,8 @@ export function historyMessages(
     written: [],
     lastUnderCurrent: null,
   };
-  for (const [index, step] of trajectory.steps.entries()) {
-    addStep(history, step, stepIdAt(trajectory, index), context.now, index);
+  for (const [index, admitted] of trajectory.steps.entries()) {
+    addStep(history, admitted, stepIdAt(trajectory.root, index), context.now, index);
   }
 
   return {

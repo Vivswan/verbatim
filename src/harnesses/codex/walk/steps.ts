@@ -3,6 +3,7 @@
 // `checkStep` and the source and base-part rules that read a step back; the agent, the kept rollout, the ids, the
 // header, and the admission that ties the passes together stay in walk.ts.
 
+import { Result } from "effect";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
   Action,
@@ -172,10 +173,12 @@ function holdRecord<T extends NamespaceOwner>(
 ): T | Unrecorded<T> {
   const judged = judgedRecord(holder, at, {
     ...NAMESPACE_RECORD,
-    fault: (record) => {
+    held: (record) => {
       const fault = recordFault(kind, record) ?? fits(record);
 
-      return fault === undefined ? undefined : `${RECORD_FAULT} (${fault})`;
+      return fault === undefined
+        ? Result.succeed(record)
+        : Result.fail(`${RECORD_FAULT} (${fault})`);
     },
   });
   if (judged.kind !== "refused") return holder;
@@ -248,15 +251,15 @@ export function bareBesideContent(step: Step, survivors: readonly ContentPart[])
 function heldStepRecord(out: Out, given: Step, at: readonly FieldKey[]): Step {
   const judged = heldRecord(out, given, at, {
     ...NAMESPACE_RECORD,
-    fault: (record) => {
+    held: (record) => {
       const shape = recordFault("step", record);
-      if (shape !== undefined) return `${RECORD_FAULT} (${shape})`;
+      if (shape !== undefined) return Result.fail(`${RECORD_FAULT} (${shape})`);
 
       const held = record as StepExtension | CompactionExtension;
+      const fault =
+        recordKindFault(given, held) ?? (unstampedLine(held) ? RECORD_LINE_UNSTAMPED : undefined);
 
-      return (
-        recordKindFault(given, held) ?? (unstampedLine(held) ? RECORD_LINE_UNSTAMPED : undefined)
-      );
+      return fault === undefined ? Result.succeed(held) : Result.fail(fault);
     },
   });
 

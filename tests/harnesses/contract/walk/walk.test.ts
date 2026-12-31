@@ -1,8 +1,10 @@
 // The shared walk, as case tables: the refusal walk names each unsupported field once, drops exactly the named paths,
 // folds a container's reasons over its children's, and judges a derived field on the document the other drops leave;
 // the encoding, the document's own records and verbatim's namespace are refused by the one rule every store calls.
+
 import { expect, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
+import { Result } from "effect";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -1547,13 +1549,13 @@ test("judgedRecord reads the record as present says and leaves the holder as str
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { kind: "row" }, tail: true } },
   };
   const rule = { at: "record", present: "defined", strip: "none" } as const;
-  const standing = judgedRecord(holder, at, { ...rule, fault: () => undefined });
+  const standing = judgedRecord(holder, at, { ...rule, held: (record) => Result.succeed(record) });
   expect(standing).toEqual({ kind: "standing", holder, record: { kind: "row" } });
   expect(standing.holder).toBe(holder);
 
   const given = judgedRecord(holder, at, {
     ...rule,
-    fault: (record, keys) => `${JSON.stringify(record)} at ${fieldPath(...keys)}`,
+    held: (record, keys) => Result.fail(`${JSON.stringify(record)} at ${fieldPath(...keys)}`),
   });
   expect(given).toEqual({
     kind: "refused",
@@ -1562,7 +1564,11 @@ test("judgedRecord reads the record as present says and leaves the holder as str
   });
   expect(given.holder).toBe(holder);
 
-  const stripped = judgedRecord(holder, at, { ...rule, strip: "key", fault: () => "off shape" });
+  const stripped = judgedRecord(holder, at, {
+    ...rule,
+    strip: "key",
+    held: () => Result.fail("off shape"),
+  });
   expect(stripped.holder).toEqual({
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { tail: true } },
   });
@@ -1572,7 +1578,8 @@ test("judgedRecord reads the record as present says and leaves the holder as str
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { kind: "row" } } },
   };
   expect(
-    judgedRecord(recordOnly, at, { ...rule, strip: "key", fault: () => "off shape" }).holder,
+    judgedRecord(recordOnly, at, { ...rule, strip: "key", held: () => Result.fail("off shape") })
+      .holder,
   ).toEqual({
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} },
   });
@@ -1581,18 +1588,26 @@ test("judgedRecord reads the record as present says and leaves the holder as str
   const keyAlone = {
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: undefined } },
   } as unknown as Extensible;
-  expect(judgedRecord(keyAlone, at, { ...rule, fault: () => "off shape" }).kind).toBe("absent");
-  const own: RecordKeyRule = { ...rule, present: "own", fault: () => "off shape" };
+  expect(judgedRecord(keyAlone, at, { ...rule, held: () => Result.fail("off shape") }).kind).toBe(
+    "absent",
+  );
+  const own: RecordKeyRule = { ...rule, present: "own", held: () => Result.fail("off shape") };
   expect(judgedRecord(keyAlone, at, own).kind).toBe("refused");
   const bare: Extensible = { extensions: {} };
   expect(judgedRecord(bare, at, own)).toEqual({ kind: "absent", holder: bare });
 
   const out: UnsupportedField[] = [];
-  expect(heldRecord(out, bare, at, { ...rule, fault: () => "off shape" }).kind).toBe("absent");
+  expect(heldRecord(out, bare, at, { ...rule, held: () => Result.fail("off shape") }).kind).toBe(
+    "absent",
+  );
   expect(out).toEqual([]);
-  expect(heldRecord(out, holder, at, { ...rule, fault: () => "off shape" }).kind).toBe("refused");
+  expect(heldRecord(out, holder, at, { ...rule, held: () => Result.fail("off shape") }).kind).toBe(
+    "refused",
+  );
   expect(out).toEqual([{ path: fieldPath(...at, ...RECORD_KEYS), why: "off shape" }]);
-  expect(heldRecord(out, holder, at, { ...rule, fault: () => undefined })).toEqual({
+  expect(
+    heldRecord(out, holder, at, { ...rule, held: (record) => Result.succeed(record) }),
+  ).toEqual({
     kind: "standing",
     holder,
     record: { kind: "row" },
@@ -1622,8 +1637,10 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
   const at: FieldKey[] = ["trajectories", 0, "steps", 2];
   const rule: NamespaceRecordRule = {
     at: "namespace",
-    fault: (payload) =>
-      (payload as { items?: unknown[] }).items?.length === 0 ? "no item" : undefined,
+    held: (payload) =>
+      (payload as { items?: unknown[] }).items?.length === 0
+        ? Result.fail("no item")
+        : Result.succeed(payload),
   };
   const alone: Extensible = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] } } };
   const refused = judgedRecord(alone, at, rule);
@@ -1651,7 +1668,8 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
   } as unknown as Extensible;
   const undefinedRule: NamespaceRecordRule = {
     at: "namespace",
-    fault: (payload) => (payload === undefined ? "no payload" : undefined),
+    held: (payload) =>
+      payload === undefined ? Result.fail("no payload") : Result.succeed(payload),
   };
   expect(judgedRecord(ownUndefined, at, undefinedRule)).toStrictEqual({
     kind: "refused",
@@ -1677,7 +1695,7 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
       at: "record",
       present: "defined",
       strip: "key",
-      fault: () => "no item",
+      held: () => Result.fail("no item"),
     }).holder,
   ).toEqual({ extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } });
 });
@@ -1725,14 +1743,17 @@ test("withoutRecord refuses the payload whole at the holder's namespace, taking 
   ]);
 });
 
-test("a namespace rule carries no strip, and a refused holder promises its payload only under the record key rule with strip none", () => {
+test("a namespace rule carries no strip, and a refused holder keeps its type under the record key rule with strip none, promises no record under strip key, and no payload under the namespace rule", () => {
   const at: FieldKey[] = ["trajectories", 0, "steps", 0];
   const typed = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { items: [1] } } } };
-  const withStrip = { at: "namespace", strip: "none", fault: () => "refused" } as const;
+  const withStrip = { at: "namespace", strip: "none", held: () => Result.fail("refused") } as const;
   // @ts-expect-error a namespace rule with a strip is no RetainedRule, so Left never reads it as the holder as given
   expect(judgedRecord(typed, at, withStrip).kind).toBe("refused");
 
-  const namespaced = judgedRecord(typed, at, { at: "namespace", fault: () => "refused" });
+  const namespaced = judgedRecord(typed, at, {
+    at: "namespace",
+    held: () => Result.fail("refused"),
+  });
   if (namespaced.kind !== "refused") throw new Error("the namespace rule refused");
   // @ts-expect-error the holder a namespace rule leaves promises no payload
   expect(namespaced.holder.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record).toBeUndefined();
@@ -1741,10 +1762,20 @@ test("a namespace rule carries no strip, and a refused holder promises its paylo
     at: "record",
     present: "own",
     strip: "none",
-    fault: () => "refused",
+    held: () => Result.fail("refused"),
   });
   if (kept.kind !== "refused") throw new Error("the record key rule refused");
   expect(kept.holder.extensions[VERBATIM_EXTENSION_NAMESPACE].record.items).toEqual([1]);
+
+  const stripped = judgedRecord(typed, at, {
+    at: "record",
+    present: "own",
+    strip: "key",
+    held: () => Result.fail("refused"),
+  });
+  if (stripped.kind !== "refused") throw new Error("the record key rule refused");
+  // @ts-expect-error the holder strip key leaves promises no record under the namespace, which the strip took
+  expect(stripped.holder.extensions[VERBATIM_EXTENSION_NAMESPACE].record).toBeUndefined();
 });
 
 test("refuseReadBack names a field with the word it would read back as, typed beside the sentence, and foldEmptied carries the word on the field's own reason and not on one lifted under a container", () => {
