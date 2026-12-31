@@ -119,14 +119,9 @@ const PROBE_FIRST_TEXT = "Read notes.txt, run hello.sh, then fix the greeting in
 // The version the billing header spells, which the suffix hashes with the first message.
 const BILLING_VERSION = /cc_version=\d+\.\d+\.\d+\./;
 
-// The compaction prompt as a one-turn history gets it: without the sentence on the summarization request itself,
-// which the harness adds at two user turns or more.
 // The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
 // turn's text follows: every continuing turn and reopening derived from the fixture below carries this block last.
 const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
-
-const COMPACTION_PROMPT_ONE_TURN =
-  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
 
 const GIT_STATUS_OPENING = [
   "<system-reminder>",
@@ -962,7 +957,7 @@ test(
         `${GIT_STATUS_OPENING}\nThis is the git status at the start of the conversation.`,
       );
       expect(status).toEndWith("</system-reminder>\n");
-      expect(prompt).toBe(COMPACTION_PROMPT_ONE_TURN);
+      expect(prompt).toBe(COMPACTION_PROMPT_BARE);
       expect(texts(messages[3])).toEqual([`Today's date is ${localDate()}.`]);
     });
   },

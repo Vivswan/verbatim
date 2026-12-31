@@ -379,8 +379,9 @@ test("a call without a result goes without its tool_use block; the compaction af
   });
 });
 
-// Measured on five compactions: the long member's final response stays out of the compaction request and the prompt
-// joins the last results; a user turn after the last call sends the whole history and the prompt on its own.
+// The plain rule, a launch's result absent (GAPS compaction-tail): the long member's final response stays out of
+// the compaction request and the prompt joins the last results, while a user turn after the last call sends the
+// whole history and the prompt on its own.
 test("in a history without a launch, the compaction request leaves out the response after the last call's results unless a user turn followed that call", async () => {
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);
