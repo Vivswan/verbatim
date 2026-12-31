@@ -69,7 +69,6 @@ import {
   type MessageTokens,
   type MessageType,
   modelSpelling,
-  namedActions,
   type PartPlacement,
   type PartRow,
   type ProjectRow,
@@ -954,7 +953,6 @@ export function recentRow(
     };
   }
   if (kind === "agent") {
-    namedActions(step, where);
     const content = partPlacements(step).map(({ part, slot, action, call }) =>
       partData(
         part,
