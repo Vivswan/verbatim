@@ -33,6 +33,7 @@ import {
   WORKSPACE,
   withScratch,
 } from "./fixtures.ts";
+import { placed } from "./lines.ts";
 
 const ANTHROPIC = DIALECTS.anthropic;
 const RECORDER = recorderEndpointOf(harness, "probe-model");
@@ -103,7 +104,7 @@ function profileWithAgent(edit: (agent: string) => string): Profile {
 // launcher's, stands.
 test("cli prints at all three sites with the user-agent's tail kept; a headless sdk-cli is the launcher's own alone; a moved device id or user type, an added or changed later clause, or an entrypoint clause after a one-field clause is drift", async () => {
   await withScratch(async (scratch) => {
-    const placement = { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement = placed(scratch);
     const turn = { type: "user", text: "And now?" } as const;
     const session = await readSession(FULL_SESSION);
     const derived = deriveRequest(
@@ -314,7 +315,7 @@ test.each([
   "$case: the derive's three sites, the written file's first chain row, and the variable env hands the binary all carry $entrypoint",
   async ({ edit, entrypoint }) => {
     await withScratch(async (scratch) => {
-      const placement = { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: WORKSPACE };
+      const placement = placed(scratch);
       const given = edit(await readSession(FULL_SESSION));
       const turn = { type: "user", text: "And now?" } as const;
 

@@ -578,27 +578,14 @@ export async function writeChecked(
   return written;
 }
 
-/** A row with the fields a chain of rows is linked by: its identity and link, and for a result row its blocks and the row holding its first result's call. */
-export interface LinkedRow {
+/** A row with the fields a chain links by: its identity and link, and for a result row its blocks and the row holding its first result's call; a type literal, not an interface, as only a type literal's implicit index signature meets StoreRow's. */
+export type LinkedRow = {
   readonly type: string;
   readonly uuid?: string;
   readonly parentUuid?: string | null;
   readonly sourceToolAssistantUUID?: string;
   readonly message?: { readonly content?: unknown };
-}
-
-/** A block as the link rule reads it: its kind, a call's id, a result's call. */
-interface LinkedBlock {
-  readonly type?: unknown;
-  readonly id?: unknown;
-  readonly tool_use_id?: unknown;
-}
-
-// The blocks of a linked row, read as the store row it is on disk; LinkedRow is an interface without StoreRow's
-// string index signature, so the conversion goes through unknown.
-function linkedBlocksOf(row: LinkedRow): readonly LinkedBlock[] {
-  return recordedBlocksOf(row as unknown as StoreRow) as readonly LinkedBlock[];
-}
+};
 
 /**
  * `rows` linked as the store links a file (GAPS store-fields): a result row hangs from the row holding its first
@@ -609,7 +596,7 @@ export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
   for (const row of rows) {
     if (row.type !== "assistant" || row.uuid === undefined) continue;
 
-    for (const block of linkedBlocksOf(row)) {
+    for (const block of recordedBlocksOf(row)) {
       if (block.type === "tool_use") holders.set(block.id, row.uuid);
     }
   }
@@ -619,7 +606,7 @@ export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
   return rows.map((row) => {
     if (!isChainKind(row.type)) return row;
 
-    const [first] = linkedBlocksOf(row);
+    const [first] = recordedBlocksOf(row);
     const holder =
       row.type === "user" && first?.type === "tool_result"
         ? holders.get(first.tool_use_id)

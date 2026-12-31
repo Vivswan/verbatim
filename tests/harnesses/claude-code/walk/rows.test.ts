@@ -22,10 +22,7 @@ import {
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
 import { ABOVE_OUTPUT } from "../../../../src/harnesses/claude-code/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
-import type {
-  Placement,
-  SessionDocument,
-} from "../../../../src/harnesses/contract/records/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
@@ -34,6 +31,7 @@ import {
   oneBlockSession,
   profile,
   SEVERAL_BLOCK_SESSION,
+  stepsOf,
   WORKSPACE,
   withScratch,
   writeChecked,
@@ -55,6 +53,7 @@ import {
   uuidAt,
   withBlocks,
 } from "../harness/hand-built.ts";
+import { placed } from "../harness/lines.ts";
 import {
   AUDIO,
   BYTES,
@@ -85,11 +84,6 @@ import {
   withTrajectory,
 } from "../harness/refusal-cases.ts";
 
-/** The placement a session is written under here: `home` as the harness home and the user home, WORKSPACE as the claimed workspace and the tree. */
-function placed(home: string): Placement {
-  return { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
-}
-
 /** The several-block document and its one-result control, read from the hand-authored home. */
 async function pair(home: string): Promise<{ several: SessionDocument; control: SessionDocument }> {
   return {
@@ -105,10 +99,6 @@ function onePass(document: SessionDocument, label: string): void {
     document.trajectory,
     label,
   );
-}
-
-function stepsOf(document: SessionDocument): readonly Step[] {
-  return document.trajectory.trajectories[0]?.steps ?? [];
 }
 
 async function writtenBack(document: SessionDocument, home: string): Promise<SessionDocument> {
