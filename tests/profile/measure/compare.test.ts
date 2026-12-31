@@ -646,6 +646,39 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
   ]);
 });
 
+// A list the live side made longer is read item by item: the tool it alone holds is one leaf at its own index,
+// headed as the live side's, where the whole list printed as text showed both lists around it; a key the live side
+// alone holds inside a tool both hold stays a leaf of that tool, headed bare.
+test("a tool only the live list holds is its own leaf headed as live only, and a live-only key inside a shared tool keeps its bare heading", () => {
+  const readTool = { type: "function", name: "read_file", parameters: { type: "object" } } as const;
+  const writeTool = {
+    type: "function",
+    name: "write_file",
+    parameters: { type: "object" },
+  } as const;
+  const live: Request = {
+    ...DERIVED,
+    tools: [{ ...readTool, description: "Read." }, writeTool],
+  };
+
+  const remainder = compareRequests(DERIVED, body(live), PROMPT, ANTHROPIC, NOTHING, UNPLACED);
+
+  expect(remainder.entries.map((entry) => [entry.path, entry.before === undefined])).toEqual([
+    ["body.tools[0].description", true],
+    ["body.tools[1]", true],
+  ]);
+  expect(remainder.gaps).toEqual([
+    {
+      kind: "tools",
+      note: "derived differs from live at body.tools[0].description, body.tools[1]",
+    },
+  ]);
+  expect(remainder.report.split("\n").filter((line) => line.startsWith("--- "))).toEqual([
+    "--- body.tools[0].description\tderived",
+    "--- body.tools[1] (live only)\tderived",
+  ]);
+});
+
 test.each([
   {
     case: "a derive stamping another second in a known leaf aligns and leaves nothing",
@@ -1081,6 +1114,47 @@ test("the report heads each leaf with its place: a message's step, a part's own 
   expect(report).toContain(
     "--- body.messages[1].content[0].content (step 2, action call_1)\tderived\n",
   );
+});
+
+// A message only the live list holds sits at an index the derived list fills with another message, so its heading
+// names no step though a derived message stands at that index; the derived message it shifted keeps its own step
+// on a key only the live side gave it, named by the live side's components.
+test("an inserted live message at an occupied derived index has no step, and a live-only key in the shifted message after it keeps that message's step", () => {
+  const opening: Message = { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] };
+  const derived: Request = { ...DERIVED, messages: [opening, CALL, RESULT] };
+  const notice: Message = { role: "user", parts: [{ type: "text", text: "<notice/>" }] };
+  const errored: Message = {
+    role: "user",
+    parts: [
+      {
+        type: "tool_result",
+        call_id: "call_1",
+        is_error: true,
+        parts: [{ type: "text", text: "Milk" }],
+      },
+    ],
+  };
+  const live: Request = { ...DERIVED, messages: [opening, notice, CALL, errored] };
+
+  const remainder = compareRequests(
+    derived,
+    body(live),
+    PROMPT,
+    ANTHROPIC,
+    NOTHING,
+    alignRequest(derived, TRAJECTORY),
+  );
+
+  expect(remainder.report.split("\n").filter((line) => line.startsWith("--- "))).toEqual([
+    "--- body.messages[1] (live only)\tderived",
+    "--- body.messages[3].content[0].is_error (step 2, action call_1)\tderived",
+  ]);
+  expect(remainder.gaps).toEqual([
+    {
+      kind: "messages",
+      note: "derived differs from live at body.messages[1], body.messages[3].content[0].is_error",
+    },
+  ]);
 });
 
 test("a message the provider gave a harness role (chat's system, responses' developer) takes a system step, never the user's", () => {

@@ -32,7 +32,7 @@ export interface Pairing<T> {
 }
 
 /** An item the common subsequence left out, at its place in its own order and in the gap it falls in. */
-interface Spare<T> {
+export interface Spare<T> {
   readonly at: number;
   readonly gap: number;
   readonly item: T;
@@ -46,7 +46,7 @@ interface Candidate {
 }
 
 /** The common subsequence's pairs in the live order, every live item outside it extra for now, and the spares of each side. */
-interface Subsequence<T> {
+export interface Subsequence<T> {
   readonly pairs: Pair<T>[];
   readonly spareReference: readonly Spare<T>[];
   readonly spareLive: readonly Spare<T>[];
@@ -77,9 +77,12 @@ function byScore(a: Candidate, b: Candidate): number {
   return a.live - b.live || a.reference - b.reference;
 }
 
-// The longest common subsequence under `same`, paired by position; what each side holds outside it is spare, in
-// the gap it falls in: before the first anchor, between two, or after the last.
-function subsequence<T>(
+/**
+ * The longest common subsequence under `same`, paired by position; what each side holds outside it is spare, in
+ * the gap it falls in: before the first anchor, between two, or after the last. The check's remainder reads the
+ * spares of each gap by position (lists.ts); the scored assignment below is this module's own.
+ */
+export function subsequence<T>(
   reference: readonly T[],
   live: readonly T[],
   same: (reference: T, live: T) => boolean,

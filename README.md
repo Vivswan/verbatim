@@ -172,7 +172,13 @@ A live message takes the first derived message these rules give it, in sequence:
 
 System blocks pair by sequence by their texts alone: the same, else the closest in the gap, and nothing with nothing in common. Nothing stands against a block. Where the plug-in cannot build the derived request, a notice says so and every message maps by its call ids and the order.
 
-`request --check` runs the derived and the live request and prints what differs between them on the wire, each leaf named from the live request's root (`body.<path>` for the body, `headers.<name>`, `query`), a difference inside an aligned message headed by the step it came from, one outside any (a message only the live request holds, a header) by its path alone:
+`request --check` runs the derived and the live request and prints what differs between them on the wire, each leaf named from the live request's root (`body.<path>` for the body, `headers.<name>`, `query`). What heads a leaf:
+
+- a difference inside an aligned message: the step it came from
+- a header or the query: its path alone
+- an item one request's list alone holds (a message, a tool): its index on that side and that side's label, `live only` or `derived only`, with the step where the derived request holds it
+
+The report's shape:
 
 ```text
 --- body.messages[2].content[0].content (step 2, action call_1)	derived

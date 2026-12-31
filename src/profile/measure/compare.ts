@@ -43,6 +43,7 @@ import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { Gap, LiveRequest } from "../store/records.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "./diff.ts";
+import { listLeaves } from "./lists.ts";
 import { type Pair, pairBySequence, type Score } from "./pair.ts";
 import {
   agrees,
@@ -280,22 +281,18 @@ function wireOf(head: Head, body: JsonValue): JsonObject {
   return { query: head.query, headers: head.headers, [BODY]: body };
 }
 
-// One gap per kind.
+// One gap per kind, the kinds in the order the leaves meet them.
 function gapsOf(entries: readonly DiffEntry[]): Gap[] {
-  const byKind = new Map<string, string[]>();
-  for (const entry of entries) {
-    const kind = wireKind(entry.keys);
-    const paths = byKind.get(kind) ?? [];
-    paths.push(entry.path);
-    byKind.set(kind, paths);
-  }
+  return [...Map.groupBy(entries, (entry) => wireKind(entry.keys))].map(([kind, group]) => {
+    const paths = group.map((entry) => entry.path);
 
-  return [...byKind].map(([kind, paths]) => ({
-    kind,
-    note: `derived differs from live at ${paths.slice(0, PATHS_SHOWN).join(", ")}${
-      paths.length > PATHS_SHOWN ? ` and ${paths.length - PATHS_SHOWN} more` : ""
-    }`,
-  }));
+    return {
+      kind,
+      note: `derived differs from live at ${paths.slice(0, PATHS_SHOWN).join(", ")}${
+        paths.length > PATHS_SHOWN ? ` and ${paths.length - PATHS_SHOWN} more` : ""
+      }`,
+    };
+  });
 }
 
 /** An origin as a report or a map prints it. */
@@ -686,6 +683,15 @@ function placeAt(alignment: Alignment, site: WireSite): string | undefined {
   return named(alignment.messages[site.message]);
 }
 
+// The label of the side that alone holds a list item (its last key an index); none for a key or a leaf both hold.
+function onlyItemOn(entry: DiffEntry): string | undefined {
+  if (typeof entry.keys.at(-1) !== "number") return undefined;
+  if (entry.before === undefined) return LABELS.after;
+  if (entry.after === undefined) return LABELS.before;
+
+  return undefined;
+}
+
 /**
  * Compare a filled derived request with what the harness sent, on the wire: its head as the recorder kept it, its
  * body as the bytes spell it.
@@ -714,16 +720,28 @@ export function compareRequests(
   const system = rendered(alignedSystem(seen, live.request, prompt), dialect);
   if (typeof system === "string") return refused(system, wire, liveWire);
 
-  const differing = structuralDiff(wireOf(derived, system), wireOf(live.request, liveWire));
-  const owned = ownedVariation(unstable, differing);
-  const entries = differing.filter((entry) => !owned(entry));
+  const leaves = listLeaves(
+    structuralDiff(wireOf(derived, system), wireOf(live.request, liveWire)),
+  );
+  const owned = ownedVariation(unstable, leaves);
+  const kept = leaves.filter((leaf) => !owned(leaf));
+  // The entries keep the diff's own shape; the derived coordinates each leaf is placed at ride beside them.
+  const placedEntries = kept.map(({ site, ...entry }) => [entry, site] as const);
+  const entries = placedEntries.map(([entry]) => entry);
+  const coordinatesOf = new Map(placedEntries);
   const siteOf = dialect.sites(derived);
-  // A head's leaf stands behind no step; a body's is placed by its path under the body.
+  // A head's leaf stands behind no step, nor does an item only the live list holds, which has no derived
+  // coordinates; a body's leaf is placed by its derived coordinates, a key of the live side alone at the object
+  // that holds it. An item one list alone holds says so after its place.
   const placeOf = (entry: DiffEntry): string | undefined => {
-    const [root, ...keys] = entry.keys;
+    const [root, ...keys] = coordinatesOf.get(entry) ?? [];
+    const side = onlyItemOn(entry);
     const site = root === BODY ? siteOf(keys) : undefined;
+    const place = site === undefined ? undefined : placeAt(alignment, site);
+    const notes = [place, side === undefined ? undefined : `${side} only`];
+    const shown = notes.filter((note): note is string => note !== undefined);
 
-    return site === undefined ? undefined : placeAt(alignment, site);
+    return shown.length === 0 ? undefined : shown.join(", ");
   };
 
   return {
