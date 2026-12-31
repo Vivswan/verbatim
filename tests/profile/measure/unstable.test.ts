@@ -13,7 +13,7 @@ import {
   UUID_PATTERN,
   variations,
 } from "../../../src/profile/measure/unstable.ts";
-import type { Variation } from "../../../src/profile/store/records.ts";
+import { vary } from "../../helpers/profile/variation.ts";
 
 const SPANS: readonly [name: string, first: string, second: string, spans: [number, number][]][] = [
   ["identical runs", "same text", "same text", []],
@@ -99,13 +99,6 @@ const RULES = [
   TIMESTAMP,
 ];
 const STAMPED = "at 2026-03-04T09:00:07.000Z the run";
-
-function vary(first: string, second: string): Variation {
-  const [pair] = variations(first, second);
-  if (pair === undefined) throw new Error("the two texts do not differ");
-
-  return { first: { text: first, span: pair.first }, second: { text: second, span: pair.second } };
-}
 
 // A rule owns a place only when its match holds the span on both sides: the word diff cuts a span out of a
 // timestamp at its punctuation, so the token around it is named with its extent; an earlier rule wins; text
