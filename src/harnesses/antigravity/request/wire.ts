@@ -544,8 +544,9 @@ function goMarshaled(wellFormed: JsonObject): string {
   // for embedding JSON in its own HTML, a contract that follows its rendering. This pass follows Go's encode.go.
   // The guard is the fence's live-versus-derived comparison in the profile build, repeated by the nightly at
   // `latest` before each pin bump:
-  //   key order  observed today
-  //   escapes    once a probe tool argument carries one of the five characters; none does
+  //   escapes     the probe's `run_command` summary carries the five characters, so every build reads them all
+  //   key order   the writer's suite authors `edit_file` keys unsorted, so a dropped sort shows
+  //   comparator  past ASCII it is the derive test's (U+FF5E before U+1F600)
   return text.replace(
     GO_ESCAPED,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,

@@ -41,7 +41,11 @@ const FRESH: ProbeSuite = {
       tool_calls: [
         {
           name: "run_command",
-          arguments: { CommandLine: "echo probe-shell", toolSummary: "echo", WaitMsBeforeAsync: 0 },
+          arguments: {
+            CommandLine: "echo probe-shell",
+            toolSummary: "echo <probe> & \u2028\u2029",
+            WaitMsBeforeAsync: 0,
+          },
           expect: { result_contains: "probe-shell" },
         },
       ],
