@@ -15,6 +15,7 @@ import {
   type JsonValue,
   ownValue,
 } from "../../../shared/json.ts";
+import { CODEX_VERSION } from "../harness/records.ts";
 
 // The wording Codex ships for the catalog items (`ResolvedIncrementalToolMessages::new` in
 // `prompts/src/model_messages/incremental_tools.rs`); no entry of the bundled catalog overrides it at 0.180.0.
@@ -205,7 +206,7 @@ function checkedCurrent(
   }
   if (exec !== undefined && expected.kind !== "exec") {
     throw new Error(
-      "the profile's own catalog snapshot is the flat map where the granular exec mode records the exec entries beside it (`WithExec`, 0.180.0), so the profile predates the pinned version; rebuild it",
+      `the profile's own catalog snapshot is the flat map where the granular exec mode records the exec entries beside it (\`WithExec\`, ${CODEX_VERSION}), so the profile predates the pinned version; rebuild it`,
     );
   }
 

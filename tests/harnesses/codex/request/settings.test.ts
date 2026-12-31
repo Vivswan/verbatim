@@ -10,6 +10,7 @@ import { omit, pick } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
+import { CODEX_VERSION } from "../../../../src/harnesses/codex/harness/records.ts";
 import type { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
@@ -861,7 +862,7 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       'profile = "p"\n',
-      'sets profile = "p"; Codex 0.180.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent',
+      `sets profile = "p"; Codex ${CODEX_VERSION} refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
     ],
     [
       'instructions = "Be brief."\n',

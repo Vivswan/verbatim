@@ -15,6 +15,7 @@ import { valueAt } from "../../contract/paths.ts";
 import type { HomePath, HomeRoot, Roots, Turn } from "../../contract/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
+  CODEX_VERSION,
   COMPACTION_TURN_TEXT,
   type ContextLine,
   type StepExtension,
@@ -1640,7 +1641,7 @@ function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
   const table = config.table ?? {};
   if (table[PROFILE_KEY] !== undefined) {
     throw new Error(
-      `${config.path} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex 0.180.0 refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
+      `${config.path} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex ${CODEX_VERSION} refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
     );
   }
 

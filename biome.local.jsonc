@@ -59,8 +59,6 @@
         "src/harnesses/**",
         "!src/harnesses/*/harness/lines.ts",
         "!src/harnesses/claude-code/launch/suite.ts",
-        "!src/harnesses/codex/request/settings.ts",
-        "!src/harnesses/codex/resumed/catalog.ts",
         "!src/harnesses/opencode/harness/records.ts",
         "!src/harnesses/opencode/session/read.ts",
         "!src/harnesses/opencode/walk/walk.ts"
