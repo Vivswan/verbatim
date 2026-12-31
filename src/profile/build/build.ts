@@ -1252,9 +1252,9 @@ function unique<T extends UnverifiedGap>(gaps: readonly T[]): T[] {
   return uniqWith(gaps, isEqual);
 }
 
-// The session the turn derives from: reduced through the store's one drop, as the CLI's request is (codex drops
-// a stepless document's model name, the slot the build fills asking for it); as given where the store cannot
-// write the session at all (claude-code's walk takes no session without a step, and the probe's first turn starts
+// The session the turn derives from: reduced through the store's one drop, as the CLI's request is (a store that
+// drops a stepless document's model name, the slot the build fills asking for it); as given where the store cannot
+// write the session at all (a store whose walk takes no session without a step, and the probe's first turn starts
 // from one), the derive judging it by its own rules.
 async function reducedForDerive(
   plugin: Plugin,
