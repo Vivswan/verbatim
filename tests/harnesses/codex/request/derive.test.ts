@@ -48,14 +48,13 @@ import {
   type MeasuredFields,
   markLive,
   rendererOf,
-  undeclaredSiteGap,
-  undeclaredSites,
 } from "../../../../src/profile/measure/slots.ts";
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { censusNotes } from "../../../helpers/profile/census.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
@@ -1243,12 +1242,29 @@ test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON
   ).toBe('{"model":"a\\"b\\\\c"}');
 });
 
-// The clock tool's two sentences name UTC whatever the zone (tools/handlers/current_time.rs at the tag): its
-// description, and its output property's as a comment of the TypeScript declaration, both under `clock__curr_time`
-// inside the `exec` tool's description where the tools ride as an input item (measured under gpt-6.3-astra). On a
-// root whose zone is named `UTC` the timezone slot's value is a word of each: the plug-in's prose, which the census
-// passes over through the registered harness; a sentence moved past its pattern, or another tool's, is listed, and
-// `Etc/UTC`, the container image's zone, is no word of either (GAPS `timezone`).
+// The fill names a missing value by the plug-in's rules: the zone rule's words (the root's link and file), not the
+// shared rule's, which names TZ, a variable Codex never reads.
+test("a profile marking the zone, derived with no zone value, is refused in the zone rule's words", () => {
+  const prompt = {
+    ...PROFILE.prompt,
+    text: `${PROFILE.prompt.text}<timezone>{timezone}</timezone>`,
+  };
+
+  expect(() =>
+    deriveRequest(
+      fresh(),
+      { ...PROFILE, prompt },
+      { type: "user", text: "Next." },
+      PLACEMENT,
+      RECORDED,
+    ),
+  ).toThrow("no value for the timezone slot: the IANA zone the root names, as Codex reads it");
+});
+
+// The clock tool's two sentences name UTC whatever the zone (tools/handlers/current_time.rs at the tag), both under
+// `clock__curr_time` inside the `exec` tool's description where the tools ride as an input item (gpt-6.3-astra), so
+// on a root whose zone is named `UTC` the slot's value is a word of each: the plug-in's prose, passed over through
+// the registered harness; a sentence moved past its pattern, or another tool's, is listed (GAPS `timezone`).
 test("the clock tool's two sentences are prose: a zone of UTC lists no undeclared site at them, a moved or another tool's sentence lists it, and Etc/UTC is no word of them", () => {
   const render = rendererOf(harness);
   const environment =
@@ -1289,17 +1305,8 @@ test("the clock tool's two sentences are prose: a zone of UTC lists no undeclare
         process: null,
       },
     };
-    const values = {
-      prompt: { timezone },
-      turn: { timezone },
-      compact: { timezone },
-      members: {},
-      process: { timezone },
-    };
 
-    return undeclaredSites(marked, values, render, undefined, prose).map(
-      (site) => undeclaredSiteGap(site).note,
-    );
+    return censusNotes(marked, { timezone }, render, prose);
   };
   const clock = "Return the current time in UTC.";
   const listed = ['timezone "UTC" at request.turn.body.input[*].tools[*].tools[*].description'];

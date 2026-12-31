@@ -49,6 +49,7 @@ import { memberNameOf } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
 import { scratchRepositories } from "../../helpers/host/git.ts";
+import { censusNotes, markingOf } from "../../helpers/profile/census.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 /** A live request of `body` under no query and `headers`, none by default. */
@@ -481,30 +482,57 @@ test("a slot key with no value is no slot: nothing is matched and nothing throws
 });
 
 // Codex prints `<timezone></timezone>` for a root whose /etc/timezone is empty (GAPS codex `timezone`): the zone is
-// the empty string, a value, not an absent one. slotValues keeps it, the finder has nothing to mark for it, the
-// census lists nothing for it, and the fill renders the marker as nothing, so a profile built where a zone is
-// named derives the element empty on such a root; a spelling rendered empty is left out the same way.
-test("an empty slot value stands: kept by slotValues, marked nowhere, listed nowhere, and filled as nothing, raw or rendered", () => {
+// the empty string, a value, not an absent one. slotValues keeps it; the finder marks it where the site's `before`
+// ends, so a profile built on such a root fills a later zone (left unmarked, it froze the empty element into every
+// later derive) and one built under a zone fills it empty there; the census lists nothing for it; at a leaf the
+// site names alone an empty leaf is the value whole; a bare empty spelling stands nowhere and marks nothing.
+test("an empty slot value stands: kept by slotValues, marked after its site's before or as an empty leaf, listed nowhere, filled as nothing, and filled by a later zone", () => {
   const empty: SlotRule = { kind: "name", note: "an empty zone", value: () => "" };
+  const render = rendererOf(codex);
+  const element = "<environment_context>\n  <timezone></timezone>\n</environment_context>";
+  const marked = findSlots(element, { timezone: "" }, render);
 
   expect(slotValues(INPUTS, { ...SLOT_RULES, timezone: empty }).timezone).toBe("");
-  expect(findSlots("abc", { cwd: "" })).toEqual({ text: "abc", slots: [] });
-  expect(findSlots("<timezone></timezone>", { timezone: "" })).toEqual({
-    text: "<timezone></timezone>",
-    slots: [],
+  expect(marked).toEqual({
+    text: "<environment_context>\n  <timezone>{timezone}</timezone>\n</environment_context>",
+    slots: ["timezone"],
   });
-  expect(notes(planted("", { timezone: "" }), { timezone: "" }, MODEL_ONLY)).toEqual([]);
+  expect(fillSlots(marked, { timezone: "Europe/Paris" }, render)).toBe(
+    element.replace("<timezone>", "<timezone>Europe/Paris"),
+  );
+  expect(fillSlots(marked, { timezone: "" }, render)).toBe(element);
+  expect(censusNotes(planted("", { timezone: "" }), { timezone: "" }, render)).toEqual([]);
+  expect(markLive(live({ model: "" }), { model: "" }, MODEL_ONLY, ["turn"])).toEqual(
+    live({ model: "{model}" }),
+  );
+  // One empty match per start: two spellings rendered empty after one tag mark once, and fill once.
+  const twice: Spelling = (_name, value) => [
+    { before: "<t>", text: value, form: "a" },
+    { before: "<t>", text: value, form: "b" },
+  ];
+  expect(findSlots("<t></t>", { timezone: "" }, twice)).toEqual({
+    text: "<t>{timezone:a}</t>",
+    slots: ["timezone"],
+  });
   expect(
-    fillSlots({ text: "<timezone>{timezone}</timezone>", slots: ["timezone"] }, { timezone: "" }),
-  ).toBe("<timezone></timezone>");
+    fillSlots({ text: "<t>{timezone:a}</t>", slots: ["timezone"] }, { timezone: "UTC" }, twice),
+  ).toBe("<t>UTC</t>");
+  // None right where a kept value ends: a workspace path spelling the tag holds the empty zone's `before`.
+  const heading = "# AGENTS.md instructions for /tmp/<timezone>";
+  const marked2 = findSlots(heading, { cwd: "/tmp/<timezone>", timezone: "" }, render);
+  expect(marked2).toEqual({ text: "# AGENTS.md instructions for {cwd}", slots: ["cwd"] });
+  expect(fillSlots(marked2, { cwd: "/work", timezone: "Europe/Paris" }, render)).toBe(
+    "# AGENTS.md instructions for /work",
+  );
+  expect(findSlots("abc", { cwd: "" })).toEqual({ text: "abc", slots: [] });
+  expect(
+    findSlots("day 2026-12-27", { date: "2026-12-27" }, () => [{ before: "", text: "" }]),
+  ).toEqual({ text: "day 2026-12-27", slots: [] });
   expect(
     fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => [
       { before: "", text: "" },
     ]),
   ).toBe("");
-  expect(
-    findSlots("day 2026-12-27", { date: "2026-12-27" }, () => [{ before: "", text: "" }]),
-  ).toEqual({ text: "day 2026-12-27", slots: [] });
 });
 
 test("a value that contains a marker is not filled again", () => {
@@ -690,16 +718,6 @@ const CONTROL_MODEL = "probe-model-7";
 /** A plug-in's declaration of where it prints a slot, one site at least. */
 type Spelling = Harness["slotSite"];
 
-// One set of values for every measured field, as a build whose calls share a placement and a day has.
-function both(values: SlotValues): MarkingValues {
-  return { prompt: values, turn: values, compact: values, members: {}, process: values };
-}
-
-// The stored rows of a census: the slot, its spelling, and the leaf, as the profile keeps them.
-function notes(marked: MeasuredFields, values: SlotValues, render: SlotRenderer): string[] {
-  return undeclaredSites(marked, both(values), render).map((site) => undeclaredSiteGap(site).note);
-}
-
 function planted(prompt: string, turn: JsonObject): MeasuredFields {
   return {
     prompt: { text: prompt, slots: [], unstable: [] },
@@ -830,8 +848,8 @@ test("undeclaredSites lists a name value spelled where no site is declared, once
     ...raw.request.turn,
     body: { ...raw.request.turn.body, model: "{model}" },
   });
-  expect(undeclaredSites(listed, both({ model: "model" }), declared)).toEqual([]);
-  expect(undeclaredSites(listed, both(values), declared)).toEqual([
+  expect(undeclaredSites(listed, markingOf({ model: "model" }), declared)).toEqual([]);
+  expect(undeclaredSites(listed, markingOf(values), declared)).toEqual([
     {
       name: "model",
       spelling: "example",
@@ -861,7 +879,7 @@ test("undeclaredSites lists a name value spelled where no site is declared, once
       wire: undefined,
     },
   ]);
-  expect(notes(listed, values, declared)).toEqual([
+  expect(censusNotes(listed, values, declared)).toEqual([
     'model "example" at prompt.text',
     'model "example" at request.turn.body.messages[*].content',
     'model "example" at tools[*].description',
@@ -893,7 +911,7 @@ test("the census reads the harness's own text: a model string equal to a neutral
     },
   };
   const rows = (model: string, sessionId: string): string[] =>
-    undeclaredSites(markMeasured(raw, { model }, declared), both({ model }), declared, {
+    undeclaredSites(markMeasured(raw, { model }, declared), markingOf({ model }), declared, {
       prompt: [],
       leaves: [],
       sessions: { turn: sessionId, compact: null, members: {}, process: null },
@@ -927,7 +945,7 @@ test("the census names a process request's row as the process request's", () => 
   );
   const rows = undeclaredSites(
     fixed,
-    { ...both({ model: "probe" }), process: { model: "probe" } },
+    { ...markingOf({ model: "probe" }), process: { model: "probe" } },
     declared,
   );
 
@@ -956,7 +974,7 @@ test("the census refuses a member without a name", () => {
   };
 
   expect(() =>
-    undeclaredSites(nameless, { ...both({ model: "probe" }), members: {} }, MODEL_ONLY),
+    undeclaredSites(nameless, { ...markingOf({ model: "probe" }), members: {} }, MODEL_ONLY),
   ).toThrow("the profile's request.members names a member without a name");
 });
 
@@ -993,7 +1011,7 @@ test("the census reads a member's live request under the member's own values and
     undeclaredSites(
       marked(model),
       {
-        ...both({ model: "probe" }),
+        ...markingOf({ model: "probe" }),
         members: { [memberNameOf("echo", "the test's members")]: { model } },
       },
       declared,
@@ -1065,7 +1083,7 @@ test.each([
     const declared = MODEL_ONLY;
     const build = (token: string, leaves: readonly string[]): string[] => {
       const marked = markMeasured(planted("", { model, ...leaf(token) }), { model }, declared);
-      const sites = undeclaredSites(marked, both({ model }), declared, {
+      const sites = undeclaredSites(marked, markingOf({ model }), declared, {
         prompt: [],
         leaves,
         sessions: { turn: "", compact: null, members: {}, process: null },
@@ -1116,7 +1134,7 @@ test("the census reads each live body against the values that marked it: a compa
     'date "2026-01-02" at request.turn.body.system',
     'date "2026-01-03" at request.compact.body.system',
   ]);
-  expect(rows(both(turn))).toEqual(['date "2026-01-02" at request.turn.body.system']);
+  expect(rows(markingOf(turn))).toEqual(['date "2026-01-02" at request.turn.body.system']);
 });
 
 // A value's own edge that is no word character is a boundary itself: `# Environment` after `foo` and `claude[1m]`
@@ -1146,14 +1164,14 @@ test("a spelling inside one of the prompt's unstable spans is no site: the build
   const marked = markMeasured(planted(text, { model: "30" }), { model: "30" }, declared);
   const stamp = { start: text.indexOf("10:30:00"), end: text.indexOf("10:30:00") + 8 };
 
-  expect(notes(marked, { model: "30" }, declared)).toEqual(['model "30" at prompt.text']);
+  expect(censusNotes(marked, { model: "30" }, declared)).toEqual(['model "30" at prompt.text']);
   const varying = {
     prompt: [stamp],
     leaves: [],
     sessions: { turn: "", compact: null, members: {}, process: null },
   };
 
-  expect(undeclaredSites(marked, both({ model: "30" }), declared, varying)).toEqual([
+  expect(undeclaredSites(marked, markingOf({ model: "30" }), declared, varying)).toEqual([
     {
       name: "model",
       spelling: "30",
@@ -1165,7 +1183,7 @@ test("a spelling inside one of the prompt's unstable spans is no site: the build
   expect(
     undeclaredSites(
       markMeasured(planted("stamp 10:30:00 only", { model: "30" }), { model: "30" }, declared),
-      both({ model: "30" }),
+      markingOf({ model: "30" }),
       declared,
       varying,
     ),
@@ -1207,7 +1225,7 @@ test("claude-code declares the unknown-model sentence beside the named one: the 
         "# Environment\n\nYou are powered by the model {model:sentence}\n\nToday's date is 2026-01-02.",
     },
   ]);
-  expect(notes(marked, { model: "probe-model" }, render)).toEqual([]);
+  expect(censusNotes(marked, { model: "probe-model" }, render)).toEqual([]);
   expect(fillProfile(marked, { model: "other-model" }, render).request.turn.body.messages).toEqual(
     unknown("other-model").request.turn.body.messages,
   );
@@ -1223,7 +1241,7 @@ test("claude-code declares the unknown-model sentence beside the named one: the 
       content: "You are powered by the model named Fable 5.1. The exact model ID is {model}.",
     },
   ]);
-  expect(notes(display, { model: "claude-fable-5-1" }, render)).toEqual([]);
+  expect(censusNotes(display, { model: "claude-fable-5-1" }, render)).toEqual([]);
 
   const collision = markMeasured(named("named", "named"), { model: "named" }, render);
   expect(collision.request.turn.body.messages).toEqual([
@@ -1332,8 +1350,8 @@ test.each(LITERALS)(
 
     expect(underLiteral).toEqual(expected);
     expect(underControl).toEqual(expected);
-    expect(notes(underLiteral, { model: literal }, render)).toEqual([...undeclared]);
-    expect(undeclaredSites(underControl, both({ model: CONTROL_MODEL }), render)).toEqual([]);
+    expect(censusNotes(underLiteral, { model: literal }, render)).toEqual([...undeclared]);
+    expect(undeclaredSites(underControl, markingOf({ model: CONTROL_MODEL }), render)).toEqual([]);
   },
 );
 
@@ -1384,9 +1402,7 @@ test("the census passes over a name slot's spelling inside that slot's declared 
       MODEL_ONLY,
     );
   const rows = (marked: MeasuredFields, model: string, declared: SlotProse): string[] =>
-    undeclaredSites(marked, both({ model }), MODEL_ONLY, undefined, declared).map(
-      (site) => undeclaredSiteGap(site).note,
-    );
+    censusNotes(marked, { model }, MODEL_ONLY, declared);
   const listed = (model: string): string[] => [
     `model "${model}" at prompt.text`,
     `model "${model}" at request.turn.body.system[*].text`,

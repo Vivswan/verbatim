@@ -2,3 +2,4 @@
 tests/harnesses/claude-code/request/derive.test.ts # holds the attribution-strings case, whose expected text runs one line past the 256-column cap
 tests/harnesses/claude-code/store/boundary.test.ts # holds every claude-code store boundary case while the store folder sits at the layout's eight-name cap; the walk rules move under the piece they test in #180's regroup, which removes this entry
 src/harnesses/claude-code/request/derive.ts # composes one turn under both histories; the continuous pieces that stand alone moved to request/continuous.ts, the ones reading derive-local kinds (the turn inputs, the pieces, the task and budget rows) go with those kinds when they move out, which removes this entry
+tests/harnesses/codex/request/derive.test.ts # holds every codex derive case, the zone and clock cases over the cap by seven lines, while the request folder sits at the layout's eight-name cap; a regroup of the codex request tests removes this entry

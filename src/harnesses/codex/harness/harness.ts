@@ -4,8 +4,14 @@ import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
-import { zoneRule } from "../launch/zone.ts";
-import { deriveRequest, placementPaths, slotProse, slotSite } from "../request/derive.ts";
+import {
+  DECLARED_SLOTS,
+  deriveRequest,
+  OWN_SLOT_RULES,
+  placementPaths,
+  slotProse,
+  slotSite,
+} from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
@@ -36,10 +42,8 @@ export const harness: Harness = {
   // The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`), so a profile is built under
   // it; it compacts through the provider's route (`compact_remote_v2`), which the recorder cannot answer.
   providers: [{ id: OPENAI_PROVIDER, compaction: "remote" }],
-  // No git line, platform, or token budget in the environment context at this version (`environment.rs` writes
-  // none), so a literal `false`, `linux`, or a count in its prose is never marked as one.
-  slots: ["cwd", "home", "model", "date", "shell", "timezone"],
-  slotRules: { timezone: zoneRule },
+  slots: DECLARED_SLOTS,
+  slotRules: OWN_SLOT_RULES,
   slotProse,
   placementPaths,
   slotSite,

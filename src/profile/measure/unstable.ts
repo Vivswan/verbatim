@@ -226,10 +226,17 @@ export function variations(first: string, second: string): SpanPair[] {
   return joined(pairs).map((pair) => differing(pair, first, second));
 }
 
-// The match of `pattern` in `text` that holds `span` whole, when one does. A rule's pattern is a shared global
-// RegExp, and matchAll starts where a RegExp's lastIndex stands, so the search runs on a fresh copy.
+/**
+ * The matches of a global `pattern` in `text`, in order, on a fresh copy of the pattern: a rule's pattern is a
+ * shared RegExp, and matchAll starts where a RegExp's lastIndex stands.
+ */
+export function freshMatches(text: string, pattern: RegExp): IterableIterator<RegExpExecArray> {
+  return text.matchAll(new RegExp(pattern.source, pattern.flags));
+}
+
+// The match of `pattern` in `text` that holds `span` whole, when one does.
 function matchHolding(text: string, pattern: RegExp, span: Span): Span | undefined {
-  for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags))) {
+  for (const match of freshMatches(text, pattern)) {
     const start = match.index;
     const end = start + match[0].length;
     if (start <= span.start && span.end <= end) return { start, end };

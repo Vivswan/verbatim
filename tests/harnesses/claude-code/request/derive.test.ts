@@ -40,8 +40,6 @@ import {
   localDate,
   type MeasuredFields,
   rendererOf,
-  undeclaredSiteGap,
-  undeclaredSites,
 } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
@@ -65,6 +63,7 @@ import {
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
 import { scratchRepositories } from "../../../helpers/host/git.ts";
+import { censusNotes } from "../../../helpers/profile/census.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
@@ -1667,17 +1666,8 @@ test("the model-IDs listing is prose: a build under a listed string or a prefix 
         process: null,
       },
     };
-    const values = {
-      prompt: { model },
-      turn: { model },
-      compact: { model },
-      members: {},
-      process: { model },
-    };
 
-    return undeclaredSites(marked, values, render, undefined, prose).map(
-      (site) => undeclaredSiteGap(site).note,
-    );
+    return censusNotes(marked, { model }, render, prose);
   };
   const listed = (model: string): string[] => [
     `model "${model}" at prompt.text`,

@@ -13,7 +13,7 @@ The release gate's matrix builds each family's release string under the launcher
 - `model` the model id in the request and in the turn metadata
 - `date` today's date in the environment context
 - `shell` the shell the environment context names
-- `timezone` the IANA zone the environment context names, read as Codex reads it (`local_time_context` in `turn_context.rs`, the iana-time-zone crate): on Linux the `/etc/localtime` link's target past a zoneinfo prefix, else `/etc/timezone` (empty for an empty file, printed as `<timezone></timezone>`), else `Etc/UTC`, and never `TZ`
+- `timezone` the IANA zone the environment context names, read as Codex reads it (`local_time_context` in `turn_context.rs`, the iana-time-zone crate): on Linux the `/etc/localtime` link's target past a zoneinfo prefix, else `/etc/timezone` (empty for an empty file, printed as `<timezone></timezone>` and marked at the tag, so a later zone fills it), else `Etc/UTC`, and never `TZ`
   - so the zone is the root's: the image's (`Etc/UTC`) under the container fence whatever the host's, the host's under bwrap and unshare, and a derived request's is the host root's
   - the crate's OpenWrt route (`/etc/config/system`) is not read: a root naming its zone there alone reads `Etc/UTC` here where Codex prints the zone named
   - the clock tool's two sentences, `Return the current time in UTC.` and its output's `Current UTC time formatted as YYYY-MM-DD HH:MM:SS UTC.` (a comment of the declaration), name `UTC` whatever the zone; the `exec` tool's description lists them under `clock__curr_time` where the tools ride as an input item (`gpt-6.3-astra`)

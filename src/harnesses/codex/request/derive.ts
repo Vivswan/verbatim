@@ -36,7 +36,7 @@ import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import { type FilledProfile, fillProfile } from "../../../profile/measure/slots.ts";
+import { type FilledProfile, fillProfile, rulesOf } from "../../../profile/measure/slots.ts";
 import type {
   LiveRequest,
   Profile,
@@ -60,6 +60,7 @@ import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import { type ContextLine, type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
 import { launchedProvider } from "../launch/launch.ts";
+import { zoneRule } from "../launch/zone.ts";
 import {
   type CatalogUpdate,
   catalogUpdates,
@@ -178,6 +179,21 @@ const CLOCK_SENTENCES = [
 /** The harness's own prose a zone name is a word of: the clock tool's two sentences, which name UTC whatever the zone. */
 export const slotProse: SlotProse = { timezone: CLOCK_SENTENCES };
 
+// No git line, platform, or token budget in the environment context at this version (`environment.rs` writes
+// none), so a literal `false`, `linux`, or a count in its prose is never marked as one.
+/** The slots Codex prints in a request. */
+export const DECLARED_SLOTS: readonly SlotName[] = [
+  "cwd",
+  "home",
+  "model",
+  "date",
+  "shell",
+  "timezone",
+];
+
+/** The plug-in's own slot readings: the zone as Codex reads it from the root. */
+export const OWN_SLOT_RULES = { timezone: zoneRule } as const;
+
 // The form the turn metadata spells the model under: the string as Codex's ASCII JSON writes it.
 const JSON_FORM = "json";
 
@@ -194,6 +210,46 @@ export const INSTALLATION_FILE = "installation_id";
 
 /** The client metadata key whose string carries the turn's own ids, model, and start; the model slot's site inside it is declared by that key. */
 export const TURN_METADATA = "x-codex-turn-metadata";
+
+/**
+ * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
+ * the shell, the date, and the zone after their environment context tags; the workspace path XML-escaped inside
+ * the `<cwd>` and `<root>` tags (the escaped sites first, so a plain path marks those sites by their form too) and
+ * as it is wherever else it refers to it; the home as it is wherever it stands.
+ */
+export function slotSite(name: SlotName, value: string): SlotSites {
+  if (name === "model") {
+    return [
+      { at: "body.model", before: "", text: value },
+      {
+        at: `body.client_metadata.${TURN_METADATA}`,
+        before: '"model":"',
+        // The id as the metadata's ASCII JSON spells it, without the quotes `before` opens; measured on the binary
+        // for an accented, an astral, and a DEL character, the last kept raw.
+        text: asciiJson.stringify(value).slice(1, -1),
+        form: JSON_FORM,
+      },
+    ];
+  }
+  if (name === "shell" || name === "date" || name === "timezone") {
+    return [{ before: ENVIRONMENT_TAGS[name], text: value }];
+  }
+
+  const raw: SlotSite = { before: "", text: value };
+  if (name !== "cwd") return [raw];
+
+  const escaped = encodeEntities(value, { mode: "specialChars", level: "xml" });
+  const [cwd, root] = XML_PATH_TAGS;
+
+  return [
+    { before: cwd, text: escaped, form: XML_FORM },
+    { before: root, text: escaped, form: XML_FORM },
+    raw,
+  ];
+}
+
+// The rules the fill names a missing value by: the plug-in's own reading of the zone over the shared rule's.
+const RULES = rulesOf({ slots: DECLARED_SLOTS, slotSite, slotRules: OWN_SLOT_RULES });
 
 const ORIGINATOR_KEY = "originator";
 
@@ -1128,7 +1184,7 @@ function requestFill(
   const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
   const named = modelOf(document.trajectory) ?? readModel;
   const seed = slots.model ?? named ?? profile.model;
-  const filled = fillProfile(profile, { ...slots, model: seed }, slotSite);
+  const filled = fillProfile(profile, { ...slots, model: seed }, slotSite, RULES);
 
   return { profiles: { marked: profile, filled }, named };
 }
@@ -1274,43 +1330,6 @@ function originated(parsed: Request, input: readonly OriginatedItem[]): Request 
       ),
     ),
   });
-}
-
-/**
- * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
- * the shell, the date, and the zone after their environment context tags; the workspace path XML-escaped inside
- * the `<cwd>` and `<root>` tags (the escaped sites first, so a plain path marks those sites by their form too) and
- * as it is wherever else it refers to it; the home as it is wherever it stands.
- */
-export function slotSite(name: SlotName, value: string): SlotSites {
-  if (name === "model") {
-    return [
-      { at: "body.model", before: "", text: value },
-      {
-        at: `body.client_metadata.${TURN_METADATA}`,
-        before: '"model":"',
-        // The id as the metadata's ASCII JSON spells it, without the quotes `before` opens; measured on the binary
-        // for an accented, an astral, and a DEL character, the last kept raw.
-        text: asciiJson.stringify(value).slice(1, -1),
-        form: JSON_FORM,
-      },
-    ];
-  }
-  if (name === "shell" || name === "date" || name === "timezone") {
-    return [{ before: ENVIRONMENT_TAGS[name], text: value }];
-  }
-
-  const raw: SlotSite = { before: "", text: value };
-  if (name !== "cwd") return [raw];
-
-  const escaped = encodeEntities(value, { mode: "specialChars", level: "xml" });
-  const [cwd, root] = XML_PATH_TAGS;
-
-  return [
-    { before: cwd, text: escaped, form: XML_FORM },
-    { before: root, text: escaped, form: XML_FORM },
-    raw,
-  ];
 }
 
 /**

@@ -52,7 +52,13 @@ import {
   wireLeafPathOf,
 } from "../store/records.ts";
 import { pathOf } from "./diff.ts";
-import { leafMatcher, leafPattern, occurrences, sessionPlacements } from "./unstable.ts";
+import {
+  freshMatches,
+  leafMatcher,
+  leafPattern,
+  occurrences,
+  sessionPlacements,
+} from "./unstable.ts";
 
 /** The shared rule of every slot; the record's key type holds it complete, and its key order is the slots' order. */
 export const SLOT_RULES: SlotRules = {
@@ -506,30 +512,43 @@ function bounded(text: string, at: number, end: number): boolean {
   return (!word(at) || !word(at - 1)) && (!word(end - 1) || !word(end));
 }
 
+// Where an empty spelling stands, which no occurrence finds: right after each `before` the text prints, or as the
+// whole of an empty leaf where the site names the leaf alone. A harness prints `<timezone></timezone>` for a root
+// whose zone file is empty; marked there, a profile built on such a root fills a later zone instead of freezing the
+// empty element.
+function emptyStands(text: string, site: SlotSite): number[] {
+  if (site.before !== "")
+    return occurrences(text, site.before).map((at) => at + site.before.length);
+
+  return text === "" ? [0] : [];
+}
+
 // An occurrence at the slot's site: in the wire leaf the site names, where it names one; the spelling right after
-// the text the harness prints before it, and bounded. A word that spells the same elsewhere (`no` in prose, for a
-// git state printed as `no`) stays a word.
+// the text the harness prints before it, and bounded, or an empty spelling where it stands. A word that spells the
+// same elsewhere (`no` in prose, for a git state printed as `no`) stays a word.
 function siteMatches(text: string, placed: PlacedSite, leaf: string | undefined): SlotMatch[] {
   const { name, site, inLeaf } = placed;
   if (inLeaf !== undefined && (leaf === undefined || !inLeaf(leaf))) return [];
+
+  const form = site.form === undefined ? {} : { form: site.form };
+  if (site.text === "") {
+    return emptyStands(text, site).map((at) => ({ name, ...form, start: at, end: at }));
+  }
 
   const matches: SlotMatch[] = [];
   for (const at of occurrences(text, site.text)) {
     const end = at + site.text.length;
     if (text.endsWith(site.before, at) && bounded(text, at, end))
-      matches.push({
-        name,
-        ...(site.form === undefined ? {} : { form: site.form }),
-        start: at,
-        end,
-      });
+      matches.push({ name, ...form, start: at, end });
   }
 
   return matches;
 }
 
 // Earlier matches first, and at one start the longer value, so a home that prefixes the workspace loses to it;
-// a match inside one already taken is dropped, so no value is read inside another's marker.
+// a match inside one already taken is dropped, so no value is read inside another's marker. An empty match stands
+// where its `before` ends: one per start, and none right where a kept match ends, whose text then held the
+// `before` (a workspace path spelling `<timezone>`), so no marker is read off another value's text.
 function disjoint(matches: readonly SlotMatch[]): SlotMatch[] {
   const ordered = [...matches].sort((a, b) => a.start - b.start || b.end - a.end);
   const kept: SlotMatch[] = [];
@@ -537,6 +556,7 @@ function disjoint(matches: readonly SlotMatch[]): SlotMatch[] {
 
   for (const match of ordered) {
     if (match.start < taken) continue;
+    if (match.start === match.end && match.start === taken && kept.length > 0) continue;
     kept.push(match);
     taken = match.end;
   }
@@ -627,7 +647,7 @@ export function localDate(instant: Date = new Date(), zone: string = processZone
 /**
  * Every slot's value for a request, from `rules` (the shared ones, or a plug-in's through `rulesOf`); a slot whose
  * rule has no value is absent. An empty value stands: a zone file with nothing in it is a zone the harness prints as
- * an empty element, which the fill renders and the finder has nothing to mark for.
+ * an empty element, which the finder marks where its site's `before` ends and the fill renders.
  *
  * @throws {Error} a rule refuses, as a harness that cannot name a value it needs would
  */
@@ -640,12 +660,13 @@ export function slotValues(inputs: SlotInputs, rules: SlotRules = SLOT_RULES): S
   return Object.fromEntries(entries);
 }
 
-// The sites of the slots a request has values for, every spelling, the never-printed ones left out and an empty
-// spelling too, since nothing stands where it is printed; each wire-leaf test compiled once for the texts searched.
+// The sites of the slots a request has values for, every spelling, the never-printed ones left out and a bare empty
+// spelling too, which stands nowhere the finder can point at; each wire-leaf test compiled once for the texts
+// searched with it.
 function sitesOf(values: SlotValues, render: SlotRenderer): PlacedSite[] {
   return slotEntries(values).flatMap(([name, value]): PlacedSite[] =>
     render(name, value).flatMap((site) =>
-      site.text === ""
+      site.text === "" && isBare(site)
         ? []
         : [{ name, site, inLeaf: site.at === undefined ? undefined : leafMatcher([site.at]) }],
     ),
@@ -971,10 +992,9 @@ function around(text: string, start: number, end: number): string {
   return `${from > 0 ? "..." : ""}${text.slice(from, to)}${to < text.length ? "..." : ""}`;
 }
 
-// The spans of a global pattern's matches in a text. A pattern is a shared RegExp, and matchAll starts where its
-// lastIndex stands, so the search runs on a fresh copy.
+// The spans of a global pattern's matches in a text.
 function spansOf(text: string, pattern: RegExp): Span[] {
-  return [...text.matchAll(new RegExp(pattern.source, pattern.flags))].map((match) => ({
+  return [...freshMatches(text, pattern)].map((match) => ({
     start: match.index,
     end: match.index + match[0].length,
   }));
