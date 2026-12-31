@@ -71,7 +71,9 @@ import {
   fitsFragments,
   fragmentSlots,
   injectedOf,
+  insertAfter,
   responseBlocks,
+  resultBlock,
 } from "../store/parts.ts";
 import {
   callIdsOf,
@@ -152,24 +154,6 @@ interface Context {
 /** The writer's running state over one trajectory: the last row's time, for a row that brings none. */
 interface Chain {
   timestamp: string;
-}
-
-// `object` with `key` set to `value` right after `after`, in one pass over its entries; at the end when `after` is
-// absent, and never twice.
-function insertAfter(
-  object: Record<string, unknown>,
-  after: string,
-  key: string,
-  value: unknown,
-): Record<string, unknown> {
-  const entries = Object.entries(object).filter(([name]) => name !== key);
-  const at = entries.findIndex(([name]) => name === after);
-  const placed: [string, unknown][] =
-    at === -1
-      ? [...entries, [key, value]]
-      : [...entries.slice(0, at + 1), [key, value], ...entries.slice(at + 1)];
-
-  return Object.fromEntries(placed);
 }
 
 function exemplarOf(context: Context, kind: ExemplarKind): StoreRow {
@@ -566,27 +550,6 @@ function synthesizedAssistantRows(step: Step, context: Context, chain: Chain): S
     apiBlockIndex: index,
     requestedModel: modelOf(step, context),
   }));
-}
-
-/**
- * The tool_result block of `action`: the harness's own block minus its content as `template` where a record kept
- * one, `is_error` saying what the action says, present where the harness wrote it or where the action errored. An
- * empty output is spelled as the template did, an empty list where the block had one and no content where it had
- * none (GAPS several-block-result-row); a fresh result, with no template, spells it as an empty list.
- */
-export function resultBlock(action: Action, template: Block | undefined, blobs: Blobs): Block {
-  const output = action.output ?? [];
-  const base: Record<string, unknown> = template ?? {
-    tool_use_id: action.action_id,
-    type: "tool_result",
-  };
-  const errored = action.errored === true;
-  const withError = "is_error" in base || errored ? { ...base, is_error: errored } : base;
-  const named = { ...withError, tool_use_id: action.action_id };
-  if (output.length === 0 && template !== undefined && !("content" in template))
-    return named as unknown as Block;
-
-  return insertAfter(named, "type", "content", contentOfParts(output, [], blobs)) as Block;
 }
 
 // The harness keeps a tool's own result beside the block; a synthesized row keeps the result's text there.

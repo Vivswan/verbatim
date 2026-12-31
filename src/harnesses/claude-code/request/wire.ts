@@ -34,9 +34,8 @@ import {
   type RenderedRole,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
-import { resultBlock } from "../session/write.ts";
 import type { HashedMessage } from "../store/hash.ts";
-import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
+import { contentOfParts, injectedOf, responseBlocks, resultBlock } from "../store/parts.ts";
 import {
   isNoticeStep,
   noticeText,

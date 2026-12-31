@@ -372,6 +372,45 @@ export function responseBlocks(step: Step, blobs: Blobs): Block[] {
   return markedContent(step).map((part) => blockOfPart(part, actions, blobs));
 }
 
+/** `object` with `key` set to `value` right after `after`, at the end when `after` is absent, and never twice. */
+export function insertAfter(
+  object: Record<string, unknown>,
+  after: string,
+  key: string,
+  value: unknown,
+): Record<string, unknown> {
+  const entries = Object.entries(object).filter(([name]) => name !== key);
+  const at = entries.findIndex(([name]) => name === after);
+  const placed: [string, unknown][] =
+    at === -1
+      ? [...entries, [key, value]]
+      : [...entries.slice(0, at + 1), [key, value], ...entries.slice(at + 1)];
+
+  return Object.fromEntries(placed);
+}
+
+/**
+ * The tool_result block of `action`: the harness's own block minus its content as `template` where a record kept
+ * one, `is_error` saying what the action says, present where the harness wrote it or where the action errored.
+ *
+ * An empty output is spelled as the template did, an empty list where the block had one and no content where it
+ * had none (GAPS several-block-result-row). A fresh result, with no template, spells it as an empty list.
+ */
+export function resultBlock(action: Action, template: Block | undefined, blobs: Blobs): Block {
+  const output = action.output ?? [];
+  const base: Record<string, unknown> = template ?? {
+    tool_use_id: action.action_id,
+    type: "tool_result",
+  };
+  const errored = action.errored === true;
+  const withError = "is_error" in base || errored ? { ...base, is_error: errored } : base;
+  const named = { ...withError, tool_use_id: action.action_id };
+  if (output.length === 0 && template !== undefined && !("content" in template))
+    return named as unknown as Block;
+
+  return insertAfter(named, "type", "content", contentOfParts(output, [], blobs)) as Block;
+}
+
 /**
  * The head run of `tool_result` blocks of a user content opening with one: the results the reader folds into
  * their calls, the one shape of a result row; none for a string, or a content opening with another block.
