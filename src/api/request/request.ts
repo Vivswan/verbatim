@@ -1014,9 +1014,9 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
 
 /**
  * Both paths in the placement the live turn ran in, and what remains between them. The one live run measures no
- * variation of its own: the profile's unstable leaves, which the build's two runs measured, and the leaves the
- * plug-in's rules declare are where its grammar settles a differing message leaf; a leaf the plug-in declares the
- * launcher's own is set aside by class, named in the report and never counted.
+ * variation of its own: the profile's unstable leaves, which the build's two runs measured, are where the plug-in's
+ * grammar settles a differing leaf, the stamps the derive laid on a part settle a leaf a stamped rule declares, and
+ * a leaf the plug-in declares the launcher's own is set aside by class, named in the report and never counted.
  *
  * @throws as `request` with `live`
  */

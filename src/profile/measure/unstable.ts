@@ -10,7 +10,8 @@
 import { diffWordsWithSpace } from "diff";
 import { uniq, uniqBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
-import type { NamedSpan, Prompt, Span, UnstableNamer, Variation } from "../store/records.ts";
+import type { NamedSpan, Span } from "../../request/records.ts";
+import type { Prompt, UnstableNamer, Variation } from "../store/records.ts";
 import { type DiffEntry, pathOf } from "./diff.ts";
 
 /** A lowercase UUID whole, no hex digit running into it or out of it; a harness names its kind by what it ids. */
@@ -55,11 +56,25 @@ export interface SpanPair {
  * leaves (spelled as `unstable_leaves` spell a path, an index as `*`) the harness stamps the token into on every
  * run, which a build keeps unstable without waiting for its two runs to disagree there.
  */
-export interface UnstableRule {
+export interface GrammarRule {
   readonly pattern: RegExp;
   readonly kind: string;
   readonly leaves?: readonly string[];
 }
+
+/**
+ * A grammar rule whose declared leaves the derive stamps: it lays each stamp's span on the part it composes
+ * (`TextPart.stamps`), and a comparison against a live request owns a difference at such a leaf inside those spans
+ * alone, each holding a whole `token` on both sides, the grammar never asked there. The pattern serves the
+ * comparisons with no derived request: the build's two runs, and a stored profile against a rebuilt one.
+ */
+export interface StampedRule extends GrammarRule {
+  readonly leaves: readonly string[];
+  readonly token: RegExp;
+}
+
+/** A rule of a plug-in's grammar: by its pattern alone, or stamped by the derive at its declared leaves. */
+export type UnstableRule = GrammarRule | StampedRule;
 
 /** The text two or more texts share at their ends: what every one opens with, and what every one closes with. */
 export interface SharedEnds {
@@ -380,8 +395,8 @@ export function leafCoverage(
 /**
  * A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds among the rules, or, given
  * the wire path `at` of the leaf the variation sits in, among the rules declaring that leaf where any does; nothing
- * for a variation no rule holds. The rules' kinds beside it, and the leaves each declares under its kind and its
- * grammar, in rule order.
+ * for a variation no rule holds. The rules' kinds beside it, the leaves each declares under its kind and its
+ * grammar, in rule order, and the stamped rules' tokens by kind and leaves.
  */
 export function spanNamer(rules: readonly UnstableRule[]): UnstableNamer {
   const declaring = rules.map((rule) => ({ rule, matches: leafMatcher(rule.leaves ?? []) }));
@@ -391,13 +406,58 @@ export function spanNamer(rules: readonly UnstableRule[]): UnstableNamer {
     return spanAround(variation, owners.length === 0 ? rules : owners.map((entry) => entry.rule));
   };
   const leaves = rules.flatMap((rule) =>
-    (rule.leaves ?? []).map((path) => ({ path, kind: rule.kind, grammar: String(rule.pattern) })),
+    (rule.leaves ?? []).map((path) => ({
+      path,
+      kind: rule.kind,
+      grammar: String(rule.pattern),
+      ...("token" in rule ? { token: String(rule.token) } : {}),
+    })),
   );
+  const stamped = rules.filter((rule): rule is StampedRule => "token" in rule);
 
   return Object.assign(name, {
     kinds: rules.map((rule) => rule.kind),
-    leaves: uniqBy(leaves, (leaf) => `${leaf.grammar}\n${leaf.path}`),
+    leaves: uniqBy(leaves, (leaf) => `${leaf.grammar}\n${leaf.token ?? ""}\n${leaf.path}`),
+    tokenOf: (kind: string) => stamped.find((rule) => rule.kind === kind)?.token,
+    stampedLeaves: uniq(stamped.flatMap((rule) => rule.leaves)),
   });
+}
+
+/**
+ * Whether `live` differs from `derived` inside the derive's stamps alone: equal outside them, and inside each stamp
+ * a whole token of its kind on both sides, the live one read where the text before it ends, whatever its length.
+ * Nothing is held without a stamp, by a stamp of a kind no rule tokens, or by stamps out of order.
+ */
+export function heldByStamps(
+  derived: string,
+  live: string,
+  stamps: readonly NamedSpan[],
+  tokenOf: (kind: string) => RegExp | undefined,
+): boolean {
+  if (stamps.length === 0) return false;
+
+  let from = 0;
+  let at = 0;
+  for (const stamp of stamps) {
+    const token = tokenOf(stamp.kind);
+    if (token === undefined || stamp.start < from || stamp.end < stamp.start) return false;
+    if (stamp.end > derived.length) return false;
+    const between = derived.slice(from, stamp.start);
+    if (!live.startsWith(between, at)) return false;
+    at += between.length;
+    const flags = token.flags.replaceAll("g", "").replaceAll("y", "");
+    if (!new RegExp(`^(?:${token.source})$`, flags).test(derived.slice(stamp.start, stamp.end))) {
+      return false;
+    }
+    const ahead = new RegExp(token.source, `${flags}y`);
+    ahead.lastIndex = at;
+    const held = ahead.exec(live);
+    if (held === null) return false;
+    at += held[0].length;
+    from = stamp.end;
+  }
+
+  return derived.slice(from) === live.slice(at);
 }
 
 /** The wire leaves a plug-in's rules declare, by path, each once in rule order: what every comparison reads beside the leaves a build measured. */
@@ -474,15 +534,19 @@ export function grammarOwned(entry: DiffEntry, namer: SpanNamer, at?: string): b
  * Whether a differing leaf, among `entries` (the whole diff), is the harness's own variation: the grammar's own
  * at a path the runs showed vary, or at one the grammar's rules declare, which its declaring rules alone own. A
  * number varies as the harness's own only in a record whose text the harness also varied (the id minted beside a
- * fresh item's creation time); a record's number that changes alone is drift, a stored stamp rewritten.
+ * fresh item's creation time); a record's number that changes alone is drift, a stored stamp rewritten. A leaf a
+ * stamped rule declares is never the grammar's here: the derive's stamps settle it (`compareRequests`).
  */
 export function ownedVariation(
   unstable: UnstableLeaves,
   entries: readonly DiffEntry[],
 ): (entry: DiffEntry) => boolean {
   const matchesLeaf = leafMatcher([...unstable.paths, ...declaredPaths(unstable.namer)]);
+  const atStamped = leafMatcher(unstable.namer.unstableSpan.stampedLeaves);
   const ownedText = (entry: DiffEntry): boolean =>
-    matchesLeaf(entry.path) && grammarOwned(entry, unstable.namer, entry.path);
+    !atStamped(entry.path) &&
+    matchesLeaf(entry.path) &&
+    grammarOwned(entry, unstable.namer, entry.path);
   const minted = new Set(
     entries.filter((entry) => typeof entry.before === "string" && ownedText(entry)).map(recordOf),
   );

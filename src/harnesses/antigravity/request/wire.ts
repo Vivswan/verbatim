@@ -12,6 +12,7 @@ import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { parseTimestamp, textOf } from "../../../atif/document/util.ts";
+import { ISO_TIMESTAMP } from "../../../profile/measure/unstable.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import {
   callsOrigin,
@@ -21,12 +22,12 @@ import {
   type ToolCallPart,
   withExtras,
 } from "../../../request/records.ts";
+import { joinedText, type StampedText, stampedPart, stampedText } from "../../../request/util.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import { fieldPath } from "../../contract/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk.ts";
 import {
-  type CapturedRequest,
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
   STEP_STATUS,
@@ -69,6 +70,9 @@ const LOCAL_TIME_LABEL = "The current local time is: ";
 const NOTICE_TIME_LABEL = "[Message] timestamp=";
 const SUMMARY_TIME_LABEL = "This summary was generated at ";
 
+// The kind the clock's stamps carry: the grammar's own for an ISO 8601 time.
+const CLOCK_KIND = ISO_TIMESTAMP.kind;
+
 // The fixed text around those places: the request's close and the metadata block's opening before the time line,
 // the system message's opening and close around the notice, and the notice's sender after its time.
 const USER_REQUEST_CLOSE = "</USER_REQUEST>";
@@ -78,20 +82,26 @@ const SYSTEM_MESSAGE_CLOSE = "\n</SYSTEM_MESSAGE>";
 const NOTICE_SENDER = " sender=system priority=MESSAGE_PRIORITY_LOW content=";
 
 /**
- * The three places agy's clock stands, each between the fixed text of its message: a user turn's local time line
- * after the request's close, the restart notice inside its system message, a context summary's generation line
- * under the summary's head. The unstable grammar holds a clock inside one of these alone; the same label in a tool's
- * output or in the user's own text is content.
+ * The three places agy's clock stands, each between the fixed text of its message and framed by it: a user turn's
+ * local time line after the request's last close, the restart notice as the whole of its system message, a context
+ * summary's generation line at the summary's head. The writers lay each stamp's span on the part (`stamps`); the
+ * unstable grammar reads these places where no derived request stands.
  */
 export const CLOCK_PLACES: Record<"turn" | "notice" | "summary", ClockPlace> = {
-  turn: { before: `${USER_REQUEST_CLOSE}${METADATA_OPEN}${LOCAL_TIME_LABEL}`, after: ".\n" },
+  turn: {
+    before: `${USER_REQUEST_CLOSE}${METADATA_OPEN}${LOCAL_TIME_LABEL}`,
+    after: ".\n",
+    frame: { kind: "afterLastClose", close: USER_REQUEST_CLOSE },
+  },
   notice: {
     before: `${SYSTEM_MESSAGE_PREAMBLE}${SYSTEM_MESSAGE_OPEN}${NOTICE_TIME_LABEL}`,
     after: `${NOTICE_SENDER}${RESUME_NOTICE}${SYSTEM_MESSAGE_CLOSE}`,
+    frame: { kind: "message" },
   },
   summary: {
     before: `${CONTEXT_SUMMARY_HEAD}${SUMMARY_TIME_LABEL}`,
     after: `.\n\n${CONTEXT_SUMMARY_REQUESTS}`,
+    frame: { kind: "head" },
   },
 };
 
@@ -116,10 +126,22 @@ const SLASH_COMMAND_ITEM = "slash_command";
 // What Go's encoding/json escapes beyond JSON's own set: the HTML characters, and the two line separators.
 const GO_ESCAPED = /[<>&\u2028\u2029]/g;
 
-/** The fixed text on either side of a clock stamp, as agy lays out the message that carries it. */
+/**
+ * Where a clock's place sits in its message: `message`, the message is the place's text and the stamp alone; `head`,
+ * the message opens with the place; `afterLastClose`, the place follows the frame's close that no later close
+ * follows, since the user's text sits inside the frame and a close pasted into that text is followed by the frame's
+ * own.
+ */
+export type ClockFrame =
+  | { readonly kind: "message" }
+  | { readonly kind: "head" }
+  | { readonly kind: "afterLastClose"; readonly close: string };
+
+/** The fixed text on either side of a clock stamp, as agy lays out the message that carries it, and where it sits. */
 export interface ClockPlace {
   readonly before: string;
   readonly after: string;
+  readonly frame: ClockFrame;
 }
 
 /** What agy puts beside a replayed call, as the profile's own replayed messages show it: on the first call of a message, and on the calls after it. */
@@ -265,14 +287,17 @@ export function userRequest(
   text: string,
   time: Date | undefined,
   mentions: readonly string[],
-): string {
+): StampedText {
   const request = `<USER_REQUEST>\n${text}\n${USER_REQUEST_CLOSE}`;
-  if (time === undefined && mentions.length === 0) return request;
+  if (time === undefined && mentions.length === 0) return joinedText(request);
 
-  const clock = time === undefined ? "" : `${LOCAL_TIME_LABEL}${localTime(time)}.\n`;
+  const clock =
+    time === undefined
+      ? ""
+      : joinedText(LOCAL_TIME_LABEL, stampedText(localTime(time), CLOCK_KIND), ".\n");
   const listed = mentions.length === 0 ? "" : `${MENTIONS_HEADER}${mentions.join("")}`;
 
-  return `${request}${METADATA_OPEN}${clock}${listed}</ADDITIONAL_METADATA>`;
+  return joinedText(request, METADATA_OPEN, clock, listed, "</ADDITIONAL_METADATA>");
 }
 
 // A scope item as agy lists it: a slash command alone is measured (`/name is a [Slash Command]:` and its
@@ -470,30 +495,43 @@ function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
   };
 }
 
-/** `text` wrapped as the system message agy injects into a user turn, its preamble before it. */
-export function systemMessage(text: string): string {
-  return `${SYSTEM_MESSAGE_PREAMBLE}${SYSTEM_MESSAGE_OPEN}${text}${SYSTEM_MESSAGE_CLOSE}`;
+/** `body` wrapped as the system message agy injects into a user turn, its preamble before it, the body's stamps kept. */
+export function systemMessage(body: string | StampedText): StampedText {
+  return joinedText(SYSTEM_MESSAGE_PREAMBLE, SYSTEM_MESSAGE_OPEN, body, SYSTEM_MESSAGE_CLOSE);
 }
 
-/** The restart notice agy sends on a resumed conversation, stamped with `time` in UTC seconds. */
-export function resumeNotice(time: Date): string {
-  return `${NOTICE_TIME_LABEL}${utcSeconds(time)}${NOTICE_SENDER}${RESUME_NOTICE}`;
-}
-
-// The block that stands in for everything before a compaction: when it was made, the user requests before it,
-// and the summary the model wrote.
-function contextSummary(step: Step, captured: readonly CapturedRequest[], time: Date): string {
-  const listed = captured.map((request, index) => `${index + 1}. ${request.text ?? ""}`).join("\n");
-
-  return (
-    `${CLOCK_PLACES.summary.before}${localTime(time)}${CLOCK_PLACES.summary.after}${listed}\n\n` +
-    `# Previous Session Summary:\n${step.compaction?.summary ?? ""}\n\n${CONTEXT_SUMMARY_TAIL}`
+/** The restart notice agy sends on a resumed conversation, stamped with `time` in UTC seconds, the stamp's span on it. */
+export function resumeNotice(time: Date): StampedText {
+  return joinedText(
+    NOTICE_TIME_LABEL,
+    stampedText(utcSeconds(time), CLOCK_KIND),
+    NOTICE_SENDER,
+    RESUME_NOTICE,
   );
 }
 
-/** A user message of one text part, `content`, naming `origin` as what it renders. */
-export function text(content: string, origin: Origin): Message {
-  return { role: "user", parts: [{ type: "text", text: content }], origin };
+/**
+ * The block that stands in for everything before a compaction: when it was made (`time`, the stamp's span on it),
+ * the user `requests` before it, numbered, and the `summary` the model wrote.
+ */
+export function contextSummary(
+  summary: string,
+  requests: readonly string[],
+  time: Date,
+): StampedText {
+  const listed = requests.map((request, index) => `${index + 1}. ${request}`).join("\n");
+
+  return joinedText(
+    CLOCK_PLACES.summary.before,
+    stampedText(localTime(time), CLOCK_KIND),
+    CLOCK_PLACES.summary.after,
+    `${listed}\n\n# Previous Session Summary:\n${summary}\n\n${CONTEXT_SUMMARY_TAIL}`,
+  );
+}
+
+/** A user message of one text part, `content` with its stamps, naming `origin` as what it renders. */
+export function text(content: StampedText, origin: Origin): Message {
+  return { role: "user", parts: [stampedPart(content)], origin };
 }
 
 /**
@@ -720,7 +758,16 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
   if (step.compaction !== undefined) {
     const captured = capturedOf(history.places[index]?.records) ?? [];
     history.messages.length = 0;
-    history.messages.push(text(contextSummary(step, captured, stepTime(step, now)), origin));
+    history.messages.push(
+      text(
+        contextSummary(
+          step.compaction.summary ?? "",
+          captured.map((request) => request.text ?? ""),
+          stepTime(step, now),
+        ),
+        origin,
+      ),
+    );
     history.opening = "summary";
     return;
   }
@@ -733,7 +780,7 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
     const response = written.input?.user_response ?? userText;
     const change = stepSettingsChange(history, snapshotOf(written.input));
     const mentions = mentionsOf(written.input, index);
-    added.push(text(`${userRequest(response, ownTime(step), mentions)}${change}`, origin));
+    added.push(text(joinedText(userRequest(response, ownTime(step), mentions), change), origin));
   } else if (step.source === "agent") {
     added.push(...assistantMessages(written, stepId, history.callExtras));
   } else if (isInjectedSystemMessage(step)) {

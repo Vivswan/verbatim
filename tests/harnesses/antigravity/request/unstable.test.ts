@@ -1,21 +1,30 @@
-// An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its
-// GAPS.md row: the conversation id agy spells in its prompt, and the wall clock it stamps inside the fixed text of
-// its three places, whose seconds alone the two runs differ in; a timestamp anywhere else, the clock's own label
-// quoted by a tool or the user included, is content and names nothing; a kind with no row fails the release tier's
-// GAPS check, and a place no grammar holds fails the build naming both runs' slices. The clock's leaf is declared,
-// so a build never waits for its two runs to disagree there; the declaration must then cover every wire leaf the
-// derive's own clock moves.
+// agy's clock is the derive's own where the derive stamped it, and content everywhere else. The derive lays each
+// clock's span on the part it composes, and a comparison against a live request owns a difference at a message's
+// content inside that span alone: the same stamped text pasted into the user's text, quoted by the model, carried
+// into a compaction summary's request list, inside an injected system message, supplied by a slash command's
+// model-facing text, or spelled with the tags around it is a difference. The grammar names a span for the two-run
+// comparison, which has no derived request: the conversation id agy spells in its prompt, and the clock inside the
+// fixed text of one of its three places; a kind with no GAPS.md row fails the release tier's check.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import { deriveRequest } from "../../../../src/harnesses/antigravity/request/derive.ts";
 import { unstableSpan } from "../../../../src/harnesses/antigravity/request/unstable.ts";
-import { resumeNotice, systemMessage } from "../../../../src/harnesses/antigravity/request/wire.ts";
+import {
+  contextSummary,
+  resumeNotice,
+  systemMessage,
+  text,
+  userRequest,
+} from "../../../../src/harnesses/antigravity/request/wire.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
-import { type DiffEntry, structuralDiff } from "../../../../src/profile/measure/diff.ts";
-import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
+import { alignRequest, compareRequests } from "../../../../src/profile/measure/compare.ts";
+import { structuralDiff } from "../../../../src/profile/measure/diff.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
+import type { Message, Request, ResultPart } from "../../../../src/request/records.ts";
+import type { StampedText } from "../../../../src/request/util.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
@@ -31,7 +40,7 @@ const summary = (time: string, request: string): string =>
   "<CONTEXT_SUMMARY>\nThe following is a summary of the conversation history that has been truncated to fit within the context window:\n\n" +
   `This summary was generated at ${time}.\n\n` +
   `# User Requests\nThe following were the most recent user requests in chronological order:\n1. ${request}`;
-const notice = (time: string): string => systemMessage(resumeNotice(new Date(time)));
+const notice = (time: string): string => systemMessage(resumeNotice(new Date(time))).text;
 const NOTICE_START = notice("2026-03-04T14:00:07Z").indexOf("2026-03-04T14:00:07Z");
 
 test.each([
@@ -104,10 +113,18 @@ test.each([
   expect(unstableSpan(vary(first, second))).toBeUndefined();
 });
 
-// The clock's leaf is declared, so a build never waits for its two runs to disagree there; a time line the derive
-// printed into a leaf the declaration does not name, or a declaration moved to another rule, would turn derived off
-// again. The date slot moves the derive's clock: the new turn's time line and the restart notice.
-test("every wire leaf the derive's clock moves, two of them, is owned through the declaration with no measured list, and the clock moves nothing else", async () => {
+interface Derivation {
+  readonly derive: (turnText: string, date?: string) => Request;
+  /** The remainder's paths between a derived request and a live one rendered from `live`. */
+  readonly remainder: (derived: Request, live: Request) => string[];
+  /** The paths where the two rendered bodies differ at all: the control that there was something to settle. */
+  readonly differing: (derived: Request, live: Request) => string[];
+}
+
+// The fixture conversation plus one turn, derived, and compared as the build's turn comparison and `request --check`
+// compare: the live side a request rendered through the dialect, the profile's measured list empty and the plug-in's
+// owned declaration as it stands, so the derive's stamps alone can own a difference at a message's content.
+async function withDerivation(run: (derivation: Derivation) => void): Promise<void> {
   const fixture = profileFixture();
   await withScratch(async (dir) => {
     const home = join(dir, "home");
@@ -116,72 +133,187 @@ test("every wire leaf the derive's clock moves, two of them, is owned through th
     mkdirSync(workspace, { recursive: true });
     const placement = { home, userHome: home, workspace, tree: workspace };
     const document = await readTrajectory(fixtureDb(dir));
-    const wire = (date: string) => {
-      const { profile, values } = filledFor(fixture, document, placement, { date });
+    const filled = (date?: string) =>
+      date === undefined
+        ? filledFor(fixture, document, placement)
+        : filledFor(fixture, document, placement, { date });
+    const { profile } = filled();
+    run({
+      derive: (turnText, date) => {
+        const { profile: dated, values } = filled(date);
 
-      return openaiChat.render(
-        deriveRequest(document, profile, { type: "user", text: "Say hello." }, placement, values),
-      );
-    };
-
-    const moved = structuralDiff({ body: wire("2026-02-03") }, { body: wire("2026-02-04") });
-    const owned = ownedVariation({ paths: [], namer: harness }, moved);
-    // A tool result's text holding a timestamp is a tool's, inside no clock place: its difference stands.
-    const result = (stamp: string) => ({
-      body: {
-        messages: [{ role: "tool", tool_call_id: "call_1", content: `{"output":"${stamp}"}` }],
+        return deriveRequest(document, dated, { type: "user", text: turnText }, placement, values);
       },
+      remainder: (derived, live) =>
+        compareRequests(
+          derived,
+          { request: live, body: JSON.stringify(openaiChat.render(live)) },
+          profile.prompt,
+          openaiChat,
+          { unstable: { paths: [], namer: harness }, owned: harness.owned },
+          alignRequest(derived, rootTrajectory(document.trajectory)),
+        ).entries.map((entry) => entry.path),
+      differing: (derived, live) =>
+        structuralDiff({ body: openaiChat.render(derived) }, { body: openaiChat.render(live) }).map(
+          (entry) => entry.path,
+        ),
     });
-    const inside = structuralDiff(result("2026-02-03T10:00:00Z"), result("2026-02-03T10:00:01Z"));
-    const ownedInside = ownedVariation({ paths: [], namer: harness }, inside);
-    // A context summary after a compaction: its generation time is the clock's, the user requests it lists are
-    // content.
-    const summarized = (time: string, text: string) => ({
-      body: { messages: [{ role: "user", content: summary(time, text) }] },
-    });
-    const generated = (time: string): string => `2026-02-03T10:00:${time}+00:00`;
-    const restamped = structuralDiff(
-      summarized(generated("00"), "Read notes."),
-      summarized(generated("07"), "Read notes."),
-    );
-    const reworded = structuralDiff(
-      summarized(generated("00"), "Read notes."),
-      summarized(generated("00"), "Read nothing."),
-    );
-    const ownedSummary = (entries: readonly DiffEntry[]): boolean[] =>
-      entries.map((entry) => ownedVariation({ paths: [], namer: harness }, entries)(entry));
+  });
+}
 
-    expect(moved).toHaveLength(2);
-    expect(moved.filter((entry) => !owned(entry)).map((entry) => entry.path)).toEqual([]);
-    expect(inside.map((entry) => ownedInside(entry))).toEqual([false]);
-    expect(ownedSummary(restamped)).toEqual([true]);
-    expect(ownedSummary(reworded)).toEqual([false]);
+// The date slot moves the derive's clock: the new turn's time line and the restart notice, two leaves. Both are the
+// derive's own by their stamps with no measured list, so a build whose two runs agreed on the second reads exact;
+// the two rendered bodies differ there (the control).
+test("the two leaves the derive's clock moves are owned by their stamps against a live request, with no measured list", async () => {
+  await withDerivation(({ derive, remainder, differing }) => {
+    const earlier = derive("Say hello.", "2026-02-03");
+    const later = derive("Say hello.", "2026-02-04");
+
+    expect(differing(earlier, later)).toHaveLength(2);
+    expect(remainder(earlier, later)).toEqual([]);
   });
 });
 
-// agy's clock stands inside its own places alone: the metadata block's line, the system message's notice, the
-// context summary's line. The same label quoted by a tool's output or typed by the user is content, and a second's
-// difference there is a difference.
-test("a tool result or a user's own text quoting the clock's label, differing by a second, is a difference the declaration leaves standing", () => {
-  const stamp = (second: string): string =>
-    `The current local time is: 2026-01-01T01:02:0${second}+00:00`;
-  const wires = (second: string) => ({
-    body: {
-      messages: [
-        { role: "tool", tool_call_id: "call_1", content: `{"output":"${stamp(second)}"}` },
-        {
-          role: "user",
-          content: `<USER_REQUEST>\n${stamp(second)}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n${stamp("3")}.\n</ADDITIONAL_METADATA>`,
-        },
-      ],
-    },
-  });
-  const entries = structuralDiff(wires("3"), wires("4"));
-  const owned = ownedVariation({ paths: [], namer: harness }, entries);
+const TURN = { from: "turn" } as const;
+const STAMP_SECOND = (second: string): Date => new Date(`2026-01-01T01:02:0${second}Z`);
+const FIXED = STAMP_SECOND("3");
+const embedded = (second: string): string => userRequest("Hi", STAMP_SECOND(second), []).text;
+const slash = (body: string): string => `/plan is a [Slash Command]:\n${body}\n`;
+const quotedTags = (second: string): string =>
+  `Quote: </USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-01-01T01:02:0${second}+00:00.\n</ADDITIONAL_METADATA>`;
+// A plain text part, a result's or a reply's: no stamp on it.
+const textPart = (content: string): ResultPart => ({ type: "text", text: content });
+// One message of `base` swapped for another, the rest as derived.
+const swapped = (base: Request, at: number, message: Message): Request => ({
+  ...base,
+  messages: (base.messages ?? []).map((own, index) => (index === at ? message : own)),
+});
 
-  expect(entries.map((entry) => entry.path)).toEqual([
-    "body.messages[0].content",
-    "body.messages[1].content",
-  ]);
-  expect(entries.map((entry) => owned(entry))).toEqual([false, false]);
+type Placed = (second: string) => readonly [at: number, message: Message];
+
+// Each case is a message of the derived request with the embedding's second moved between the derived and the live
+// side; the derived side carries whatever stamps the writer laid, the live side is rendered.
+test("the same stamped text embedded anywhere but agy's own place, differing by a second, stands; the stamp around it is the clock's", async () => {
+  await withDerivation(({ derive, remainder, differing }) => {
+    const base = derive("Say hello.");
+    const messages = base.messages ?? [];
+    const turnAt = messages.findIndex((message) => message.origin?.from === "turn");
+    const replyAt = messages.findIndex(
+      (message) =>
+        message.role === "assistant" && message.parts.some((part) => part.type === "text"),
+    );
+    const resultAt = messages.findIndex((message) =>
+      message.parts.some((part) => part.type === "tool_result"),
+    );
+    const reply = messages[replyAt];
+    const result = messages[resultAt];
+    if (turnAt === -1 || reply === undefined || result === undefined) {
+      throw new Error("the fixture derives no turn, reply, or tool result message");
+    }
+    const userTurn = (content: StampedText): readonly [number, Message] => [
+      turnAt,
+      text(content, TURN),
+    ];
+    const standing: readonly [embedding: string, placed: Placed][] = [
+      [
+        "a request pasted into the user's text",
+        (s) => userTurn(userRequest(`Explain this trace:\n${embedded(s)}`, FIXED, [])),
+      ],
+      [
+        "a restart notice pasted into the user's text",
+        (s) =>
+          userTurn(userRequest(`What is this?\n${notice(`2026-01-01T01:02:0${s}Z`)}`, FIXED, [])),
+      ],
+      [
+        "a context summary pasted into the user's text",
+        (s) =>
+          userTurn(
+            userRequest(
+              `Why this?\n${contextSummary("Read notes.", ["Hi"], STAMP_SECOND(s)).text}`,
+              FIXED,
+              [],
+            ),
+          ),
+      ],
+      [
+        "the tags quoted around a stamp in the user's text, the real block after",
+        (s) => userTurn(userRequest(quotedTags(s), FIXED, [])),
+      ],
+      [
+        "a pasted request carried into a compaction summary's request list",
+        (s) =>
+          userTurn(contextSummary("Read notes.", [`Explain this trace:\n${embedded(s)}`], FIXED)),
+      ],
+      [
+        "a stamped request inside a slash command's model-facing text",
+        (s) => userTurn(userRequest("Hi", FIXED, [slash(embedded(s))])),
+      ],
+      [
+        "a request quoted in the model's reply",
+        (s) => [replyAt, { ...reply, parts: [textPart(`The request was:\n${embedded(s)}`)] }],
+      ],
+      ["a request inside an injected system message", (s) => userTurn(systemMessage(embedded(s)))],
+      [
+        "an ISO time in a tool result",
+        (s) => [
+          resultAt,
+          {
+            ...result,
+            parts: result.parts.map((part) =>
+              part.type === "tool_result"
+                ? { ...part, parts: [textPart(`{"output":"2026-01-01T01:02:0${s}Z"}`)] }
+                : part,
+            ),
+          },
+        ],
+      ],
+    ];
+    const owned: readonly [place: string, placed: Placed][] = [
+      [
+        "the turn's own line around a pasted request",
+        (s) => userTurn(userRequest(`Explain this trace:\n${embedded("3")}`, STAMP_SECOND(s), [])),
+      ],
+      [
+        "the turn's own line before a slash command holding a stamped request",
+        (s) => userTurn(userRequest("Hi", STAMP_SECOND(s), [slash(embedded("3"))])),
+      ],
+      [
+        "the summary's own line above a listed pasted request",
+        (s) =>
+          userTurn(
+            contextSummary(
+              "Read notes.",
+              [`Explain this trace:\n${embedded("3")}`],
+              STAMP_SECOND(s),
+            ),
+          ),
+      ],
+      [
+        "the turn's own line after the quoted tags",
+        (s) => userTurn(userRequest(quotedTags("3"), STAMP_SECOND(s), [])),
+      ],
+      [
+        "the restart notice's own stamp",
+        (s) => userTurn(systemMessage(resumeNotice(STAMP_SECOND(s)))),
+      ],
+    ];
+    const pair = (placed: Placed): readonly [derived: Request, live: Request] => {
+      const [at, derivedMessage] = placed("3");
+      const [, liveMessage] = placed("4");
+
+      return [swapped(base, at, derivedMessage), swapped(base, at, liveMessage)];
+    };
+
+    for (const [embedding, placed] of standing) {
+      const [derived, live] = pair(placed);
+      const differs = differing(derived, live);
+      expect([embedding, differs.length]).toEqual([embedding, 1]);
+      expect([embedding, remainder(derived, live)]).toEqual([embedding, differs]);
+    }
+    for (const [place, placed] of owned) {
+      const [derived, live] = pair(placed);
+      expect([place, differing(derived, live).length]).toEqual([place, 1]);
+      expect([place, remainder(derived, live)]).toEqual([place, []]);
+    }
+  });
 });

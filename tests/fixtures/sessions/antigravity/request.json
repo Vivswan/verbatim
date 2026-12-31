@@ -24,7 +24,8 @@
       "parts": [
         {
           "type": "text",
-          "text": "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to probe-model. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          "text": "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to probe-model. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>",
+          "stamps": [{ "start": 118, "end": 143, "kind": "timestamp" }]
         }
       ],
       "origin": {
@@ -142,7 +143,8 @@
       "parts": [
         {
           "type": "text",
-          "text": "<USER_REQUEST>\nOne more turn.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to probe-model. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          "text": "<USER_REQUEST>\nOne more turn.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to probe-model. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>",
+          "stamps": [{ "start": 95, "end": 120, "kind": "timestamp" }]
         }
       ],
       "origin": {
@@ -260,7 +262,8 @@
       "parts": [
         {
           "type": "text",
-          "text": "<USER_REQUEST>\nSay hello.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>"
+          "text": "<USER_REQUEST>\nSay hello.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>",
+          "stamps": [{ "start": 91, "end": 116, "kind": "timestamp" }]
         }
       ],
       "origin": {
@@ -272,7 +275,8 @@
       "parts": [
         {
           "type": "text",
-          "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={utc} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>"
+          "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={utc} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>",
+          "stamps": [{ "start": 180, "end": 200, "kind": "timestamp" }]
         }
       ],
       "origin": {

@@ -16,7 +16,7 @@ import type { InlineCode, List, ListItem } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString as textOf } from "mdast-util-to-string";
 import { printHarnessRef } from "../src/harnesses/contract/records.ts";
-import type { Span } from "../src/profile/store/records.ts";
+import type { Span } from "../src/request/records.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
 import { authoredProfilePaths } from "../tests/helpers/profile/fixtures.ts";

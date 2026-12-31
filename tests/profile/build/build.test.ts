@@ -83,7 +83,6 @@ import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts
 import {
   type FirstTurnFraming,
   memberNameOf,
-  type NamedSpan,
   type OpenGap,
   openUnder,
   PROBE_MODEL,
@@ -91,7 +90,7 @@ import {
   UNDECLARED_SITE_KIND,
   type Variation,
 } from "../../../src/profile/store/records.ts";
-import type { History } from "../../../src/request/records.ts";
+import type { History, NamedSpan } from "../../../src/request/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 
@@ -528,7 +527,7 @@ test.concurrent(
 );
 
 // The two runs stamp one instant, so nothing measures the stamp's leaf; without its rule's declaration the derive's
-// own instant is a difference at every turn.
+// own instant is a difference at every turn, the continuous run's turns included.
 test.concurrent(
   "a clock the two runs agree on, under a grammar that owns it and declares no leaf for it, opens every turn at the stamp: the control for the declaration",
   async () => {
@@ -1222,7 +1221,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
         ...first.span,
         kind: `second at ${second.span.start}-${second.span.end}`,
       }),
-      { kinds: [], leaves: [] },
+      { kinds: [], leaves: [], tokenOf: () => undefined, stampedLeaves: [] },
     ),
   };
 
@@ -1669,6 +1668,12 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
   const settings = { owner: "home", kind: "settings", paths: ["body.metadata.user_id"] } as const;
   expect(probeDigest({ ...example, owned: [...example.owned, settings] }, PROBE_MODEL)).toBe(
     digest,
+  );
+  // A stamped rule's token alone apart: the token is what a comparison holds a live stamp to.
+  const stamped = (token: RegExp) =>
+    spanNamer([{ pattern: CLOCK, kind: "timestamp", leaves: [MINTED_LEAF], token }]);
+  expect(probeDigest({ ...example, unstableSpan: stamped(/\d+/) }, PROBE_MODEL)).not.toBe(
+    probeDigest({ ...example, unstableSpan: stamped(/\d{2}/) }, PROBE_MODEL),
   );
 });
 

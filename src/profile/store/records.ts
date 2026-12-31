@@ -7,7 +7,15 @@ import { isAbsolute, join } from "node:path";
 import { uniq } from "es-toolkit";
 import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
-import type { HarnessId, Head, History, TextPart, Tool } from "../../request/records.ts";
+import type {
+  HarnessId,
+  Head,
+  History,
+  NamedSpan,
+  Span,
+  TextPart,
+  Tool,
+} from "../../request/records.ts";
 import type { JsonKeys, JsonObject } from "../../shared/json.ts";
 
 const CACHE_DIR = "verbatim";
@@ -97,17 +105,6 @@ export interface SlotSite {
 /** The sites a harness prints a declared slot at: one at least, so a declared slot is never marked nowhere. */
 export type SlotSites = readonly [SlotSite, ...SlotSite[]];
 
-/** A half-open character range in a text: start inclusive, end exclusive. */
-export interface Span {
-  readonly start: number;
-  readonly end: number;
-}
-
-/** A span of text that varies run to run, with the GAPS.md kind of what varies in it. */
-export interface NamedSpan extends Span {
-  readonly kind: string;
-}
-
 /** One run's text and a span of it. */
 export interface VariedText {
   readonly text: string;
@@ -127,23 +124,29 @@ export interface Variation {
  * One wire leaf a rule declares the harness stamps its token into on every run: the leaf's pattern (an index as
  * `*`), the rule's kind, and the rule's grammar (its pattern with its flags, the rule's identity where two share a
  * kind). Read beside the leaves a build measured, listed by a build only where its runs disagreed there as any leaf
- * is, and owned by that rule alone.
+ * is, and owned by that rule alone. A stamped rule's leaf carries `token` too, the token its spans hold as its
+ * pattern spells, so a moved token moves the probe digest.
  */
 export interface DeclaredLeaf {
   readonly path: string;
   readonly kind: string;
   readonly grammar: string;
+  readonly token?: string;
 }
 
 /**
  * A plug-in's grammar of what varies run to run: the token around a variation by its kind, nothing where no rule
  * holds, among the rules declaring the leaf at the wire path `at` where one is given and any does; `kinds` are
- * every kind its rules name, `leaves` the leaves its rules declare.
+ * every kind its rules name, `leaves` the leaves its rules declare, `tokenOf` the token a stamped rule's spans hold
+ * by the rule's kind (nothing for a kind no stamped rule names), and `stampedLeaves` the leaves the stamped rules
+ * declare, each once, where a comparison against a live request reads the derive's stamps and never the grammar.
  */
 export interface UnstableNamer {
   (variation: Variation, at?: string): NamedSpan | undefined;
   readonly kinds: readonly string[];
   readonly leaves: readonly DeclaredLeaf[];
+  readonly tokenOf: (kind: string) => RegExp | undefined;
+  readonly stampedLeaves: readonly string[];
 }
 
 /** The system prompt as the probe saw it, each slot value replaced by its `{name}` marker. */

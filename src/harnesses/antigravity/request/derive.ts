@@ -27,7 +27,7 @@ import {
   type ToolCallPart,
   withOrigins,
 } from "../../../request/records.ts";
-import { splitExtras } from "../../../request/util.ts";
+import { joinedText, splitExtras } from "../../../request/util.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import {
@@ -620,7 +620,7 @@ export function deriveRequest(
     frame?.opening !== undefined && over ? trimmed(history, frame.opening) : history.messages;
   const messages = [
     ...kept,
-    text(`${userRequest(turnText, now, [])}${change}`, { from: "turn" }),
+    text(joinedText(userRequest(turnText, now, []), change), { from: "turn" }),
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];

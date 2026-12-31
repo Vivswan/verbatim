@@ -43,7 +43,7 @@ import type { Binary, Placement, SessionDocument, Turn } from "../../harnesses/c
 import { rulesDigest } from "../../harnesses/contract/rules.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
-import { type History, type Request, systemText } from "../../request/records.ts";
+import { type History, type NamedSpan, type Request, systemText } from "../../request/records.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import { pickFence } from "../../sandbox/fence/select/pick.ts";
 import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
@@ -121,7 +121,6 @@ import {
   type LiveRequests,
   type MemberName,
   memberNameOf,
-  type NamedSpan,
   type OpenGap,
   type Profile,
   type ProfileFields,

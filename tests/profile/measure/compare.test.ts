@@ -21,6 +21,7 @@ import { DIALECTS } from "../../../src/request/dialects.ts";
 import type {
   Dialect,
   Message,
+  NamedSpan,
   Origin,
   Request,
   SystemBlock,
@@ -2121,4 +2122,64 @@ test("a call and its output never pair anywhere, a scattered match is no match, 
       messages: [placed(open, step(1)), placed(thinking("Thinking."), step(2))],
     }),
   ).toEqual([step(1), step(2)]);
+});
+
+// At a leaf a stamped rule declares, the derive's stamps settle the difference: inside the stamp it is the
+// harness's own, outside it stands, and a part carrying no stamp there stands whatever the grammar would own, the
+// measured list included, since a quoted copy of the harness's line is content. The same leaf under a grammar rule
+// alone is the grammar's (the control).
+test("at a leaf a stamped rule declares, the derived part's stamps settle the difference and the grammar is never asked", () => {
+  const stampedRule = {
+    unstableSpan: spanNamer([
+      { pattern: CLOCK, kind: "stamp", leaves: STAMP, token: /\d{2}:\d{2}:\d{2}/ },
+    ]),
+  };
+  const byStamps: SetAside = { unstable: { paths: STAMP, namer: stampedRule }, owned: [] };
+  const part = (text: string, stamps?: readonly NamedSpan[]): Request => ({
+    ...DERIVED,
+    messages: [
+      {
+        role: "user",
+        parts: [stamps === undefined ? { type: "text", text } : { type: "text", text, stamps }],
+      },
+    ],
+  });
+  const stampedLine = part("The current local time is 10:00:07. Say hello.", [
+    { start: 26, end: 34, kind: "stamp" },
+  ]);
+  const quotedLine = part("The current local time is 10:00:07. Say hello.");
+  const later = body(part("The current local time is 10:00:12. Say hello."));
+  const paths = (remainder: { entries: readonly { path: string }[] }): string[] =>
+    remainder.entries.map((entry) => entry.path);
+
+  expect(paths(compareRequests(stampedLine, later, PROMPT, ANTHROPIC, byStamps, UNPLACED))).toEqual(
+    [],
+  );
+  expect(
+    paths(
+      compareRequests(
+        stampedLine,
+        body(part("The current local time is 10:00:12. Say hi.")),
+        PROMPT,
+        ANTHROPIC,
+        byStamps,
+        UNPLACED,
+      ),
+    ),
+  ).toEqual(["body.messages[0].content"]);
+  expect(paths(compareRequests(quotedLine, later, PROMPT, ANTHROPIC, byStamps, UNPLACED))).toEqual([
+    "body.messages[0].content",
+  ]);
+  expect(
+    paths(
+      compareRequests(
+        quotedLine,
+        later,
+        PROMPT,
+        ANTHROPIC,
+        { unstable: { paths: STAMP, namer: clockNaming }, owned: [] },
+        UNPLACED,
+      ),
+    ),
+  ).toEqual([]);
 });

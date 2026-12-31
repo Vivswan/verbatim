@@ -58,14 +58,28 @@ export type Origin =
 /** What a derive rendered a system block from: the profile's prompt, or a block the harness puts in. */
 export type SystemOrigin = { readonly from: "prompt" } | Injected;
 
+/** A half-open character range in a text: start inclusive, end exclusive. */
+export interface Span {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A span of text that varies run to run, with the GAPS.md kind of what varies in it. */
+export interface NamedSpan extends Span {
+  readonly kind: string;
+}
+
 /**
  * A text block. The provider's `type` key stays in extras because every provider also spells a lone text as a bare
- * string; a text part without extras renders in that bare form when it is the whole content.
+ * string; a text part without extras renders in that bare form when it is the whole content. `stamps` are the spans
+ * the derive stamped afresh (its clock), each with its token's kind: no dialect renders them, and a comparison
+ * against a live request owns a difference inside them alone.
  */
 export interface TextPart {
   readonly type: "text";
   readonly text: string;
   readonly origin?: Origin;
+  readonly stamps?: readonly NamedSpan[];
   readonly extras?: Extras;
 }
 
@@ -131,8 +145,11 @@ export interface OpaquePart {
   readonly origin?: Origin;
 }
 
-/** A text, image, or opaque part that carries no origin: all a tool result holds, and what a dialect parses off the wire, origins being a derive's to lay on a message's parts afterwards. */
-export type ResultPart = (TextPart | ImagePart | OpaquePart) & { readonly origin?: never };
+/** A text, image, or opaque part that carries no origin and no stamps: all a tool result holds, and what a dialect parses off the wire, origins and stamps being a derive's to lay on a message's parts afterwards. */
+export type ResultPart = (TextPart | ImagePart | OpaquePart) & {
+  readonly origin?: never;
+  readonly stamps?: never;
+};
 
 /** The parts a message may hold. */
 export type Part =

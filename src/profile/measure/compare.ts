@@ -39,6 +39,7 @@ import {
   type Message,
   type Origin,
   type Request,
+  type SiteFinder,
   type SystemBlock,
   type SystemOrigin,
   type WireSite,
@@ -63,12 +64,15 @@ import {
 } from "./signature.ts";
 import type { FilledPrompt } from "./slots.ts";
 import {
+  heldByStamps,
   leafMatcher,
+  leafText,
   matchesShape,
   occurrences,
   ownedKinds,
   ownedVariation,
   pieceShape,
+  type SpanNamer,
   spanNamer,
   type UnstableLeaves,
   variations,
@@ -299,6 +303,35 @@ export function wireKind(keys: readonly (string | number)[]): string {
   const [root, key] = keys;
 
   return String(root === BODY && key !== undefined ? key : (root ?? ""));
+}
+
+// Whether a leaf at a path a stamped rule declares is the derive's own: the derived text part under it carries
+// stamps holding the live text's every difference; false at such a path otherwise, the grammar never asked there,
+// since the writer that composed the part knows where its token stands and a copy quoted anywhere else carries no
+// stamp. Nothing for a leaf at no stamped path.
+function stampedOwnership(
+  derived: Request,
+  siteOf: SiteFinder,
+  namer: SpanNamer,
+): (leaf: Leaf) => boolean | undefined {
+  const atStamped = leafMatcher(namer.unstableSpan.stampedLeaves);
+
+  return (leaf) => {
+    if (!atStamped(leaf.path)) return undefined;
+    const [root, ...keys] = leaf.site ?? [];
+    const site = root === BODY ? siteOf(keys) : undefined;
+    const part =
+      site?.kind === "message" && site.part !== undefined
+        ? derived.messages?.[site.message]?.parts[site.part]
+        : undefined;
+    const before = leafText(leaf.before);
+    const after = leafText(leaf.after);
+    if (part?.type !== "text" || part.stamps === undefined || before !== part.text) return false;
+
+    return (
+      after !== undefined && heldByStamps(before, after, part.stamps, namer.unstableSpan.tokenOf)
+    );
+  };
 }
 
 // A live request's head and body as one wire value, which the diff walks; the head's leaves stand beside the body.
@@ -805,8 +838,12 @@ export function compareRequests(
   const leaves = listLeaves(
     structuralDiff(wireOf(derived, system), wireOf(live.request, liveWire)),
   );
+  const siteOf = dialect.sites(derived);
+  const stamped = stampedOwnership(derived, siteOf, setAside.unstable.namer);
   const owned = ownedVariation(setAside.unstable, leaves);
-  const judged = leaves.filter((leaf) => !owned(leaf)).map(launcherJudge(setAside.owned));
+  const judged = leaves
+    .filter((leaf) => !(stamped(leaf) ?? owned(leaf)))
+    .map(launcherJudge(setAside.owned));
   const [theirs, ours] = partition(judged, ({ claimed }) => claimed.length > 0);
   const launcherOwned = theirs.flatMap(({ claimed }) => claimed);
   const kept = ours.map(({ entry }) => entry);
@@ -817,7 +854,6 @@ export function compareRequests(
   );
   const entries = placedEntries.map(([entry]) => entry);
   const placingOf = new Map(placedEntries);
-  const siteOf = dialect.sites(derived);
   // A head's leaf stands behind no step, nor does an item only the live list holds, which has no derived
   // coordinates; a body's leaf is placed by its derived coordinates, a key of the live side alone at the object
   // that holds it. An item one list alone holds says so after its place.

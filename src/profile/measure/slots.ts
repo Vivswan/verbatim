@@ -15,6 +15,7 @@ import {
   type SlotInputs,
   type SlotValueRule,
 } from "../../harnesses/contract/records.ts";
+import type { Span } from "../../request/records.ts";
 import {
   type Collected,
   GIT_DIRECTORIES_ARGS,
@@ -43,7 +44,6 @@ import {
   type SlotName,
   type SlotSite,
   type SlotSites,
-  type Span,
   UNDECLARED_SITE_KIND,
   type UndeclaredSiteGap,
   type WireLeaf,

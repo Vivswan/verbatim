@@ -18,10 +18,12 @@ import type {
   Extras,
   ImageSource,
   Metrics,
+  NamedSpan,
   Part,
   Request,
   ResultPart,
   Role,
+  TextPart,
   ToolCallArguments,
 } from "./records.ts";
 
@@ -53,6 +55,12 @@ export interface UsageKeys {
   readonly output: string;
   readonly inputDetails: string;
   readonly outputDetails: string;
+}
+
+/** A text with the stamps a writer laid in it, as a text part carries them. */
+export interface StampedText {
+  readonly text: string;
+  readonly stamps: readonly NamedSpan[];
 }
 
 // The roles the OpenAI pair gives the harness's own messages beside the neutral two; the dialects keep them in the
@@ -519,4 +527,39 @@ export function renderOpenaiUsage(metrics: Metrics, keys: UsageKeys): JsonObject
     },
     [keys.outputDetails]: { reasoning_tokens: metrics.reasoning_tokens },
   };
+}
+
+/** `token` as a stamped text, the whole of it one stamp of `kind`. */
+export function stampedText(token: string, kind: string): StampedText {
+  return { text: token, stamps: [{ start: 0, end: token.length, kind }] };
+}
+
+/** The pieces joined in order, a bare string stamped nowhere, each piece's stamps moved past the text before it. */
+export function joinedText(...pieces: readonly (string | StampedText)[]): StampedText {
+  let text = "";
+  const stamps: NamedSpan[] = [];
+  for (const piece of pieces) {
+    if (typeof piece === "string") {
+      text += piece;
+      continue;
+    }
+    const moved = text.length;
+    stamps.push(
+      ...piece.stamps.map((stamp) => ({
+        ...stamp,
+        start: stamp.start + moved,
+        end: stamp.end + moved,
+      })),
+    );
+    text += piece.text;
+  }
+
+  return { text, stamps };
+}
+
+/** A text part of `stamped`, its stamps on it where it has any. */
+export function stampedPart(stamped: StampedText): TextPart {
+  return stamped.stamps.length === 0
+    ? { type: "text", text: stamped.text }
+    : { type: "text", text: stamped.text, stamps: stamped.stamps };
 }

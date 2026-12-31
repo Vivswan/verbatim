@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { type DiffEntry, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import {
+  heldByStamps,
   ISO_TIMESTAMP,
   leafCoverage,
   matchesShape,
@@ -304,4 +305,55 @@ test("a difference at a declared leaf, in no measured list, is owned by the decl
   expect(ownedIn(diffs.both, "messages[0].content")).toBe(false);
   expect(ownedIn(diffs.clock, "messages[0].content")).toBe(true);
   expect(ownedIn(diffs.bare, "messages[0].content")).toBe(false);
+});
+
+// A stamped rule's token: the derive's stamps settle a derived-against-live difference, each span holding a whole
+// token on both sides and the text around the spans equal, the live token of any length the kind spells.
+const STAMP_TOKEN = /\d{2}:\d{2}(?::\d{2})?/;
+const stampTokens = (kind: string): RegExp | undefined =>
+  kind === "stamp" ? STAMP_TOKEN : undefined;
+
+test("a live text is held by the derived text's stamps when it differs inside them alone, each a whole token of its kind on both sides, the live one of any length", () => {
+  const derived = "at 10:00:07 the clock, and at 10:00:09 again";
+  const stamps = [
+    { start: 3, end: 11, kind: "stamp" },
+    { start: 30, end: 38, kind: "stamp" },
+  ];
+
+  expect(
+    heldByStamps(derived, "at 10:00:12 the clock, and at 11:59:59 again", stamps, stampTokens),
+  ).toBe(true);
+  expect(
+    heldByStamps(derived, "at 10:00 the clock, and at 10:00:09 again", stamps, stampTokens),
+  ).toBe(true);
+  expect(heldByStamps(derived, derived, stamps, stampTokens)).toBe(true);
+  // A difference outside the stamps, text grown beside a token, or a live token of no such kind stands.
+  expect(
+    heldByStamps(derived, "at 10:00:12 the clock; and at 10:00:09 again", stamps, stampTokens),
+  ).toBe(false);
+  expect(
+    heldByStamps(derived, "at 10:00:12! the clock, and at 10:00:09 again", stamps, stampTokens),
+  ).toBe(false);
+  expect(
+    heldByStamps(derived, "at noon the clock, and at 10:00:09 again", stamps, stampTokens),
+  ).toBe(false);
+  // No stamp, a kind no rule tokens, stamps out of order, or a derived span holding no token holds nothing.
+  expect(
+    heldByStamps(derived, "at 10:00:12 the clock, and at 10:00:09 again", [], stampTokens),
+  ).toBe(false);
+  expect(heldByStamps(derived, derived, [{ start: 3, end: 11, kind: "id" }], stampTokens)).toBe(
+    false,
+  );
+  expect(heldByStamps(derived, derived, [...stamps].reverse(), stampTokens)).toBe(false);
+  expect(
+    heldByStamps("at 10:00:07", "at 10:00:12", [{ start: 3, end: 50, kind: "stamp" }], stampTokens),
+  ).toBe(false);
+  expect(
+    heldByStamps(
+      "at noon the clock",
+      "at 10:00:12 the clock",
+      [{ start: 3, end: 7, kind: "stamp" }],
+      stampTokens,
+    ),
+  ).toBe(false);
 });
