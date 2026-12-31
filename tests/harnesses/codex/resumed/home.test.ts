@@ -39,7 +39,11 @@ const PLACEMENT = {
 const LAID = laidTable("gpt-example", "verbatim");
 
 function difference(table: Record<string, unknown> | undefined, laid = LAID, recorded = true) {
-  return homeDifference({ path: PATH, table, placement: PLACEMENT }, laid, recorded);
+  return homeDifference(
+    { path: PATH, table, placement: PLACEMENT, fileOf: () => PATH },
+    laid,
+    recorded,
+  );
 }
 
 // A home's config.toml as the launcher would write it for `provider` with the recorder at `endpoint`, read through

@@ -3,7 +3,17 @@
 // record and the home's config.toml settle, each rendered into the live body as a fenced run measured Codex sends it.
 import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { Result, Schema, SchemaIssue } from "effect";
-import { isPlainObject, isString, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
+import {
+  cloneDeep,
+  isPlainObject,
+  isString,
+  mapValues,
+  mergeWith,
+  pick,
+  sortBy,
+  trimEnd,
+  trimStart,
+} from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -14,7 +24,7 @@ import { type ExternalRun, ExternalRunError } from "../../contract/harness/harne
 import type { HomePath, HomeRoot, Placement, Roots, Turn } from "../../contract/records/records.ts";
 import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
 import { valueAt } from "../../contract/walk/paths.ts";
-import { fileText, strictText } from "../harness/files.ts";
+import { strictText } from "../harness/files.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   CODEX_VERSION,
@@ -42,7 +52,7 @@ const TOKEN_COUNT = "token_count";
 const TOKEN_COUNT_EXEMPLAR = "event_msg.token_count";
 
 // The key at the top level of config.toml, as the launcher writes it; a profile's layer is not read, and a trusted
-// project's layer only for the tables naming a run outside the process (`projectLayerRun`).
+// project's layer for the keys `layeredSettings` applies and the tables naming a run outside the process.
 const AUTO_COMPACT_KEY = "model_auto_compact_token_limit";
 
 const CONTEXT_WINDOW_KEY = "model_context_window";
@@ -105,16 +115,39 @@ interface DecodedRecord extends SettingsRecord {
   readonly selection: CollaborationSelection | undefined;
 }
 
-/** A home's config.toml as read once per derivation: its path, its table where the file exists, and the placement it is read in. */
-export interface HomeConfig {
-  /** The config.toml under the harness home, read or not. */
-  readonly path: string;
-
-  /** Its table, absent for a home with none. */
+/** A config.toml as the derive reads it: its table, and the file a refusal at a key path names, the one whose value won that path. */
+interface ConfigFile {
+  /** The table, absent for a home with no config.toml. */
   readonly table: Record<string, unknown> | undefined;
+
+  /** The file the value at `key`, or at a sub-key under it, came from, as the harness names it. */
+  readonly fileOf: (key: string, ...within: readonly string[]) => string;
+}
+
+/** A project layer's config.toml as the loader loads it, trusted or not (`discover_project_layers`): a missing file is an empty table. */
+export interface ProjectLayer extends ConfigFile {
+  readonly table: Record<string, unknown>;
+}
+
+/** The home's config.toml as read once per derivation, or the same under the trusted layers' measured keys once `layeredSettings` laid them over it. */
+export interface HomeConfig extends ConfigFile {
+  /** The config.toml under the harness home, read or not; the launcher lays its forwarded keys there. */
+  readonly path: string;
 
   /** The placement: the user home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it), and the workspace whose files the tree holds. */
   readonly placement: Placement;
+}
+
+/** What the home's config.toml alone decides, before any layer (`merged_so_far` in `load_config_layers_state`, the user layer before any project one): whether it exists, the root markers the walk stops at, and the `projects` table that trusts a layer. */
+export interface HomeDiscovery {
+  /** Whether the home holds a config.toml at all; one without ran under the launcher's config alone. */
+  readonly present: boolean;
+
+  /** `project_root_markers` as the loader reads them: the names a directory holds to be the project root (`.git` where the key is absent), none disabling the walk above the workspace (`agents_md.rs`, `host_roots.rs`). */
+  readonly rootMarkers: readonly string[];
+
+  /** The `projects` table, validated, absent where the key is. */
+  readonly projects: ProjectsTable | undefined;
 }
 
 /** The compaction thresholds config.toml settles: the automatic limit, and the usable window Codex compacts at regardless. */
@@ -218,12 +251,22 @@ const UNENCODED_TABLES: Readonly<Record<string, string>> = {
 };
 
 const MODEL_INSTRUCTIONS_EFFECT =
-  "Codex then announces the new base instructions in a <model_instructions> developer item and re-sends the history in its own item shape, which the derivation has no copy of (measured), so use --live";
+  "Codex then takes the model's base instructions from it (on a resumed thread a <model_instructions> developer item " +
+  "announcing the change and the history re-sent in its own item shape, on a written thread the base item itself, each " +
+  "measured; a file it cannot read stops it before any turn), none of which the derivation models, so use --live";
+
+// The two keys that replace the model's base instructions, in the home and in a trusted project layer alike
+// (measured in a layer: the text became the base developer item).
+const INSTRUCTIONS_KEY = "instructions";
+
+const INSTRUCTIONS_FILE_KEY = "model_instructions_file";
 
 // Keys Codex answers with items the derive lacks; project_doc_fallback_filenames alone rests on the source, unmeasured.
+// The file's text comes before the key's (`base_instructions.or(file).or(cfg.instructions)`, core/src/config/mod.rs),
+// so a refusal names the file key where both are set.
 const REFUSED_KEYS: Readonly<Record<string, string>> = {
-  instructions: MODEL_INSTRUCTIONS_EFFECT,
-  model_instructions_file: MODEL_INSTRUCTIONS_EFFECT,
+  [INSTRUCTIONS_FILE_KEY]: MODEL_INSTRUCTIONS_EFFECT,
+  [INSTRUCTIONS_KEY]: MODEL_INSTRUCTIONS_EFFECT,
   project_doc_fallback_filenames:
     "Codex then reads the named files as project documents where a directory holds no AGENTS.md (candidate_filenames in agents_md.rs), which no fenced run measured, so use --live",
   model_catalog_json:
@@ -651,6 +694,46 @@ export const FORWARDED_KEYS = [
   ...Object.keys(TOP_SWITCHES),
 ];
 
+// The keys a trusted project layer sets that the derive applies off the merged table (GAPS `project-layer`).
+// Measured in the fence through a layer against the same layer untrusted: the four request settings, the document
+// budget, the two environment switches, the compaction limit and the compaction prompt reach the request from the
+// layer; `personality` and the collaboration switch moved nothing at the measured inputs (`friendly`, the switch
+// off) from the layer or the home, so each flows to the home's own reader (`none` refuses there); `instructions`
+// in a layer became the base developer item, so it meets the home's refusal. By the source alone:
+// `model_instructions_file`, read before `instructions`, meets the same refusal.
+const LAYER_KEYS: ReadonlySet<string> = new Set([
+  EFFORT_KEY,
+  SUMMARY_KEY,
+  VERBOSITY_KEY,
+  TIER_KEY,
+  PROJECT_DOC_KEY,
+  ENVIRONMENT_KEY,
+  ENVIRONMENT_TIME_KEY,
+  AUTO_COMPACT_KEY,
+  COMPACT_PROMPT_KEY,
+  PERSONALITY_KEY,
+  COLLABORATION_KEY,
+  INSTRUCTIONS_KEY,
+  INSTRUCTIONS_FILE_KEY,
+]);
+
+// The tables a trusted layer sets whose listed sub-keys the derive applies, each table merged key by key over the
+// home's as the loader merges them (`merge_toml_values`): `skills.include_instructions = false` in a layer hid the
+// listing (measured, GAPS `project-layer`); any other sub-key refuses by name as unmeasured through a layer.
+const LAYER_TABLE_KEYS: Readonly<Record<string, readonly string[]>> = {
+  [SKILLS_KEY]: [SKILLS_LISTING_KEY],
+};
+
+// The launcher's own keys of the fence's config.toml (`laidConfig` in launch.ts) a trusted layer can still set,
+// which Codex merges over the launcher's: `web_search` (the hosted search tool follows the merged value where the
+// model's route carries one, `resolve_web_search_mode`) and `analytics`; its other keys are on the layer denylist.
+// Each refuses by name in a layer, unmeasured there.
+const LAUNCHER_LAYER_KEYS = ["web_search", "analytics"];
+
+// The launcher's `model`, which its `--model` masks in every layer (measured): a layer's is read for its shape
+// alone, since Codex deserializes the merged value as a string before the flag applies (`config_toml.rs`).
+const MODEL_KEY = "model";
+
 // The levels Codex sends as given (`resolve_reasoning_effort`); `ultra`, `persistent` and a custom string each
 // refuse by name, `configuredEffort` saying why.
 const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -723,25 +806,36 @@ export interface SettledRequest {
   readonly effort: string | undefined;
 }
 
-/** config.toml as Codex's loader reads it, whole and before any turn is chosen: each setting absent where its key is, the tier as the loader spells it, the thresholds as `i64`. */
-export interface ConfiguredSettings {
-  /** The file's path, which every refusal names. */
+/** A tier as the request spells it (`fast` loaded as `priority`), and the words naming the file and spelling that set it, which a refusal of `priority` opens with. */
+interface TierSetting {
+  readonly value: string;
+  readonly source: string;
+}
+
+/** `personality` as written, and the file that set it, which a refusal of `none` names. */
+interface PersonalitySetting {
+  readonly value: string;
+  readonly file: string;
+}
+
+/** config.toml as Codex's loader reads it, whole and before any turn is chosen: each setting absent where its key is, the tier as the loader spells it, the thresholds as `i64`; what the home alone decided rides along. */
+export interface ConfiguredSettings extends HomeDiscovery {
+  /** The home's config.toml path, which a refusal of a key the home alone sets names. */
   readonly path: string;
 
-  /** Whether the home holds a config.toml at all; one without ran under the launcher's alone. */
-  readonly present: boolean;
-
+  /** `model_reasoning_effort` as written, absent where the key is. */
   readonly effort: string | undefined;
 
+  /** `model_reasoning_summary` as written, absent where the key is. */
   readonly summary: string | undefined;
 
+  /** `model_verbosity` as written, absent where the key is. */
   readonly verbosity: string | undefined;
 
-  readonly tier: string | undefined;
+  /** `service_tier` as the request spells it, with what set it; absent where the key is. */
+  readonly tier: TierSetting | undefined;
 
-  /** `service_tier` as the home spells it (`fast` for a `priority` tier), for the refusal. */
-  readonly tierSpelling: unknown;
-
+  /** The `[features]` switches the derivation reads, each at the loader's default where absent. */
   readonly features: FeatureSwitches;
 
   /** `project_doc_max_bytes` as written (`Option<usize>`), the default where the key is absent. */
@@ -756,14 +850,8 @@ export interface ConfiguredSettings {
   /** `model_context_window` as written, absent where the key is. */
   readonly window: bigint | undefined;
 
-  /** The `projects` table, validated, absent where the key is. */
-  readonly projects: ProjectsTable | undefined;
-
   /** `developer_instructions` where set and not empty, the text Codex injects as the first developer fragment of a window opened anew (`assemble_initial_context`); nothing on a resumed window (measured). */
   readonly developerInstructions: string | undefined;
-
-  /** `project_root_markers` as the loader reads them: the names a directory holds to be the project root (`.git` where the key is absent), none disabling the walk above the workspace (`agents_md.rs`, `host_roots.rs`). */
-  readonly rootMarkers: readonly string[];
 
   /** `include_environment_context`, on where the key is absent: off, no environment block is sent (measured). */
   readonly environment: boolean;
@@ -774,8 +862,8 @@ export interface ConfiguredSettings {
   /** `include_collaboration_mode_instructions`: whether the collaboration mode section stands in the world state (on by default). */
   readonly collaborationSection: boolean;
 
-  /** `personality` as written, absent where the key is; a resume assigns the thread's own record over it. */
-  readonly personality: string | undefined;
+  /** `personality` as written with the file that set it, absent where the key is; a resume assigns the thread's own record over it. */
+  readonly personality: PersonalitySetting | undefined;
 
   /** `skills.include_instructions`, on where absent: off, a listing the model saw is followed by the hidden-listing notices alone (measured). */
   readonly skillsListing: boolean;
@@ -1015,16 +1103,25 @@ export function refuseStrippedPersonality(
   configured: ConfiguredSettings,
   record: SettingsRecord | undefined,
 ): void {
-  const effective = record === undefined ? configured.personality : record.personality;
-  if (effective !== "none") return;
-
   const source =
-    record === undefined
-      ? configured.path
-      : "the thread's last settings record (thread_settings_applied)";
+    record === undefined ? strippingFile(configured.personality) : strippingRecord(record);
+  if (source === undefined) return;
+
   throw new Error(
     `${source} sets ${PERSONALITY_KEY} = "none"; Codex strips the Personality section from the model's instructions before rendering and hashing them, which no fenced run measured, so use --live`,
   );
+}
+
+// The file whose `personality = "none"` strips the section, the home's or a trusted layer's; nothing for another level or none.
+function strippingFile(personality: PersonalitySetting | undefined): string | undefined {
+  return personality?.value === "none" ? personality.file : undefined;
+}
+
+// The record naming the stripping personality; nothing for another level or none.
+function strippingRecord(record: SettingsRecord): string | undefined {
+  return record.personality === "none"
+    ? "the thread's last settings record (thread_settings_applied)"
+    : undefined;
 }
 
 // What the profile's token_count exemplar reports, the probe having run under no override.
@@ -1103,32 +1200,36 @@ export function parsedConfig(path: string, text: string): Record<string, unknown
 }
 
 /**
- * The table config.toml under the harness home holds, as the launcher and the derivation read it; absent for a
- * home with none, which has run Codex only under the launcher, whose config every live run writes.
+ * The table config.toml under the harness home holds, as the launcher and the derivation read it, through the one
+ * strict read every layer gets (`read_file_text`); absent for a home with none, which has run Codex only under the
+ * launcher, whose config every live run writes.
  *
- * @throws {Error} the file is not TOML, by its path and position
+ * @throws {Error} the file is not TOML, by its path and position; a directory at the path, or bytes that are not
+ * UTF-8, which stop Codex before any turn
  */
 export function homeTable(roots: Roots): Record<string, unknown> | undefined {
   const path = join(roots.home, CONFIG_FILE);
-  const text = fileText(path);
+  const text = strictText(path, path);
 
   return text === undefined ? undefined : parsedConfig(path, text);
 }
 
-/** config.toml as the derivation reads it in `placement`, once per derivation. */
+/** config.toml as the derivation reads it in `placement`, once per derivation; the home's file names every key of its own. */
 export function homeConfig(placement: Placement): HomeConfig {
-  return { path: join(placement.home, CONFIG_FILE), table: homeTable(placement), placement };
+  const path = join(placement.home, CONFIG_FILE);
+
+  return { path, table: homeTable(placement), placement, fileOf: () => path };
 }
 
 // An integer under `key` of config.toml, nothing where the key is absent; a float, a string, or a count outside
 // `i64` is refused, as Codex's loader refuses it (zero and a negative count load, and the count compares
 // inclusively against them; one past the safe integers stays a bigint until the cap or the comparison resolves it).
-function integer(config: HomeConfig, key: string): bigint | undefined {
+function integer(config: ConfigFile, key: string): bigint | undefined {
   const value = config.table?.[key];
   if (value === undefined) return undefined;
   if (typeof value !== "bigint" || value < -(2n ** 63n) || value >= 2n ** 63n) {
     throw new Error(
-      `${config.path} sets ${key} to ${spelled(value)}; Codex reads an integer there`,
+      `${config.fileOf(key)} sets ${key} to ${spelled(value)}; Codex reads an integer there`,
     );
   }
 
@@ -1180,17 +1281,17 @@ function compactionLimits(
   };
 }
 
-function checkScope(config: HomeConfig): void {
+function checkScope(config: ConfigFile): void {
   const scope = config.table?.[SCOPE_KEY];
   if (scope === undefined || scope === "total") return;
   if (scope === "body_after_prefix") {
     throw new Error(
-      `${config.path} sets ${SCOPE_KEY} = "body_after_prefix"; Codex then counts the body past the window's prefill (context_window_token_status), a baseline the derivation has no copy of`,
+      `${config.fileOf(SCOPE_KEY)} sets ${SCOPE_KEY} = "body_after_prefix"; Codex then counts the body past the window's prefill (context_window_token_status), a baseline the derivation has no copy of`,
     );
   }
 
   throw new Error(
-    `${config.path} sets ${SCOPE_KEY} to ${spelled(scope)}; Codex reads total or body_after_prefix there`,
+    `${config.fileOf(SCOPE_KEY)} sets ${SCOPE_KEY} to ${spelled(scope)}; Codex reads total or body_after_prefix there`,
   );
 }
 
@@ -1246,7 +1347,7 @@ function reasoningOf(wire: JsonObject): JsonObject {
 // A config.toml value under `key` as one of `levels`, nothing where the key is absent; another is refused by name, as
 // Codex's loader refuses a value outside the enum.
 function configuredLevel(
-  config: HomeConfig,
+  config: ConfigFile,
   key: string,
   levels: readonly string[],
 ): string | undefined {
@@ -1255,7 +1356,7 @@ function configuredLevel(
   if (typeof value === "string" && levels.includes(value)) return value;
 
   throw new Error(
-    `${config.path} sets ${key} to ${spelled(value)}; Codex reads one of ${levels.join(", ")} there`,
+    `${config.fileOf(key)} sets ${key} to ${spelled(value)}; Codex reads one of ${levels.join(", ")} there`,
   );
 }
 
@@ -1263,12 +1364,12 @@ function configuredLevel(
 // restores none). A level outside the ones sent as given refuses by what Codex does with it
 // (`resolve_reasoning_effort`, `effort_for_configuration_update`): `ultra` against the catalog entry, `persistent`
 // renamed, a custom string with no effort update; the body was measured for each, the update item for none.
-function configuredEffort(config: HomeConfig): string | undefined {
+function configuredEffort(config: ConfigFile): string | undefined {
   const value = config.table?.[EFFORT_KEY];
   if (value === undefined) return undefined;
   if (typeof value === "string" && EFFORT_LEVELS.includes(value)) return value;
 
-  const sets = `${config.path} sets ${EFFORT_KEY} to ${spelled(value)}; `;
+  const sets = `${config.fileOf(EFFORT_KEY)} sets ${EFFORT_KEY} to ${spelled(value)}; `;
   if (value === "") throw new Error(`${sets}Codex reads a non-empty level there`);
   if (value === "ultra") {
     throw new Error(
@@ -1290,21 +1391,24 @@ function configuredEffort(config: HomeConfig): string | undefined {
 }
 
 // The tier as config.toml spells it for the request: `fast` loads as `priority` (`config/src/types.rs`).
-function configuredTier(config: HomeConfig): string | undefined {
+function configuredTier(config: ConfigFile): TierSetting | undefined {
   const value = config.table?.[TIER_KEY];
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
     throw new Error(
-      `${config.path} sets ${TIER_KEY} to ${spelled(value)}; Codex reads a string there`,
+      `${config.fileOf(TIER_KEY)} sets ${TIER_KEY} to ${spelled(value)}; Codex reads a string there`,
     );
   }
 
-  return value === FAST_TIER ? PRIORITY_TIER : value;
+  return {
+    value: value === FAST_TIER ? PRIORITY_TIER : value,
+    source: `${config.fileOf(TIER_KEY)} sets ${TIER_KEY} = ${spelled(value)}`,
+  };
 }
 
 // The `[agents]` thread limit under either of its names, its shape checked already (`Positive`); none where the
 // table leaves it.
-function threadLimitOf(config: HomeConfig): bigint | undefined {
+function threadLimitOf(config: ConfigFile): bigint | undefined {
   const agents = config.table?.[AGENTS_KEY];
   if (!isPlainObject(agents)) return undefined;
 
@@ -1317,11 +1421,11 @@ function threadLimitOf(config: HomeConfig): bigint | undefined {
 
 // The `[features]` table's switches, each at its default where the table leaves it; a switch no fenced run
 // measured refuses by name, as does a value that is no boolean.
-function featureSwitches(config: HomeConfig): FeatureSwitches {
+function featureSwitches(config: ConfigFile): FeatureSwitches {
   const features = config.table?.[FEATURES_KEY];
   if (features !== undefined && !isPlainObject(features)) {
     throw new Error(
-      `${config.path} sets ${FEATURES_KEY} to ${spelled(features)}; Codex reads a table there`,
+      `${config.fileOf(FEATURES_KEY)} sets ${FEATURES_KEY} to ${spelled(features)}; Codex reads a table there`,
     );
   }
 
@@ -1334,7 +1438,7 @@ function featureSwitches(config: HomeConfig): FeatureSwitches {
     if (measured.has(key)) continue;
 
     throw new Error(
-      `${config.path} sets ${FEATURES_KEY}.${key}, a switch no fenced run measured, so use --live`,
+      `${config.fileOf(FEATURES_KEY, key)} sets ${FEATURES_KEY}.${key}, a switch no fenced run measured, so use --live`,
     );
   }
 
@@ -1344,7 +1448,7 @@ function featureSwitches(config: HomeConfig): FeatureSwitches {
     if (typeof set === "boolean") return set;
 
     throw new Error(
-      `${config.path} sets ${FEATURES_KEY}.${key} to ${spelled(set)}; Codex reads a boolean there`,
+      `${config.fileOf(FEATURES_KEY, key)} sets ${FEATURES_KEY}.${key} to ${spelled(set)}; Codex reads a boolean there`,
     );
   };
   for (const key of INERT_SWITCHES) switched(key, true);
@@ -1353,14 +1457,14 @@ function featureSwitches(config: HomeConfig): FeatureSwitches {
 }
 
 // `project_doc_max_bytes` as Codex reads it (`Option<usize>`, `load_project_instructions` in `agents_md.rs`): the
-// byte budget across the project documents, zero loading none at all, the default where the key is absent; a
-// negative count refuses, and any other stays a bigint until the documents' own lengths bound it.
-function projectDocBudget(config: HomeConfig): bigint {
+// byte budget across the project documents, zero loading none at all, nothing where the key is absent; a negative
+// count refuses, and any other stays a bigint until the documents' own lengths bound it.
+function configuredBudget(config: ConfigFile): bigint | undefined {
   const value = integer(config, PROJECT_DOC_KEY);
-  if (value === undefined) return BigInt(PROJECT_DOC_BUDGET);
+  if (value === undefined) return undefined;
   if (value < 0n) {
     throw new Error(
-      `${config.path} sets ${PROJECT_DOC_KEY} to ${value}; Codex reads a non-negative integer there`,
+      `${config.fileOf(PROJECT_DOC_KEY)} sets ${PROJECT_DOC_KEY} to ${value}; Codex reads a non-negative integer there`,
     );
   }
 
@@ -1373,12 +1477,12 @@ function isTrustLevel(value: unknown): value is TrustLevel {
 }
 
 // The `projects` table as Codex's loader reads it: a table of tables, each `trust_level` one of the two words.
-function checkedProjects(config: HomeConfig): ProjectsTable | undefined {
+function checkedProjects(config: ConfigFile): ProjectsTable | undefined {
   const projects = config.table?.[PROJECTS_KEY];
   if (projects === undefined) return undefined;
   if (!isPlainObject(projects)) {
     throw new Error(
-      `${config.path} sets ${PROJECTS_KEY} to ${spelled(projects)}; Codex reads a table there`,
+      `${config.fileOf(PROJECTS_KEY)} sets ${PROJECTS_KEY} to ${spelled(projects)}; Codex reads a table there`,
     );
   }
 
@@ -1386,14 +1490,14 @@ function checkedProjects(config: HomeConfig): ProjectsTable | undefined {
   for (const [key, entry] of Object.entries(projects as Record<string, unknown>)) {
     if (!isPlainObject(entry)) {
       throw new Error(
-        `${config.path} sets ${PROJECTS_KEY}.${JSON.stringify(key)} to ${spelled(entry)}; Codex reads a table there`,
+        `${config.fileOf(PROJECTS_KEY, key)} sets ${PROJECTS_KEY}.${JSON.stringify(key)} to ${spelled(entry)}; Codex reads a table there`,
       );
     }
 
     const level = (entry as Record<string, unknown>).trust_level;
     if (level !== undefined && !isTrustLevel(level)) {
       throw new Error(
-        `${config.path} sets ${PROJECTS_KEY}.${JSON.stringify(key)}.trust_level to ${spelled(level)}; Codex reads one of ${TRUST_LEVELS.join(", ")} there`,
+        `${config.fileOf(PROJECTS_KEY, key)} sets ${PROJECTS_KEY}.${JSON.stringify(key)}.trust_level to ${spelled(level)}; Codex reads one of ${TRUST_LEVELS.join(", ")} there`,
       );
     }
     table.set(key, level);
@@ -1437,39 +1541,44 @@ export function externalRunOf(
 // A measured switch, its shape checked already: a boolean, or a table whose `enabled` is one, at the loader's
 // default where the table leaves it (an empty `[tools.update_plan]` is off); each setting earns its measured
 // refusal or passes.
-function checkSwitch(config: HomeConfig, named: string, value: unknown, refusal: Switch): void {
+function checkSwitch(file: string, named: string, value: unknown, refusal: Switch): void {
   const nested = isPlainObject(value);
   const spot = nested ? `${named}.${ENABLED_KEY}` : named;
   const set = nested ? (value as Record<string, unknown>)[ENABLED_KEY] : value;
   const enabled = typeof set === "boolean" ? set : refusal.defaultOn;
   const effect = enabled ? refusal.on : refusal.off;
-  if (effect !== undefined) throw new Error(`${config.path} sets ${spot} = ${enabled}; ${effect}`);
+  if (effect !== undefined) throw new Error(`${file} sets ${spot} = ${enabled}; ${effect}`);
 }
 
-// Each forwarded key the home sets, decoded against the loader's shape of it: the decoded values by key, so each
-// shape has one owner; a value off its shape refuses by name, the leaf and what the loader expects there named
-// (the standard issue formatter gives the leaf's path and message).
-function decodedShapes(config: HomeConfig): Record<string, unknown> {
-  const table = config.table ?? {};
-  const format = SchemaIssue.makeFormatterStandardSchemaV1();
-  const decode = ([key, shape]: [string, Schema.ConstraintDecoder<unknown>]): [string, unknown] => {
-    const result = Schema.decodeUnknownResult(shape)(table[key]);
-    if (Result.isSuccess(result)) return [key, result.success];
+// One key of config.toml decoded against the loader's shape of it (`KEY_SHAPES`), nothing where the key is absent;
+// a value off its shape refuses by name, the leaf and what the loader expects there named (the standard issue
+// formatter gives the leaf's path and message), by the file that set the leaf.
+function decodedShape(config: ConfigFile, key: string): unknown {
+  const value = config.table?.[key];
+  const shape = KEY_SHAPES[key];
+  if (value === undefined || shape === undefined) return undefined;
 
-    const issue = format(result.failure.issue).issues[0];
-    const path = (issue?.path ?? []).map((step) =>
-      typeof step === "number" ? step : String(step),
-    );
-    const expected = issue?.message.replace(/^Expected /, "") ?? "another shape";
-    throw new Error(
-      `${config.path} sets ${[key, ...path].join(".")} to ${spelled(valueAt(table[key], path))}; Codex's loader reads ${expected} there`,
-    );
-  };
+  const result = Schema.decodeUnknownResult(shape)(value);
+  if (Result.isSuccess(result)) return result.success;
+
+  const issue = SchemaIssue.makeFormatterStandardSchemaV1()(result.failure.issue).issues[0];
+  const path = (issue?.path ?? []).map((step) => (typeof step === "number" ? step : String(step)));
+  const expected = issue?.message.replace(/^Expected /, "") ?? "another shape";
+  const named = path.filter((step): step is string => typeof step === "string");
+  throw new Error(
+    `${config.fileOf(key, ...named)} sets ${[key, ...path].join(".")} to ${spelled(valueAt(value, path))}; Codex's loader reads ${expected} there`,
+  );
+}
+
+// Each forwarded key the table sets, decoded against the loader's shape of it: the decoded values by key, so each
+// shape has one owner; the root markers are the discovery's, decoded there alone.
+function decodedShapes(config: ConfigFile): Record<string, unknown> {
+  const table = config.table ?? {};
 
   return Object.fromEntries(
-    Object.entries(KEY_SHAPES)
-      .filter(([key]) => table[key] !== undefined)
-      .map(decode),
+    Object.keys(KEY_SHAPES)
+      .filter((key) => key !== ROOT_MARKERS_KEY && table[key] !== undefined)
+      .map((key) => [key, decodedShape(config, key)]),
   );
 }
 
@@ -1477,7 +1586,7 @@ function decodedShapes(config: HomeConfig): Record<string, unknown> {
 // the home's own table is read, its values shape-checked already): an inert one passes, a switch earns its
 // setting's refusal, two names of one field spelled together refuse as serde refuses the duplicate, and any other
 // sub-key refuses by name as unmeasured (a role table under `agents` among them).
-function checkTable(config: HomeConfig, key: string, rule: TableRule): void {
+function checkTable(config: ConfigFile, key: string, rule: TableRule): void {
   const table = config.table?.[key];
   if (!isPlainObject(table)) return;
 
@@ -1486,7 +1595,7 @@ function checkTable(config: HomeConfig, key: string, rule: TableRule): void {
     const spelled = aliases.filter((name) => entries[name] !== undefined);
     if (spelled.length > 1) {
       throw new Error(
-        `${config.path} sets ${key}.${spelled.join(` and ${key}.`)}, two names of one field, which Codex's loader refuses as a duplicate`,
+        `${config.fileOf(key)} sets ${key}.${spelled.join(` and ${key}.`)}, two names of one field, which Codex's loader refuses as a duplicate`,
       );
     }
   }
@@ -1496,10 +1605,10 @@ function checkTable(config: HomeConfig, key: string, rule: TableRule): void {
     const refusal = Object.hasOwn(rule.switches, name) ? rule.switches[name] : undefined;
     if (refusal === undefined) {
       throw new Error(
-        `${config.path} sets ${key}.${name}, which no fenced run measured, so use --live`,
+        `${config.fileOf(key, name)} sets ${key}.${name}, which no fenced run measured, so use --live`,
       );
     }
-    checkSwitch(config, `${key}.${name}`, value, refusal);
+    checkSwitch(config.fileOf(key, name), `${key}.${name}`, value, refusal);
   }
 }
 
@@ -1525,11 +1634,11 @@ interface SkillsTable {
 // skills" with `- name [path]` entries, `preparation.rs`) and `bundled.enabled = false` seeds no system root (measured:
 // a "No host skills are currently available" notice in place of the listing), neither of which the derivation
 // renders; the per-skill entries are unmeasured.
-function checkSkillsKeys(config: HomeConfig, table: Record<string, unknown>): void {
+function checkSkillsKeys(config: ConfigFile, table: Record<string, unknown>): void {
   for (const name of Object.keys(table)) {
     if (name === SKILLS_LISTING_KEY || name === SKILLS_BUDGET_KEY) continue;
 
-    const sets = `${config.path} sets ${SKILLS_KEY}.${name}`;
+    const sets = `${config.fileOf(SKILLS_KEY, name)} sets ${SKILLS_KEY}.${name}`;
     if (name === SKILLS_LAYOUT_KEY) {
       throw new Error(
         `${sets} = ${spelled(table[name])}; Codex then renders the skills listing in that catalog layout (measured: a grouped listing with other prose and entries), which the derivation renders in the legacy layout alone, so use --live`,
@@ -1547,7 +1656,7 @@ function checkSkillsKeys(config: HomeConfig, table: Record<string, unknown>): vo
 
 // The `[skills]` table as the listing reads it: its keys as the home spells them (checked), its values shape-checked
 // already, its budget capped.
-function skillsTable(config: HomeConfig): SkillsTable {
+function skillsTable(config: ConfigFile): SkillsTable {
   const skills = config.table?.[SKILLS_KEY];
   if (!isPlainObject(skills)) return { listing: true, budget: undefined };
 
@@ -1585,7 +1694,7 @@ type PromptFile = { readonly sets: string } & (
 //   compact.md, ./sub/../x        -> under the config.toml's directory (measured: the binary stopped on that name under the sandbox home), laid there
 //   ../x, ., ./sub/.., ~, ~/..    -> refused by name: the root itself, or above it, which the sandbox lays nothing of
 function promptFileOf(config: HomeConfig, file: string): PromptFile {
-  const sets = `${config.path} sets ${COMPACT_PROMPT_FILE_KEY} = ${spelled(file)}`;
+  const sets = `${config.fileOf(COMPACT_PROMPT_FILE_KEY)} sets ${COMPACT_PROMPT_FILE_KEY} = ${spelled(file)}`;
   const aDirectory = (): Error =>
     new Error(
       `${sets}, a directory; Codex reads a file there and stops before any turn, so no request is sent`,
@@ -1707,14 +1816,14 @@ function metadataEntry(sets: string, key: string, value: string): [string, strin
 // `responses_api_metadata`, a table of strings already, as Codex's loader bounds it and as the turn metadata takes
 // it (`filter_extra_metadata`: the keys Codex owns dropped), in key order, as the `BTreeMap` holds it.
 function metadataOf(
-  config: HomeConfig,
+  config: ConfigFile,
   decoded: Record<string, unknown>,
 ): readonly (readonly [string, string])[] {
   const metadata = decoded[METADATA_KEY];
   if (!isPlainObject(metadata)) return [];
 
   const entries = Object.entries(metadata as Record<string, string>);
-  const sets = `${config.path} sets ${METADATA_KEY}`;
+  const sets = `${config.fileOf(METADATA_KEY)} sets ${METADATA_KEY}`;
   if (entries.length > METADATA_ENTRIES) {
     throw new Error(
       `${sets} with ${entries.length} entries; Codex reads at most ${METADATA_ENTRIES}`,
@@ -1733,24 +1842,24 @@ function metadataOf(
 // The keys Codex refuses to load, the tables naming a run outside the process, the tables this module does not
 // encode, and the keys whose request the derivation has no copy of, each refused by name with the measured effect;
 // then the measured tables' sub-keys.
-function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
+function checkKeys(config: ConfigFile, decoded: Record<string, unknown>): void {
   const table = config.table ?? {};
   if (table[PROFILE_KEY] !== undefined) {
     throw new Error(
-      `${config.path} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex ${CODEX_VERSION} refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
+      `${config.fileOf(PROFILE_KEY)} sets ${PROFILE_KEY} = ${spelled(table[PROFILE_KEY])}; Codex ${CODEX_VERSION} refuses the legacy profile key and exits before any turn (use --profile with a <name>.config.toml), so no request is sent`,
     );
   }
 
-  const run = externalRunOf(table, () => config.path);
+  const run = externalRunOf(table, config.fileOf);
   if (run !== undefined) throw new ExternalRunError(run);
 
   for (const [key, effect] of Object.entries({ ...UNENCODED_TABLES, ...REFUSED_KEYS })) {
     if (table[key] === undefined) continue;
 
-    throw new Error(`${config.path} sets ${key}; ${effect}`);
+    throw new Error(`${config.fileOf(key)} sets ${key}; ${effect}`);
   }
   for (const [key, refusal] of Object.entries(TOP_SWITCHES)) {
-    if (decoded[key] !== undefined) checkSwitch(config, key, decoded[key], refusal);
+    if (decoded[key] !== undefined) checkSwitch(config.fileOf(key), key, decoded[key], refusal);
   }
 
   checkTable(config, TOOLS_KEY, TOOLS_TABLE);
@@ -1759,49 +1868,232 @@ function checkKeys(config: HomeConfig, decoded: Record<string, unknown>): void {
 }
 
 /**
- * config.toml as Codex's loader reads it, whole and before any record is restored or any turn is chosen, since a
- * value the loader refuses stops the resume however the record would settle it and whatever turn was asked.
+ * What the home's config.toml alone decides, read before any other key and any layer: whether it exists, and the
+ * two keys the loader reads off the layers below the project ones (`merged_so_far`,
+ * `project_root_markers_from_config`); the rest of the home is read merged with the layers, as the loader reads it.
  *
- * @throws {ExternalRunError} the file names an MCP server, a hook, or a plugin, which Codex would start outside the
- * process and the derive never does
- * @throws {Error} a key Codex's loader refuses or one no fenced run measured, named with the key and what Codex
- * reads or sends
+ * @throws {Error} a value Codex's loader refuses in either key, named with the key and what Codex reads
  */
-export function configuredSettings(config: HomeConfig): ConfiguredSettings {
+export function homeDiscovery(config: HomeConfig): HomeDiscovery {
+  const markers = decodedShape(config, ROOT_MARKERS_KEY);
+
+  return {
+    present: config.table !== undefined,
+    rootMarkers: Array.isArray(markers) ? (markers as string[]) : DEFAULT_ROOT_MARKERS,
+    projects: checkedProjects(config),
+  };
+}
+
+// config.toml as Codex's loader reads it, whole and before any record is restored or any turn is chosen, since a
+// value the loader refuses stops the resume however the record would settle it and whatever turn was asked: the
+// home's file alone, or the home's under its trusted layers' keys (`layeredSettings`), under what the home alone
+// decided. A run table refuses as `ExternalRunError`; a key the loader refuses or one no fenced run measured
+// refuses named with the key, the file whose value won it, and what Codex reads or sends.
+function configuredSettings(config: HomeConfig, discovery: HomeDiscovery): ConfiguredSettings {
   const decoded = decodedShapes(config);
   checkKeys(config, decoded);
   checkScope(config);
   const skills = skillsTable(config);
   const developer = decoded[DEVELOPER_INSTRUCTIONS_KEY];
-  const markers = decoded[ROOT_MARKERS_KEY];
 
   return {
+    ...discovery,
     path: config.path,
-    present: config.table !== undefined,
     effort: configuredEffort(config),
     summary: configuredLevel(config, SUMMARY_KEY, SUMMARY_LEVELS),
     verbosity: configuredLevel(config, VERBOSITY_KEY, VERBOSITY_LEVELS),
     tier: configuredTier(config),
-    tierSpelling: config.table?.[TIER_KEY],
     features: featureSwitches(config),
-    budget: projectDocBudget(config),
+    budget: configuredBudget(config) ?? BigInt(PROJECT_DOC_BUDGET),
     threadLimit: threadLimitOf(config),
     limit: integer(config, AUTO_COMPACT_KEY),
     window: integer(config, CONTEXT_WINDOW_KEY),
-    projects: checkedProjects(config),
     developerInstructions:
       typeof developer === "string" && developer !== "" ? developer : undefined,
-    rootMarkers: Array.isArray(markers) ? (markers as string[]) : DEFAULT_ROOT_MARKERS,
     environment: configuredSwitch(decoded, ENVIRONMENT_KEY, true),
     environmentTime: configuredSwitch(decoded, ENVIRONMENT_TIME_KEY, true),
     collaborationSection: configuredSwitch(decoded, COLLABORATION_KEY, true),
     personality:
-      typeof decoded[PERSONALITY_KEY] === "string" ? decoded[PERSONALITY_KEY] : undefined,
+      typeof decoded[PERSONALITY_KEY] === "string"
+        ? { value: decoded[PERSONALITY_KEY], file: config.fileOf(PERSONALITY_KEY) }
+        : undefined,
     skillsListing: skills.listing,
     skillsBudget: skills.budget,
     compactPrompt: compactPromptOf(config, decoded),
     metadata: metadataOf(config, decoded),
   };
+}
+
+/** One key of the trusted layers' merged table the derive refuses: the key's path in the table, and why, the words after `sets <path>`. */
+interface LayerRefusal {
+  readonly at: readonly [string, ...string[]];
+  readonly why: string;
+}
+
+// Why one key of the trusted layers' merged table refuses, nothing where it passes: a measured key passes to the
+// merged table (`sanitize_project_config` has stripped the denylist before); a measured table passes where its
+// sub-keys are the measured ones, a value that is no table left to the merged check; `model` is read as the loader
+// reads it, a string, before the launcher's `--model` masks it; a launcher key a layer can reach, a forwarded key
+// no fenced run measured through a layer, and every other key, which reaches the fence whole where the home's
+// unforwarded keys do not, refuse by name.
+function layerRefusal(key: string, value: unknown): LayerRefusal | undefined {
+  if (LAYER_KEYS.has(key)) return undefined;
+
+  const measured = LAYER_TABLE_KEYS[key];
+  if (measured !== undefined) {
+    if (!isPlainObject(value)) return undefined;
+
+    const unmeasured = Object.keys(value).find((name) => !measured.includes(name));
+
+    return unmeasured === undefined
+      ? undefined
+      : {
+          at: [key, unmeasured],
+          why: "in a project layer, which no fenced run measured there (the home's config.toml alone was), so use --live",
+        };
+  }
+  if (key === MODEL_KEY) {
+    return typeof value === "string"
+      ? undefined
+      : { at: [key], why: `to ${spelled(value)}; Codex reads a string there` };
+  }
+  if (LAUNCHER_LAYER_KEYS.includes(key)) {
+    return {
+      at: [key],
+      why: `in a project layer, over the launcher's own ${key}, which no fenced run measured, so use --live`,
+    };
+  }
+  if (key === DEVELOPER_INSTRUCTIONS_KEY) {
+    return {
+      at: [key],
+      why: "in a project layer; on a thread opened anew its text became a developer item and the skills listing went (measured), which the derivation does not model; resumed, it moved nothing; use --live",
+    };
+  }
+  if (FORWARDED_KEYS.includes(key)) {
+    return {
+      at: [key],
+      why: "in a project layer, which no fenced run measured there (the home's config.toml alone was), so use --live",
+    };
+  }
+
+  return {
+    at: [key],
+    why: `in a project layer, which reaches the fence with the tree where the home's ${key} is not forwarded, unmeasured, so use --live`,
+  };
+}
+
+// What a layer's value at a key becomes when folded over the table below it (`merge_toml_values_at_path` in
+// config/src/merge.rs): a table is left to the library, which merges it key by key into a table below and copies it
+// otherwise; an array and every other value replace what stood below, the array copied so no later fold writes into
+// a layer's own table.
+function takenFromAbove(_under: unknown, over: unknown): unknown {
+  if (Array.isArray(over)) return [...over];
+
+  return isPlainObject(over) ? undefined : over;
+}
+
+// One layer folded over the table below it as the loader folds a layer over the table so far
+// (`merge_toml_values`): `below` is written to and returned, so it is always a copy of this module's own.
+function foldLayer(
+  below: Record<string, unknown>,
+  above: Record<string, unknown>,
+): Record<string, unknown> {
+  return mergeWith(below, above, takenFromAbove);
+}
+
+// The file the value at a key path of `above` folded over `below` came from: `above`'s where it sets the path, else
+// `below`'s.
+function fileOfLayered(
+  below: ConfigFile,
+  above: ProjectLayer,
+): (key: string, ...within: readonly string[]) => string {
+  return (key, ...within) =>
+    valueAt(above.table, [key, ...within]) === undefined
+      ? below.fileOf(key, ...within)
+      : above.fileOf(key, ...within);
+}
+
+// The layers folded in the loader's order over `base`, the project root's first, each key path named by the highest
+// layer that sets it, else as `base` names it.
+function foldedLayers(base: ProjectLayer, layers: readonly ProjectLayer[]): ProjectLayer {
+  return layers.reduce<ProjectLayer>(
+    (below, layer) => ({
+      table: foldLayer(below.table, layer.table),
+      fileOf: fileOfLayered(below, layer),
+    }),
+    base,
+  );
+}
+
+// The layers' own fold, over an empty table; nothing with no layer. The key judgment reads it: what the layers set,
+// apart from the home.
+function mergedLayer(layers: readonly ProjectLayer[]): ProjectLayer | undefined {
+  const [first] = layers;
+
+  return first === undefined
+    ? undefined
+    : foldedLayers({ table: {}, fileOf: first.fileOf }, layers);
+}
+
+/** The trusted project layers as the loader stacks them: each in the loader's order, the project root's first, and their fold over an empty table, computed once for the run check and the settings alike. */
+export interface LayerStack<L extends ProjectLayer = ProjectLayer> {
+  readonly layers: readonly L[];
+  readonly merged: ProjectLayer | undefined;
+}
+
+/** `layers` as a stack, their fold computed once. */
+export function layerStack<L extends ProjectLayer>(layers: readonly L[]): LayerStack<L> {
+  return { layers, merged: mergedLayer(layers) };
+}
+
+// The trusted layers' merged keys as the loader reads them: each judged by `layerRefusal`, a refusal naming the
+// file that set the key path highest.
+function checkLayerKeys(layer: ProjectLayer): void {
+  for (const [key, value] of Object.entries(layer.table)) {
+    const refused = layerRefusal(key, value);
+    if (refused === undefined) continue;
+
+    throw new Error(`${layer.fileOf(...refused.at)} sets ${refused.at.join(".")} ${refused.why}`);
+  }
+}
+
+/**
+ * config.toml as Codex's loader reads it under the trusted project layers, in the loader's order
+ * (`load_config_layers_state`, config/src/loader/mod.rs: the user layer, then the project layers, the project
+ * root's first and the workspace's last): the layers' own fold judged by the value that won, the home's table folded
+ * through each layer in that order (`effective_config`, config/src/state.rs, so a layer's scalar drops the home's
+ * table under the key whole, as Codex drops it), and the result validated whole as the home's alone is, so a value
+ * the derive refuses in the home or in a lower layer stands only where no higher layer sets the key.
+ *
+ * @param discovery - what the home alone decides, read once by `homeDiscovery`
+ * @param stack - the trusted layers as `trustedLayers` loads them, none where the fence would hold none
+ * @throws {ExternalRunError} the home's file names an MCP server, a hook, or a plugin
+ * @throws {Error} a key Codex's loader refuses, one no fenced run measured in the home, or one no fenced run
+ * measured through a layer, named with the file whose value won it
+ */
+export function layeredSettings(
+  config: HomeConfig,
+  discovery: HomeDiscovery,
+  stack: LayerStack,
+): ConfiguredSettings {
+  if (stack.merged === undefined) return configuredSettings(config, discovery);
+
+  // The home's own run tables refuse first, as `ExternalRunError`, whatever a layer sets.
+  const homeRun = externalRunOf(config.table ?? {}, config.fileOf);
+  if (homeRun !== undefined) throw new ExternalRunError(homeRun);
+
+  // The layers' keys are judged once, as the loader deserializes the merged table alone (`effective_config`): a
+  // lower layer's value Codex could not read stands only where no higher layer sets the key.
+  checkLayerKeys(stack.merged);
+  const effective = foldedLayers(
+    { table: cloneDeep(config.table ?? {}), fileOf: config.fileOf },
+    stack.layers,
+  );
+
+  return configuredSettings(
+    { ...config, table: effective.table, fileOf: effective.fileOf },
+    discovery,
+  );
 }
 
 // The summary: the record's where the thread has one (`restore_summary` takes the record's whole, a record without
@@ -1823,17 +2115,24 @@ function settledTier(
   configured: ConfiguredSettings,
   record: SettingsRecord | undefined,
 ): string | null | undefined {
-  const raw = record === undefined ? configured.tier : record.tier;
-  if (raw === undefined) return record === undefined ? undefined : null;
-  if (raw === FLEX_TIER) return raw;
-  if (raw !== PRIORITY_TIER) return null;
+  if (record === undefined) {
+    return configured.tier === undefined ? undefined : wireTier(configured.tier);
+  }
+  if (record.tier === undefined) return null;
 
-  const source =
-    record === undefined
-      ? `${configured.path} sets ${TIER_KEY} = ${spelled(configured.tierSpelling)}`
-      : `the thread's last settings record (${SETTINGS_EVENT}) names ${TIER_KEY} = ${spelled(raw)}`;
+  return wireTier({
+    value: record.tier,
+    source: `the thread's last settings record (${SETTINGS_EVENT}) names ${TIER_KEY} = ${spelled(record.tier)}`,
+  });
+}
+
+// The tier the request carries for a settled one: `flex` as given, `priority` refused, any other none.
+function wireTier(tier: TierSetting): string | null {
+  if (tier.value === FLEX_TIER) return tier.value;
+  if (tier.value !== PRIORITY_TIER) return null;
+
   throw new Error(
-    `${source}; Codex sends priority where the model's catalog entry lists the tier (service_tiers), which no profile carries, so set service_tier to flex or default, or use --live`,
+    `${tier.source}; Codex sends priority where the model's catalog entry lists the tier (service_tiers), which no profile carries, so set service_tier to flex or default, or use --live`,
   );
 }
 

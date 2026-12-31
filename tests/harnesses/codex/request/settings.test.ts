@@ -41,6 +41,7 @@ import {
   inputOf,
   keptRollout,
   layRepositories,
+  metadataOf,
   PASSTHROUGH,
   PLACEMENT,
   PROFILE_LITE,
@@ -561,6 +562,475 @@ test("config.toml's effort, summary, verbosity and service tier reach the derive
   }
 });
 
+// The home's config.toml of the project-layer tests, the four request settings at values a layer can beat.
+const HOME =
+  'model_reasoning_effort = "low"\nmodel_reasoning_summary = "concise"\nmodel_verbosity = "low"\nservice_tier = "default"\n';
+
+// The lite body under HOME alone, the model the launcher's.
+const LITE_BODY = {
+  reasoning: { effort: "low", summary: "concise", context: "all_turns" },
+  text: { verbosity: "low" },
+  include: ["reasoning.encrypted_content"],
+  model: "example-lite-model",
+};
+
+// The home's config.toml written to trust `directory` at `level`: `top` (HOME unless given), then `lines`, then
+// the projects table.
+function trusting(laid: Placement, directory: string, level: string, lines = "", top = HOME): void {
+  writeFileSync(
+    join(laid.home, "config.toml"),
+    `${top}${lines}[projects.${JSON.stringify(directory)}]\ntrust_level = "${level}"\n`,
+  );
+}
+
+// The settled keys of a derived body with its model, read off the request.
+function settingsUnder(request: ReturnType<typeof deriveRequest>): JsonObject {
+  return { ...settingsOf(request), model: String(bodyOf(request).model) };
+}
+
+// Measured in the fence on 0.180.0 under gpt-6.3-astra on a written thread (GAPS project-layer): a trusted layer's
+// settings win over the home's as the loader merges the layer over it, and the same layer untrusted changes
+// nothing. The layers merge before any value is read (`effective_config` in config/src/state.rs), so a home level
+// the derive refuses (`ultra`, which Codex accepts and resolves against a catalog the derive lacks) under a trusted
+// layer's `high` derives `high`, and refuses only where the layer is untrusted; a layer's `default` clears the
+// home's `flex`. The launcher's `--model` masks a layer's `model` on both sides, and the loader's denylist (`profile`
+// among it) is stripped before any rule reads the layer.
+test("a trusted layer's effort, summary, verbosity and tier settle the body over the home's, a home ultra under a trusted high and a layer default over a home flex included; untrusted it changes nothing; model and the denylist are stripped", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  const layer =
+    'model_reasoning_effort = "high"\nmodel_reasoning_summary = "detailed"\nmodel_verbosity = "high"\nservice_tier = "flex"\n' +
+    'model = "other-model"\nprofile = "legacy"\n';
+  const settled = (level: string, top = HOME, text = layer) =>
+    withPlacement({ "workspace/.codex/config.toml": text }, (laid) => {
+      trusting(laid, laid.workspace, level, "", top);
+
+      return settingsUnder(deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED));
+    });
+  const layered = {
+    ...LITE_BODY,
+    reasoning: { effort: "high", summary: "detailed", context: "all_turns" },
+    text: { verbosity: "high" },
+    service_tier: "flex",
+  };
+
+  expect(await settled("untrusted")).toEqual(LITE_BODY);
+  expect(await settled("trusted")).toEqual(layered);
+  const ultra = HOME.replace('"low"\n', '"ultra"\n');
+  expect(await settled("trusted", ultra)).toEqual(layered);
+  await expect(settled("untrusted", ultra)).rejects.toThrow(
+    /config\.toml sets model_reasoning_effort to "ultra"; Codex resolves ultra against the model/,
+  );
+  expect(
+    await settled("trusted", HOME.replace('"default"\n', '"flex"\n'), 'service_tier = "default"\n'),
+  ).toEqual(LITE_BODY);
+});
+
+// The layers stack from the project root down (`load_config_layers_state`): a trusted `.hg` root above the tree is
+// the project root, its own layer is read first, and its trust entry enables the workspace's layer below it
+// (`decision_for_dir` tries the project root after the directory), so both layers' keys settle the body whether
+// or not the workspace has an entry of its own.
+test("a trusted marker root above the tree is read with its layer and trusts the workspace's layer below it, both layers' keys settling the body", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  const above = (trustWorkspace: boolean) =>
+    withPlacement(
+      { "workspace/.codex/config.toml": 'model_reasoning_effort = "high"\n' },
+      (laid) => {
+        const root = dirname(laid.tree);
+        mkdirSync(join(root, ".hg"));
+        mkdirSync(join(root, ".codex"));
+        writeFileSync(
+          join(root, ".codex", "config.toml"),
+          'model_reasoning_summary = "detailed"\n',
+        );
+        const workspace = trustWorkspace
+          ? `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "trusted"\n`
+          : "";
+        trusting(laid, root, "trusted", `project_root_markers = [".hg"]\n${workspace}`);
+
+        return settingsUnder(deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED));
+      },
+    );
+  const both = {
+    ...LITE_BODY,
+    reasoning: { effort: "high", summary: "detailed", context: "all_turns" },
+  };
+
+  expect(await above(true)).toEqual(both);
+  expect(await above(false)).toEqual(both);
+});
+
+// The loader merges the layers before it deserializes the merged table once (`merge_toml_values`, then
+// `effective_config` in config/src/state.rs), so a lower layer's value Codex could not read stands only where no
+// higher layer sets the key: a trusted root layer's `model = 123` under the workspace layer's `model = "m"`
+// derives, and alone refuses by the root layer's file.
+test("a trusted parent layer's unreadable model is replaced by the child layer's string before any key is judged, and refuses only where the child sets none", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  const outcome = (child: string): Promise<string> =>
+    withPlacement({ "workspace/.codex/config.toml": child }, (laid) => {
+      const root = dirname(laid.tree);
+      mkdirSync(join(root, ".hg"));
+      mkdirSync(join(root, ".codex"));
+      writeFileSync(join(root, ".codex", "config.toml"), "model = 123\n");
+      trusting(laid, root, "trusted", 'project_root_markers = [".hg"]\n');
+      const [error] = attempt(() =>
+        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+      );
+
+      return error === null ? "derived" : (error as Error).message.replace(root, "<root>");
+    });
+
+  expect(await outcome('model = "m"\n')).toBe("derived");
+  expect(await outcome("# no model\n")).toBe(
+    "<root>/.codex/config.toml sets model to 123; Codex reads a string there",
+  );
+});
+
+// The home's own run table refuses as ExternalRunError whatever a trusted layer sets: a layer's `[features]`, which
+// refuses by name as unmeasured, does not stand in front of the home's `[mcp_servers]`, which the derive's callers
+// tell apart by its error.
+test("the home's run table refuses as ExternalRunError ahead of a trusted layer's refused key", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  await withPlacement(
+    { "workspace/.codex/config.toml": "[features]\nweb_search_request = false\n" },
+    (laid) => {
+      trusting(laid, laid.workspace, "trusted", '[mcp_servers.docs]\ncommand = "docs-server"\n');
+      const [error] = attempt(() =>
+        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+      );
+
+      expect(error).toBeInstanceOf(ExternalRunError);
+      expect((error as ExternalRunError).run).toMatchObject({
+        kind: "server",
+        file: join(laid.home, "config.toml"),
+        key: "mcp_servers",
+      });
+    },
+  );
+});
+
+// Measured in the fence (GAPS project-layer): on a written thread with a workspace AGENTS.md, a trusted layer's
+// `project_doc_max_bytes` of 9 cuts the document at the byte and its `include_environment_context = false` sends no
+// fresh block, while its `responses_api_metadata` entry, on the loader's denylist, never reaches the turn metadata
+// the home's entry rides in; untrusted, the project loads no document (its own rule) and the block is sent. A
+// layer's zero loads no document over the home's budget.
+test("a trusted layer's document budget cuts the workspace AGENTS.md and its environment switch sends no fresh block, its metadata entry stripped while the home's rides; the same layer untrusted loads no document and sends the block", async () => {
+  const metadataProfile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: {
+            "x-codex-turn-metadata": JSON.stringify({ turn_id: "t", analytics_enabled: "false" }),
+          },
+        },
+      },
+    },
+  };
+  const documents = (level: string, budget = 9) =>
+    withPlacement(
+      {
+        "workspace/AGENTS.md": "# Example project\n\nAnswer in one line.\n",
+        "workspace/.codex/config.toml": `project_doc_max_bytes = ${budget}\ninclude_environment_context = false\n[responses_api_metadata]\nteam = "layer"\n`,
+      },
+      (laid) => {
+        trusting(
+          laid,
+          laid.workspace,
+          level,
+          'project_doc_max_bytes = 32768\n[responses_api_metadata]\nowner = "home"\n',
+        );
+        const request = deriveRequest(stepless(), ownProfile(metadataProfile), GO_ON, laid, NAMED);
+        const all = inputOf(request).flatMap(texts);
+        const metadata = String(metadataOf(request)["x-codex-turn-metadata"]);
+
+        return {
+          agents: all.find((text) => text.startsWith("# AGENTS.md instructions")),
+          environment: all.some((text) => text.includes("<environment_context>")),
+          homeExtra: metadata.includes('"owner":"home"'),
+          layerExtra: metadata.includes("team"),
+        };
+      },
+    );
+
+  expect(await documents("trusted")).toEqual({
+    agents: expect.stringContaining("<INSTRUCTIONS>\n# Example\n</INSTRUCTIONS>"),
+    environment: false,
+    homeExtra: true,
+    layerExtra: false,
+  });
+  expect(await documents("untrusted")).toEqual({
+    agents: undefined,
+    environment: true,
+    homeExtra: true,
+    layerExtra: false,
+  });
+  expect((await documents("trusted", 0)).agents).toBeUndefined();
+});
+
+// The layers merge before the home's values are read (`effective_config` in config/src/state.rs), so a home switch
+// off its shape under a trusted layer's boolean derives the layer's, and refuses by the home's file only where the
+// layer is untrusted.
+test("a home switch off its shape derives a trusted layer's boolean over it and refuses by the home's file only where the layer is untrusted", async () => {
+  const offShape = (level: string) =>
+    withPlacement(
+      { "workspace/.codex/config.toml": "include_environment_context = false\n" },
+      (laid) => {
+        trusting(laid, laid.workspace, level, 'include_environment_context = "no"\n');
+        const [error, request] = attempt(() =>
+          deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, laid, NAMED),
+        );
+
+        return request === null
+          ? (error as Error).message.replace(join(laid.home, "config.toml"), "<home>")
+          : inputOf(request)
+              .flatMap(texts)
+              .some((text) => text.includes("<environment_context>"));
+      },
+    );
+
+  expect(await offShape("trusted")).toBe(false);
+  expect(await offShape("untrusted")).toBe(
+    '<home> sets include_environment_context to "no"; Codex\'s loader reads boolean there',
+  );
+});
+
+// Each refusal names the layer's file: the home's measured effect for the instructions keys (a layer's text became
+// the base developer item, measured), `ultra`, a level Codex accepts and resolves against the catalog the derive
+// lacks, the `priority` tier's, a `model` that is no string (the loader reads one before the launcher's flag masks
+// the key), the launcher's own `web_search` and `analytics` a layer can still reach, a forwarded key the fence
+// measured in the home alone, `developer_instructions`, measured and not modeled, and a key the home never
+// forwards, which reaches the fence in the layer's file as laid (`approval_policy = "untrusted"` stops 0.180.0 at
+// load).
+test("a trusted layer's refusals name its file: the instructions keys, ultra, a priority tier, a model that is no string, the launcher's web_search and analytics, an unmeasured forwarded key, developer_instructions and an unforwarded key", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  const refusal = (text: string, home = HOME) =>
+    withPlacement({ "workspace/.codex/config.toml": text }, (laid) => {
+      trusting(laid, laid.workspace, "trusted", "", home);
+      const [error] = attempt(() =>
+        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+      );
+
+      return (error as Error).message.replace(
+        join(laid.workspace, ".codex", "config.toml"),
+        "<layer>",
+      );
+    });
+  const announced = "Codex then takes the model's base instructions from it";
+
+  expect(await refusal('instructions = "Answer in verse."\n')).toStartWith(
+    `<layer> sets instructions; ${announced}`,
+  );
+  expect(await refusal('model_instructions_file = "prompt.md"\n')).toStartWith(
+    `<layer> sets model_instructions_file; ${announced}`,
+  );
+  expect(await refusal("instructions = 123\n")).toStartWith(
+    "<layer> sets instructions to 123; Codex's loader reads",
+  );
+  // The file's text comes before the key's (`base_instructions.or(file).or(cfg.instructions)`, core/src/config/mod.rs):
+  // a trusted layer's file key over the home's `instructions` is the one the refusal names.
+  expect(
+    await refusal('model_instructions_file = "prompt.md"\n', 'instructions = "Home."\n'),
+  ).toStartWith(`<layer> sets model_instructions_file; ${announced}`);
+  expect(await refusal('model_reasoning_effort = "ultra"\n')).toStartWith(
+    '<layer> sets model_reasoning_effort to "ultra"; Codex resolves ultra against the model',
+  );
+  expect(await refusal('service_tier = "fast"\n')).toStartWith(
+    '<layer> sets service_tier = "fast"; Codex sends priority where the model',
+  );
+  expect(await refusal("model = 123\n")).toBe(
+    "<layer> sets model to 123; Codex reads a string there",
+  );
+  const launcherKeys: [string, string][] = [
+    ['web_search = "live"\n', "web_search"],
+    ["[analytics]\nenabled = true\n", "analytics"],
+  ];
+  for (const [text, key] of launcherKeys) {
+    expect(await refusal(text), key).toBe(
+      `<layer> sets ${key} in a project layer, over the launcher's own ${key}, which no fenced run measured, so use --live`,
+    );
+  }
+  const unmeasured: [string, string][] = [
+    ["[features]\nfast_mode = false\n", "features"],
+    ["model_context_window = 1000\n", "model_context_window"],
+  ];
+  for (const [text, key] of unmeasured) {
+    expect(await refusal(text), key).toBe(
+      `<layer> sets ${key} in a project layer, which no fenced run measured there (the home's config.toml alone was), so use --live`,
+    );
+  }
+  expect(await refusal("[skills]\nmax_context_tokens = 500\n")).toBe(
+    "<layer> sets skills.max_context_tokens in a project layer, which no fenced run measured there (the home's config.toml alone was), so use --live",
+  );
+  expect(await refusal('developer_instructions = "Note."\n')).toBe(
+    "<layer> sets developer_instructions in a project layer; on a thread opened anew its text became a developer item and the skills listing went (measured), which the derivation does not model; resumed, it moved nothing; use --live",
+  );
+  expect(await refusal('approval_policy = "untrusted"\n')).toBe(
+    "<layer> sets approval_policy in a project layer, which reaches the fence with the tree where the home's approval_policy is not forwarded, unmeasured, so use --live",
+  );
+});
+
+// Codex reads every config layer through one strict read (`read_file_text`, `load_user_config_layer` for the home):
+// a home config.toml that is a directory, or whose bytes are not UTF-8, stops it before any turn as a layer's
+// does, so the derive refuses both by name where it once read the directory as absent and the bytes with U+FFFD in
+// place; a plain file is the control.
+test("a home config.toml that is a directory or not UTF-8 refuses by name as a layer's does, and a plain one derives", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  const outcome = (lay: (file: string) => void): Promise<string> =>
+    withPlacement({}, (laid) => {
+      const file = join(laid.home, "config.toml");
+      lay(file);
+      const [error, request] = attempt(() =>
+        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+      );
+
+      return request === null
+        ? (error as Error).message.replace(file, "<home>")
+        : JSON.stringify(settingsOf(request).text);
+    });
+
+  expect(await outcome((file) => mkdirSync(file))).toBe(
+    "<home> cannot be read (EISDIR), which stops Codex before any turn, so no request is sent",
+  );
+  expect(await outcome((file) => writeFileSync(file, Buffer.from([0x23, 0x20, 0xff, 0x0a])))).toBe(
+    "<home> is not UTF-8, which stops Codex before any turn, so no request is sent",
+  );
+  expect(await outcome((file) => writeFileSync(file, 'model_verbosity = "high"\n'))).toBe(
+    '{"verbosity":"high"}',
+  );
+});
+
+// The loader merges a layer's `[skills]` table over the home's key by key (`merge_toml_values`), so a trusted
+// layer's `include_instructions = false` hides the listing as the home's does (measured at 0.180.0, GAPS
+// project-layer) while the home's `max_context_tokens` beside it still reads; the same layer untrusted leaves the
+// switch on, so the listing itself goes where the workspace's differs from the stored one.
+test("a trusted layer's skills.include_instructions = false hides the listing over the home's skills table, and the same layer untrusted sends the listing", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const skillsBlocks = (level: string) =>
+    withPlacement(
+      { "workspace/.codex/config.toml": "[skills]\ninclude_instructions = false\n" },
+      async (laid) => {
+        trusting(laid, laid.workspace, level, "[skills]\nmax_context_tokens = 9000\n", "");
+        const request = await requestFor(
+          document,
+          PROFILE,
+          { type: "user", text: "Hi." },
+          laid,
+          RECORDED,
+        );
+
+        return (request.messages ?? [])
+          .filter((message) => message.origin?.from === "injected")
+          .flatMap((message) =>
+            message.parts.flatMap((part) =>
+              part.type === "text" &&
+              part.origin?.from === "injected" &&
+              String(part.origin.kind).includes("skills")
+                ? [[part.origin.kind, part.text.split("\n")[1]]]
+                : [],
+            ),
+          );
+      },
+    );
+
+  expect(await skillsBlocks("trusted")).toEqual([
+    ["skills_instructions", "## Host skills update"],
+    ["selected_skills", "## Skills update"],
+  ]);
+  expect(await skillsBlocks("untrusted")).toEqual([["skills_instructions", "## Skills"]]);
+});
+
+// Measured on 0.180.0 in a container fence, the trusted layer against the same layer untrusted (GAPS project-layer):
+// a layer's `include_environment_context_time = false` sent the environment block without its date and timezone
+// lines, `model_auto_compact_token_limit = 1` drew the compaction request, and `compact_prompt` beside it was that
+// request's text; `personality` and the collaboration switch moved nothing at those inputs from the layer or the
+// home. The derive reads each off the merged table as it reads the home's key (a layer's `none` meets the home's
+// refusal, named by the layer's file); under the control the stored block stands and none goes.
+test("a trusted layer's time switch, compaction limit and prompt settle the request as the home's do, personality and the collaboration switch derive, a layer's none refuses by its file, untrusted changes nothing", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const under = (level: string, layer: string) =>
+    withPlacement({ "workspace/.codex/config.toml": layer }, async (laid) => {
+      trusting(laid, laid.workspace, level, "", "");
+      const request = await requestFor(
+        document,
+        PROFILE,
+        { type: "user", text: "Go on." },
+        laid,
+        RECORDED,
+      );
+
+      return {
+        environment: injectedTexts(request, "environment_context").join("\n"),
+        last: firstText(inputOf(request).at(-1)),
+      };
+    });
+  const timeOff = "include_environment_context_time = false\n";
+  const compaction =
+    'model_auto_compact_token_limit = 1\ncompact_prompt = "Layer compact prompt."\n';
+  const removed = 'personality = "friendly"\ninclude_collaboration_mode_instructions = false\n';
+
+  expect((await under("trusted", timeOff)).environment).toContain(
+    '<current_date status="unavailable" />',
+  );
+  expect((await under("untrusted", timeOff)).environment).toBe("");
+  expect((await under("trusted", compaction)).last).toBe("Layer compact prompt.");
+  expect((await under("untrusted", compaction)).last).toBe("Go on.");
+  expect((await under("trusted", removed)).last).toBe("Go on.");
+  await expect(under("trusted", 'personality = "none"\n')).rejects.toThrow(
+    /workspace\/\.codex\/config\.toml sets personality = "none"; Codex strips the Personality section/,
+  );
+});
+
+// The loader folds the home's table through each trusted layer in order (`effective_config` in config/src/state.rs
+// over `merge_toml_values`): a layer's `[skills]` table merges key by key, so the home's `max_context_tokens = 1`
+// stands under a trusted layer's `include_instructions = true` and the listing refuses by that budget as with no
+// layer; a root layer's `skills = false` between them replaces the home's table whole, so the workspace's table above
+// it carries no budget and the listing derives under Codex's own; the wide budget is the control.
+test("a trusted layer's skills table keeps the home's budget beside it, and a root layer replacing the table drops it, as the loader folds the layers in order", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const lastText = (budget: number, root?: string) =>
+    withPlacement(
+      { "workspace/.codex/config.toml": "[skills]\ninclude_instructions = true\n" },
+      async (laid) => {
+        const parent = dirname(laid.tree);
+        if (root !== undefined) {
+          mkdirSync(join(parent, ".hg"));
+          mkdirSync(join(parent, ".codex"));
+          writeFileSync(join(parent, ".codex", "config.toml"), root);
+        }
+        const markers = root === undefined ? "" : 'project_root_markers = [".hg"]\n';
+        const rootTrust =
+          root === undefined
+            ? ""
+            : `[projects.${JSON.stringify(parent)}]\ntrust_level = "trusted"\n`;
+        trusting(
+          laid,
+          laid.workspace,
+          "trusted",
+          `${markers}[skills]\nmax_context_tokens = ${budget}\n${rootTrust}`,
+          "",
+        );
+        const request = await requestFor(
+          document,
+          PROFILE,
+          { type: "user", text: "Go on." },
+          laid,
+          RECORDED,
+        );
+
+        return firstText(inputOf(request).at(-1));
+      },
+    );
+
+  await expect(lastText(5000)).resolves.toBe("Go on.");
+  await expect(lastText(1)).rejects.toThrow(
+    "against the 1 Codex gives it (skills.max_context_tokens); Codex then omits rows",
+  );
+  await expect(lastText(1, "skills = false\n")).resolves.toBe("Go on.");
+});
+
 // On a resume naming the model, as the launcher's does, the app-server restores the thread's last owned settings
 // record's summary and service tier whole over config.toml (`latest_persisted_model_settings`, `restore_summary`,
 // `restore_service_tier` in `thread_processor.rs`) and no saved effort (`has_model_resume_override`), each measured
@@ -866,11 +1336,11 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       'instructions = "Be brief."\n',
-      "sets instructions; Codex then announces the new base instructions in a <model_instructions> developer item and re-sends the history in its own item shape, which the derivation has no copy of (measured)",
+      "sets instructions; Codex then takes the model's base instructions from it",
     ],
     [
       'model_instructions_file = "/home/example/instructions.md"\n',
-      "sets model_instructions_file; Codex then announces the new base instructions in a <model_instructions> developer item",
+      "sets model_instructions_file; Codex then takes the model's base instructions from it",
     ],
     [
       '[mcp_servers.docs]\ncommand = "docs-server"\n',
@@ -2081,12 +2551,13 @@ function refusedRun(derive: () => unknown): ExternalRun {
 
 // The derive starts nothing outside the process (GAPS request-settings): a run table in the home's config.toml
 // refuses as ExternalRunError naming the file and key and pointing at --live, where the launcher forwards the key
-// and Codex starts it; a project layer's .codex/config.toml, which 0.180.0 loads where the
-// projects table trusts its directory, the project root the markers find, or the checkout root
-// (decision_for_dir, an entry without a level deciding nothing), refuses the same way, while an unmarked or
-// untrusted layer is disabled on both sides, and the control derives with the AGENTS.md quoted. A layer file that
+// and Codex starts it; the workspace's .codex/config.toml, the one project layer the fence holds, which 0.180.0
+// loads where the projects table trusts the workspace or the checkout root (decision_for_dir, an entry without a
+// level deciding nothing), refuses the same way, while an unmarked or untrusted layer is disabled on both sides,
+// and the control derives with the AGENTS.md quoted. A trusted marker root above a tree read in place is the
+// project root: its own layer is read first, and its entry trusts the workspace's layer below. A layer file that
 // cannot be read stops Codex whatever the trust; a missing one is an empty layer.
-test("a run table refuses as ExternalRunError from the home's config.toml and from a layer trusted by its directory, the marker root past a level-less entry, or the checkout root; an untrusted layer and one without a run table derive", async () => {
+test("a run table refuses as ExternalRunError from the home's config.toml and from a layer trusted by its directory, the checkout root or a marker root above the tree read in place; an untrusted layer and one without a run table derive", async () => {
   const layer = '[mcp_servers.docs]\ncommand = "docs-server"\n';
   await withPlacement(
     {
@@ -2121,43 +2592,36 @@ test("a run table refuses as ExternalRunError from the home's config.toml and fr
       writeFileSync(layerFile, "# a layer naming no run\n");
       expect(quoted()).toContain("Answer briefly.");
 
-      // The layer's trust: a level-less entry for the workspace decides nothing, so the marker root's trusted entry
-      // decides; an explicit untrusted level on the workspace disables the layer.
+      // A trusted `.hg` root above the tree read in place, with a layer of its own, its entry trusting the
+      // workspace's layer under a level-less entry of its own: the two layers merge before the run tables are
+      // judged, so the check's order names the first (`hooks` before `plugins`), each by the file that set it.
       const root = dirname(placement.tree);
+      const rootFile = join(root, ".codex", "config.toml");
       mkdirSync(join(root, ".hg"), { recursive: true });
       mkdirSync(join(root, ".codex"), { recursive: true });
-      writeFileSync(join(root, ".codex", "config.toml"), "# a root layer naming no run\n");
+      writeFileSync(rootFile, '[plugins."example@local"]\nenabled = false\n');
       writeFileSync(layerFile, "[hooks.state.example]\nenabled = false\n");
       configure(
         'project_root_markers = [".hg"]',
         project(placement.workspace),
         project(root, "trusted"),
       );
-      expect(runOf()).toMatchObject({
-        kind: "hook",
-        file: join(placement.workspace, ".codex", "config.toml"),
-        key: "hooks",
-      });
+      expect(runOf()).toMatchObject({ kind: "hook", file: layerFile, key: "hooks" });
+      writeFileSync(layerFile, "");
+      expect(runOf()).toMatchObject({ kind: "plug-in", file: rootFile, key: "plugins" });
+      writeFileSync(rootFile, "");
+      writeFileSync(layerFile, "[hooks.state.example]\nenabled = false\n");
+      expect(runOf()).toMatchObject({ kind: "hook", file: layerFile, key: "hooks" });
+      // The workspace's own entry decides before the root's (`decision_for_dir`): untrusted, its layer is disabled
+      // under the trusted root.
       configure(
         'project_root_markers = [".hg"]',
         project(placement.workspace, "untrusted"),
         project(root, "trusted"),
       );
       expect(() => derive()).not.toThrow();
-
-      // The root's own layer is walked first and refuses through the root's trust.
-      writeFileSync(
-        join(root, ".codex", "config.toml"),
-        '[plugins."example@local"]\nenabled = false\n',
-      );
-      expect(runOf()).toMatchObject({
-        kind: "plug-in",
-        file: join(root, ".codex", "config.toml"),
-        key: "plugins",
-      });
-      configure('project_root_markers = [".hg"]', project(root, "untrusted"));
-      expect(() => derive()).not.toThrow();
-      writeFileSync(join(root, ".codex", "config.toml"), "");
+      configure(project(placement.workspace, "trusted"));
+      expect(runOf()).toMatchObject({ kind: "hook", file: layerFile, key: "hooks" });
 
       // A directory at the layer file's path cannot be read and stops Codex, trusted or not; bytes that are not
       // UTF-8 do too; an absent file is an empty layer.
@@ -2185,8 +2649,10 @@ test("a run table refuses as ExternalRunError from the home's config.toml and fr
       expect(() => derive()).not.toThrow();
 
       // An absolute marker names its own path (absolutize), so standing anywhere it makes the tree its own root and
-      // the parent's trusted layer is never read; the same marker spelled beside each directory reaches the parent.
+      // the parent's trusted layer is never read; the same marker spelled beside each directory reaches the parent,
+      // whose layer alone names a run once the workspace's is emptied.
       rmSync(join(placement.tree, ".git"), { recursive: true });
+      writeFileSync(layerFile, "");
       writeFileSync(join(root, "MARK"), "");
       writeFileSync(join(root, ".codex", "config.toml"), layer);
       configure(

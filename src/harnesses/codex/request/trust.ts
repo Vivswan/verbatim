@@ -1,12 +1,13 @@
 // The project trust root as Codex resolves it (`resolve_root` in `git-utils/src/trust.rs`), the paths it looks
 // the active project up by (`get_active_project`): the cwd and the trust root, as the harness names them; a linked
 // worktree's root is its main repository's; and the project layers that trust gates (`discover_project_layers` in
-// config/src/loader/mod.rs), read for the tables naming a run outside the process and for the hooks file beside
-// them, read for a configured hook. The repository is discovered from the supplied tree, whose files the harness
-// has at the workspace, and every path git metadata names is read in the harness's coordinates.
+// config/src/loader/mod.rs), loaded as the settings read them beside the home's config.toml, for the tables naming
+// a run outside the process, and for the hooks file beside them. The repository is discovered from the supplied
+// tree, whose files the harness has at the workspace, and every path git metadata names is read in the harness's
+// coordinates.
 import { existsSync, lstatSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { trimStart } from "es-toolkit";
+import { omit, trimStart } from "es-toolkit";
 import {
   ancestorDirectories,
   directoryStandsAt,
@@ -32,8 +33,11 @@ import {
 import { strictText, unreadable, utf8Text, walkedOrNothing } from "../harness/files.ts";
 import {
   CONFIG_FILE,
-  type ConfiguredSettings,
   externalRunOf,
+  type HomeDiscovery,
+  type LayerStack,
+  layerStack,
+  type ProjectLayer,
   type ProjectsTable,
   parsedConfig,
   SETTINGS_ROW,
@@ -56,6 +60,25 @@ export const PROJECT_LAYER_DIR = ".codex";
 // The `hooks` key: config.toml's table, which the main checkout's folder stands in for in a linked worktree
 // (`merge_root_checkout_project_hooks`), and the hooks file's map of events.
 const HOOKS_KEY = "hooks";
+
+// The keys a project layer never sets, stripped whatever its trust (`PROJECT_LOCAL_CONFIG_DENYLIST`, applied by
+// `sanitize_project_config` in config/src/loader/mod.rs): where credentials go and what runs locally stay the
+// user's. The loader strips a few `features` sub-keys there too, which a layer's `features` table never reaches,
+// refused by name as unmeasured (settings.ts).
+const PROJECT_LAYER_DENYLIST = [
+  "openai_base_url",
+  "chatgpt_base_url",
+  "apps_mcp_product_sku",
+  "responses_api_metadata",
+  "model_provider",
+  "model_providers",
+  "notify",
+  "profile",
+  "profiles",
+  "experimental_realtime_webrtc_call_base_url",
+  "experimental_realtime_ws_base_url",
+  "otel",
+];
 
 // The hooks file the hooks page names beside config.toml (`$CODEX_HOME/hooks.json`, a trusted project's
 // `.codex/hooks.json`, a linked worktree's from the main checkout): its map of events, each a list of hook groups,
@@ -446,13 +469,11 @@ function layerFile(
 }
 
 /**
- * A project layer as Codex loads it: its table, the file each run table is named by, as the harness names it, and
- * the folder its hooks come from, as the harness names it (`hooks_config_folder`: the main checkout's for a linked
- * worktree, which its `hooks.json` is read from too).
+ * A project layer as Codex loads it: its table and the file each key is named by (`ProjectLayer`, which the
+ * settings merge reads), and the folder its hooks come from, as the harness names it (`hooks_config_folder`: the
+ * main checkout's for a linked worktree, which its `hooks.json` is read from too).
  */
-interface Layer {
-  readonly table: Record<string, unknown>;
-  readonly fileOf: (key: string) => string;
+interface Layer extends ProjectLayer {
   readonly hooksFolder: string;
 }
 
@@ -527,11 +548,11 @@ export function projectLayerDirectories(
 }
 
 // The layer under `directory` as Codex loads it where the directory holds a project layer folder (`layerFolderOf`,
-// its file read through the folder's placement): its file parsed, then, in a linked worktree
-// whose file was read, the main checkout's `.codex/config.toml` `hooks` table in place of the layer's own, removed
-// where the main checkout has none (`merge_root_checkout_project_hooks`; a main file that is absent, under a file,
-// or, untrusted, not TOML is an empty table); nothing for a directory without the folder. Every file is named by
-// its claimed path.
+// its file read through the folder's placement): its file parsed and the denylist stripped, then, in a linked
+// worktree whose file was read, the main checkout's `.codex/config.toml` `hooks` table in place of the layer's own,
+// removed where the main checkout has none (`merge_root_checkout_project_hooks`; a main file that is absent, under
+// a file, or, untrusted, not TOML is an empty table); nothing for a directory without the folder. Every file is
+// named by its claimed path.
 function layerOf(
   placement: Placement,
   view: View,
@@ -546,12 +567,13 @@ function layerOf(
   const own = layerFile(view, { folder, name: CONFIG_FILE, underFileIsAbsent: false }, trusted);
   if (own === undefined) return { table: {}, fileOf: () => named, hooksFolder: folder };
 
+  const sanitized: Record<string, unknown> = omit(own, PROJECT_LAYER_DENYLIST);
   const override = linked === undefined ? undefined : hooksFolderOverride(linked, directory);
-  if (override === undefined) return { table: own, fileOf: () => named, hooksFolder: folder };
+  if (override === undefined) return { table: sanitized, fileOf: () => named, hooksFolder: folder };
 
   const mainFolder = claimedHostPath(placement, override);
   const mainNamed = join(mainFolder, CONFIG_FILE);
-  const { [HOOKS_KEY]: _hooks, ...table } = own;
+  const { [HOOKS_KEY]: _hooks, ...table } = sanitized;
   const main =
     layerFile(view, { folder: mainFolder, name: CONFIG_FILE, underFileIsAbsent: true }, trusted) ??
     {};
@@ -620,35 +642,53 @@ export function hooksFileRun(path: string, named: string): ExternalRun | undefin
 }
 
 /**
- * What a trusted project layer names that Codex would start outside the process: the first run table, or hooks
- * file beside it, among the layers from the project root (`layerDirectories`) down to the workspace, each loaded as `layerOf` loads it
- * where the `projects` table trusts its directory, the project root, or the checkout's trust root
- * (`decision_for_dir`, `discover_project_layers` in config/src/loader/mod.rs), as the fence does too since it lays
- * the tree. A layer the table does not trust is read and disabled, its parse error suppressed, so neither side
- * applies it.
+ * The trusted project layers Codex loads as a stack, the project root's first (`discover_project_layers` in
+ * config/src/loader/mod.rs): the layer of each directory from the project root (`layerDirectories`) down to the
+ * workspace, loaded as `layerOf` loads it where the `projects` table trusts its directory, the project root, or the
+ * checkout's trust root (`decision_for_dir`), as the fence does too since it lays the tree. A layer the table does
+ * not trust is read and disabled, its parse error suppressed, so neither side applies it.
  *
  * @throws {Error} a layer's file cannot be read or is not UTF-8 (Codex stops before any turn), or a trusted layer's
  *   is not TOML
  */
-export function projectLayerRun(
-  configured: ConfiguredSettings,
+export function trustedLayers(
+  discovery: HomeDiscovery,
   placement: Placement,
   trust: CheckoutTrust,
-): ExternalRun | undefined {
-  const directories = layerDirectories(placement, configured.rootMarkers);
+): LayerStack<Layer> {
+  const directories = layerDirectories(placement, discovery.rootMarkers);
   const projectRoot = directories[0] ?? placement.tree;
   const root = trustRootOf(trust);
   const linked = trust.kind === "linked" ? trust : undefined;
   const view = fencedView(placement.workspace, placement.tree);
-  for (const directory of directories) {
-    const lookup = layerTrustLookup(placement, directory, projectRoot, root);
-    const trusted = layerTrust(configured.projects, lookup) === "trusted";
-    const layer = layerOf(placement, view, directory, trusted, linked);
-    if (layer === undefined || !trusted) continue;
 
-    const run = externalRunOf(layer.table, layer.fileOf);
-    if (run !== undefined) return run;
+  return layerStack(
+    directories.flatMap((directory) => {
+      const lookup = layerTrustLookup(placement, directory, projectRoot, root);
+      const trusted = layerTrust(discovery.projects, lookup) === "trusted";
+      const layer = layerOf(placement, view, directory, trusted, linked);
 
+      return layer !== undefined && trusted ? [layer] : [];
+    }),
+  );
+}
+
+/**
+ * What the trusted project layers name that Codex would start outside the process: the first run table of the
+ * layers' fold (the file named is the highest layer's setting the table), else the hooks file beside each layer
+ * (`hooksFileRun`), the project root's first; nothing where none names one.
+ */
+export function projectLayerRun(
+  stack: LayerStack<Layer>,
+  placement: Placement,
+): ExternalRun | undefined {
+  if (stack.merged === undefined) return undefined;
+
+  const run = externalRunOf(stack.merged.table, stack.merged.fileOf);
+  if (run !== undefined) return run;
+
+  const view = fencedView(placement.workspace, placement.tree);
+  for (const layer of stack.layers) {
     // The hooks file too is opened by its complete name; one the walk finds no file at, or whose lookup this host
     // refuses, is none (`discovery.rs` passes a metadata or read failure over).
     const hooksNamed = hooksFileBeside(layer.hooksFolder);

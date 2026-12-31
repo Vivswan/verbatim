@@ -31,8 +31,10 @@ import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import {
   configuredHomePaths,
-  configuredSettings,
   homeConfig,
+  homeDiscovery,
+  layeredSettings,
+  layerStack,
 } from "../../../../src/harnesses/codex/request/settings.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
@@ -327,8 +329,11 @@ test("the compaction prompt behind a link out of the workspace reads where the l
     `experimental_compact_prompt_file = ${JSON.stringify(join(claimed, "link.md"))}\n`,
   );
   const placement = { home, userHome: real, workspace: claimed, tree: source };
+  const config = homeConfig(placement);
 
-  expect(configuredSettings(homeConfig(placement)).compactPrompt).toBe("CLAIM");
+  expect(layeredSettings(config, homeDiscovery(config), layerStack([])).compactPrompt).toBe(
+    "CLAIM",
+  );
 });
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, the recorder's key in the variable env_key names, and names both homes", async () => {

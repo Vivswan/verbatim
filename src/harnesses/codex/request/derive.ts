@@ -163,10 +163,11 @@ import {
   type CountedContext,
   catalogWindow,
   configuredHomePaths,
-  configuredSettings,
   countedContext,
   type HomeConfig,
   homeConfig,
+  homeDiscovery,
+  layeredSettings,
   projectTrust,
   type ResumeState,
   recordsProvider,
@@ -183,6 +184,7 @@ import {
   hooksFileBeside,
   hooksFileRun,
   projectLayerRun,
+  trustedLayers,
   trustLookup,
 } from "./trust.ts";
 import {
@@ -1385,18 +1387,20 @@ interface ConfiguredPlacement {
   readonly trust: CheckoutTrust;
 }
 
-// The placement read once for a derive: the home's config.toml and the checkout trust; what it names that Codex
-// would start outside the process (the home's hooks.json, a run table or hooks.json of a trusted layer) refuses
-// first, since the derive starts none of it.
+// The placement read once for a derive: the home's config.toml, the checkout trust, and the trusted project layers
+// the home alone decides; what any of them names that Codex would start outside the process (the home's hooks.json,
+// a run table or hooks.json of a layer) refuses first, since the derive starts none of it, and the settings are
+// then read off the home's table under the layers' keys.
 function configuredPlacement(placement: Placement): ConfiguredPlacement {
   const config = homeConfig(placement);
-  const configured = configuredSettings(config);
+  const discovery = homeDiscovery(config);
   const homeHooks = hooksFileBeside(placement.home);
   const trust = checkoutTrustOf(placement);
-  const run = hooksFileRun(homeHooks, homeHooks) ?? projectLayerRun(configured, placement, trust);
+  const stack = trustedLayers(discovery, placement, trust);
+  const run = hooksFileRun(homeHooks, homeHooks) ?? projectLayerRun(stack, placement);
   if (run !== undefined) throw new ExternalRunError(run);
 
-  return { config, configured, trust };
+  return { config, configured: layeredSettings(config, discovery, stack), trust };
 }
 
 // A compaction's string takes no execution metadata (`compaction_responses_metadata_for_window`), so it settles no
@@ -1730,9 +1734,9 @@ export function namedModels(
  * hooks.json (a linked worktree's from the main checkout), names an MCP server, a hook, or a plugin, which Codex
  * would start outside the process and the derive never does
  * @throws {Error} the profile holds no live request of the turn's kind, lacks a block or an exemplar a step
- * needs, the home's config.toml holds a value Codex's loader refuses or a key no fenced run measured, a compact
- * turn finds no threshold in config.toml nor a window in the profile, a placement file cannot be read for a
- * reason other than its absence, or the compaction Codex runs under the previous model meets no profile handed
+ * needs, the home's config.toml or a trusted project layer holds a value Codex's loader refuses or a key no
+ * fenced run measured there, a compact turn finds no threshold in config.toml nor a window in the profile, a
+ * placement file cannot be read for a reason other than its absence, or the compaction Codex runs under the previous model meets no profile handed
  * under it, one naming no window where the window decides, a named one that is inexact, or one built before the catalog
  * exemplar was read
  */
