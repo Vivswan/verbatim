@@ -667,10 +667,10 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
   });
 });
 
-// The launcher passes a resume the last `perTurnEffort` of the written file, whatever row carries it, so the derive
-// reads the rows the writer would write, the rows off the chain included: a trailing branch's later effort is the
-// session's, not the chain's last.
-test("the session's effort follows the written file's last perTurnEffort, a row off the chain included, as the launcher reads it", async () => {
+// The launcher passes a resume the written file's last row effort (lastRowEffort: a row's `perTurnEffort` where it
+// carries the key, else its `effort`), whatever response row carries it, so the derive reads the rows the writer
+// would write, the rows off the chain included: a trailing branch's later effort is the session's, not the chain's.
+test("the session's effort follows the written file's last row effort, a row off the chain included, as the launcher reads it", async () => {
   await withScratch(async (scratch) => {
     const { fixturePlacement } = placementsUnder(scratch);
     const fixture = profile();

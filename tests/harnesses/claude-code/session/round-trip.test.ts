@@ -2478,9 +2478,10 @@ test("a response row holding end_turn beside a tool_use block reads as tools, an
   });
 });
 
-// The launcher passes a resume the last `perTurnEffort` of every assistant row in the written file, the harness's
-// own response row among them (GAPS per-turn-control, synthetic-row); the derive reads each step's rows through
-// the rows the writer plans (mainFileRows), so a synthetic row's effort must reach it as the file gives it to the launcher.
+// The launcher passes a resume the written file's last row effort (lastRowEffort: a row's `perTurnEffort` where it
+// carries the key, else its `effort`) over every assistant row, the harness's own response row among them (GAPS
+// per-turn-control, synthetic-row); the derive reads each step's rows through the rows the writer plans
+// (mainFileRows), so a synthetic row's effort must reach it as the file gives it to the launcher.
 test("the derive reads a turn's effort off the harness's own response row as the launcher reads it off the written file", async () => {
   const efforts: Record<string, string> = {
     "00000000-0000-4000-8000-000000000509": "medium",
