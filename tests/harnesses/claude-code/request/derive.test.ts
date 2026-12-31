@@ -2908,7 +2908,8 @@ test("the derive refuses a file's alias target under a profile whose model strin
 // measured in the fence at 2.1.353 under fable on hand-authored sessions: one reminder, the last block before the
 // turn's text, after the attribution, on a continuing turn and on the turn after the harness's own compaction, the
 // agents in their result rows' order; a stored task notification naming the id, bare or in the harness's reminder,
-// silences it, one naming another id does not, a compaction request carries none, and a launch whose output an edit
+// silences it (the id anywhere in a text holding a notification, never a bare id, measured at 2.1.358), one naming
+// another id does not, a compaction request carries none, and a launch whose output an edit
 // changed launches nothing, since the write drops its marker, and a marker short of its description refuses by row.
 // Nothing but this test holds the derive to the wording.
 const SEVERAL_NOTE =
@@ -3040,7 +3041,7 @@ function launchesWritten(home: string, shape: Launches): Promise<SessionDocument
   });
 }
 
-test("a resume names the background agents launched and never heard back from, last before the turn's text: one, two in their result rows' order, none once a stored notification names the id (bare or in the reminder) or an edit changed the launch's output, still one under another id, none on a compaction, and on the turn after the harness's compaction", async () => {
+test("a resume names the background agents launched and never heard back from, last before the turn's text: one, two in their result rows' order, none once a stored notification names the id (bare or in the reminder, or anywhere in a text holding another's notification) or an edit changed the launch's output, still one under another id or a bare id with no notification, none on a compaction, and on the turn after the harness's compaction", async () => {
   const document = await readSession(FULL_SESSION);
   const steps = rootTrajectory(document.trajectory).steps;
   const before = steps.slice(
@@ -3086,6 +3087,20 @@ test("a resume names the background agents launched and never heard back from, l
         undefined,
       ],
       ["another id", withStep(notificationStep(DELIVERED("aaaa000000000009"))), UNFINISHED],
+      [
+        "another id's notification beside the bare id",
+        withStep(
+          notificationStep(
+            `${DELIVERED("aaaa000000000009")}\nStill waiting for <task-id>aaaa000000000001</task-id>`,
+          ),
+        ),
+        undefined,
+      ],
+      [
+        "the bare id with no notification",
+        withStep(notificationStep("Still waiting for <task-id>aaaa000000000001</task-id>")),
+        UNFINISHED,
+      ],
       ["an edited launch output", edited, undefined],
     ];
     for (const [name, authored, expected] of cases) {

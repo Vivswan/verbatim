@@ -107,12 +107,11 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
 // The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
 // turn's text follows (GAPS `resume-announcements`).
 const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
-
-import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
 // The opening of the instructions reminder the derive regenerates from the placement.
 const INSTRUCTIONS_REMINDER = "<system-reminder>\nCodebase and user instructions";
