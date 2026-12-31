@@ -8,7 +8,7 @@
 // drift.
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { sumBy } from "es-toolkit";
+import { sumBy, uniq } from "es-toolkit";
 import { modelOf } from "../atif/document/model.ts";
 import {
   droppedBefore,
@@ -330,7 +330,7 @@ function checkVerdict(
     return { ...ok("check", note), homeOwned };
   }
 
-  const roots = [...new Set(drift.map((entry) => wireKind(entry.keys)))];
+  const roots = uniq(drift.map((entry) => wireKind(entry.keys)));
   const classed = homeOwned.length === 0 ? "" : `; ${printHomeOwned(homeOwned)}`;
   const where = home === undefined ? `; ${SCRATCH_HOME_LINE}` : "";
 

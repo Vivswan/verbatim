@@ -10,6 +10,7 @@ import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { uniq } from "es-toolkit";
 import { printHarnessRef } from "../../../src/api/index.ts";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -564,8 +565,8 @@ test("--map on the derived request names each message's step, call, or the turn,
   expect(derived).toEqual({ code: 0, stdout: LONG_MAP, stderr: "" });
   expect(live.code).toBe(0);
   expect(live.stdout).toBe(LONG_MAP);
-  const named = new Set([...live.stdout.matchAll(/step (\d+)/g)].map((match) => match[1]));
-  expect([...named].sort()).toEqual(LONG_STEPS.map((_step, index) => String(index + 1)).sort());
+  const named = uniq([...live.stdout.matchAll(/step (\d+)/g)].map((match) => match[1]));
+  expect(named.sort()).toEqual(LONG_STEPS.map((_step, index) => String(index + 1)).sort());
 });
 
 test("--map --live with a derive the plug-in refuses says so and maps the live request by its calls and its order: the turn placed nowhere", async () => {
