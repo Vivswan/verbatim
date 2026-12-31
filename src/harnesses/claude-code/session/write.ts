@@ -1386,15 +1386,9 @@ function composedUnder(
           efforts: file.efforts,
           fallback: lastPerTurnEffort(file.rows) ?? control.effort,
         };
-  const composed = composeMessages(
-    trajectory,
-    blobs,
-    layoutOf(bodyMessages(body)),
-    "all",
-    undefined,
-    undefined,
+  const composed = composeMessages(trajectory, blobs, layoutOf(bodyMessages(body)), "all", {
     controls,
-  )
+  })
     .seen.flatMap(sentForms)
     .map(messageHash);
 

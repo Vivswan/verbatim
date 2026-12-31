@@ -1935,9 +1935,11 @@ export function deriveRequest(
     document.blobs,
     layout,
     available,
-    (history) => turnItemsOf(inputs, history.prompts),
-    answers,
-    controls,
+    {
+      turnOf: (history) => turnItemsOf(inputs, history.prompts),
+      answers,
+      controls,
+    },
   );
   const messages = withTurnBreakpoint(composition.messages, turn);
   const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);

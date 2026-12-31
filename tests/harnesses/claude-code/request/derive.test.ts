@@ -1905,7 +1905,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     ],
   });
 
-  const reminders = composeMessages(main, new Map(), "reminders", "all", turnOf).messages;
+  const reminders = composeMessages(main, new Map(), "reminders", "all", { turnOf }).messages;
   expect(reminders.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -1923,7 +1923,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     "Next.",
   ]);
 
-  const systemTurns = composeMessages(main, new Map(), "system-turns", "all", turnOf).messages;
+  const systemTurns = composeMessages(main, new Map(), "system-turns", "all", { turnOf }).messages;
   expect(systemTurns.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -1944,13 +1944,9 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   ]);
 
   // The wrapped system turns (measured under claude-sonnet-5) carry the same pieces, each in a reminder.
-  const wrappedTurns = composeMessages(
-    main,
-    new Map(),
-    "wrapped-system-turns",
-    "all",
+  const wrappedTurns = composeMessages(main, new Map(), "wrapped-system-turns", "all", {
     turnOf,
-  ).messages;
+  }).messages;
   expect(wrappedTurns.map((message) => message.role)).toEqual(
     systemTurns.map((message) => message.role),
   );
@@ -4014,7 +4010,7 @@ test("a reminder ending in its own newline folds whole beside a prompt block: th
     document.blobs,
     "system-turns",
     "all",
-    turnOf,
+    { turnOf },
   );
   const joined = messages.at(-2);
   expect(joined?.content.map((block) => block.type)).toEqual(["tool_result", "text", "text"]);

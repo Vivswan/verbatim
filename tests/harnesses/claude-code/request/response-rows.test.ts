@@ -763,14 +763,8 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
   const controlled = profileWithControl({ effort: "medium" });
   const control = turnControlOf(controlled.request.turn.body);
   if (control === undefined) throw new Error("the controlled profile shows no control");
-  const placed = composeMessages(
-    main,
-    document.blobs,
-    "system-turns",
-    "all",
-    undefined,
-    undefined,
-    {
+  const placed = composeMessages(main, document.blobs, "system-turns", "all", {
+    controls: {
       control,
       efforts: mainFileRows(document, controlled, {
         home: PER_TURN_CONTROL_HOME,
@@ -778,7 +772,7 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
       }).efforts,
       fallback: undefined,
     },
-  );
+  });
   const lastNamed = requests.map((request) => request.tail.at(-1) ?? "");
   expect(once.map((message) => sentForms(message).map(messageHash)[1])).toEqual(
     lastNamed.slice(1, 3),

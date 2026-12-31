@@ -1363,22 +1363,27 @@ export interface HistoryFacts {
   readonly prompts: number;
 }
 
-/**
- * The messages a trajectory's steps compose under `layout` with `tools` at hand, with the turn `turnOf` builds from
- * what the history shows, added as the harness adds a turn; the history alone without it. `answers` holds, by call
- * id, the block the harness answers a call with on resume, the first result row in the written file for it (GAPS
- * forked-chain); the derive alone has any, and the writer composes each step's own. `controls` places the per-turn
- * control where the layout sends one; none without.
- */
+/** What a composition carries beyond the history's steps: each absent, the steps compose alone. */
+export interface ComposeOptions {
+  /** Builds the turn added from what the history shows, as the harness adds a turn. */
+  readonly turnOf?: (history: HistoryFacts) => TurnItems;
+
+  /** By call id, the block the harness answers a call with on resume, the first result row in the written file for it (GAPS forked-chain); the derive alone has any, and the writer composes each step's own. */
+  readonly answers?: ReadonlyMap<string, Block>;
+
+  /** The per-turn control, placed where the layout sends one. */
+  readonly controls?: TurnControls;
+}
+
+/** The messages a trajectory's steps compose under `layout` with `tools` at hand, and what `options` adds to them. */
 export function composeMessages(
   trajectory: TrajectoryWithSteps,
   blobs: Blobs,
   layout: Layout,
   tools: Tools,
-  turnOf?: (history: HistoryFacts) => TurnItems,
-  answers: ReadonlyMap<string, Block> = new Map(),
-  controls?: TurnControls,
+  options: ComposeOptions = {},
 ): Composition {
+  const { turnOf, answers = new Map(), controls } = options;
   const composer = new Composer(blobs, trajectory, layout, tools, answers, controls);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
