@@ -24,6 +24,7 @@
   "files": [
     "dist/",
     "GAPS.md",
+    "gaps/",
     "THIRD_PARTY_NOTICES.md"
   ],
   "publishConfig": {

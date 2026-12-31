@@ -3,7 +3,7 @@
 // standing either way, its `models` cell lists the strings the tier builds beyond the probe name, which the pins
 // hold, and its `version` cell names the version the plug-in is verified at, which the registry census holds to the
 // plug-in and the pins bump moves. Each cell is one grammar: the request cell one slot, "[`--live`; derived
-// served|off](GAPS.md#<name>)", the link to the harness's section of GAPS.md; the models cell "probe name only", or
+// served|off](gaps/<name>.md)", the link to the harness's gaps page; the models cell "probe name only", or
 // code spans separated by a comma and a space; the version cell one code span.
 //
 // The table is the first under `## Harnesses`, read as the page's syntax tree has it (mdast with GFM tables), so a
@@ -18,6 +18,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import type { Profile, Span } from "../../../src/profile/store/records.ts";
 import { printModel, printProfileKey } from "../../../src/profile/store/records.ts";
+import { gapsPagePath } from "./gaps_rows.ts";
 import type { ModelsReading } from "./pins.ts";
 import { kinds, type Verdict, verdict } from "./verdict.ts";
 
@@ -35,7 +36,7 @@ export type VersionCell =
 
 const SECTION = "Harnesses";
 const SECTION_LEVEL = 2;
-const GRAMMAR = "[`--live`; derived served|off](GAPS.md#<name>)";
+const GRAMMAR = `[\`--live\`; derived served|off](${gapsPagePath("<name>")})`;
 const SERVED = "served";
 const OFF = "off";
 const LIVE_FLAG = "--live";
@@ -185,7 +186,7 @@ function requestSlot(cell: TableCell | undefined): { slot: string; target: strin
   return slot === undefined ? undefined : { slot, target: link.url };
 }
 
-// The failure, or nothing when the harness's cell is in the grammar, links its section, and agrees with the profiles.
+// The failure, or nothing when the harness's cell is in the grammar, links its page, and agrees with the profiles.
 function cellFailure(
   profiles: readonly [Profile, ...Profile[]],
   table: HarnessTable | undefined,
@@ -201,7 +202,7 @@ function cellFailure(
     return `the request cell for ${name} reads ${text}; the grammar is ${GRAMMAR}`;
   }
 
-  const section = `GAPS.md#${name}`;
+  const section = gapsPagePath(name);
   if (read.target !== section)
     return `the request cell for ${name} links ${read.target}, not ${section}`;
 
@@ -211,7 +212,7 @@ function cellFailure(
   return `the cell says derived ${read.slot}, yet ${must.because}: it must say derived ${must.slot}`;
 }
 
-/** One verdict: ok when the harness's `request` cell, in the grammar and linking its GAPS section, says derived served exactly when every one of `profiles` (the ones built at the pin, one per model string) is exact. */
+/** One verdict: ok when the harness's `request` cell, in the grammar and linking its gaps page, says derived served exactly when every one of `profiles` (the ones built at the pin, one per model string) is exact. */
 export function requestCellVerdict(
   profiles: readonly [Profile, ...Profile[]],
   readme: string,

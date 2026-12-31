@@ -8,9 +8,10 @@
 // as none yet, with no files, without a throw, since the probe reads the session before its first turn; and only
 // absence is none yet, so a home that cannot be a store refuses rather than passing as unwritten.
 // The third concern is the three places outside the registry that list the shipped plug-ins, which nothing else
-// ties to it: a plug-in registered without its README row or its GAPS.md section ships undocumented, and one
-// without its pin runs outside the release gate. The example is the template and sits in none of them. The check
-// takes the three texts, so the control plants each omission beside a mention that must not count.
+// ties to it: a plug-in registered without its README row or its gaps page ships undocumented, and one
+// without its pin runs outside the release gate. The example is the template, with a gaps page but no README row
+// or pin, so the census leaves it out. The check takes the three texts, so the control plants each omission beside
+// a mention that must not count.
 // The fourth is the model strings the same three places name per pinned harness: README's models cell and
 // GAPS.md's gated-models row must list exactly the pins', else a page claims a string no run proves or hides one.
 // The fifth is the version: a pin's version, README's version cell, GAPS.md's verified-version row, and the
@@ -36,6 +37,7 @@ import { harness as example } from "../../../src/harnesses/example/harness/harne
 import { pathsUnder } from "../../helpers/host/fs.ts";
 import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
 import {
+  gapsPagesUnder,
   gatedModels,
   rowKindsUnder,
   type VersionReading,
@@ -71,10 +73,10 @@ const NAMES = [
 const SHIPPED = HARNESSES.filter((harness) => harness !== example).map((harness) => harness.name);
 const PINS_FILE = "tests/e2e/gate/pins.json";
 
-/** The three documents that list the shipped plug-ins, as their text. */
+/** The three places that list the shipped plug-ins, as their text: the README, the gaps pages by harness, and the pins. */
 interface Documents {
   readonly readme: string;
-  readonly gaps: string;
+  readonly gaps: ReadonlyMap<string, string>;
   readonly pins: string;
 }
 
@@ -101,13 +103,18 @@ function mentionsOutsideOwnFolder(root: string): string[] {
   return findings;
 }
 
+// A harness's gaps page among the documents, or an empty one where it has none, which every reader of the page names.
+function pageOf(documents: Documents, name: string): string {
+  return documents.gaps.get(name) ?? "";
+}
+
 /** What each of `names` lacks in the three places, one line per omission, in the names' order. */
 function unlisted(names: readonly string[], documents: Documents): string[] {
   const rows = harnessTable(documents.readme)?.rows;
   const pinned = new Set(pinsOf(documents.pins).map((pin) => pin.plugin.name));
   const places: readonly [place: string, has: (name: string) => boolean][] = [
     ["its row in README.md's harness table", (name) => rows?.has(name) === true],
-    ["its ## section in GAPS.md", (name) => rowKindsUnder(documents.gaps, name) !== undefined],
+    ["its page under gaps/", (name) => rowKindsUnder(pageOf(documents, name), name) !== undefined],
     [`its pin in ${PINS_FILE}`, (name) => pinned.has(name)],
   ];
 
@@ -147,7 +154,7 @@ function modelsDisagreements(documents: Documents): string[] {
 
     return [
       disagreement(pin, "README.md", "models cell", listedModels(documents.readme, name)),
-      disagreement(pin, "GAPS.md", "gated-models row", gatedModels(documents.gaps, name)),
+      disagreement(pin, "GAPS.md", "gated-models row", gatedModels(pageOf(documents, name), name)),
     ].filter((line) => line !== undefined);
   });
 }
@@ -181,7 +188,7 @@ function versionDisagreement(pin: Pin, documents: Documents): string[] {
     versionLine(
       name,
       "GAPS.md's verified-version row",
-      verifiedVersion(documents.gaps, name),
+      verifiedVersion(pageOf(documents, name), name),
       verified,
     ),
   ].filter((line) => line !== undefined);
@@ -211,7 +218,7 @@ function fixtureDisagreements(root: string, pins: readonly Pin[]): string[] {
 function documentsUnder(root: string): Documents {
   return {
     readme: readFileSync(join(root, "README.md"), "utf8"),
-    gaps: readFileSync(join(root, "GAPS.md"), "utf8"),
+    gaps: gapsPagesUnder(root),
     pins: readFileSync(join(root, PINS_FILE), "utf8"),
   };
 }
@@ -318,7 +325,7 @@ test("the control for none yet: a session the example wrote reads back and names
   );
 });
 
-test("every shipped plug-in has its row in the README's harness table, its section in GAPS.md, and its pin", () => {
+test("every shipped plug-in has its row in the README's harness table, its page under gaps/, and its pin", () => {
   expect(unlisted(SHIPPED, documentsUnder(REPO_ROOT))).toEqual([]);
 });
 
@@ -345,28 +352,22 @@ test("the controls: each omission is named, and a mention outside the three plac
       "| `claude-code` | 2.0.0   |",
       "",
     ].join("\n"),
-    gaps: [
-      "# Gaps",
-      "",
-      "## opencode",
-      "",
-      "### slots",
-      "",
-      "- `cwd` the workspace path",
-      "",
-      "## claude-code",
-      "",
-      "### codex",
-      "",
-      "- `model` the model id",
-      "",
-    ].join("\n"),
+    gaps: new Map([
+      [
+        "opencode",
+        ["## opencode", "", "### slots", "", "- `cwd` the workspace path", ""].join("\n"),
+      ],
+      [
+        "claude-code",
+        ["## claude-code", "", "### codex", "", "- `model` the model id", ""].join("\n"),
+      ],
+    ]),
     pins: '{ "opencode": { "version": "1.0.0", "models": [] }, "claude-code": { "version": "2.0.0", "models": [] } }',
   };
 
   expect(unlisted(["opencode", "claude-code", "codex"], documents)).toEqual([
     "claude-code lacks its row in README.md's harness table",
-    "codex lacks its ## section in GAPS.md",
+    "codex lacks its page under gaps/",
     `codex lacks its pin in ${PINS_FILE}`,
   ]);
 });
@@ -374,6 +375,11 @@ test("the controls: each omission is named, and a mention outside the three plac
 test("README's models cell and GAPS.md's gated-models row of every pinned harness list the pins' strings, which the gate builds and judges beyond the probe name", () => {
   expect(modelsDisagreements(documentsUnder(REPO_ROOT))).toEqual([]);
 });
+
+// A planted page of one harness: its heading, then the lines of its settled list.
+function settledPage(name: string, ...rows: string[]): [string, string] {
+  return [name, [`## ${name}`, "", "### settled", "", ...rows, ""].join("\n")];
+}
 
 // Hand-written pages over registered names: a string missing from a cell, one extra in a cell and a row, one
 // misspelled in a row, and a section without the row, each named with both lists where there are two.
@@ -384,38 +390,18 @@ test("the controls: a missing, an extra, a misspelled, and an absent list are ea
       "",
       "| Harness       | `request` (next turn)                           | `models` (gated)       |",
       "| ------------- | ----------------------------------------------- | ---------------------- |",
-      "| `claude-code` | [`--live`; derived served](GAPS.md#claude-code) | `claude-sonnet-4-5`    |",
-      "| `codex`       | [`--live`; derived served](GAPS.md#codex)       | probe name only        |",
-      "| `opencode`    | [`--live`; derived served](GAPS.md#opencode)    | `gpt-5`, `gpt-5-mini`  |",
-      "| `antigravity` | [`--live`; derived served](GAPS.md#antigravity) | probe name only        |",
+      "| `claude-code` | [`--live`; derived served](gaps/claude-code.md) | `claude-sonnet-4-5`    |",
+      "| `codex`       | [`--live`; derived served](gaps/codex.md)       | probe name only        |",
+      "| `opencode`    | [`--live`; derived served](gaps/opencode.md)    | `gpt-5`, `gpt-5-mini`  |",
+      "| `antigravity` | [`--live`; derived served](gaps/antigravity.md) | probe name only        |",
       "",
     ].join("\n"),
-    gaps: [
-      "## claude-code",
-      "",
-      "### settled",
-      "",
-      "- `gated-models` `claude-sonnet-4-5` and `claude-opus-5`",
-      "",
-      "## codex",
-      "",
-      "### settled",
-      "",
-      "- `gated-models` `gpt-5`",
-      "",
-      "## opencode",
-      "",
-      "### settled",
-      "",
-      "- `gated-models` `gpt-5-mimi`",
-      "",
-      "## antigravity",
-      "",
-      "### settled",
-      "",
-      "- `billing` no gated-models row",
-      "",
-    ].join("\n"),
+    gaps: new Map([
+      settledPage("claude-code", "- `gated-models` `claude-sonnet-4-5` and `claude-opus-5`"),
+      settledPage("codex", "- `gated-models` `gpt-5`"),
+      settledPage("opencode", "- `gated-models` `gpt-5-mimi`"),
+      settledPage("antigravity", "- `billing` no gated-models row"),
+    ]),
     pins: JSON.stringify({
       "claude-code": { version: "2.0.0", models: ["claude-sonnet-4-5", "claude-opus-5"] },
       codex: { version: "1.0.0", models: [] },
@@ -455,33 +441,22 @@ test("the controls: a pin, a cell, or a row at another version, a cell or a row 
       `| \`opencode\`    | \`${verified("opencode")}\`, \`${other("opencode")}\` |`,
       "",
     ].join("\n"),
-    gaps: [
-      "## claude-code",
-      "",
-      "### settled",
-      "",
-      `- \`verified-version\` \`${verified("claude-code")}\`, the version the record is verified at`,
-      "  - a bullet whose span, `9.9.9`, is no span of the row's own",
-      "",
-      "## codex",
-      "",
-      "### settled",
-      "",
-      `- \`verified-version\` \`${other("codex")}\`, the version the record is verified at`,
-      "",
-      "## opencode",
-      "",
-      "### settled",
-      "",
-      `- \`verified-version\` \`${verified("opencode")}\` and \`${other("opencode")}\`, two versions`,
-      "",
-      "## antigravity",
-      "",
-      "### settled",
-      "",
-      "- `store-version` no verified-version row",
-      "",
-    ].join("\n"),
+    gaps: new Map([
+      settledPage(
+        "claude-code",
+        `- \`verified-version\` \`${verified("claude-code")}\`, the version the record is verified at`,
+        "  - a bullet whose span, `9.9.9`, is no span of the row's own",
+      ),
+      settledPage(
+        "codex",
+        `- \`verified-version\` \`${other("codex")}\`, the version the record is verified at`,
+      ),
+      settledPage(
+        "opencode",
+        `- \`verified-version\` \`${verified("opencode")}\` and \`${other("opencode")}\`, two versions`,
+      ),
+      settledPage("antigravity", "- `store-version` no verified-version row"),
+    ]),
     pins: JSON.stringify({
       "claude-code": { version: other("claude-code"), models: [] },
       codex: { version: verified("codex"), models: [] },

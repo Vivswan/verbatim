@@ -1,9 +1,10 @@
-// GAPS.md's structure, which nothing else reads whole; each fault below is held at zero over the real page, with a
-// planted page as the control:
+// The gaps pages' structure, which nothing else reads whole; each fault below is held at zero over every real page,
+// with a planted page as the control:
 // - a row outside a `##` section or a `###` list, which rowsUnder drops, or under a list name not among the five,
 //   which the kind check never visits (32 rows once sat in two section intros)
 // - a kind a list holds twice, which rowKindsUnder folds into one, the reader the kind check and the harness tests use
-// - a `##` heading the registry does not name, read by no test, or one heading two sections, which rowsUnder merges
+// - a page the registry does not name, read by no test, a page headed by another name, or one heading two sections,
+//   which rowsUnder merges, and the index linking anything but each page once
 // The `gated-models` row's reading, which the registry census holds to the pins: the row's own code spans past its
 // kind are the strings, a bullet's spans and a span spelled as text count for nothing, and a section without the
 // row, or with two, or a page without the section, fails by name.
@@ -12,6 +13,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import {
+  GAPS_FOLDER,
+  gapsPagePath,
+  gapsPagesUnder,
   gatedModels,
   modelLabelsOf,
   ownNameOf,
@@ -20,7 +24,9 @@ import {
   strayRows,
 } from "./gaps_rows.ts";
 
-const GAPS = readFileSync(resolve(import.meta.dir, "../../../GAPS.md"), "utf8");
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
+const PAGES = gapsPagesUnder(REPO_ROOT);
+const INDEX = readFileSync(resolve(REPO_ROOT, "GAPS.md"), "utf8");
 
 // The planted page: one of each fault above, each row saying which.
 const PLANTED = [
@@ -67,8 +73,22 @@ const PLANTED = [
   "",
 ].join("\n");
 
-test("every row of GAPS.md sits in a `##` section and one of the five `###` lists, where rowsUnder and the kind check read it; the planted page names the five places a row escapes", () => {
-  expect(strayRows(GAPS)).toEqual([]);
+// The targets of the index's links into the gaps folder, in page order.
+function pageLinks(markdown: string): string[] {
+  const targets: string[] = [];
+  Bun.markdown.render(markdown, {
+    link: (children, { href }) => {
+      if (href.startsWith(`${GAPS_FOLDER}/`)) targets.push(href);
+
+      return children;
+    },
+  });
+
+  return targets;
+}
+
+test("every row of the index and the gaps pages sits in a `##` section and one of the five `###` lists, where rowsUnder and the kind check read it (the index holds none); the planted page names the five places a row escapes", () => {
+  expect([INDEX, ...PAGES.values()].flatMap(strayRows)).toEqual([]);
   expect(strayRows(PLANTED)).toEqual([
     { harness: undefined, list: undefined, kind: "above" },
     { harness: "alpha", list: undefined, kind: "intro" },
@@ -78,15 +98,21 @@ test("every row of GAPS.md sits in a `##` section and one of the five `###` list
   ]);
 });
 
-test("no list of GAPS.md holds a kind twice, which rowKindsUnder would fold into one; the planted repeat is named once, and the kind's row in another list is no repeat", () => {
-  expect(repeatedKinds(GAPS)).toEqual([]);
+test("no list of a gaps page holds a kind twice, which rowKindsUnder would fold into one; the planted repeat is named once, and the kind's row in another list is no repeat", () => {
+  expect([...PAGES.values()].flatMap(repeatedKinds)).toEqual([]);
   expect(repeatedKinds(PLANTED)).toEqual([
     { harness: "alpha", list: "unverified", kind: "compaction" },
   ]);
 });
 
-test("the `##` headings of GAPS.md are the registry's harnesses, once each and nothing else, since a section the registry does not name is read by no test and two sections under one name merge into one; the planted page's name heads two", () => {
-  expect(sectionsOf(GAPS).toSorted()).toEqual(HARNESSES.map((plugin) => plugin.name).toSorted());
+test("the pages under gaps/ are the registry's harnesses, one each, headed `##` by its name once, and the index links each once: an unnamed page is read by no test, two sections under one name merge; the planted page's name heads two", () => {
+  const names = HARNESSES.map((plugin) => plugin.name).toSorted();
+
+  expect([...PAGES.keys()]).toEqual(names);
+  expect([...PAGES].map(([name, page]) => [name, sectionsOf(page)])).toEqual(
+    names.map((name) => [name, [name]]),
+  );
+  expect(pageLinks(INDEX).toSorted()).toEqual(names.map(gapsPagePath).toSorted());
   expect(sectionsOf(PLANTED)).toEqual(["alpha", "alpha"]);
 });
 

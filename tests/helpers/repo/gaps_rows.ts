@@ -1,11 +1,12 @@
-// The one parser of GAPS.md, read as the page is written: the rows under each harness's lists, and the bullets
-// nested under a row. Both tiers read the rows (the end-to-end job matches a built profile's kinds against them,
-// a plug-in's unstable rules are held to them); the harness tests and the end-to-end tier read the `atif-fields`
-// row's bullets, by their openings and code-span names and by their text; the cross-harness test reads the
-// `cross-harness` row's bullets as lines and spells them here from its measurement, so the page and the test share
-// one grammar; the registry census reads the `gated-models` row's own code spans as the strings the pins list, and
-// the `verified-version` row's one span as the version the plug-in is verified at; a plug-in's label test reads its
-// `model-labels` row's bullets as the (id, label) pairs its table holds.
+// The one parser of a gaps page, gaps/<name>.md, one per harness and each linked from GAPS.md, read as the page is
+// written: the rows under the harness's lists, and the bullets nested under a row. Both tiers read the rows (the
+// end-to-end job matches a built profile's kinds against them, a plug-in's unstable rules are held to them); the
+// harness tests and the end-to-end tier read the `atif-fields` row's bullets, by their openings and code-span names
+// and by their text; the cross-harness test reads the `cross-harness` row's bullets as lines and spells them here
+// from its measurement, so the page and the test share one grammar; the registry census reads the `gated-models`
+// row's own code spans as the strings the pins list, and the `verified-version` row's one span as the version the
+// plug-in is verified at; a plug-in's label test reads its `model-labels` row's bullets as the (id, label) pairs its
+// table holds.
 //
 // The page's grammar: a heading's whole text names a harness or a list, any heading ends the list before it, and
 // one above the harness level ends the section. A row is a top-level item opening with a code span, which names
@@ -15,8 +16,8 @@
 //
 // Bun's markdown parser calls each callback after its children, so the callbacks emit one token per heading, per
 // row, and per bullet, read back in the page's order.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { countBy } from "es-toolkit";
 import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
 import type { ModelsReading } from "./pins.ts";
@@ -84,7 +85,14 @@ interface Cursor {
   bullets: Bullet[] | undefined;
 }
 
-const GAPS = resolve(import.meta.dir, "../../../GAPS.md");
+// The repository root, three levels up from tests/helpers/repo/.
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
+
+/** The folder under the repository root holding one page per harness, each named for it. */
+export const GAPS_FOLDER = "gaps";
+
+// The suffix a page's file name adds to its harness's name.
+const PAGE_SUFFIX = ".md";
 
 // The heading level a harness's section opens at.
 const HARNESS_LEVEL = 2;
@@ -293,9 +301,32 @@ export function rowKindsUnder(
   return new Map([...lists].map(([list, rows]) => [list, new Set(rows.map((row) => row.kind))]));
 }
 
-/** The row kinds under `## <harness>` and `### <list>` in this repository's GAPS.md; none when either is absent. */
+/** The path, from the repository root, of the page holding a harness's section: `gaps/<name>.md`. */
+export function gapsPagePath(harness: string): string {
+  return `${GAPS_FOLDER}/${harness}${PAGE_SUFFIX}`;
+}
+
+/** This repository's page for a harness, as text. */
+export function gapsPage(harness: string): string {
+  return readFileSync(resolve(REPO_ROOT, gapsPagePath(harness)), "utf8");
+}
+
+/** Every page under `root`'s gaps folder, its text by the harness its file name spells, in name order. */
+export function gapsPagesUnder(root: string): Map<string, string> {
+  const folder = join(root, GAPS_FOLDER);
+
+  return new Map(
+    readdirSync(folder)
+      .filter((file) => file.endsWith(PAGE_SUFFIX))
+      .map((file) => basename(file, PAGE_SUFFIX))
+      .toSorted()
+      .map((name) => [name, readFileSync(join(folder, `${name}${PAGE_SUFFIX}`), "utf8")]),
+  );
+}
+
+/** The row kinds under `## <harness>` and `### <list>` in this repository's page for the harness; none when either is absent. */
 export function gapRows(harness: string, list: string): Set<string> {
-  return rowKindsUnder(readFileSync(GAPS, "utf8"), harness)?.get(list) ?? new Set<string>();
+  return rowKindsUnder(gapsPage(harness), harness)?.get(list) ?? new Set<string>();
 }
 
 /** The one row of a kind in a harness's settled list, or why there is none to read. */
@@ -354,9 +385,9 @@ export function verifiedVersion(markdown: string, harness: string): VersionReadi
   return { version };
 }
 
-// The one row of `kind` in the harness's settled list in this repository's GAPS.md.
+// The one row of `kind` in the harness's settled list, in this repository's page for it.
 function settledRow(harness: string, kind: string): Row {
-  return settledRowOf(readFileSync(GAPS, "utf8"), harness, kind);
+  return settledRowOf(gapsPage(harness), harness, kind);
 }
 
 /** An id a harness shows under a label, as its `model-labels` row lists the pair. */
@@ -393,9 +424,9 @@ export function modelLabelsOf(markdown: string, harness: string): ModelLabel[] {
   return pairs;
 }
 
-/** The (id, label) pairs the harness's `model-labels` row lists in this repository's GAPS.md. */
+/** The (id, label) pairs the harness's `model-labels` row lists in this repository's page for the harness. */
 export function modelLabels(harness: string): ModelLabel[] {
-  return modelLabelsOf(readFileSync(GAPS, "utf8"), harness);
+  return modelLabelsOf(gapsPage(harness), harness);
 }
 
 /** The bullets of the harness's `atif-fields` row, in the page's order. */
@@ -586,9 +617,9 @@ export function crossHarnessLinesOf(markdown: string, harness: string): string[]
   return settledRowOf(markdown, harness, CROSS_HARNESS_KIND).bullets.map((bullet) => bullet.text);
 }
 
-/** The bullets of the harness's `cross-harness` row in this repository's GAPS.md. */
+/** The bullets of the harness's `cross-harness` row in this repository's page for the harness. */
 export function crossHarnessLines(harness: string): string[] {
-  return crossHarnessLinesOf(readFileSync(GAPS, "utf8"), harness);
+  return crossHarnessLinesOf(gapsPage(harness), harness);
 }
 
 /** What the spec's conformance suite came to through one store, as its `conformance` row counts it. */
@@ -673,7 +704,7 @@ function conformanceLinesOf(markdown: string, harness: string): string[] {
   return settledRowOf(markdown, harness, CONFORMANCE_KIND).bullets.map((bullet) => bullet.text);
 }
 
-/** The bullets of the harness's `conformance` row in this repository's GAPS.md. */
+/** The bullets of the harness's `conformance` row in this repository's page for the harness. */
 export function conformanceLines(harness: string): string[] {
-  return conformanceLinesOf(readFileSync(GAPS, "utf8"), harness);
+  return conformanceLinesOf(gapsPage(harness), harness);
 }

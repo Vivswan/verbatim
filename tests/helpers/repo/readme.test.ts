@@ -14,27 +14,27 @@ import type { Verdict } from "./verdict.ts";
 const PAGE = [
   "# A tool",
   "",
-  "`alpha`, `beta`, and `gamma` convert sessions; see [the gaps](GAPS.md#alpha).",
+  "`alpha`, `beta`, and `gamma` convert sessions; see [the gaps](gaps/alpha.md).",
   "",
   "## Harnesses",
   "",
   "| Harness   | `to` (ATIF to session) | `request` (next turn)                       | `models` (gated)    |",
   "| --------- | ---------------------- | ------------------------------------------- | ------------------- |",
-  "| `alpha`   | [yes](GAPS.md#alpha)   | [`--live`; derived served](GAPS.md#alpha)   | `a-1`, `a-2`        |",
-  "| `beta`    | [yes](GAPS.md#beta)    | [`--live`; derived off](GAPS.md#beta)       | probe name only     |",
-  "| `gamma`   | [yes](GAPS.md#gamma)   | derived served; [`--live`](GAPS.md#gamma)   | a-1                 |",
-  "| `delta`   | [yes](GAPS.md#delta)   | [`--live`; derived off](GAPS.md#beta)       | `d-1`; `d-2`        |",
-  "| `epsilon` | [yes](GAPS.md#epsilon) | `--live`; derived off                       |                     |",
-  "| `theta`   | [yes](GAPS.md#theta)   | [`--live`](GAPS.md#theta); derived off      | `t-1`,              |",
-  "| `iota`    | [yes](GAPS.md#iota)    | [`--live`; derived ~~off~~](GAPS.md#iota)   | probe name only, `i-1` |",
-  "| `kappa`   | [yes](GAPS.md#kappa)   | \\[`--live`; derived off](GAPS.md#kappa)     | `k-1`               |",
-  "| `lambda`  | [yes](GAPS.md#lambda)  | [`--live`; derived ![off](off.svg)](GAPS.md#lambda) | probe name only |",
-  "| \\`mu\\`    | [yes](GAPS.md#mu)      | [`--live`; derived off](GAPS.md#mu)         | probe name only     |",
-  "| nu        | [yes](GAPS.md#nu)      | [`--live`; derived served](GAPS.md#nu)      | probe name only     |",
-  "| `omicron` | [yes](GAPS.md#omicron) | [`--live`; derived off](GAPS.md#omicron)    | ``o-1`, `o-2``      |",
-  "| `rho`     | [yes](GAPS.md#rho)     | [`--live`; derived off](GAPS.md#rho)        | `r-1[1m]`, `r/2`    |",
-  '| `xi`      | [yes](GAPS.md#xi)      | [`--live`; derived off](GAPS.md#xi "derived served") | probe name only |',
-  "| `short`   | [yes](GAPS.md#short)   |",
+  "| `alpha`   | [yes](gaps/alpha.md)   | [`--live`; derived served](gaps/alpha.md)   | `a-1`, `a-2`        |",
+  "| `beta`    | [yes](gaps/beta.md)    | [`--live`; derived off](gaps/beta.md)       | probe name only     |",
+  "| `gamma`   | [yes](gaps/gamma.md)   | derived served; [`--live`](gaps/gamma.md)   | a-1                 |",
+  "| `delta`   | [yes](gaps/delta.md)   | [`--live`; derived off](gaps/beta.md)       | `d-1`; `d-2`        |",
+  "| `epsilon` | [yes](gaps/epsilon.md) | `--live`; derived off                       |                     |",
+  "| `theta`   | [yes](gaps/theta.md)   | [`--live`](gaps/theta.md); derived off      | `t-1`,              |",
+  "| `iota`    | [yes](gaps/iota.md)    | [`--live`; derived ~~off~~](gaps/iota.md)   | probe name only, `i-1` |",
+  "| `kappa`   | [yes](gaps/kappa.md)   | \\[`--live`; derived off](gaps/kappa.md)     | `k-1`               |",
+  "| `lambda`  | [yes](gaps/lambda.md)  | [`--live`; derived ![off](off.svg)](gaps/lambda.md) | probe name only |",
+  "| \\`mu\\`    | [yes](gaps/mu.md)      | [`--live`; derived off](gaps/mu.md)         | probe name only     |",
+  "| nu        | [yes](gaps/nu.md)      | [`--live`; derived served](gaps/nu.md)      | probe name only     |",
+  "| `omicron` | [yes](gaps/omicron.md) | [`--live`; derived off](gaps/omicron.md)    | ``o-1`, `o-2``      |",
+  "| `rho`     | [yes](gaps/rho.md)     | [`--live`; derived off](gaps/rho.md)        | `r-1[1m]`, `r/2`    |",
+  '| `xi`      | [yes](gaps/xi.md)      | [`--live`; derived off](gaps/xi.md "derived served") | probe name only |',
+  "| `short`   | [yes](gaps/short.md)   |",
   "",
   "| Binary | `request` |",
   "| ------ | --------- |",
@@ -44,10 +44,10 @@ const PAGE = [
   "",
   "| Harness | `request` (next turn)                |",
   "| ------- | ------------------------------------ |",
-  "| `eta`   | [`--live`; derived off](GAPS.md#eta) |",
+  "| `eta`   | [`--live`; derived off](gaps/eta.md) |",
   "",
 ].join("\n");
-const GRAMMAR = "the grammar is [`--live`; derived served|off](GAPS.md#<name>)";
+const GRAMMAR = "the grammar is [`--live`; derived served|off](gaps/<name>.md)";
 // A page whose table carries the version column, each row's cell one way: in the grammar, bare, two spans, empty.
 const VERSION_PAGE = [
   "## Harnesses",
@@ -166,18 +166,18 @@ test("a cell passes when its slot agrees with every profile's derived_exact, an 
 });
 
 test.each([
-  ["gamma", 'reads "derived served; [`--live`](GAPS.md#gamma)"', "the slot first"],
+  ["gamma", 'reads "derived served; [`--live`](gaps/gamma.md)"', "the slot first"],
   ["short", 'reads ""', "a row that stops before the column, its cell empty as GFM reads it"],
   ["epsilon", 'reads "`--live`; derived off"', "no link"],
-  ["theta", 'reads "[`--live`](GAPS.md#theta); derived off"', "the link on the flag alone"],
-  ["iota", 'reads "[`--live`; derived ~~off~~](GAPS.md#iota)"', "the slot struck through"],
-  ["kappa", 'reads "\\\\[`--live`; derived off](GAPS.md#kappa)"', "a link the page spells as text"],
+  ["theta", 'reads "[`--live`](gaps/theta.md); derived off"', "the link on the flag alone"],
+  ["iota", 'reads "[`--live`; derived ~~off~~](gaps/iota.md)"', "the slot struck through"],
+  ["kappa", 'reads "\\\\[`--live`; derived off](gaps/kappa.md)"', "a link the page spells as text"],
   [
     "lambda",
-    'reads "[`--live`; derived ![off](off.svg)](GAPS.md#lambda)"',
+    'reads "[`--live`; derived ![off](off.svg)](gaps/lambda.md)"',
     "an image for the slot",
   ],
-  ["xi", 'reads "[`--live`; derived off](GAPS.md#xi \\"derived served\\")"', "a link with a title"],
+  ["xi", 'reads "[`--live`; derived off](gaps/xi.md \\"derived served\\")"', "a link with a title"],
 ])("%s is off the grammar: %s (%s)", (name, reads) => {
   expect(requestCellVerdict([profileNamed(name)], PAGE)).toEqual(
     failing(name, `the request cell for ${name} ${reads}; ${GRAMMAR}`),
@@ -187,7 +187,7 @@ test.each([
 test.each([
   [
     "delta",
-    "the request cell for delta links GAPS.md#beta, not GAPS.md#delta",
+    "the request cell for delta links gaps/beta.md, not gaps/delta.md",
     "another section linked",
   ],
   ["eta", "README.md's harness table has no row for eta", "a row under another heading"],

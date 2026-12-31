@@ -250,7 +250,7 @@ test.concurrent(
     expect(profile.gaps.open).toEqual([]);
     expect(profile.gaps.unstable).toEqual([]);
     expect(profile.gaps.settled).toEqual([SETTLED]);
-    // The example's GAPS.md section, held to the build as the end-to-end tier holds the real harnesses': a row
+    // The example's gaps page, held to the build as the end-to-end tier holds the real harnesses': a row
     // under `### settled` for each settled kind, naming the path under its record.
     expect(
       profile.gaps.settled.filter((gap) => !gapRows("example", "settled").has(gap.kind)),

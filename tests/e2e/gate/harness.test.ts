@@ -69,7 +69,7 @@ import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
 import { gapKindVerdicts, settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
-import { ownFieldsOf, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
+import { gapsPage, ownFieldsOf, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
 import { type Pin, pinsOf } from "../../helpers/repo/pins.ts";
 import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, type Unfetched, unfetchedTest } from "../helpers/binary.ts";
@@ -101,9 +101,7 @@ import {
   undroppedSuite,
 } from "../helpers/request.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const PINS_FILE = join(import.meta.dir, "pins.json");
-const GAPS = readFileSync(join(REPO_ROOT, "GAPS.md"), "utf8");
 const CI = process.env.CI === "true";
 const SUBJECT = process.env.VERBATIM_E2E_HARNESS;
 // The fence the build runs under, read as the CLI's own --isolate reads it, so a wrong name is refused here, before
@@ -394,7 +392,7 @@ function requestCheck(
 // is a field that harness's `atif-fields` row says the store refuses.
 function gapsVerdicts(profile: Profile): Verdict[] {
   return [
-    ...gapKindVerdicts(profile, GAPS),
+    ...gapKindVerdicts(profile, gapsPage(profile.harness.name)),
     ...settledFieldVerdicts(profile, refusedBullets(profile.harness.name)),
   ];
 }

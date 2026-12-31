@@ -5,6 +5,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempDisposableSync,
   readdirSync,
@@ -29,6 +30,8 @@ const PACKED_FILES = [
   "GAPS.md",
   "THIRD_PARTY_NOTICES.md",
 ];
+// The shipped folder beside them, the gaps pages the index links, copied whole.
+const PACKED_FOLDERS = ["gaps"];
 const CONSUMER_DEPENDENCIES = ["typescript", join("@types", "node")];
 const SURFACE = [
   "AtifError",
@@ -279,6 +282,9 @@ function packedTarball(root: string): string {
   const pkg = join(root, "pkg");
   mkdirSync(pkg);
   for (const file of PACKED_FILES) copyFileSync(join(REPO_ROOT, file), join(pkg, file));
+  for (const folder of PACKED_FOLDERS) {
+    cpSync(join(REPO_ROOT, folder), join(pkg, folder), { recursive: true });
+  }
   const build = run([process.execPath, BUILD, join(pkg, "dist")], REPO_ROOT, {});
   if (build.code !== 0) throw new Error(`build exited ${build.code}: ${build.stderr}`);
 

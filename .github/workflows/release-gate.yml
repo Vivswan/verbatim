@@ -111,7 +111,7 @@ jobs:
       # shipped bundle under the node the package requires, as a user runs it. The fixture carries no extension
       # namespace and no field a store refuses, so every harness writes it as it is. The model is the request's own
       # slot, since the provider serves none the fixture names: a string the provider serves; a job whose pin lists it
-      # reuses the profile the gate built, the others build theirs on first use (claude-code's GAPS.md gated-models row
+      # reuses the profile the gate built, the others build theirs on first use (claude-code's gated-models row in gaps/claude-code.md
       # names the string the nightly posts under). The three sampling fields go, since the API version the step names
       # rejects them while a harness on an older version still sends them.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
