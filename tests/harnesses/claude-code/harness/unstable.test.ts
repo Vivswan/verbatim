@@ -91,20 +91,17 @@ function sites(request: Request): [string | undefined, string, string | undefine
   ];
 }
 
-// The fixture profile with a clause after the user-agent's parenthetical, which the derive leaves as it stands.
-function profileWithAgentSuffix(suffix: string): Profile {
-  return updateIn(
-    profile(),
-    ["request", "turn", "headers", "user-agent"],
-    (agent) => `${agent}${suffix}`,
-  );
+// The fixture profile with its user-agent edited: a clause after the parenthetical, which the derive leaves as it
+// stands, or a one-field parenthetical ahead of the entrypoint clause.
+function profileWithAgent(edit: (agent: string) => string): Profile {
+  return updateIn(profile(), ["request", "turn", "headers", "user-agent"], edit);
 }
 
 // Measured in the fence (the body's two sites on 2.1.353, the user-agent's on 2.1.358): the three sites always agree,
 // the binary carrying its entrypoint variable into each, so the derive prints the rows' value at all three and the
 // comparison owns that word alone; a document from elsewhere has no rows, and the profile's own, the headless
 // launcher's, stands.
-test("the full fixture's cli is printed at all three sites with the user-agent's tail kept; a headless resume's sdk-cli is the launcher's own alone, and a moved device id or user type or an added clause still drift", async () => {
+test("cli prints at all three sites with the user-agent's tail kept; a headless sdk-cli is the launcher's own alone; a moved device id or user type, an added or changed later clause, or an entrypoint clause after a one-field clause is drift", async () => {
   await withScratch(async (scratch) => {
     const placement = { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: WORKSPACE };
     const turn = { type: "user", text: "And now?" } as const;
@@ -118,7 +115,7 @@ test("the full fixture's cli is printed at all three sites with the user-agent's
     );
     const suffixed = deriveRequest(
       session,
-      ownProfile(profileWithAgentSuffix(" example-sdk/1.0.0")),
+      ownProfile(profileWithAgent((agent) => `${agent} example-sdk/1.0.0`)),
       turn,
       placement,
       fixtureValues(placement),
@@ -194,6 +191,66 @@ test("the full fixture's cli is printed at all three sites with the user-agent's
     );
     expect(appended.entries.map((entry) => entry.path)).toEqual(["headers.user-agent"]);
     expect(appended.launcherOwned).toEqual([]);
+
+    const clauses = deriveRequest(
+      session,
+      ownProfile(profileWithAgent((agent) => `${agent} example-sdk/1.0.0 (linux, x64)`)),
+      turn,
+      placement,
+      fixtureValues(placement),
+    );
+    const behind = compareRequests(
+      clauses,
+      headless(clauses),
+      NO_PROMPT,
+      ANTHROPIC,
+      setAside,
+      UNPLACED,
+    );
+    expect(behind.entries).toEqual([]);
+    expect(behind.launcherOwned.map((leaf) => leaf.path)).toEqual([
+      "body.metadata.user_id",
+      "body.system[0].text",
+      "headers.user-agent",
+    ]);
+
+    const rebuilt = compareRequests(
+      clauses,
+      headless(clauses, undefined, (header) => header.replace("x64", "arm64")),
+      NO_PROMPT,
+      ANTHROPIC,
+      setAside,
+      UNPLACED,
+    );
+    expect(rebuilt.entries.map((entry) => entry.path)).toEqual(["headers.user-agent"]);
+    expect(rebuilt.launcherOwned).toEqual([
+      { kind: "entrypoint", path: "body.metadata.user_id" },
+      { kind: "entrypoint", path: "body.system[0].text" },
+    ]);
+
+    const shifted = deriveRequest(
+      session,
+      ownProfile(profileWithAgent((agent) => agent.replace(" (", " (linux) example-sdk/1.0.0 ("))),
+      turn,
+      placement,
+      fixtureValues(placement),
+    );
+    const unowned = compareRequests(
+      shifted,
+      headless(shifted),
+      NO_PROMPT,
+      ANTHROPIC,
+      setAside,
+      UNPLACED,
+    );
+    expect(shifted.headers["user-agent"]).toBe(
+      "example-cli/2.1.353 (linux) example-sdk/1.0.0 (external, cli)",
+    );
+    expect(unowned.entries.map((entry) => entry.path)).toEqual(["headers.user-agent"]);
+    expect(unowned.launcherOwned).toEqual([
+      { kind: "entrypoint", path: "body.metadata.user_id" },
+      { kind: "entrypoint", path: "body.system[0].text" },
+    ]);
   });
 });
 

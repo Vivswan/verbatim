@@ -72,10 +72,11 @@ export const harness: Harness = {
   slotRules: OWN_SLOT_RULES,
   slotProse,
   placementPaths,
-  // The list the home's plugins and MCP servers extend, and the user_id metadata whose device and account ids the
-  // config file holds; a system block a real home also moves stays undeclared until the block is known. The
-  // launcher hands a resume the rows' entrypoint, which a headless run sends at all three sites but for `cli`,
-  // rewritten to `sdk-cli` (GAPS launcher-owned): the one value the derive prints that no check can meet.
+  // The home owns the tool list its plugins and MCP servers extend and the user_id member whose device and account
+  // ids the config file holds. A system block a caller's home also moves stays undeclared until the block is known.
+  // The launcher owns the entrypoint at its three sites: a headless run sends `sdk-cli` for the rows' `cli` (GAPS
+  // launcher-owned), the one value the derive prints that no check can meet. The user-agent's token is the second
+  // field of its first parenthetical alone, so a change in a later clause is drift.
   owned: [
     { owner: "home", kind: "tools", paths: ["body.tools"] },
     { owner: "home", kind: "settings", paths: ["body.metadata.user_id"] },
@@ -83,7 +84,7 @@ export const harness: Harness = {
       owner: "launcher",
       kind: "entrypoint",
       paths: ["body.metadata.user_id", "body.system[0].text", "headers.user-agent"],
-      pattern: /"cc_entrypoint":"[^"]*"|cc_entrypoint=[^;]*;|(?<=\([a-z]+, )[^),]*/g,
+      pattern: /"cc_entrypoint":"[^"]*"|cc_entrypoint=[^;]*;|(?<=^[^(]*\([a-z]+, )[^),]*/g,
     },
   ],
   slotSite,

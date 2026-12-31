@@ -148,7 +148,7 @@ Where no fence can, the run refuses and names each fence's reason, never running
 
 `request --as` renders a provider's shape instead: `wire` is the provider's body as sent; `anthropic`, `openai-responses`, or `openai-chat` is the path, the query, the headers, and the body in that provider's words.
 
-The query and the headers are the harness's own as the build measured them under the model string: every header it sent (the content type, the API version, the betas, the user agent, its client and session headers, the last filled by the derive) but the credential (`x-api-key`, `authorization`) and the connection's own (`host`, `content-length`, `connection` and the options it names, `keep-alive`, `proxy-connection`, `te`, `transfer-encoding`, `upgrade`).
+The query and the headers are the harness's own as the build measured them under the model string: every header sent (the content type, the API version, the betas, the user agent, its client and session headers; the derive fills the user agent's entrypoint and the session header) but the credential (`x-api-key`, `authorization`) and the connection's own (`host`, `content-length`, `connection` and the options it names, `keep-alive`, `proxy-connection`, `te`, `transfer-encoding`, `upgrade`).
 
 Another provider's shape is the request respelled in that provider's words: a key only the harness's dialect has, a header of its provider (`anthropic-beta`), a part the shape cannot spell, or a signature another provider cannot verify is refused by its path, and `--drop-unsupported` drops each and lists it, as `to` does. A field the shape requires and the request lacks (Anthropic's `max_tokens`) is refused outright.
 
