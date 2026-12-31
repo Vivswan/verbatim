@@ -792,7 +792,7 @@ test.skipIf(!BYTE_NAMES)(
   async () => {
     using root = tmpdirScope("verbatim-placement-");
     const planters: Record<string, (work: string, outside: string) => void> = {
-      file: (work) => writeFileSync(byteName(work, "caf"), "x"),
+      file: (work) => writeFileSync(byteName(work, "menu"), "x"),
       directory: (work) => mkdirSync(byteName(work, "dir")),
       "link to a file in the tree": (work) => {
         plant(join(work, "target.txt"), "text");
@@ -803,8 +803,8 @@ test.skipIf(!BYTE_NAMES)(
         symlinkSync(join(outside, "secret.txt"), byteName(work, "ext"));
       },
       "file beside its twin named with the replacement character": (work) => {
-        plant(join(work, "caf\uFFFD"), "twin");
-        writeFileSync(byteName(work, "caf"), "x");
+        plant(join(work, "menu\uFFFD"), "twin");
+        writeFileSync(byteName(work, "menu"), "x");
       },
     };
     const refusals: Record<string, string> = {};
@@ -829,11 +829,11 @@ test.skipIf(!BYTE_NAMES)(
     const expected = (name: string) =>
       `an entry of <work> is named outside UTF-8 (${byteName("", name).subarray(1).toString("hex")}), which no path string carries`;
     expect(refusals).toEqual({
-      file: expected("caf"),
+      file: expected("menu"),
       directory: expected("dir"),
       "link to a file in the tree": expected("sym"),
       "link to a file out of the tree": expected("ext"),
-      "file beside its twin named with the replacement character": expected("caf"),
+      "file beside its twin named with the replacement character": expected("menu"),
     });
   },
 );
