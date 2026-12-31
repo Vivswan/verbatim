@@ -239,7 +239,7 @@ kept/<harness>@<version>/
 binaries/<harness>@<version>/    fetched once, reused by later builds and runs
 ```
 
-A fetch writes into a sibling of its `binaries/` folder and renames it into place, so a failed fetch leaves nothing there and two runs fetching one version at once keep the folder one of them placed. Nothing under `binaries/` is copied into a profile, an artifact, or the package: a profile names its binary's path, and `profile build --keep` is the one copy, into `kept/`.
+A fetch writes into a sibling of its `binaries/` folder and renames it into place, so a failed fetch leaves nothing there and two runs fetching one version at once keep the folder one of them placed. Nothing under `binaries/` is copied into a profile, an artifact, the package, or `kept/`: a profile names its binary's path, and `profile build --keep` keeps the build's evidence alone.
 
 ## Harnesses
 
