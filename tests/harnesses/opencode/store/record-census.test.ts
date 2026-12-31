@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { omit, once } from "es-toolkit";
 import {
   type AtifTrajectory,
   type Step,
@@ -546,11 +546,11 @@ async function census(
   return { objects, cases, wrong };
 }
 
-/** The three documents the census runs over, each with its objects as measured, the floor of its census. */
+/** The three documents the census runs over, each built by the first test that reads it, with its objects as measured, the floor of its census. */
 const SOURCES: readonly (readonly [string, () => Promise<SessionDocument>, number])[] = [
-  ["the fixture's", () => fixtureDocument(), 90],
-  ["the foreign document's", () => stored(foreignDocument()), 53],
-  ["the coverage document's", () => coverageDocument(), 146],
+  ["the fixture's", once(() => fixtureDocument()), 90],
+  ["the foreign document's", once(() => stored(foreignDocument())), 53],
+  ["the coverage document's", once(() => coverageDocument()), 146],
 ];
 
 test.each(SOURCES)(
