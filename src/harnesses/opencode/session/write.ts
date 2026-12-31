@@ -279,9 +279,11 @@ function recordOf(owner: Extensible): JsonObject {
 
 // The finish the step's stop reason spells as (harness/end-state.ts); none where the step names none.
 function finishOf(step: Step): string | undefined {
-  return step.stop_reason === undefined
-    ? undefined
-    : spellingOf(step.stop_reason, withCalls(step)).finish;
+  if (step.stop_reason === undefined) return undefined;
+
+  const spelled = spellingOf(step.stop_reason, withCalls(step));
+
+  return spelled.kind === "finish" ? spelled.finish : undefined;
 }
 
 // Whether the finish a row recorded still reads as the step's stop reason on the response as it stands, so an

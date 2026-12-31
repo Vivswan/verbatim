@@ -548,7 +548,7 @@ export function replayOf(step: Step, model: string, defaults: RowDefaults, where
   const cut =
     step.error !== undefined ||
     step.stop_reason === undefined ||
-    spellingOf(step.stop_reason, withCalls(step)).finish === undefined;
+    spellingOf(step.stop_reason, withCalls(step)).kind !== "finish";
 
   return {
     model: provider && row.id === model,

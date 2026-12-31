@@ -26,6 +26,7 @@ import {
   knownRecord,
   type NamespaceOwner,
   refuseField,
+  refuseReadBack,
   refuseRetained,
   refuseWhole,
   type Unrecorded,
@@ -954,7 +955,18 @@ export function checkStopReason(out: Out, step: AdmittedStep, at: readonly Field
   }
 
   const spelled = spellingOf(step.stop_reason, last.kind === "call");
-  if (spelled.refused !== undefined) refuseField(out, [...at, "stop_reason"], spelled.refused);
+  switch (spelled.kind) {
+    case "item":
+      return;
+    case "refused":
+      refuseField(out, [...at, "stop_reason"], spelled.refused);
+      return;
+    case "readsBack":
+      refuseReadBack(out, [...at, "stop_reason"], spelled.readsBackAs, spelled.sentence);
+      return;
+    default:
+      spelled satisfies never;
+  }
 }
 
 // A count the usage record spells as given: present, and no negative zero, which JSON spells as 0. The record

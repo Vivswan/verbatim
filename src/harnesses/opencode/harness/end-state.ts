@@ -9,10 +9,15 @@
 import type { Step } from "../../../atif/document/records.ts";
 import { MESSAGE_FINISHES } from "./records.ts";
 
-/** The finish a stop reason is written with, or why none is: the table's reason, as the walk names it. */
+/** The finish a stop reason is written with, or why none is: the table's reason as the walk names it, or the word the finish would read back as with the sentence spelled from it. */
 export type Spelling =
-  | { readonly finish: string; readonly refused?: undefined }
-  | { readonly finish?: undefined; readonly refused: string };
+  | { readonly kind: "finish"; readonly finish: string }
+  | { readonly kind: "refused"; readonly refused: string }
+  | {
+      readonly kind: "readsBack";
+      readonly readsBackAs: string;
+      readonly sentence: (word: string) => string;
+    };
 
 interface StopReasonRow {
   readonly stop: string;
@@ -39,22 +44,25 @@ export function withCalls(step: Pick<Step, "actions">): boolean {
   return (step.actions?.length ?? 0) > 0;
 }
 
+// The stop reason a finish reads as on a response with calls or without: the table's, the finish itself off it.
+function tableStop(finish: string, call: boolean): string {
+  const row = STOP_REASONS.find(
+    (candidate) => candidate.finish === finish && (candidate.call ?? call) === call,
+  );
+
+  return row === undefined ? finish : row.stop;
+}
+
 // Why a word the store cannot hold is refused: its finishes, each with the word it reads as on this response.
 function storeFinishes(call: boolean): string {
-  const finishes = FINISHES.map((finish) => `${finish} (read as ${stopReasonOf(finish, call)})`);
+  const finishes = FINISHES.map((finish) => `${finish} (read as ${tableStop(finish, call)})`);
 
   return `the store holds a finish of ${finishes.join(", ")}; another word would read back changed`;
 }
 
 /** The stop reason a row's finish reads as, on a response with calls or without; a finish off the table is its own word. */
 export function stopReasonOf(finish: string | undefined, call: boolean): string | undefined {
-  if (finish === undefined) return undefined;
-
-  const row = STOP_REASONS.find(
-    (candidate) => candidate.finish === finish && (candidate.call ?? call) === call,
-  );
-
-  return row === undefined ? finish : row.stop;
+  return finish === undefined ? undefined : tableStop(finish, call);
 }
 
 /**
@@ -64,14 +72,17 @@ export function stopReasonOf(finish: string | undefined, call: boolean): string 
  */
 export function spellingOf(stop: string, call: boolean): Spelling {
   const finish = STOP_REASONS.find((candidate) => candidate.stop === stop)?.finish ?? stop;
-  if (!FINISHES.includes(finish)) return { refused: storeFinishes(call) };
+  if (!FINISHES.includes(finish)) return { kind: "refused", refused: storeFinishes(call) };
 
-  const back = stopReasonOf(finish, call);
+  const back = tableStop(finish, call);
   if (back !== stop) {
     return {
-      refused: `would read back as ${JSON.stringify(back)}: the finish ${JSON.stringify(finish)} reads as that`,
+      kind: "readsBack",
+      readsBackAs: back,
+      sentence: (word) =>
+        `would read back as ${JSON.stringify(word)}: the finish ${JSON.stringify(finish)} reads as that`,
     };
   }
 
-  return { finish };
+  return { kind: "finish", finish };
 }

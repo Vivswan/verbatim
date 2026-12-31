@@ -212,7 +212,12 @@ export interface LeafWalk {
   readonly root: LeafRoot;
 }
 
-/** A field the store has no place for: its path in the grammar of paths.ts, why the store cannot carry it, and the word it would read back as where a rule refused the value for reading back as another (a stop reason the row spells with its own word). The sentence derives from the word and a reader takes the word, never the sentence; one entry per path keeps the word where every reason that gives one agrees. */
+/**
+ * A field the store has no place for: its path in the grammar of paths.ts, why the store cannot carry it, and
+ * the word it would read back as where a rule refused the value for reading back as another (a stop reason the
+ * row spells with its own word). The sentence derives from the word; a reader takes the word, never the
+ * sentence; one entry per path keeps it where every reason that gives one agrees.
+ */
 export interface UnsupportedField {
   readonly path: string;
   readonly why: string;

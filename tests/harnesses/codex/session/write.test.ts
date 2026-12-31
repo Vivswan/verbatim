@@ -1259,12 +1259,14 @@ test("the end state round-trips: a mapped stop reason spells on the last item, a
     unsupportedFields(replacing(document, answer, edit).trajectory, document.blobs).map((field) => [
       field.path,
       field.why,
+      field.readsBackAs,
     ]);
   expect(fields((step) => ({ ...step, stop_reason: "errored" }))).toEqual([
-    [`steps[${answer}].stop_reason`, expect.stringMatching(/^no item status spells it/)],
+    [`steps[${answer}].stop_reason`, expect.stringMatching(/^no item status spells it/), undefined],
   ]);
+  // The word the row would read back is the field's own; the sentence is not read for it.
   expect(fields((step) => ({ ...step, stop_reason: "tools" }))).toEqual([
-    [`steps[${answer}].stop_reason`, expect.stringMatching(/^would read back as "completed"/)],
+    [`steps[${answer}].stop_reason`, expect.any(String), "completed"],
   ]);
   // The kept task_complete settles the status, so another word goes by its path with the derivation's reason.
   const cancelled = withRoot(document, (root) => ({
@@ -1284,8 +1286,11 @@ test("a stop reason on a call-ending response spells completed on the call item 
 
   expect(steps[call]?.stop_reason).toBe("tools");
   expect(
-    unsupportedFields(completed.trajectory, document.blobs).map((field) => [field.path, field.why]),
-  ).toEqual([[`steps[${call}].stop_reason`, expect.stringMatching(/^would read back as "tools"/)]]);
+    unsupportedFields(completed.trajectory, document.blobs).map((field) => [
+      field.path,
+      field.readsBackAs,
+    ]),
+  ).toEqual([[`steps[${call}].stop_reason`, "tools"]]);
   await withHome(async (home) => {
     const { path, lines } = await writeInto(home, document);
     const calls = lines.filter((line) => line.payload.type === "function_call");

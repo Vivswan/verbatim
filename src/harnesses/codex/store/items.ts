@@ -125,10 +125,10 @@ function withStopReason(
 
   if (ownStopReason(step) === step.stop_reason) return [...items];
 
-  const spelled = spellingOf(step.stop_reason, slot.kind === "call").item;
-  if (spelled === undefined) return [...items];
+  const spelled = spellingOf(step.stop_reason, slot.kind === "call");
+  if (spelled.kind !== "item") return [...items];
 
-  return [...items.slice(0, -1), { ...last, item: withItemStatus(last.item, spelled) }];
+  return [...items.slice(0, -1), { ...last, item: withItemStatus(last.item, spelled.item) }];
 }
 
 /**

@@ -23,10 +23,15 @@ export interface TurnEnd {
   readonly error?: ErrorInfo;
 }
 
-/** The item status a stop reason is written with, or why none is: the table's reason, as the walk names it. */
+/** The item status a stop reason is written with, or why none is: the table's reason as the walk names it, or the word the status would read back as with the sentence spelled from it. */
 export type Spelling =
-  | { readonly item: ItemStatus; readonly refused?: undefined }
-  | { readonly item?: undefined; readonly refused: string };
+  | { readonly kind: "item"; readonly item: ItemStatus }
+  | { readonly kind: "refused"; readonly refused: string }
+  | {
+      readonly kind: "readsBack";
+      readonly readsBackAs: string;
+      readonly sentence: (word: string) => string;
+    };
 
 interface StopReasonRow extends ItemStatus {
   readonly stop: string;
@@ -70,6 +75,18 @@ export function itemStatusOf(item: JsonObject): ItemStatus | undefined {
   });
 }
 
+// The stop reason a status reads as on a call or a message: the table's, the status itself off the table.
+function tableStop(item: ItemStatus, call: boolean): string {
+  const row = STOP_REASONS.find(
+    (candidate) =>
+      candidate.status === item.status &&
+      candidate.reason === item.reason &&
+      (candidate.call ?? call) === call,
+  );
+
+  return row === undefined ? item.status : row.stop;
+}
+
 /**
  * The stop reason a last item reads as, by how it ends the step: a message's or a call's status through the table,
  * the status itself off the table; a call with no status is still a call the response stopped to make (`tools`), a
@@ -81,14 +98,7 @@ export function stopReasonOf(item: ItemStatus | undefined, end: ItemEnd): string
   const call = end === "call";
   if (item === undefined) return call ? "tools" : undefined;
 
-  const row = STOP_REASONS.find(
-    (candidate) =>
-      candidate.status === item.status &&
-      candidate.reason === item.reason &&
-      (candidate.call ?? call) === call,
-  );
-
-  return row === undefined ? item.status : row.stop;
+  return tableStop(item, call);
 }
 
 /**
@@ -107,18 +117,24 @@ export function spellingOf(stop: string, call: boolean): Spelling {
   else if (ITEM_STATUSES.includes(stop)) item = { status: stop };
   if (item === undefined || !ITEM_STATUSES.includes(item.status)) {
     return {
+      kind: "refused",
       refused: `no item status spells it: Codex stores a response's end as its last item's status, ${ITEM_STATUSES.join(", ")} (the Responses output item's), and a failure or a cancellation on the turn's end event`,
     };
   }
 
-  const back = stopReasonOf(item, call ? "call" : "message");
+  const back = tableStop(item, call);
   if (back !== stop) {
+    const status = item.status;
+
     return {
-      refused: `would read back as ${JSON.stringify(back)}: the last item is a ${call ? "call" : "message"}, whose status ${JSON.stringify(item.status)} reads as that`,
+      kind: "readsBack",
+      readsBackAs: back,
+      sentence: (word) =>
+        `would read back as ${JSON.stringify(word)}: the last item is a ${call ? "call" : "message"}, whose status ${JSON.stringify(status)} reads as that`,
     };
   }
 
-  return { item };
+  return { kind: "item", item };
 }
 
 /** The item with its status and reason spelled as `item` says, the reason's key gone where it carries none. */

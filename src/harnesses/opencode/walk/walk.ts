@@ -50,6 +50,7 @@ import {
   refuseEncoding,
   refuseField,
   refuseLeaves,
+  refuseReadBack,
   type Skip,
   skipNamed,
   storeSession,
@@ -779,8 +780,21 @@ function knownResponseFields(out: Out, step: Step, at: FieldKey[]): void {
 // calls all go stopped with none, so its `completed` spells as stop; a word the store holds no finish for, or
 // whose finish would read back as another word, goes by its path.
 function knownStopReason(out: Out, step: Step, at: FieldKey[], call: boolean): void {
-  const spelled = step.stop_reason === undefined ? undefined : spellingOf(step.stop_reason, call);
-  if (spelled?.refused !== undefined) refuseField(out, [...at, "stop_reason"], spelled.refused);
+  if (step.stop_reason === undefined) return;
+
+  const spelled = spellingOf(step.stop_reason, call);
+  switch (spelled.kind) {
+    case "finish":
+      return;
+    case "refused":
+      refuseField(out, [...at, "stop_reason"], spelled.refused);
+      return;
+    case "readsBack":
+      refuseReadBack(out, [...at, "stop_reason"], spelled.readsBackAs, spelled.sentence);
+      return;
+    default:
+      spelled satisfies never;
+  }
 }
 
 // The store places a call by the part that names it, a call no part names after the content: a marker naming no

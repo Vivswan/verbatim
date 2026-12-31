@@ -1014,7 +1014,10 @@ export function switchesWithinModel(data: JsonObject): boolean {
 }
 
 /** Why a model-switched row within one provider and model is refused, after its subject (the message, the row). */
-export const WITHIN_MODEL_SWITCH = `switches within one provider and model, which ${OPENCODE_VERSION} replays as a system message carrying an effort part where the session resumes on that model and both variants are ones it knows; this plug-in has no step for the note`;
+export const WITHIN_MODEL_SWITCH =
+  `switches within one provider and model, which ${OPENCODE_VERSION} replays as a system message ` +
+  "carrying an effort part where the session resumes on that model and both variants are ones it " +
+  "knows; this plug-in has no step for the note";
 
 /**
  * Every message row id the trajectory's records spell, an empty one included, in the order the writer inserts the

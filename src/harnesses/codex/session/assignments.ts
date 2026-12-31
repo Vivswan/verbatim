@@ -46,13 +46,12 @@ export function keptItemsOf(step: Step): readonly KeptItem[] {
 /** A part's record less one key: the record without it, or the part unrecorded when the key was all of it. */
 export function withoutRecordKey<P extends ContentPart>(
   part: P,
-  key: "injected" | "item",
+  key: keyof PartExtension,
 ): P | Unrecorded<P> {
-  const { [VERBATIM_EXTENSION_NAMESPACE]: own, ...others } = part.extensions ?? {};
-  const record = omit((own ?? {}) as PartExtension, [key]);
+  const record = omit(part.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {}, [key]);
   if (isEmptyObject(record)) return unrecorded(part);
 
-  return { ...part, extensions: { ...others, [VERBATIM_EXTENSION_NAMESPACE]: record } } as P;
+  return { ...part, extensions: { ...part.extensions, [VERBATIM_EXTENSION_NAMESPACE]: record } };
 }
 
 // The parts of a plan whose index is not the kept item the plan writes them into at the position it gives them.

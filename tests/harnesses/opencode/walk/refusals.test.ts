@@ -137,6 +137,22 @@ test(
     expect(existsSync(databasePath(home.path))).toBe(false);
     expect(existsSync(join(home.path, ".local"))).toBe(false);
 
+    // A word whose finish reads back as another carries that word on the field: completed beside calls is tools.
+    const completed: AtifTrajectory = {
+      ...FRESH_TRAJECTORY,
+      trajectories: [
+        {
+          ...entry,
+          steps: entry.steps.map((step) =>
+            step.source === "agent" ? { ...step, stop_reason: "completed" } : step,
+          ),
+        },
+      ],
+    };
+    expect(
+      unsupportedFields(completed, new Map()).map((field) => [field.path, field.readsBackAs]),
+    ).toEqual([["steps[1].stop_reason", "tools"]]);
+
     // A row exemplar the profile lacks is met while the rows are built, after the store exists: the store goes,
     // the file, its sidecars, and the directories the write made.
     const partial: Profile = {
