@@ -88,9 +88,6 @@ function stampOf(value: unknown): string | undefined {
 }
 
 function checkLine(where: string, value: unknown, writtenBy?: string): Wire<RolloutLine> {
-  if (!isJsonObject(value))
-    throw refusal(where, "not a rollout line {timestamp, ordinal, type, payload}", writtenBy);
-
   if (!validateLine(value)) {
     const error = deepestError(validateLine.errors);
     throw refusal(
