@@ -147,11 +147,23 @@ jobs:
         id: e2e
         run: bun run test:e2e
 
+      # At latest the newest binary is here, in the probe name's job, so the catalog it carries is read against the
+      # pins' strings (scripts/pins_catalog.ts): a list that differs fails the job, which empties the verdict below,
+      # and the pin bump holds the harness until its families follow the catalog.
+      - name: The catalog at this version lists the pins' strings
+        if: inputs.latest && matrix.model == 'probe-model' && steps.e2e.outputs[matrix.harness] != ''
+        env:
+          VERSION: ${{ steps.e2e.outputs[matrix.harness] }}
+          PIN: ${{ steps.pin.outputs.version }}
+        run: |
+          export PATH="$VERBATIM_E2E_BINARIES/$HARNESS@$PIN:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
+          bun run --silent pins:catalog "$HARNESS@$VERSION" --check
+
       # The live request of the harness, rendered by verbatim's Anthropic dialect, at one output token, through the
       # shipped bundle under the node the package requires, as a user runs it. The fixture carries no extension
       # namespace and no field a store refuses, so every harness writes it as it is. The model is the request's own
       # slot, since the provider serves none the fixture names: a string the provider serves, whose profile each
-      # harness's own job builds on first use (claude-code's gated-models row in gaps/claude-code.md names the string
+      # harness's own job builds on first use (claude-code's model-catalog row in gaps/claude-code.md names the string
       # the nightly posts under). The three sampling fields go, since the API version the step names rejects them
       # while a harness on an older version still sends them.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

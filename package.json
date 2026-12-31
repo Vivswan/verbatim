@@ -45,6 +45,7 @@
     "conformance": "bun scripts/fetch_atif_conformance.ts",
     "pins:bump": "bun scripts/bump_pins.ts",
     "pins:matrix": "bun scripts/pins_matrix.ts",
+    "pins:catalog": "bun scripts/pins_catalog.ts",
     "profile:cache-key": "bun scripts/profile_cache_key.ts",
     "notices": "bun scripts/third_party_notices.ts",
     "descriptor:antigravity": "bun scripts/build_antigravity_descriptor.ts"
