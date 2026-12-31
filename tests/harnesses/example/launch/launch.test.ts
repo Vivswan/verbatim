@@ -135,6 +135,7 @@ test("the one process takes a turn whose text holds a newline as one turn: one m
     callsBefore: 0,
   });
   vi.stubEnv("EXAMPLE_ENDPOINT", recorder.url);
+  vi.stubEnv("EXAMPLE_KEY", "example");
   vi.stubEnv("EXAMPLE_MODEL", "env-model");
   onTestFinished(() => vi.unstubAllEnvs());
 
