@@ -17,6 +17,7 @@ import type { FieldKey } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { variedLeaves } from "../../../../src/profile/build/build.ts";
 import { alignRequest, compareRequests } from "../../../../src/profile/measure/compare.ts";
+import { spanNamer } from "../../../../src/profile/measure/unstable.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
@@ -171,9 +172,10 @@ test("a step's record rides whole while the step is unchanged since read, its fo
 });
 
 // The check compares one live run with the derived request and passes no message spans, so the clock agy stamps
-// into a turn is a remainder there; the spans the build names between two runs settle the same pair. The closure
-// is the check's wiring, which the release tier measures; the mechanism it reuses is held here.
-test("a live turn that differs from the derived one inside its clock stamp alone remains under the check's empty spans, and compares clean under the spans the plug-in's grammar names for the pair", async () => {
+// into a turn is held there by the leaf the plug-in declares alone; the spans the build names between two runs
+// settle the same pair. The closure is the check's wiring, which the release tier measures; the mechanism it reuses
+// is held here, with a namer of no grammar as the control that the pair differs.
+test("a live turn that differs from the derived one inside its clock stamp alone compares clean under the check's empty spans by the declared leaf, and under the spans the plug-in's grammar names for the pair", async () => {
   const fixture = profileFixture();
   const dialect = DIALECTS["openai-chat"];
   await withScratch(async (dir) => {
@@ -213,9 +215,12 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const captured = { request: live, body: JSON.stringify(dialect.render(live)) };
 
     const alignment = alignRequest(derived, rootTrajectory(document.trajectory));
+    const silent = { paths: [], namer: { unstableSpan: spanNamer([]) } };
+    const standing = compareRequests(derived, captured, profile.prompt, dialect, silent, alignment);
+    expect(standing.entries.length).toBeGreaterThan(0);
     const none = { paths: [], namer: harness };
-    const unnamed = compareRequests(derived, captured, profile.prompt, dialect, none, alignment);
-    expect(unnamed.entries.length).toBeGreaterThan(0);
+    const declared = compareRequests(derived, captured, profile.prompt, dialect, none, alignment);
+    expect(declared.entries).toEqual([]);
 
     const liveOf = (request: Request): LiveRequest => ({
       query: request.query,

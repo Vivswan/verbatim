@@ -178,9 +178,9 @@ test("a settled record whose binary is of another version is refused by type bef
   expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 
-// A profile built under other probe suites, slot rules, or derive rules is unproven under the current ones, so it is
-// no profile: refused naming what changed and the rebuild command where no binary can rebuild it (the probe case is
-// the control that the probe digest invalidates as before), rebuilt on first use where one can.
+// A profile built under other probe suites, slot rules, declared leaves, or derive rules is unproven under the current
+// ones, so it is no profile: refused naming what changed and the rebuild command where no binary can rebuild it (the
+// probe case is the control that the probe digest invalidates as before), rebuilt on first use where one can.
 const STALE: readonly [
   name: string,
   overrides: Partial<ProfileFields>,

@@ -204,8 +204,8 @@ verbatim profile build <harness>  builds the profile once per harness version an
                                   probe name): from the installed binary, ahead of time or on the first `to` or
                                   `request` under that string; from a version named, fetched for the build, here alone
                                   and again on first use with the binary installed, when the probe suites, slot rules,
-                                  or derive rules changed since the build; without the binary such a profile is refused,
-                                  naming what changed, until a profile build rebuilds it
+                                  declared leaves, or derive rules changed since the build; without the binary such a
+                                  profile is refused, naming what changed, until a profile build rebuilds it
   the harness runs twice in a sandbox, a recorder playing the model, and once more as one process fed every turn
                                   where the plug-in drives one (the continuous history's own body)
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable

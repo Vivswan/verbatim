@@ -26,7 +26,9 @@ The 1.6.4 build of 2026-12-27 fetched the binary (the manifest named 1.6.4 and i
 ### unstable
 
 - `conversation-id` the conversation id, spelled twice in the system prompt (the `Conversation ID` line and the artifact directory path), is the one span the two builds disagreed on in the prompt; the derive writes the id the session is written under in its place (`conversation-id`)
-- `timestamp` the wall clock agy stamps behind three labels, a user turn's `The current local time is:` and a context summary's `This summary was generated at` (local, ISO 8601) and the restart notice's `[Message] timestamp=` (UTC seconds); the plug-in's grammar names the span behind those labels alone and declares its leaf (`body.messages[*].content`), read beside the measured leaves, so a build waits for no disagreement there (`messages` under settled)
+- `timestamp` the wall clock agy stamps in three places: a user turn's `The current local time is:` line inside its metadata block and a context summary's `This summary was generated at` line under the summary's head (local, ISO 8601), and the restart notice's `[Message] timestamp=` inside its system message (UTC seconds); the three texts as the fenced 1.6.6 runs sent them
+  - the grammar names the span between the fixed text of one of those places alone, so the same label in a tool's output or in the user's own text is content, and a difference there stands
+  - the clock's leaf (`body.messages[*].content`) is declared, read beside the measured leaves, so a build waits for no disagreement there (`messages` under settled)
   - the two runs of one build can stamp the same second at every turn (measured on 1.6.6 in the fence); without the declaration such a build has no leaf for the clock, and every derived time line is open, the first turn's as `derived differs from live at body.messages[1].content`
   - the first turn's line is stored in the profile's first-turn framing (`wrapping: first_turn.text.suffix`), where the two 1.6.6 runs differed in the stamp alone; `profile check` holds that text to the grammar, and the derive writes the step's own time there
 

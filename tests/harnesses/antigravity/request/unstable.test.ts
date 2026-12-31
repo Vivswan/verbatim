@@ -1,68 +1,106 @@
 // An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its
-// GAPS.md row: the conversation id agy spells in its prompt, and the wall clock it stamps behind its three labels,
-// whose seconds alone the two runs differ in; a timestamp behind none of them is a tool's or the model's and names
-// nothing; a kind with no row fails the release tier's GAPS check, and a place no grammar holds fails the build naming
-// both runs' slices. The clock's leaf is declared, so a build never waits for its two runs to disagree there; the
-// declaration must then cover every wire leaf the derive's own clock moves.
-import { expect, test } from "bun:test";
+// GAPS.md row: the conversation id agy spells in its prompt, and the wall clock it stamps inside the fixed text of
+// its three places, whose seconds alone the two runs differ in; a timestamp anywhere else, the clock's own label
+// quoted by a tool or the user included, is content and names nothing; a kind with no row fails the release tier's
+// GAPS check, and a place no grammar holds fails the build naming both runs' slices. The clock's leaf is declared,
+// so a build never waits for its two runs to disagree there; the declaration must then cover every wire leaf the
+// derive's own clock moves.
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import { deriveRequest } from "../../../../src/harnesses/antigravity/request/derive.ts";
 import { unstableSpan } from "../../../../src/harnesses/antigravity/request/unstable.ts";
-import { SUMMARY_TIME_LABEL } from "../../../../src/harnesses/antigravity/request/wire.ts";
+import { resumeNotice, systemMessage } from "../../../../src/harnesses/antigravity/request/wire.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { type DiffEntry, structuralDiff } from "../../../../src/profile/measure/diff.ts";
 import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { filledFor, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
 
+setDefaultTimeout(STORE_CAP);
+
+// A user turn's time line and a context summary's generation line spelled whole, so the places are held to agy's
+// text; the restart notice as the wire writes it, so its place is held to the writer.
+const turn = (time: string): string =>
+  `<USER_REQUEST>\nHi\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: ${time}.\n</ADDITIONAL_METADATA>`;
+const summary = (time: string, request: string): string =>
+  "<CONTEXT_SUMMARY>\nThe following is a summary of the conversation history that has been truncated to fit within the context window:\n\n" +
+  `This summary was generated at ${time}.\n\n` +
+  `# User Requests\nThe following were the most recent user requests in chronological order:\n1. ${request}`;
+const notice = (time: string): string => systemMessage(resumeNotice(new Date(time)));
+const NOTICE_START = notice("2026-03-04T14:00:07Z").indexOf("2026-03-04T14:00:07Z");
+
 test.each([
   {
-    first: "The current local time is: 2026-03-04T09:00:07-05:00",
-    second: "The current local time is: 2026-03-04T09:00:12-05:00",
-    named: { start: 27, end: 52, kind: "timestamp" },
+    place: "a user turn's time line",
+    first: turn("2026-03-04T09:00:07-05:00"),
+    second: turn("2026-03-04T09:00:12-05:00"),
+    named: { start: 83, end: 108, kind: "timestamp" },
   },
   {
-    first: "[Message] timestamp=2026-03-04T14:00:07Z sender=system",
-    second: "[Message] timestamp=2026-03-04T14:00:12Z sender=system",
-    named: { start: 20, end: 40, kind: "timestamp" },
+    place: "the restart notice",
+    first: notice("2026-03-04T14:00:07Z"),
+    second: notice("2026-03-04T14:00:12Z"),
+    named: { start: NOTICE_START, end: NOTICE_START + 20, kind: "timestamp" },
   },
   {
-    first: "This summary was generated at 2026-03-04T09:00:07-05:00.",
-    second: "This summary was generated at 2026-03-04T09:00:12-05:00.",
-    named: { start: 30, end: 55, kind: "timestamp" },
+    place: "a context summary's generation line",
+    first: summary("2026-03-04T09:00:07-05:00", "Hi"),
+    second: summary("2026-03-04T09:00:12-05:00", "Hi"),
+    named: { start: 162, end: 187, kind: "timestamp" },
   },
   {
+    place: "the conversation id",
     first: "Conversation ID: c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0",
     second: "Conversation ID: d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1",
     named: { start: 17, end: 53, kind: "conversation-id" },
   },
-])(
-  "$first against $second is the token $named.start..$named.end, a $named.kind",
-  ({ first, second, named }) => {
-    expect(unstableSpan(vary(first, second))).toEqual(named);
-    expect(gapRows("antigravity", "unstable").has(named.kind)).toBe(true);
-  },
-);
+])("$place: the token is $named.start..$named.end, a $named.kind", ({ first, second, named }) => {
+  expect(unstableSpan(vary(first, second))).toEqual(named);
+  expect(gapRows("antigravity", "unstable").has(named.kind)).toBe(true);
+});
 
 test.each([
   {
-    first: "The current local time is: Sat Dec 27 2026.",
-    second: "The current local time is: Sat Dec 28 2026.",
+    place: "the time line's label outside its metadata block",
+    first: "The current local time is: 2026-03-04T09:00:07-05:00",
+    second: "The current local time is: 2026-03-04T09:00:12-05:00",
   },
   {
-    first: "The current local time is: 12026-03-04T09:00:07.000Z.",
-    second: "The current local time is: 12026-03-04T09:00:12.000Z.",
+    place: "the notice's label outside its system message",
+    first: "[Message] timestamp=2026-03-04T14:00:07Z sender=system",
+    second: "[Message] timestamp=2026-03-04T14:00:12Z sender=system",
   },
-  { first: '{"output":"2026-03-04T09:00:07Z"}', second: '{"output":"2026-03-04T09:00:12Z"}' },
   {
-    first: "timestamp=2026-03-04T14:00:07Z sender=system",
-    second: "timestamp=2026-03-04T14:00:12Z sender=system",
+    place: "the summary's label under no summary head",
+    first: "This summary was generated at 2026-03-04T09:00:07-05:00.",
+    second: "This summary was generated at 2026-03-04T09:00:12-05:00.",
   },
-])("$first against $second names no slice, the control for the naming", ({ first, second }) => {
+  {
+    place: "a date that is no instant",
+    first: turn("Sat Dec 27 2026"),
+    second: turn("Sat Dec 28 2026"),
+  },
+  {
+    place: "a five-digit year",
+    first: turn("12026-03-04T09:00:07.000Z"),
+    second: turn("12026-03-04T09:00:12.000Z"),
+  },
+  {
+    place: "a tool's output",
+    first: '{"output":"2026-03-04T09:00:07Z"}',
+    second: '{"output":"2026-03-04T09:00:12Z"}',
+  },
+  {
+    place: "a tool's output quoting the label",
+    first: '{"output":"The current local time is: 2026-03-04T09:00:07-05:00."}',
+    second: '{"output":"The current local time is: 2026-03-04T09:00:12-05:00."}',
+  },
+])("$place names no slice, the control for the naming", ({ first, second }) => {
   expect(unstableSpan(vary(first, second))).toBeUndefined();
 });
 
@@ -88,7 +126,7 @@ test("every wire leaf the derive's clock moves, two of them, is owned through th
 
     const moved = structuralDiff({ body: wire("2026-02-03") }, { body: wire("2026-02-04") });
     const owned = ownedVariation({ paths: [], namer: harness }, moved);
-    // A tool result's text holding a timestamp is a tool's, behind neither label: its difference stands.
+    // A tool result's text holding a timestamp is a tool's, inside no clock place: its difference stands.
     const result = (stamp: string) => ({
       body: {
         messages: [{ role: "tool", tool_call_id: "call_1", content: `{"output":"${stamp}"}` }],
@@ -96,22 +134,19 @@ test("every wire leaf the derive's clock moves, two of them, is owned through th
     });
     const inside = structuralDiff(result("2026-02-03T10:00:00Z"), result("2026-02-03T10:00:01Z"));
     const ownedInside = ownedVariation({ paths: [], namer: harness }, inside);
-    // A context summary after a compaction: its generation time is the clock's, its text is the model's.
-    const summary = (time: string, text: string) => ({
-      body: {
-        messages: [
-          { role: "user", content: `<CONTEXT_SUMMARY>\n${SUMMARY_TIME_LABEL}${time}.\n\n${text}` },
-        ],
-      },
+    // A context summary after a compaction: its generation time is the clock's, the user requests it lists are
+    // content.
+    const summarized = (time: string, text: string) => ({
+      body: { messages: [{ role: "user", content: summary(time, text) }] },
     });
     const generated = (time: string): string => `2026-02-03T10:00:${time}+00:00`;
     const restamped = structuralDiff(
-      summary(generated("00"), "Read notes."),
-      summary(generated("07"), "Read notes."),
+      summarized(generated("00"), "Read notes."),
+      summarized(generated("07"), "Read notes."),
     );
     const reworded = structuralDiff(
-      summary(generated("00"), "Read notes."),
-      summary(generated("00"), "Read nothing."),
+      summarized(generated("00"), "Read notes."),
+      summarized(generated("00"), "Read nothing."),
     );
     const ownedSummary = (entries: readonly DiffEntry[]): boolean[] =>
       entries.map((entry) => ownedVariation({ paths: [], namer: harness }, entries)(entry));
@@ -122,4 +157,31 @@ test("every wire leaf the derive's clock moves, two of them, is owned through th
     expect(ownedSummary(restamped)).toEqual([true]);
     expect(ownedSummary(reworded)).toEqual([false]);
   });
+});
+
+// agy's clock stands inside its own places alone: the metadata block's line, the system message's notice, the
+// context summary's line. The same label quoted by a tool's output or typed by the user is content, and a second's
+// difference there is a difference.
+test("a tool result or a user's own text quoting the clock's label, differing by a second, is a difference the declaration leaves standing", () => {
+  const stamp = (second: string): string =>
+    `The current local time is: 2026-01-01T01:02:0${second}+00:00`;
+  const wires = (second: string) => ({
+    body: {
+      messages: [
+        { role: "tool", tool_call_id: "call_1", content: `{"output":"${stamp(second)}"}` },
+        {
+          role: "user",
+          content: `<USER_REQUEST>\n${stamp(second)}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n${stamp("3")}.\n</ADDITIONAL_METADATA>`,
+        },
+      ],
+    },
+  });
+  const entries = structuralDiff(wires("3"), wires("4"));
+  const owned = ownedVariation({ paths: [], namer: harness }, entries);
+
+  expect(entries.map((entry) => entry.path)).toEqual([
+    "body.messages[0].content",
+    "body.messages[1].content",
+  ]);
+  expect(entries.map((entry) => owned(entry))).toEqual([false, false]);
 });

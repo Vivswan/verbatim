@@ -63,14 +63,37 @@ export const OTHER_MODEL = "";
 /** What agy prints before the model's display name in the first turn's settings change, the one place a request names the model in prose: the build marks the name after it. */
 export const SETTINGS_FROM_NONE = "from None to ";
 
-/** What agy prints before the local time it stamps into a user turn's metadata block, the first of the three places its clock stands. */
-export const LOCAL_TIME_LABEL = "The current local time is: ";
+// What agy prints before the clock in each of the three places it stands: a user turn's metadata block (local
+// time), the restart notice (UTC seconds), a context summary (local time).
+const LOCAL_TIME_LABEL = "The current local time is: ";
+const NOTICE_TIME_LABEL = "[Message] timestamp=";
+const SUMMARY_TIME_LABEL = "This summary was generated at ";
 
-/** What agy prints before the UTC time it stamps into the restart notice, the second place its clock stands. */
-export const NOTICE_TIME_LABEL = "[Message] timestamp=";
+// The fixed text around those places: the request's close and the metadata block's opening before the time line,
+// the system message's opening and close around the notice, and the notice's sender after its time.
+const USER_REQUEST_CLOSE = "</USER_REQUEST>";
+const METADATA_OPEN = "\n<ADDITIONAL_METADATA>\n";
+const SYSTEM_MESSAGE_OPEN = "<SYSTEM_MESSAGE>\n";
+const SYSTEM_MESSAGE_CLOSE = "\n</SYSTEM_MESSAGE>";
+const NOTICE_SENDER = " sender=system priority=MESSAGE_PRIORITY_LOW content=";
 
-/** What agy prints before the local time it stamps into a context summary, the third place its clock stands. */
-export const SUMMARY_TIME_LABEL = "This summary was generated at ";
+/**
+ * The three places agy's clock stands, each between the fixed text of its message: a user turn's local time line
+ * after the request's close, the restart notice inside its system message, a context summary's generation line
+ * under the summary's head. The unstable grammar holds a clock inside one of these alone; the same label in a tool's
+ * output or in the user's own text is content.
+ */
+export const CLOCK_PLACES: Record<"turn" | "notice" | "summary", ClockPlace> = {
+  turn: { before: `${USER_REQUEST_CLOSE}${METADATA_OPEN}${LOCAL_TIME_LABEL}`, after: ".\n" },
+  notice: {
+    before: `${SYSTEM_MESSAGE_PREAMBLE}${SYSTEM_MESSAGE_OPEN}${NOTICE_TIME_LABEL}`,
+    after: `${NOTICE_SENDER}${RESUME_NOTICE}${SYSTEM_MESSAGE_CLOSE}`,
+  },
+  summary: {
+    before: `${CONTEXT_SUMMARY_HEAD}${SUMMARY_TIME_LABEL}`,
+    after: `.\n\n${CONTEXT_SUMMARY_REQUESTS}`,
+  },
+};
 
 // The stop that closes the settings change's sentence after the name.
 const SETTINGS_NAME_STOP = ". ";
@@ -92,6 +115,12 @@ const SLASH_COMMAND_ITEM = "slash_command";
 
 // What Go's encoding/json escapes beyond JSON's own set: the HTML characters, and the two line separators.
 const GO_ESCAPED = /[<>&\u2028\u2029]/g;
+
+/** The fixed text on either side of a clock stamp, as agy lays out the message that carries it. */
+export interface ClockPlace {
+  readonly before: string;
+  readonly after: string;
+}
 
 /** What agy puts beside a replayed call, as the profile's own replayed messages show it: on the first call of a message, and on the calls after it. */
 export interface CallExtras {
@@ -237,13 +266,13 @@ export function userRequest(
   time: Date | undefined,
   mentions: readonly string[],
 ): string {
-  const request = `<USER_REQUEST>\n${text}\n</USER_REQUEST>`;
+  const request = `<USER_REQUEST>\n${text}\n${USER_REQUEST_CLOSE}`;
   if (time === undefined && mentions.length === 0) return request;
 
   const clock = time === undefined ? "" : `${LOCAL_TIME_LABEL}${localTime(time)}.\n`;
   const listed = mentions.length === 0 ? "" : `${MENTIONS_HEADER}${mentions.join("")}`;
 
-  return `${request}\n<ADDITIONAL_METADATA>\n${clock}${listed}</ADDITIONAL_METADATA>`;
+  return `${request}${METADATA_OPEN}${clock}${listed}</ADDITIONAL_METADATA>`;
 }
 
 // A scope item as agy lists it: a slash command alone is measured (`/name is a [Slash Command]:` and its
@@ -443,12 +472,12 @@ function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
 
 /** `text` wrapped as the system message agy injects into a user turn, its preamble before it. */
 export function systemMessage(text: string): string {
-  return `${SYSTEM_MESSAGE_PREAMBLE}<SYSTEM_MESSAGE>\n${text}\n</SYSTEM_MESSAGE>`;
+  return `${SYSTEM_MESSAGE_PREAMBLE}${SYSTEM_MESSAGE_OPEN}${text}${SYSTEM_MESSAGE_CLOSE}`;
 }
 
 /** The restart notice agy sends on a resumed conversation, stamped with `time` in UTC seconds. */
 export function resumeNotice(time: Date): string {
-  return `${NOTICE_TIME_LABEL}${utcSeconds(time)} sender=system priority=MESSAGE_PRIORITY_LOW content=${RESUME_NOTICE}`;
+  return `${NOTICE_TIME_LABEL}${utcSeconds(time)}${NOTICE_SENDER}${RESUME_NOTICE}`;
 }
 
 // The block that stands in for everything before a compaction: when it was made, the user requests before it,
@@ -457,8 +486,7 @@ function contextSummary(step: Step, captured: readonly CapturedRequest[], time: 
   const listed = captured.map((request, index) => `${index + 1}. ${request.text ?? ""}`).join("\n");
 
   return (
-    `${CONTEXT_SUMMARY_HEAD}${SUMMARY_TIME_LABEL}${localTime(time)}.\n\n` +
-    `${CONTEXT_SUMMARY_REQUESTS}${listed}\n\n` +
+    `${CLOCK_PLACES.summary.before}${localTime(time)}${CLOCK_PLACES.summary.after}${listed}\n\n` +
     `# Previous Session Summary:\n${step.compaction?.summary ?? ""}\n\n${CONTEXT_SUMMARY_TAIL}`
   );
 }

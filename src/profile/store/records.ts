@@ -39,7 +39,8 @@ export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
 
 /**
  * A digest a profile is built under and serves derived under: `probe` over the probe suites, their trajectories,
- * and the slot rules (build.ts, probeDigest); `rules` over the sources the derived request follows (contract/rules.ts).
+ * the slot rules, and the leaves the unstable grammar declares (build.ts, probeDigest); `rules` over the sources the
+ * derived request follows (contract/rules.ts).
  */
 export type DigestKind = "probe" | "rules";
 
