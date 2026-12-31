@@ -2,8 +2,8 @@
 // example turn under the node on PATH, and the verdict is read from the result and the recorder's log, so the
 // incident it closes, a call numbered null behind exit 0, fails by name, as do a stopped turn, a driver that
 // exits non-zero after a turn it called ran, and a directory with no driver. Nothing is left in TMPDIR either way.
-import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { aroundAll, describe, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
@@ -54,12 +54,14 @@ process.exit(${code});
 `;
 }
 
-// The built package with its example script replaced by one that exits 2, so the driver's result says stopped.
-function brokenPackage(root: string): string {
-  const dist = buildPackage(root, "0.0.0");
-  writeFileSync(join(dist, `${EXAMPLE_SCRIPT}.js`), FAILING_SCRIPT);
+// The package built at `dist` copied under `root`, package.json included, with its example script replaced by one
+// that exits 2, so the driver's result says stopped.
+function brokenPackage(dist: string, root: string): string {
+  cpSync(dirname(dist), root, { recursive: true });
+  const broken = join(root, "dist");
+  writeFileSync(join(broken, `${EXAMPLE_SCRIPT}.js`), FAILING_SCRIPT);
 
-  return dist;
+  return broken;
 }
 
 // A dist holding the fake driver alone, beside a package.json naming the module type as the built one does.
@@ -93,26 +95,40 @@ async function expectShortfall(
   expect(scope.leftovers()).toEqual([]);
 }
 
-test(
-  "the built driver runs one example turn under node, its call numbered first, with nothing left in TMPDIR",
-  async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-driver-test-"));
-    const dist = buildPackage(scratch.path, "0.0.0");
-    using scope = tmpdirScope("verbatim-run-driver-tmp-");
+// The two tests that run the built package share one build, under a root that goes with the block, a failed build
+// included; a run of the shortfalls alone builds nothing.
+describe("the built package", () => {
+  let dist: string;
 
-    const outcome = await run(dist);
+  aroundAll(async (runSuite) => {
+    using built = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-driver-build-"));
+    dist = buildPackage(built.path, "0.0.0");
+    await runSuite();
+  }, PACKAGE_BUILD_CAP);
 
-    expect(outcome.code).toBe(0);
-    expect(scope.leftovers()).toEqual([]);
-  },
-  PACKAGE_BUILD_CAP,
-);
+  test(
+    "the built driver runs one example turn under node, its call numbered first, with nothing left in TMPDIR",
+    async () => {
+      using scope = tmpdirScope("verbatim-run-driver-tmp-");
 
-test(
-  "a built example script that exits 2 fails by name, with nothing left in TMPDIR",
-  () => expectShortfall(brokenPackage, /the turn stopped: the example script exited 2/),
-  PACKAGE_BUILD_CAP,
-);
+      const outcome = await run(dist);
+
+      expect(outcome.code).toBe(0);
+      expect(scope.leftovers()).toEqual([]);
+    },
+    PACKAGE_BUILD_CAP,
+  );
+
+  test(
+    "a built example script that exits 2 fails by name, with nothing left in TMPDIR",
+    () =>
+      expectShortfall(
+        (scratch) => brokenPackage(dist, scratch),
+        /the turn stopped: the example script exited 2/,
+      ),
+    PACKAGE_BUILD_CAP,
+  );
+});
 
 test.each(SHORTFALLS)("%s fails by name, with nothing left in TMPDIR", (_name, distOf, failure) =>
   expectShortfall(distOf, failure),
