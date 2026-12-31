@@ -12,6 +12,7 @@ import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.
 import type { Action, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { textOf } from "../../../atif/document/util.ts";
+import { marker } from "../../../profile/measure/slots.ts";
 import { ISO_TIMESTAMP } from "../../../profile/measure/unstable.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import {
@@ -103,6 +104,8 @@ export const CLOCK_PLACES: Record<"turn" | "notice" | "summary", ClockPlace> = {
 
 // The stop that closes the settings change's sentence after the name.
 const SETTINGS_NAME_STOP = ". ";
+// Where a build saw the asked string printed in the block, the marker stands in the stored framing.
+const MODEL_MARKER = marker("model");
 
 // The opening of the settings-change block, which the profile's first-turn framing holds after the clock.
 const SETTINGS_CHANGE_OPEN = "\n<USER_SETTINGS_CHANGE>\n";
@@ -207,15 +210,15 @@ export interface WrittenStep {
   readonly input: UserInput | undefined;
 }
 
-/** The settings-change block the profile's first-turn framing holds, split at its `from None to <name>` pair: the text before `from`, and the text after the name. */
+/** The settings-change block the profile's first-turn framing holds, split at its `from None to <name>` pair: the text before `from`, the name agy printed for the string the build asked for, and the text after the name. */
 export interface SettingsChange {
   readonly head: string;
+  readonly display: string;
   readonly tail: string;
 }
 
-/** What every step of the history walk is rendered under: the current model's display name and settings block, the turn's instant, what a replayed call carries, and the exemplar's placeholder. */
+/** What every step of the history walk is rendered under: the settings block, which names the current model, the turn's instant, what a replayed call carries, and the exemplar's placeholder. */
 export interface WalkContext {
-  readonly display: string;
   readonly change: SettingsChange;
   readonly now: Date;
   readonly callExtras: CallExtras;
@@ -227,10 +230,7 @@ export interface History {
   /** The messages built so far, in order. */
   readonly messages: Message[];
 
-  /** The name agy prints for the model the request is for, the one the gateway serves now. */
-  readonly display: string;
-
-  /** The settings-change block of the profile's first-turn framing, split at its pair. */
+  /** The settings-change block of the profile's first-turn framing, split at its pair; its name is the model the request is for, the one the gateway serves now. */
   readonly change: SettingsChange;
 
   /** The configured name the generator rows give each placeholder they name. */
@@ -353,14 +353,8 @@ function mentionsOf(input: UserInput | undefined, index: number): string[] {
   return mentions;
 }
 
-/**
- * The settings-change block agy appends to the first turn after the request and its clock, naming the model's
- * display name (`wrapping` under settled), from the profile's first-turn framing, where the name is filled for the
- * asked model: split at the pair, so every change is rendered from it (`model-switch`).
- *
- * @throws {Error} the framing holds no block, or its block names another model
- */
-export function settingsChangeOf(profile: Profile, display: string): SettingsChange {
+// The settings-change block of a profile's first-turn framing, from its opening tag.
+function settingsBlockOf(profile: Profile): string {
   const { suffix } = profile.wrapping.first_turn.text;
   const open = suffix.indexOf(SETTINGS_CHANGE_OPEN);
   if (open === -1) {
@@ -369,16 +363,39 @@ export function settingsChangeOf(profile: Profile, display: string): SettingsCha
     );
   }
 
-  const block = suffix.slice(open);
-  const pair = `${SETTINGS_FROM_NONE}${display}`;
-  const at = block.indexOf(`${pair}${SETTINGS_NAME_STOP}`);
-  if (at === -1) {
+  return suffix.slice(open);
+}
+
+/**
+ * The settings-change block agy appends to the first turn after the request and its clock, naming the model's
+ * display name (`wrapping` under settled), from the profile's first-turn framing: where the build marked the name
+ * (agy printed the asked string), the name is the string the fill wrote there, whatever it spells; else a label
+ * as measured, to the sentence's end (`model-labels`); split at the pair, so every change is rendered from it
+ * (`model-switch`).
+ *
+ * @throws {Error} the framing holds no block, or its block names no change from None, or no model after it
+ */
+export function settingsChangeOf(marked: Profile, filled: Profile, model: string): SettingsChange {
+  const block = settingsBlockOf(filled);
+  const markedBlock = settingsBlockOf(marked);
+  const at = block.indexOf(SETTINGS_FROM_NONE);
+  const markedAt = markedBlock.indexOf(SETTINGS_FROM_NONE);
+  if (at === -1 || markedAt === -1) {
     throw new Error(
-      `the profile's first-turn settings change names no change from None to ${JSON.stringify(display)}, so no block is rendered for it`,
+      "the profile's first-turn settings change names no change from None, so no block is rendered from it",
     );
   }
 
-  return { head: block.slice(0, at), tail: block.slice(at + pair.length) };
+  const nameAt = at + SETTINGS_FROM_NONE.length;
+  const asked = markedBlock.startsWith(MODEL_MARKER, markedAt + SETTINGS_FROM_NONE.length);
+  const stop = asked ? nameAt + model.length : block.indexOf(SETTINGS_NAME_STOP, nameAt);
+  if (stop <= nameAt) {
+    throw new Error(
+      "the profile's first-turn settings change names no model after from None to, so no block is rendered from it",
+    );
+  }
+
+  return { head: block.slice(0, at), display: block.slice(nameAt, stop), tail: block.slice(stop) };
 }
 
 /** The settings-change block agy renders for a model selection moved `from` one display name `to` another, from the profile's block. */
@@ -725,12 +742,12 @@ function ownTime(admitted: AdmittedStep): WrittenTime | undefined {
 function underCurrent(history: History, placeholder: string): boolean {
   const name = history.names.get(placeholder);
 
-  return name === undefined ? placeholder === history.exemplar : name === history.display;
+  return name === undefined ? placeholder === history.exemplar : name === history.change.display;
 }
 
 // agy prints a model's name only while the gateway serves it: a step taken under another model shows an empty name.
 function displayOf(history: History, placeholder: string): string {
-  return underCurrent(history, placeholder) ? history.display : OTHER_MODEL;
+  return underCurrent(history, placeholder) ? history.change.display : OTHER_MODEL;
 }
 
 // The settings-change block a user step carries, from the pair the writer writes (`messages` under settled): none
@@ -741,7 +758,7 @@ function stepSettingsChange(history: History, snapshot: Snapshot): string {
   const first = history.lastUnderCurrent === null;
   history.lastUnderCurrent = snapshot.model === undefined || underCurrent(history, snapshot.model);
   if (snapshot.model === undefined) {
-    return first ? settingsChange(history.change, "None", history.display) : "";
+    return first ? settingsChange(history.change, "None", history.change.display) : "";
   }
   if (snapshot.last === snapshot.model) return "";
   const from = snapshot.last === undefined ? "None" : displayOf(history, snapshot.last);
@@ -818,7 +835,6 @@ export function historyMessages(
 ): HistoryWalk {
   const history: History = {
     messages: [],
-    display: context.display,
     change: context.change,
     names: modelNamesOf(generations.calls),
     places: generations.places,

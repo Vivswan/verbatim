@@ -14,7 +14,6 @@ import {
   codexCatalogOf,
   codexStrings,
   firstSpelling,
-  labelDrift,
   newestFirst,
   opencodeStrings,
   versionOf,
@@ -258,20 +257,6 @@ test(
       { model: "claude-opus-9-5", mark: "unlabeled" },
       { model: "gemini-3-flash-preview", mark: expect.stringContaining("exits 3") },
       { model: "gemini-planner", mark: "agy's own entry" },
-    ]);
-    expect(
-      labelDrift(
-        [
-          { id: "gemini-9-argon", label: "Gemini 9 Argon (High)" },
-          { id: "gemini-8-preview", label: "Gemini 8 (Low)" },
-          { id: "gemini-7-preview", label: "Gemini 7" },
-          { id: "gemini-9-argon-low", label: "Gemini 9 Argon" },
-        ],
-        read.listed,
-      ),
-    ).toEqual([
-      { id: "gemini-8-preview", table: "Gemini 8 (Low)", catalog: "Gemini 8" },
-      { id: "gemini-7-preview", table: "Gemini 7", catalog: "default" },
     ]);
   },
 );

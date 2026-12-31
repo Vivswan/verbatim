@@ -5,8 +5,7 @@
 // and by their text; the cross-harness test reads the `cross-harness` row's bullets as lines and spells them here
 // from its measurement, so the page and the test share one grammar; the registry census reads the `gated-models`
 // row's own code spans as the strings the pins list, and the `verified-version` row's one span as the version the
-// plug-in is verified at, and the `home-owned` row's as the classes the plug-in declares; a plug-in's label test reads its `model-labels` row's bullets as the (id, label) pairs its
-// table holds.
+// plug-in is verified at, and the `home-owned` row's as the classes the plug-in declares.
 //
 // The page's grammar: a heading's whole text names a harness or a list, any heading ends the list before it, and
 // one above the harness level ends the section. A row is a top-level item opening with a code span, which names
@@ -119,7 +118,6 @@ const ATIF_FIELDS_KIND = "atif-fields";
 const CROSS_HARNESS_KIND = "cross-harness";
 const CONFORMANCE_KIND = "conformance";
 const GATED_MODELS_KIND = "gated-models";
-const MODEL_LABELS_KIND = "model-labels";
 const VERIFIED_VERSION_KIND = "verified-version";
 const SETTLED_LIST = "settled";
 
@@ -458,45 +456,6 @@ export function verifiedVersion(markdown: string, harness: string): VersionReadi
 // The one row of `kind` in the harness's settled list, in this repository's page for it.
 function settledRow(harness: string, kind: string): Row {
   return settledRowOf(gapsPage(harness), harness, kind);
-}
-
-/** An id a harness shows under a label, as its `model-labels` row lists the pair. */
-export interface ModelLabel {
-  readonly id: string;
-  readonly label: string;
-}
-
-/**
- * The (id, label) pairs the harness's `model-labels` row lists in a page, in page order: a bullet opening with a
- * code span names ids, then its label, the first span with a space; a bullet opening with prose names none.
- *
- * @throws {Error} the page has no section for the harness, its settled list has no such row or two, or a bullet
- *   opening with a span names no label, or no id before its label
- */
-export function modelLabelsOf(markdown: string, harness: string): ModelLabel[] {
-  const pairs: ModelLabel[] = [];
-  for (const bullet of settledRowOf(markdown, harness, MODEL_LABELS_KIND).bullets) {
-    if (!bullet.text.startsWith(SPAN_MARK)) continue;
-
-    const spans = spansOf(bullet.text);
-    const at = spans.findIndex((span) => span.includes(" "));
-    if (at < 1) {
-      const names = at === -1 ? "no label" : "no id before its label";
-      throw new Error(
-        `the ${harness} model-labels bullet opening with \`${spans[0]}\` names ${names}`,
-      );
-    }
-
-    const label = spans[at] as string;
-    pairs.push(...spans.slice(0, at).map((id) => ({ id, label })));
-  }
-
-  return pairs;
-}
-
-/** The (id, label) pairs the harness's `model-labels` row lists in this repository's page for the harness. */
-export function modelLabels(harness: string): ModelLabel[] {
-  return modelLabelsOf(gapsPage(harness), harness);
 }
 
 /** The bullets of the harness's `atif-fields` row, in the page's order. */

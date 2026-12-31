@@ -83,7 +83,11 @@ const FIXED = new Set(["type", "source", "action_id", "extensions"]);
 /** Keys a part cannot be without. */
 const REQUIRED = new Set(["text", "reasoning"]);
 
-/** The zero name of each enum the store keeps, which the wire drops. */
+/**
+ * The zero name of each enum the store keeps, which the wire drops: a stop reason at its zero refuses on its branch;
+ * a model's zero name is free text to the writer (walk.test.ts pins it), refused here only where the header's copy
+ * of the model name no longer agrees.
+ */
 const UNSPECIFIED: Record<string, string> = {
   stop_reason: "STOP_REASON_UNSPECIFIED",
   name: "MODEL_UNSPECIFIED",

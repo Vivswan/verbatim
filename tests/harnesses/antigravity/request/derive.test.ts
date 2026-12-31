@@ -38,6 +38,7 @@ import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/wa
 import type {
   Placement,
   SessionDocument,
+  Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   RECORD_KEYS,
@@ -525,62 +526,93 @@ test("the caller's model and date slots win over the trajectory's model and toda
 });
 
 // The settings-change block is the profile's, not the derive's words: the first turn's framing stores agy's
-// sentence with the display name marked where agy prints it (`wrapping` under settled), the fill writes the asked
-// model's name there, and the derive rewrites the pair for every change. The control is the fixture's own
-// sentence (the first test); a sentence planted into the framing reaches every block the derive renders.
-test("the settings change is rendered from the profile's first-turn block, the from and to names rewritten in it; a framing without the block, or whose block names another model, a longer one included, refuses by name", async () => {
-  const fixture = profileFixture();
-  const path = ["wrapping", "first_turn", "text", "suffix"];
-  const suffix = fixture.wrapping.first_turn.text.suffix;
-  const withSuffix = (text: string): Profile => setInUnsafe(fixture, path, text) as Profile;
-  const reworded = withSuffix(
-    suffix.replace(
-      "No need to comment on this change if the user doesn't ask about it.",
-      "Probe sentence.",
-    ),
-  );
-  const block = (from: string, to: string): string =>
-    `\n<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from ${from} to ${to}. Probe sentence. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>`;
-  await withScratch(async (dir) => {
-    const placement = placementIn(dir, false);
-    const document = await readTrajectory(fixtureDb(dir));
-    const blocks = (subject: Profile, model?: string): string[] => {
-      const { profile, values } = filledFor(subject, document, placement, { model });
-      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
-
-      return (request.messages ?? []).flatMap((message) =>
-        message.parts.flatMap((part) => {
-          const at = part.type === "text" ? part.text.indexOf("\n<USER_SETTINGS_CHANGE>") : -1;
-
-          return part.type === "text" && at !== -1 ? [part.text.slice(at)] : [];
-        }),
-      );
-    };
-
-    // The fixture's two user steps print their change from None (`messages`); the new turn under the current
-    // model prints none, under another the emptied pair.
-    expect(blocks(reworded)).toEqual([block("None", "probe-model"), block("None", "probe-model")]);
-    expect(blocks(reworded, "gemini-4-neon")).toEqual([
-      block("None", ""),
-      block("None", ""),
-      block("", "Gemini 4 Neon (High)"),
-    ]);
-    expect(() => blocks(withSuffix("\n</USER_REQUEST>"))).toThrow(
-      "no <USER_SETTINGS_CHANGE> block",
+// sentence with the name agy printed where it prints it (`wrapping` under settled), marked where it was the asked
+// string, so the fill writes the asked model there, and kept as measured where it was a label; the derive reads
+// that name, compares it with the rows' configured names and rewrites the pair for every change. The control is
+// the fixture's own sentence (the first test); a sentence planted into the framing reaches every block the derive
+// renders.
+test(
+  [
+    "the settings change is rendered from the profile's first-turn block, its name the block's, bounded by the",
+    "marker where the build marked it, and the from and to names rewritten in it; a framing without the block, or",
+    "whose block names no change from None or no model, refuses by name",
+  ].join(" "),
+  async () => {
+    const fixture = profileFixture();
+    const path = ["wrapping", "first_turn", "text", "suffix"];
+    const suffix = fixture.wrapping.first_turn.text.suffix;
+    const withSuffix = (text: string): Profile => setInUnsafe(fixture, path, text) as Profile;
+    const reworded = withSuffix(
+      suffix.replace(
+        "No need to comment on this change if the user doesn't ask about it.",
+        "Probe sentence.",
+      ),
     );
-    // The whole name: a block naming a longer model that opens with the asked one names another model.
-    for (const other of ["another-model", "probe-model-v2"]) {
-      expect(() => blocks(withSuffix(suffix.replace("{model:display}", other)))).toThrow(
-        'names no change from None to "probe-model"',
+    const block = (from: string, to: string): string =>
+      `\n<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from ${from} to ${to}. Probe sentence. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>`;
+    await withScratch(async (dir) => {
+      const placement = placementIn(dir, false);
+      const document = await readTrajectory(fixtureDb(dir));
+      const blocks = (subject: Profile, model?: string): string[] => {
+        const { profile, values } = filledFor(subject, document, placement, { model });
+        const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+
+        return (request.messages ?? []).flatMap((message) =>
+          message.parts.flatMap((part) => {
+            const at = part.type === "text" ? part.text.indexOf("\n<USER_SETTINGS_CHANGE>") : -1;
+
+            return part.type === "text" && at !== -1 ? [part.text.slice(at)] : [];
+          }),
+        );
+      };
+
+      // The fixture's two user steps print their change from None (`messages`); the new turn under the current
+      // model prints none, under another string asked on this profile the emptied pair, the block filled with it.
+      expect(blocks(reworded)).toEqual([
+        block("None", "probe-model"),
+        block("None", "probe-model"),
+      ]);
+      expect(blocks(reworded, "gemini-4-neon")).toEqual([
+        block("None", ""),
+        block("None", ""),
+        block("", "gemini-4-neon"),
+      ]);
+      // A block the build measured with another name (a label, say) names the current model by it, whatever the
+      // asked string; the rows name the probe model, so the steps print the emptied pair.
+      const labeled = reworded.wrapping.first_turn.text.suffix.replace(
+        "{model}",
+        "Gemini 4 Neon (High)",
       );
-    }
-  });
-});
+      expect(blocks(withSuffix(labeled))).toEqual([
+        block("None", ""),
+        block("None", ""),
+        block("", "Gemini 4 Neon (High)"),
+      ]);
+      // The marker bounds the name where the build marked it: an asked string spelling the sentence's stop reads
+      // whole, so the steps' emptied pairs carry none of it (a stop search would leave `. Chat` in every tail).
+      expect(blocks(reworded, "Acme Inc. Chat")).toEqual([
+        block("None", ""),
+        block("None", ""),
+        block("", "Acme Inc. Chat"),
+      ]);
+      expect(() => blocks(withSuffix("\n</USER_REQUEST>"))).toThrow(
+        "no <USER_SETTINGS_CHANGE> block",
+      );
+      expect(() =>
+        blocks(withSuffix(suffix.replace("from None to {model}", "from {model} to {model}"))),
+      ).toThrow("names no change from None");
+      expect(() =>
+        blocks(withSuffix(suffix.replace("from None to {model}", "from None to "))),
+      ).toThrow("names no model after from None to");
+    });
+  },
+);
 
 // Measured on 1.6.5 in the fence (`model-labels`): agy prints the configured name in the settings block, a label
 // where the catalog gives the id one, else the string. The site is the one place a request names the model in
-// prose, so the build marks it under either spelling, and the body's model keeps its own marker.
-test("the model's display name is marked at the settings change as {model:display}, under the probe name and under a labeled id alike, the body's model as {model}, and the fill writes the asked model's name there", () => {
+// prose, so the build marks it where it printed the asked string, and a label it printed there is no site of the
+// id: the profile keeps it as measured and the derive reads it from the block.
+test("the model is marked at the settings change where agy printed the asked string, as {model}, and in the body; a label printed there stays as measured; the fill writes the asked model at the marker", () => {
   const sentence = (name: string): string =>
     `The user changed setting \`Model Selection\` from None to ${name}. No need to comment`;
   const render = rendererOf(harness);
@@ -588,7 +620,7 @@ test("the model's display name is marked at the settings change as {model:displa
   // The id spelled bare in prose is no site: the body's `model` leaf is, which markLive reads by its path.
   expect(
     findSlots(`${sentence("probe-model")} model probe-model`, { model: "probe-model" }, render),
-  ).toEqual({ text: `${sentence("{model:display}")} model probe-model`, slots: ["model"] });
+  ).toEqual({ text: `${sentence("{model}")} model probe-model`, slots: ["model"] });
   expect(
     markLive(
       { query: "", headers: {}, body: { model: "probe-model" } },
@@ -598,23 +630,16 @@ test("the model's display name is marked at the settings change as {model:displa
     ),
   ).toEqual({ query: "", headers: {}, body: { model: "{model}" } });
   expect(findSlots(sentence("Gemini 4 Neon (High)"), { model: "gemini-4-neon" }, render)).toEqual({
-    text: sentence("{model:display}"),
-    slots: ["model"],
+    text: sentence("Gemini 4 Neon (High)"),
+    slots: [],
   });
   expect(
     fillSlots(
-      { text: sentence("{model:display}"), slots: ["model"] },
+      { text: sentence("{model}"), slots: ["model"] },
       { model: "gemini-4-carbon" },
       render,
     ),
-  ).toBe(sentence("Gemini 4 Carbon (Medium)"));
-  expect(
-    fillSlots(
-      { text: sentence("{model:display}"), slots: ["model"] },
-      { model: "other-model" },
-      render,
-    ),
-  ).toBe(sentence("other-model"));
+  ).toBe(sentence("gemini-4-carbon"));
 });
 
 // Measured by the 1.6.6 builds (GAPS `os`, `request-head`): the `user-agent` header spells the platform as
@@ -1787,99 +1812,116 @@ function underRowModel(fixture: Conversation, model: RowModel): Conversation {
   return { ...fixture, steps, tables: { ...fixture.tables, gen_metadata: rows } };
 }
 
-// Measured on agy 1.6.5 in the fence, one turn per id handed to the gateway list (GAPS `model-labels`): agy stores
-// its catalog label as the configured name of gemini-4-neon (`Gemini 4 Neon (High)`) and prints it in the settings
-// blocks; the body names the id under the label, its first (measured on 1.6.6: a Pro conversation resumed under
-// its label sent the preview). Control: the fixture's rows answer with their own name, and its expected request
-// stands (the first test).
-test("a session whose rows label the model derives the body's model as the id under the label, whatever the rows answer, and prints the label, under the label or its id alike", async () => {
-  const neon: RowModel = {
-    placeholder: "MODEL_PLACEHOLDER_M467",
-    name: "Gemini 4 Neon (High)",
-    response: "gemini-4-neon",
-  };
-  const fixture = profileFixture();
-  await withScratch(async (dir) => {
-    const placement = placementIn(dir, false);
-    const labeled = underRowModel(readFixture(CONVERSATION), neon);
-    const path = join(dir, "labeled.db");
-    writeConversation(path, labeled);
-    const document = await readTrajectory(path);
-    expect(modelOf(document.trajectory)).toBe(neon.name);
-    const derived = (slots: { model?: string }, subject: SessionDocument = document): Request => {
-      const { profile, values } = filledFor(fixture, subject, placement, slots);
-
-      return deriveRequest(subject, ownProfile(profile), SAY_HELLO, placement, values);
+// Measured on agy 1.6.5 and 1.6.6 in the fence, one turn per id handed to the gateway list (GAPS `model-labels`):
+// agy stores its catalog label as the configured name of gemini-4-neon (`Gemini 4 Neon (High)`) and prints it in
+// the settings blocks, the body naming the id it was handed. The derive takes both from the asked string's
+// profile: the probe profile fills its markers with the asked string; a profile built under the id carries the
+// label as measured in its block and the marker in its body, which fills the same way. Control: the fixture's rows
+// answer with their own name, and its expected request stands (the first test).
+test(
+  [
+    "a session whose rows carry agy's label derives the body's model and the printed name from the asked string's",
+    "profile: the probe profile's markers fill with the string as given, a profile built under the id keeps the label",
+    "it measured and fills its body marker the same way, whatever the rows answer",
+  ].join(" "),
+  async () => {
+    const neon: RowModel = {
+      placeholder: "MODEL_PLACEHOLDER_M467",
+      name: "Gemini 4 Neon (High)",
+      response: "gemini-4-neon",
     };
-
-    // The fixture's two user steps carry no last config, so each prints its change from None (`messages`).
-    const underLabel = derived({});
-    expect(underLabel.model).toBe(neon.response);
-    expect(settingsChanges(underLabel)).toEqual([`None -> ${neon.name}`, `None -> ${neon.name}`]);
-    expect(derived({ model: neon.response })).toEqual(underLabel);
-
-    // A profile built under gemini-3.1-pro-high carries agy's rewrite in its body (measured), which the body
-    // keeps while the blocks print the asked id, which agy gives no label.
-    const plain = await readTrajectory(fixtureDb(dir));
-    const rewritten = setInUnsafe(
+    const fixture = profileFixture();
+    // The profile a build under the id stores (the fenced 1.6.6 build): the block naming the label agy printed, the
+    // body's model the marker, since agy sent the asked id.
+    const built = setInUnsafe(
       fixture,
-      ["request", "turn", "body", "model"],
-      "gemini-3.1-pro-preview",
+      ["wrapping", "first_turn", "text", "suffix"],
+      fixture.wrapping.first_turn.text.suffix.replace("{model}", neon.name),
     ) as Profile;
-    const { profile, values } = filledFor(rewritten, plain, placement, {
-      model: "gemini-3.1-pro-high",
-    });
-    const other = deriveRequest(plain, ownProfile(profile), SAY_HELLO, placement, values);
-    expect(other.model).toBe("gemini-3.1-pro-preview");
-    expect(settingsChanges(other)).toEqual(["None -> ", "None -> ", " -> gemini-3.1-pro-high"]);
-    // An id under a shared label prints that label, as agy does for each id under it.
-    expect(settingsChanges(derived({ model: "gemini-3.1-pro-low" }, plain)).at(-1)).toBe(
-      " -> Gemini 3.1 Pro",
-    );
-    // A profile whose body fills with the asked string (the fixture's `{model}`) resolves a label to its first
-    // id, so the label never reaches the body.
-    expect(derived({ model: neon.name }, plain).model).toBe(neon.response);
+    await withScratch(async (dir) => {
+      const placement = placementIn(dir, false);
+      const labeled = underRowModel(readFixture(CONVERSATION), neon);
+      const path = join(dir, "labeled.db");
+      writeConversation(path, labeled);
+      const document = await readTrajectory(path);
+      expect(modelOf(document.trajectory)).toBe(neon.name);
+      const derived = (
+        subject: Profile,
+        slots: { model?: string },
+        conversation: SessionDocument = document,
+      ): Request => {
+        const { profile, values } = filledFor(subject, conversation, placement, slots);
 
-    // A store from a run handed the label answers with the label (measured: a spelling placeholder, the label sent);
-    // the body takes the id under it, as the launcher does.
-    writeConversation(
-      join(dir, "label-answer.db"),
-      underRowModel(readFixture(CONVERSATION), {
-        ...neon,
-        placeholder: "MODEL_PLACEHOLDER_M364",
-        response: neon.name,
-      }),
-    );
-    expect(derived({}, await readTrajectory(join(dir, "label-answer.db"))).model).toBe(
-      neon.response,
-    );
+        return deriveRequest(conversation, ownProfile(profile), SAY_HELLO, placement, values);
+      };
 
-    // The rows' answers do not enter: two under one display name leave the body the id under the label.
-    const rows = labeled.tables.gen_metadata;
-    const last = rows.at(-1);
-    if (last === undefined) throw new Error("the fixture has no generator row");
-    const { step_indices } = generationsOf([last])[0] ?? {};
-    const answering = (steps: readonly number[]): Conversation => ({
-      ...labeled,
-      tables: {
-        ...labeled.tables,
-        gen_metadata: [
-          ...rows.slice(0, -1),
-          generatorRow(last.idx, steps, { ...neon, response: "gemini-4-neon-2" }),
-        ],
-      },
+      // The configured label, asked when nothing names a model, goes to the body as given and names the current
+      // model, since the rows carry it; the fixture's two user steps carry no last config, so each prints its change
+      // from None (`messages`).
+      const underLabel = derived(fixture, {});
+      expect(underLabel.model).toBe(neon.name);
+      expect(settingsChanges(underLabel)).toEqual([`None -> ${neon.name}`, `None -> ${neon.name}`]);
+      // The id asked on the probe profile goes to the body as given and is not the rows' name: the steps print the
+      // emptied pair and the new turn moves to the id.
+      const underId = derived(fixture, { model: neon.response });
+      expect(underId.model).toBe(neon.response);
+      expect(settingsChanges(underId)).toEqual(["None -> ", "None -> ", ` -> ${neon.response}`]);
+      // The profile built under the id carries agy's label in its block, so the blocks print the label whatever
+      // string is asked, and the body takes the asked string at its marker: the configured label when nothing names
+      // a model, the id by name, the label by name as given.
+      for (const [slots, body] of [
+        [{}, neon.name],
+        [{ model: neon.response }, neon.response],
+        [{ model: neon.name }, neon.name],
+      ] as const) {
+        const request = derived(built, slots);
+        expect(request.model).toBe(body);
+        expect(settingsChanges(request)).toEqual([`None -> ${neon.name}`, `None -> ${neon.name}`]);
+      }
+
+      // A profile built under gemini-3.1-pro-high carries agy's rewrite in its body (measured), which the body keeps
+      // while the blocks print the asked id, which agy gives no label.
+      const plain = await readTrajectory(fixtureDb(dir));
+      const rewritten = setInUnsafe(
+        fixture,
+        ["request", "turn", "body", "model"],
+        "gemini-3.1-pro-preview",
+      ) as Profile;
+      const other = derived(rewritten, { model: "gemini-3.1-pro-high" }, plain);
+      expect(other.model).toBe("gemini-3.1-pro-preview");
+      expect(settingsChanges(other)).toEqual(["None -> ", "None -> ", " -> gemini-3.1-pro-high"]);
+
+      // The rows' answers do not enter: two under one display name leave the body the profile's.
+      const rows = labeled.tables.gen_metadata;
+      const last = rows.at(-1);
+      if (last === undefined) throw new Error("the fixture has no generator row");
+      const { step_indices } = generationsOf([last])[0] ?? {};
+      const answering = (steps: readonly number[]): Conversation => ({
+        ...labeled,
+        tables: {
+          ...labeled.tables,
+          gen_metadata: [
+            ...rows.slice(0, -1),
+            generatorRow(last.idx, steps, { ...neon, response: "gemini-4-neon-2" }),
+          ],
+        },
+      });
+      writeConversation(join(dir, "two-answers.db"), answering(step_indices ?? []));
+      const twoAnswers = await readTrajectory(join(dir, "two-answers.db"));
+      expect(derived(built, {}, twoAnswers).model).toBe(neon.name);
+      expect(settingsChanges(derived(built, {}, twoAnswers))).toEqual([
+        `None -> ${neon.name}`,
+        `None -> ${neon.name}`,
+      ]);
     });
-    writeConversation(join(dir, "two-answers.db"), answering(step_indices ?? []));
-    expect(derived({}, await readTrajectory(join(dir, "two-answers.db"))).model).toBe(
-      neon.response,
-    );
-  });
-});
+  },
+);
 
 // Measured on agy 1.6.6 in the fence (GAPS `model-labels`): gemini-3.1-pro and gemini-3.1-pro-preview both store
-// `Gemini 3.1 Pro` and answer with their own id; a Pro conversation resumed under the label sent the preview, the
-// first id under the label; gemini-3.1-pro-low's body carries agy's rewrite to the preview.
-test("the body's model is the filled profile's, a label resolved to its first id, whatever the rows answer", async () => {
+// `Gemini 3.1 Pro` and answer with their own id; gemini-3.1-pro-low's body carries agy's rewrite to the preview,
+// which its profile keeps. The body's model is the filled profile's: the asked string at a marker, a literal body
+// as the build measured it, never the rows' answer.
+test("the body's model is the filled profile's, the asked string at its marker or the body a build measured, whatever the rows answer, on the user turn and the compaction turn alike", async () => {
   const preview: RowModel = {
     placeholder: "MODEL_PLACEHOLDER_M36",
     name: "Gemini 3.1 Pro",
@@ -1891,21 +1933,28 @@ test("the body's model is the filled profile's, a label resolved to its first id
     const path = join(dir, "pro-preview.db");
     writeConversation(path, underRowModel(readFixture(CONVERSATION), preview));
     const document = await readTrajectory(path);
-    const derived = (slots: { model?: string }): Request => {
-      const { profile, values } = filledFor(fixture, document, placement, slots);
+    const derived = (
+      subject: Profile,
+      slots: { model?: string },
+      turn: Turn = SAY_HELLO,
+    ): Request => {
+      const { profile, values } = filledFor(subject, document, placement, slots);
 
-      return deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+      return deriveRequest(document, ownProfile(profile), turn, placement, values);
     };
 
-    const underLabel = derived({});
-    expect(underLabel.model).toBe(preview.response);
-    expect(derived({ model: preview.response })).toEqual(underLabel);
+    // The probe profile's marker takes the string asked: the configured label when nothing names a model, an id
+    // by name; the label names the current model, since the rows carry it.
+    const underLabel = derived(fixture, {});
+    expect(underLabel.model).toBe(preview.name);
+    expect(settingsChanges(underLabel)).toEqual([
+      `None -> ${preview.name}`,
+      `None -> ${preview.name}`,
+    ]);
+    expect(derived(fixture, { model: preview.response }).model).toBe(preview.response);
+    expect(derived(fixture, { model: "gemini-3.1-pro" }).model).toBe("gemini-3.1-pro");
 
-    const pro = derived({ model: "gemini-3.1-pro" });
-    expect(pro.model).toBe("gemini-3.1-pro");
-    expect(settingsChanges(pro)).toEqual(settingsChanges(underLabel));
-
-    // A Pro conversation's rows answer gemini-3.1-pro; under the label the body is still the preview, as agy sent.
+    // A Pro conversation's rows answer gemini-3.1-pro; the answer enters no body.
     const proPath = join(dir, "pro.db");
     writeConversation(
       proPath,
@@ -1921,7 +1970,7 @@ test("the body's model is the filled profile's, a label resolved to its first id
         placement,
         proFilled.values,
       ).model,
-    ).toBe(preview.response);
+    ).toBe(preview.name);
 
     // A profile built under gemini-3.1-pro-low carries agy's rewrite in its body; the id asked by name keeps it.
     const rewritten = setInUnsafe(
@@ -1929,35 +1978,20 @@ test("the body's model is the filled profile's, a label resolved to its first id
       ["request", "turn", "body", "model"],
       preview.response,
     ) as Profile;
-    const { profile, values } = filledFor(rewritten, document, placement, {
-      model: "gemini-3.1-pro-low",
-    });
-    expect(deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values).model).toBe(
-      preview.response,
-    );
+    expect(derived(rewritten, { model: "gemini-3.1-pro-low" }).model).toBe(preview.response);
 
-    // A profile built under the label writes the preview literally into both bodies; the label asked keeps it on
-    // the user turn and the compaction turn alike.
+    // A build whose both bodies carry the preview literally keeps it on the user turn and the compaction turn
+    // alike, whatever string is asked.
     if (fixture.request.compact === null) throw new Error("the fixture has no compaction request");
     const literal = setInUnsafe(
       setInUnsafe(fixture, ["request", "turn", "body", "model"], preview.response),
       ["request", "compact", "body", "model"],
       preview.response,
     ) as Profile;
-    const labeled = filledFor(literal, document, placement, { model: preview.name });
-    expect(
-      deriveRequest(document, ownProfile(labeled.profile), SAY_HELLO, placement, labeled.values)
-        .model,
-    ).toBe(preview.response);
-    expect(
-      deriveRequest(
-        document,
-        ownProfile(labeled.profile),
-        { type: "compact" },
-        placement,
-        labeled.values,
-      ).model,
-    ).toBe(preview.response);
+    expect(derived(literal, { model: preview.name }).model).toBe(preview.response);
+    expect(derived(literal, { model: preview.name }, { type: "compact" }).model).toBe(
+      preview.response,
+    );
   });
 });
 

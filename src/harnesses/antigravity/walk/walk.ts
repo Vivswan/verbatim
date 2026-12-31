@@ -84,7 +84,6 @@ import {
   INJECTED_SYSTEM_MESSAGE,
   type KeptHeader,
   KIND_OF_TYPE,
-  MODEL_ENUM,
   SIDE_TABLES,
   SIZED_TABLE,
   type SideRow,
@@ -851,19 +850,18 @@ function knownKind(out: Out, step: Step, at: readonly FieldKey[], checkpoint: bo
   return contentGoes;
 }
 
-// A model, a step's or the agent's, is named by its name alone: one with no name, an empty one, or the enum's
-// zero, or a record with nothing else carried, goes whole.
+// A model, a step's or the agent's, is named by its name alone: one with no name, an empty one, or a record with
+// nothing else carried, goes whole; a name agy's enum spells, its zero included, is a name as any other, which the
+// writer places where it comes back as written (session/render.ts).
 function knownModel(out: Out, model: ModelMetadata | undefined, at: readonly FieldKey[]): void {
   if (model === undefined) return;
 
   const { name } = model;
-  const zero =
-    name !== undefined && hasEnumValue(MODEL_ENUM, name) && enumNumber(MODEL_ENUM, name) === 0;
   if (allRefused(model, KNOWN.model)) {
     refuseField(out, at, ALL_REFUSED);
     return;
   }
-  if (name === undefined || name === "" || zero || !wellFormed(name)) {
+  if (name === undefined || name === "" || !wellFormed(name)) {
     refuseField(out, at, NO_MODEL_NAME);
     return;
   }

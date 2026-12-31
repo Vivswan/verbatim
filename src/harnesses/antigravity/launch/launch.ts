@@ -32,13 +32,7 @@ import {
   versionRun,
 } from "../../contract/harness/launch.ts";
 import type { Binary } from "../../contract/records/records.ts";
-import {
-  COMPACT_TURN,
-  HARNESS_NAME,
-  homeOf,
-  modelIdOf,
-  PROBE_INPUT_TOKENS,
-} from "../harness/records.ts";
+import { COMPACT_TURN, HARNESS_NAME, homeOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { startConversation } from "../session/write.ts";
 
@@ -221,8 +215,9 @@ function providerBase(base: string): string {
   return `${base}${GATEWAY_ROUTE}#`;
 }
 
-// The gateway list names the id under a measured label (GAPS `model-labels`): a label handed back is a name agy does
-// not know, stored under a hash placeholder and sent as the body's model. The headers go as the JSON object Google
+// The gateway list names the string as given: an id agy labels it shows under Google's own label (GAPS
+// `model-labels`); a label handed back is a name agy does not know, stored under a hash placeholder and sent as the
+// body's model. The headers go as the JSON object Google
 // documents beside `KEY: VALUE` pairs separated by commas or line breaks, since the object keeps a comma inside a
 // value (GAPS `gateway-headers`). The plug-in configures no compaction window, so the probe's window is not read.
 async function env(input: EnvInput): Promise<Record<string, string>> {
@@ -233,7 +228,7 @@ async function env(input: EnvInput): Promise<Record<string, string>> {
     AGY_LLM_GATEWAY_URL: providerBase(endpoint.url),
     AGY_LLM_GATEWAY_API_KEY: bearerKey(HARNESS_NAME, endpoint),
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: GATEWAY_WIRE_PROTOCOL,
-    AGY_LLM_GATEWAY_MODELS: modelIdOf(input.model),
+    AGY_LLM_GATEWAY_MODELS: input.model,
     ...QUIET_VARIABLES,
     ...headerVariable(endpoint, GATEWAY_HEADERS_VARIABLE, headerJson),
   };

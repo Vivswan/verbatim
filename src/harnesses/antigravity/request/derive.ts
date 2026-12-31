@@ -36,8 +36,6 @@ import {
   compactCommandOf,
   EXEMPLAR,
   homeOf,
-  modelDisplayOf,
-  modelIdOf,
   PROBE_INPUT_TOKENS,
   UUID_SOURCE,
 } from "../harness/records.ts";
@@ -135,8 +133,9 @@ interface CompactionFrame {
 
 /**
  * Where agy prints a slot: a path wherever it refers to it, resolved, since agy prints its cwd and home with no
- * trailing separator and one would leave a double slash in every path built on it; the model as its display name
- * after the settings change's `from None to ` (`model-labels`), marked `{model:display}`, and in the body's `model`;
+ * trailing separator and one would leave a double slash in every path built on it; the model after the settings
+ * change's `from None to ` where agy printed the asked string itself (a label it printed there stays as measured,
+ * `model-labels`), and in the body's `model`;
  * the platform after its label in the user information, in the `run_command` tool's description, and in the
  * `user-agent` header's `os_type=`; the shell after its label in that description.
  */
@@ -144,7 +143,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "cwd" || name === "home") return [{ before: "", text: resolve(value) }];
   if (name === "model") {
     return [
-      { before: SETTINGS_FROM_NONE, text: modelDisplayOf(value), form: "display" },
+      { before: SETTINGS_FROM_NONE, text: value },
       { at: "body.model", before: "", text: value },
     ];
   }
@@ -422,14 +421,10 @@ function compactionFrame(compaction: Request): CompactionFrame {
 // The new turn's settings change: the current model from None when no user step is there yet, an emptied other
 // name to the current one when the last user step was taken under another (`from  to model-b`, measured), none
 // when it was taken under the current one.
-function turnSettingsChange(
-  last: History["lastUnderCurrent"],
-  display: string,
-  change: SettingsChange,
-): string {
-  if (last === null) return settingsChange(change, "None", display);
+function turnSettingsChange(last: History["lastUnderCurrent"], change: SettingsChange): string {
+  if (last === null) return settingsChange(change, "None", change.display);
 
-  return last ? "" : settingsChange(change, OTHER_MODEL, display);
+  return last ? "" : settingsChange(change, OTHER_MODEL, change.display);
 }
 
 function parsedRequests(profile: Profile): ParsedRequests {
@@ -567,17 +562,16 @@ export function deriveRequest(
   const filled = fillProfile(profile, slots, slotSite);
   const bodies = parsedRequests(filled);
   const generations = keptGenerations(trajectory, filled);
-  // agy prints a model by its label where it gives one (`model-labels`), so the blocks compare and print that name.
-  const display = modelDisplayOf(model);
-  const settings = settingsChangeOf(filled, display);
+  // agy prints a model by the name its profile measured in the first turn's block, a label where it gives the id
+  // one (`model-labels`), so the blocks compare and print that name.
+  const settings = settingsChangeOf(profile, filled, model);
   const history = historyMessages(trajectory, generations, {
-    display,
     change: settings,
     now,
     callExtras: replayedCallExtras(bodies),
     exemplar: exemplarPlaceholder(filled),
   });
-  const change = turnSettingsChange(history.lastUnderCurrent, display, settings);
+  const change = turnSettingsChange(history.lastUnderCurrent, settings);
   // agy compacts only a conversation it generated in: `/compact` on another goes as a plain turn (measured on a
   // written document). A plain turn past the bound is its own compaction first, the turn's text where `/compact`
   // would stand.
@@ -601,10 +595,10 @@ export function deriveRequest(
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
   const conversation = conversationNameOf(filled, conversationIdOf(trajectory.root));
-  // The body's model is the filled profile's, a label resolved to its first id (`model-labels`).
+  // The body's model stays the filled profile's (`base`): the asked string where the build's body carried it, else
+  // the id agy sent under the string the build asked for (`model-labels`).
   const request = {
     ...base,
-    model: modelIdOf(base.model),
     system: systemBlocks(marked.system ?? [], placement, conversation, slots),
     messages,
   };

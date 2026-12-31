@@ -62,7 +62,7 @@ const TIMED_OUT = -1;
 // turn does not start at 1.6.6 (the first user turn of a fresh conversation exits 3), which no build can place.
 const AGY_LABEL = /(?:Gemini|Claude|GPT)[A-Za-z0-9 .]+?(?= \((?:High|Medium|Low|XHigh)\))/g;
 /** The mark of a default agy lists with no label of its own. */
-export const AGY_DEFAULT = "default";
+const AGY_DEFAULT = "default";
 const AGY_UNSTARTABLE: ReadonlyMap<string, string> = new Map([
   [
     "gemini-3-flash-preview",
@@ -371,33 +371,6 @@ function placeAgy(entry: AgyListed, bare: string, reading: OpenReading): void {
   else if (entry.label !== entry.id) reading.listed.push({ model: entry.id, mark: entry.label });
   else if (bare === AGY_DEFAULT) reading.listed.push({ model: entry.id, mark: bare });
   else reading.leftOut.push({ model: entry.id, mark: bare });
-}
-
-/** A label the plug-in's table gives an id against the one the catalog printed for it. */
-export interface LabelDrift {
-  readonly id: string;
-  readonly table: string;
-  readonly catalog: string;
-}
-
-/**
- * The plug-in's label table against the catalog: every table row whose id the catalog lists must carry the label
- * the catalog printed (the table is the derive's input, the catalog its oracle); an id the catalog does not list
- * (an alias `agy models` never prints) is not judged.
- */
-export function labelDrift(
-  table: readonly { readonly id: string; readonly label: string }[],
-  listed: readonly CatalogString[],
-): LabelDrift[] {
-  const catalog = new Map(listed.map((entry) => [entry.model, entry.mark]));
-
-  return table.flatMap((row) => {
-    const printed = catalog.get(row.id);
-
-    return printed === undefined || printed === row.label
-      ? []
-      : [{ id: row.id, table: row.label, catalog: printed }];
-  });
 }
 
 /**

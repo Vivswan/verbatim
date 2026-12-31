@@ -16,7 +16,6 @@ import { join, resolve } from "node:path";
 import { createCommand } from "commander";
 import { differenceWith, omit, once } from "es-toolkit";
 import { fenceOption, refuseFlagValues } from "../src/cli/app/util.ts";
-import { LABELED_MODELS } from "../src/harnesses/antigravity/harness/records.ts";
 import { turnArgs } from "../src/harnesses/claude-code/launch/launch.ts";
 import type { Harness } from "../src/harnesses/contract/harness/harness.ts";
 import { type Binary, parseHarnessRef } from "../src/harnesses/contract/records/records.ts";
@@ -31,7 +30,6 @@ import { sandboxPlacement } from "../src/sandbox/process/home.ts";
 import { openPickedSandbox, type Sandbox } from "../src/sandbox/process/run.ts";
 import { messageOf } from "../src/shared/error.ts";
 import {
-  AGY_DEFAULT,
   agyLabelCandidates,
   agyListing,
   agyStrings,
@@ -43,7 +41,6 @@ import {
   codexCatalogOf,
   codexStrings,
   firstSpelling,
-  labelDrift,
   OPENCODE_SOURCES,
   opencodeStrings,
 } from "../tests/helpers/repo/catalog.ts";
@@ -245,24 +242,11 @@ async function readAgy(reading: Reading): Promise<CatalogReading> {
     return lines;
   };
 
-  const read = agyStrings({
+  return agyStrings({
     candidates,
     named: await listing(candidates.join(",")),
     defaults: await listing(undefined),
   });
-  // The plug-in's label table is the derive's input and the catalog its oracle: a row the catalog contradicts is
-  // refused by name, so a label that moved under an unchanged id never passes.
-  const drift = labelDrift(LABELED_MODELS, read.listed);
-  if (drift.length > 0) {
-    const rows = drift.map((row) => {
-      const printed = row.catalog === AGY_DEFAULT ? "unlabeled" : `"${row.catalog}"`;
-
-      return `${row.id} is ${printed} to agy and "${row.table}" in the table`;
-    });
-    throw new Error(`the plug-in's label table disagrees with agy's catalog: ${rows.join("; ")}`);
-  }
-
-  return read;
 }
 
 const READERS: Readonly<Record<string, Reader>> = {

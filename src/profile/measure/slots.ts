@@ -363,7 +363,8 @@ export interface FilledProfile {
   readonly filled: Profile;
 }
 
-function marker(name: SlotName, form?: string): string {
+/** The marker a slot stands as in a marked text, `{name}`, or `{name:form}` for a spelling other than the canonical one. */
+export function marker(name: SlotName, form?: string): string {
   return form === undefined ? `{${name}}` : `{${name}:${form}}`;
 }
 

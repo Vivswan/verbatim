@@ -34,7 +34,13 @@ import {
   STEP_STATUS,
   STEP_TYPE,
 } from "../harness/records.ts";
-import { GENERATOR_METADATA, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
+import {
+  enumNumber,
+  GENERATOR_METADATA,
+  hasEnumValue,
+  STEP,
+  TRAJECTORY_METADATA,
+} from "../store/schema.ts";
 import type { AdmittedAction, AdmittedStep, RecordedStep } from "./admitted.ts";
 import { modelNameOf, stepNamesOf } from "./read.ts";
 import { capturedOf, type Kept, unchangedSinceRead } from "./retained.ts";
@@ -112,12 +118,13 @@ function argumentStrings(action: Action): Record<string, string> {
   );
 }
 
-// agy names its models by an enum; a name outside it is kept as the model info's free-text name.
+// agy names its models by an enum, whose zero the wire drops; a name outside it, and the zero's own name, are kept
+// as the model info's free-text name, so each comes back as written.
 function modelFields(step: Step): Fields {
   const name = step.model?.name;
   if (name === undefined) return {};
 
-  return hasEnumValue(MODEL_ENUM, name)
+  return hasEnumValue(MODEL_ENUM, name) && enumNumber(MODEL_ENUM, name) !== 0
     ? { model_usage: { model: name } }
     : { model_info: { model_name: name } };
 }

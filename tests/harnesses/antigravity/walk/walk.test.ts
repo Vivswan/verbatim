@@ -545,6 +545,14 @@ const CASES: readonly Case[] = [
     edit: (step) => ({ ...step, model: { name: "0" } }),
     refused: [],
   },
+  // The enum's zero name is dropped on the wire as an enum value, so the writer keeps it as free text, as it keeps a
+  // name outside the enum, and it comes back as written.
+  {
+    name: "a model named by the enum's zero is a free-text name, kept as written",
+    step: TEXT,
+    edit: (step) => ({ ...step, model: { name: "MODEL_UNSPECIFIED" } }),
+    refused: [],
+  },
   {
     name: "a call with an empty name goes whole with its marker, the wire dropping the empty string",
     step: CALLS,
