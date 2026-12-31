@@ -1,6 +1,6 @@
 # Extends the fleet's typos allowlist, which actions/typos in repo-platform passes as --config; this file adds to it and removes nothing.
 
-# A hand-authored session may tell a typo-fix story: the opencode fixture's notes file reads "teh" before the agent's edit, and its tests quote the line. typos scopes a type by file name, so the three names below may spell it and every other file may not.
+# A hand-authored session may tell a typo-fix story: the opencode fixture's notes file reads "teh" before the agent's edit, and its tests quote the line. typos scopes a type by file name, so the four names below may spell it and every other file may not.
 [type.story]
-extend-glob = ["session.json", "read.test.ts", "request.test.ts"]
+extend-glob = ["session.json", "read.test.ts", "request.test.ts", "render.test.ts"]
 extend-words = { teh = "teh" }
