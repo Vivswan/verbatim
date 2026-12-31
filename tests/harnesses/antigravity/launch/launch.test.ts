@@ -24,6 +24,7 @@ import {
   latestRelease,
   launch,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
+import { withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf } from "../../../helpers/host/npm.ts";
 import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import { modelLabels } from "../../../helpers/repo/gaps_rows.ts";
@@ -72,6 +73,21 @@ async function serveRelease(dir: string, sha512?: string): Promise<Release> {
 test("binary is undefined when no directory on the search path holds agy", async () => {
   await withScratch(async (dir) => {
     expect(await binaryOn(dir)).toBeUndefined();
+  });
+});
+
+// The version probe runs agy on this host, outside any fence, so it carries the auto-update switch a run carries
+// (GAPS `quiet`), over the parent's own value; the stub exits on another value, which binaryOn reports.
+test("binaryOn's --version runs under the auto-update switch a run carries, over the parent's value", async () => {
+  await withScratch(async (dir) => {
+    const path = join(dir, "agy");
+    writeFileSync(
+      path,
+      '#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] || { echo "AGY_CLI_DISABLE_AUTO_UPDATE is not true" >&2; exit 5; }\necho 1.2.3\n',
+      { mode: 0o755 },
+    );
+    const found = await withVariable("AGY_CLI_DISABLE_AUTO_UPDATE", "false", () => binaryOn(dir));
+    expect(found).toEqual({ path, version: "1.2.3" });
   });
 });
 

@@ -1196,6 +1196,44 @@ test("request claude-code on the foreign fixture with no --workspace derives it:
   expect(JSON.parse(outcome.stdout).messages.length).toBeGreaterThan(0);
 });
 
+// A placement naming something the harness would start outside the process refuses the derive as a usage fault:
+// one line naming the file and key, exit 2, nothing printed; the hint names the flags a live run cannot take beside
+// --live, --date here, and leaves the run to the harness.
+test("request refuses a home settings hook by file and key with exit 2, the hint naming --date beside --live", async () => {
+  using cache = cacheScope();
+  await writeProfile(cache.root, { ...fixtureProfile(claudeCodeHarness), model: "example-model" });
+  const home = join(fx.work, "home-hooked");
+  await mkdir(home, { recursive: true });
+  await writeFile(
+    join(home, "settings.json"),
+    JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+    }),
+  );
+
+  const outcome = await verbatimWith(
+    { SHELL: "/bin/bash" },
+    "request",
+    CLAUDE_CODE,
+    "--atif",
+    FOREIGN_ATIF,
+    "--turn",
+    "Next.",
+    "--home",
+    home,
+    "--date",
+    "2026-01-02",
+  );
+
+  const effect = "whose hook's output leads the environment message (a command hook measured)";
+  const rule = "the derive starts no hook outside the process (GAPS settings-files)";
+  const hint = "run with --live, without --date, which leaves it to the harness";
+  expect([outcome.code, outcome.stdout]).toEqual([2, ""]);
+  expect(ownLines(outcome.stderr)).toBe(
+    `verbatim request: ${join(home, "settings.json")} sets hooks.SessionStart, ${effect}; ${rule}; ${hint}\n`,
+  );
+});
+
 // A real plug-in: claude-code's store carries an image only by its blob, so the with-image member's URI-only tool
 // output is among what its writer refuses, `to` on the same document being the control for the list; its fixture
 // profile is exact, so with the flag the derive runs from the document the writer keeps: the three texts under

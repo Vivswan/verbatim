@@ -49,9 +49,21 @@ export interface MadeDirectory {
   readonly made: readonly Buffer[];
 }
 
+/** The errno code the runtime put on a failed call, or nothing: a refusal of the program's own carries none. */
+export function errorCode(error: unknown): string | undefined {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+
+  return typeof code === "string" ? code : undefined;
+}
+
 /** Whether an error says the path is not there, and nothing else. */
 export function isMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+  return errorCode(error) === "ENOENT";
+}
+
+/** Whether an error says a name on the path is a file, not a directory (ENOTDIR), so nothing stands under it. */
+export function isUnderFile(error: unknown): boolean {
+  return errorCode(error) === "ENOTDIR";
 }
 
 /**
@@ -80,10 +92,7 @@ export function isDirectorySync(path: string): boolean {
   try {
     return statSync(path).isDirectory();
   } catch (error) {
-    if (
-      isMissing(error) ||
-      (error instanceof Error && "code" in error && error.code === "ENOTDIR")
-    ) {
+    if (isMissing(error) || isUnderFile(error)) {
       return false;
     }
 
@@ -122,7 +131,7 @@ function entryAt(path: string): Stats | "missing" | "unopenable" {
   try {
     return lstatSync(path, { throwIfNoEntry: false }) ?? "missing";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return "unopenable";
+    if (errorCode(error) === "ENAMETOOLONG") return "unopenable";
 
     throw error;
   }
@@ -460,7 +469,7 @@ function makes(head: string): boolean {
 
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    if (errorCode(error) === "EEXIST") return false;
 
     throw error;
   }

@@ -13,7 +13,8 @@ import {
 } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { repositoryDirectories } from "../../../../src/shared/fs.ts";
-import { lay, withScratch } from "../harness/shared.ts";
+import { layUnder } from "../../../helpers/host/fs.ts";
+import { withScratch } from "../harness/shared.ts";
 
 const PREAMBLE =
   "The following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\n" +
@@ -36,7 +37,7 @@ function block(tag: string, text: string): string {
 function probeTree(dir: string): Placement {
   const home = join(dir, "home");
   const workspace = join(dir, "repo", "workspace");
-  lay(dir, {
+  layUnder(dir, {
     "repo/.git/HEAD": "ref: refs/heads/main\n",
     "repo/AGENTS.md": "rule: parent AGENTS\n",
     "repo/GEMINI.md": "rule: parent GEMINI\n",
@@ -113,7 +114,7 @@ test("the rules block lists the home's files under one tag, each directory's fil
 // it whatever holds the temp directory, and a marker that did not stop the walk shows as that rule listed.
 test("a .jj directory and a .git file mark the repository root, a .jj file and an .hg directory do not", async () => {
   await withScratch((dir) => {
-    lay(dir, {
+    layUnder(dir, {
       ".git/HEAD": "ref: refs/heads/main\n",
       "AGENTS.md": "rule: outer root\n",
       "jj/.jj/repo/store": "",
@@ -152,7 +153,7 @@ test("a .jj directory and a .git file mark the repository root, a .jj file and a
 
 test("the directories end at the repository root: a workspace holding .git lists no parent, and one outside any repository lists itself alone", async () => {
   await withScratch((dir) => {
-    lay(dir, {
+    layUnder(dir, {
       "a/AGENTS.md": "rule: above\n",
       "a/repo/.git/HEAD": "ref: refs/heads/main\n",
       "a/repo/AGENTS.md": "rule: root\n",
@@ -197,7 +198,7 @@ test("the directories end at the repository root: a workspace holding .git lists
 // come before its own `.agents/AGENTS.md` and `.agents/GEMINI.md`; the workspace's rule folders close the list.
 test("with directories above the workspace, each directory's top files precede the parent's rule folders, which precede its own .agents files", async () => {
   await withScratch((dir) => {
-    lay(dir, {
+    layUnder(dir, {
       "repo/.git/HEAD": "ref: refs/heads/main\n",
       "repo/AGENTS.md": "rule: root AGENTS\n",
       "repo/.agents/AGENTS.md": "rule: root dot-agents AGENTS\n",
@@ -252,7 +253,7 @@ test("a rule file past 24,000 bytes is cut to the whole lines that fit with a ma
     const big = `rule: big file\n${lines.join("")}`;
     const home = join(dir, "home");
     mkdirSync(home);
-    lay(dir, {
+    layUnder(dir, {
       "workspace/AGENTS.md": big,
       "workspace/GEMINI.md": "---\ndescription: A described rule.\n---\nrule: with frontmatter\n",
       "workspace/.agents/rules/always.md": "---\ntrigger: always_on\n---\nrule: body alone\n",
@@ -284,7 +285,7 @@ test("a rule file past 24,000 bytes is cut to the whole lines that fit with a ma
 test("the skills come from the CLI roots, the directories from the repository root down with the legacy folder first, and the personal roots, the first root keeping a shared name", async () => {
   await withScratch((dir) => {
     const placement = probeTree(dir);
-    lay(dir, {
+    layUnder(dir, {
       "repo/workspace/.agents/skills/dup-skill/SKILL.md": skill("dup-skill", "From the workspace."),
       "home/.gemini/config/skills/dup-skill/SKILL.md": skill("dup-skill", "From config skills."),
       "repo/workspace/.agent/skills/legacy-first/SKILL.md": skill(
@@ -380,7 +381,7 @@ test("every home path the rules and skills come from is one the placement paths 
 // The rules are read under the tree and named where the harness has them, at the claim a live run shows the tree at.
 test("the rules block reads the workspace's files under the tree and names them under the workspace the session claims", async () => {
   await withScratch((dir) => {
-    lay(dir, { "tree/AGENTS.md": "rule: claimed\n" });
+    layUnder(dir, { "tree/AGENTS.md": "rule: claimed\n" });
     const home = join(dir, "home");
     const placement = {
       home,

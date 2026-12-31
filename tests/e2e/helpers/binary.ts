@@ -11,7 +11,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { messageOf, UnservedVersionError } from "../../../src/shared/error.ts";
-import { within } from "../../../src/shared/fs.ts";
+import { errorCode, within } from "../../../src/shared/fs.ts";
 import { onPath, pathWith } from "../../helpers/host/env.ts";
 import { publishSummary } from "./report.ts";
 
@@ -63,18 +63,11 @@ export type Resolution = { readonly binary: Binary } | Unfetched;
 /** What the tier does with a binary it could not have: skip the harness under a line, or fail it with one. */
 export type Disposition = { readonly skipped: string } | { readonly failed: string };
 
-// The string code the runtime put on the error, or nothing: a plug-in's own refusal carries none.
-function codeOf(error: unknown): string | undefined {
-  const code = error instanceof Error ? (error as { readonly code?: unknown }).code : undefined;
-
-  return typeof code === "string" ? code : undefined;
-}
-
 // A settle or a fetch that failed, as the caller's one outcome. A code that is neither tar's nor the network's is the
 // runner's own failure, which no outcome may hide, so it is thrown.
 function unfetched(error: unknown): Unfetched {
   const reason = messageOf(error);
-  const code = codeOf(error);
+  const code = errorCode(error);
   if (code?.startsWith(ARCHIVE_CODE_PREFIX)) return { cause: "refused", reason };
   if (code !== undefined && !NETWORK_CODES.has(code)) throw error;
   if (code !== undefined || error instanceof DOMException) return { cause: "offline", reason };

@@ -13,6 +13,7 @@ import {
   directoryStandsAt,
   GIT_MARKER,
   isMissing,
+  isUnderFile,
   repositoryDirectories,
   within,
 } from "../../../shared/fs.ts";
@@ -47,10 +48,6 @@ const PROJECT_LAYER_FILE = join(PROJECT_LAYER_DIR, CONFIG_FILE);
 // The `hooks` key: config.toml's table, which the main checkout's folder stands in for in a linked worktree
 // (`merge_root_checkout_project_hooks`), and the hooks file's map of events.
 const HOOKS_KEY = "hooks";
-
-// A read under a file, the loader's `NotADirectory`: an absence for the main checkout's hooks file, a failure for
-// a layer's own file (`discover_project_layers` accepts `NotFound` alone there).
-const NO_DIRECTORY_CODE = "ENOTDIR";
 
 // The hooks file the hooks page names beside config.toml (`$CODEX_HOME/hooks.json`, a trusted project's
 // `.codex/hooks.json`, a linked worktree's from the main checkout): its map of events, each a list of hook groups,
@@ -389,9 +386,7 @@ function layerText(source: LayerSource): string | undefined {
   return strictText(
     source.path,
     source.named,
-    (error) =>
-      isMissing(error) ||
-      (source.underFileIsAbsent && (error as NodeJS.ErrnoException).code === NO_DIRECTORY_CODE),
+    (error) => isMissing(error) || (source.underFileIsAbsent && isUnderFile(error)),
   );
 }
 

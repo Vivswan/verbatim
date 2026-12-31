@@ -47,7 +47,8 @@ const MODEL_VARIABLES = [
   "ANTHROPIC_SMALL_FAST_MODEL",
   "CLAUDE_CODE_SUBAGENT_MODEL",
 ];
-const QUIET_VARIABLES: Readonly<Record<string, string>> = {
+/** The switches that keep the binary from its own traffic (the env-vars page), set on every run and on the host's version probe alike. */
+export const QUIET_VARIABLES: Readonly<Record<string, string>> = {
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
   DISABLE_TELEMETRY: "1",
   DISABLE_ERROR_REPORTING: "1",

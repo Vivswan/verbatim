@@ -4,7 +4,7 @@
 // share.
 import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { validate, version } from "uuid";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
@@ -20,6 +20,7 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { layUnder } from "../../../helpers/host/fs.ts";
 import { fixtureProfile, ownProfile } from "../../../helpers/profile/fixtures.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
@@ -159,10 +160,7 @@ export async function withPlacement<T>(
 ): Promise<T> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-request-"));
   const root = scratch.path;
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
+  layUnder(root, files);
   mkdirSync(join(root, "home"), { recursive: true });
   mkdirSync(join(root, "user-home"), { recursive: true });
   mkdirSync(join(root, "workspace"), { recursive: true });

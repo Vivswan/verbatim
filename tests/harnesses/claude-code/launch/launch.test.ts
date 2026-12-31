@@ -26,6 +26,7 @@ import {
   env,
   fetchBinary,
   latest,
+  QUIET_VARIABLES,
   refuseManagedConnection,
   refuseManagedTemp,
   turnArgs,
@@ -424,19 +425,14 @@ test("the prompt follows the end of options, so a text that opens with a dash is
   });
 });
 
-// The version probe runs the binary on this host, outside any fence, so it carries the switches the env-vars page
-// gives against the binary's own traffic (updates, telemetry, error reports, nonessential traffic, feature flags),
-// the set a run carries, over the parent's own values; the stub exits on one missing, which binary reports.
+// The version probe runs the binary on this host, outside any fence, so it carries the whole set of switches a run
+// carries against the binary's own traffic (the env-vars page), over the parent's own values; the stub exits on one
+// at another value, which binary reports.
 test("a claude's --version on PATH runs under the quiet switches a run carries, over the parent's values", async () => {
-  const switches = [
-    "DISABLE_AUTOUPDATER",
-    "DISABLE_TELEMETRY",
-    "DISABLE_ERROR_REPORTING",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-    "CLAUDE_CODE_DISABLE_FEATURE_FLAGS",
-  ];
-  const checks = switches.map(
-    (name) => `[ "$${name}" = "1" ] || { echo "${name} is not 1" >&2; exit 5; }`,
+  const switches = Object.keys(QUIET_VARIABLES);
+  const checks = Object.entries(QUIET_VARIABLES).map(
+    ([name, value]) =>
+      `[ "$${name}" = "${value}" ] || { echo "${name} is not ${value}" >&2; exit 5; }`,
   );
   const probe = (): Promise<void> =>
     withStubOnPath(`${checks.join("\n")}\necho "1.2.3 (Claude Code)"`, async () => {

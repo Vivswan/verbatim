@@ -4,7 +4,7 @@
 // shapes are the hooks, MCP, plug-ins and discovery pages' (read 2026-12-31), which no probe measured; a reader that
 // read the wrong folder, file, event, manifest, or flag would pass every other test and show only as a live diff.
 import { expect, test } from "bun:test";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { join, sep } from "node:path";
 import { attemptAsync } from "es-toolkit";
 import { externalRuns } from "../../../../src/harnesses/antigravity/request/config.ts";
@@ -14,10 +14,11 @@ import {
 } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { withVariable } from "../../../helpers/host/env.ts";
+import { layUnder } from "../../../helpers/host/fs.ts";
 import {
   emptyDocument,
   filledFor,
-  lay,
   profileFixture,
   requestFor,
   withScratch,
@@ -34,7 +35,7 @@ function placementIn(dir: string): Placement {
   const home = join(dir, "home");
   const workspace = join(dir, "workspace");
   mkdirSync(home, { recursive: true });
-  lay(workspace, { "AGENTS.md": RULES });
+  layUnder(workspace, { "AGENTS.md": RULES });
 
   return { home, userHome: home, workspace, tree: workspace };
 }
@@ -57,7 +58,7 @@ test("a hooks.json names a run under SessionStart, PreInvocation, or UserPromptS
     const placement = placementIn(dir);
     expect(externalRuns(placement)).toEqual([]);
 
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       ".agents/hooks.json": JSON.stringify({
         "my-hooks": { PostToolUse: [GROUP], SessionStart: [HANDLER], Stop: [HANDLER] },
         "later-hooks": { PreToolUse: [GROUP], PostInvocation: [HANDLER], PreInvocation: [] },
@@ -73,7 +74,7 @@ test("a hooks.json names a run under SessionStart, PreInvocation, or UserPromptS
       },
     ]);
 
-    lay(placement.home, {
+    layUnder(placement.home, {
       ".gemini/config/hooks.json": JSON.stringify({
         PreInvocation: [HANDLER],
         UserPromptSubmit: [HANDLER],
@@ -81,7 +82,7 @@ test("a hooks.json names a run under SessionStart, PreInvocation, or UserPromptS
         SessionStart: { PreInvocation: [HANDLER] },
       }),
     });
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       ".agent/hooks.json": JSON.stringify({ a: { SessionStart: [HANDLER] } }),
       "_agents/hooks.json": JSON.stringify({ b: { PreInvocation: [HANDLER] } }),
       "_agent/hooks.json": JSON.stringify({ c: { UserPromptSubmit: [HANDLER] } }),
@@ -104,21 +105,22 @@ test("a hooks.json names a run under SessionStart, PreInvocation, or UserPromptS
     ]);
 
     for (const folder of [".agents", ".agent", "_agents", "_agent"]) {
-      lay(placement.workspace, {
+      layUnder(placement.workspace, {
         [`${folder}/hooks.json`]: JSON.stringify({
           quiet: { PostToolUse: [GROUP], Stop: [HANDLER] },
         }),
       });
     }
-    lay(placement.home, { ".gemini/config/hooks.json": JSON.stringify({ PreToolUse: [GROUP] }) });
+    layUnder(placement.home, {
+      ".gemini/config/hooks.json": JSON.stringify({ PreToolUse: [GROUP] }),
+    });
     expect(externalRuns(placement)).toEqual([]);
 
-    lay(placement.workspace, { ".agents/hooks.json": "{ not json" });
-    expect(() => externalRuns(placement)).toThrow(
-      `${join(placement.workspace, ".agents", "hooks.json")} is not JSON`,
-    );
-    lay(placement.workspace, { ".agents/hooks.json": "[]" });
-    expect(() => externalRuns(placement)).toThrow("is not a JSON object");
+    // A hooks file agy cannot load, not JSON or no object, holds nothing.
+    for (const text of ["{ not json", "[]", ""]) {
+      layUnder(placement.workspace, { ".agents/hooks.json": text });
+      expect(externalRuns(placement), text).toEqual([]);
+    }
 
     // A field of another shape than the hooks page gives refuses by name: an injecting event's handlers at the top
     // level or under a set, and a set's switch.
@@ -129,7 +131,7 @@ test("a hooks.json names a run under SessionStart, PreInvocation, or UserPromptS
       [{ my: { enabled: "no", SessionStart: [HANDLER] } }, "sets my.enabled to no boolean"],
     ];
     for (const [body, said] of malformed) {
-      lay(placement.workspace, { ".agents/hooks.json": JSON.stringify(body) });
+      layUnder(placement.workspace, { ".agents/hooks.json": JSON.stringify(body) });
       expect(() => externalRuns(placement), said).toThrow(`${file} ${said}`);
     }
   });
@@ -138,7 +140,7 @@ test("a hooks.json names a run under SessionStart, PreInvocation, or UserPromptS
 test("an mcp_config.json names each server under mcpServers but a disabled one, in the home and in each workspace folder", async () => {
   await withScratch((dir) => {
     const placement = placementIn(dir);
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       ".agents/mcp_config.json": JSON.stringify({
         mcpServers: {
           local: SERVER,
@@ -147,7 +149,7 @@ test("an mcp_config.json names each server under mcpServers but a disabled one, 
       }),
       "_agent/mcp_config.json": JSON.stringify({ mcpServers: { legacy: SERVER } }),
     });
-    lay(placement.home, {
+    layUnder(placement.home, {
       ".gemini/config/mcp_config.json": JSON.stringify({ mcpServers: { home: SERVER } }),
     });
 
@@ -175,13 +177,13 @@ test("an mcp_config.json names each server under mcpServers but a disabled one, 
       },
     ]);
 
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       ".agents/mcp_config.json": JSON.stringify({
         mcpServers: { local: { ...SERVER, disabled: true } },
       }),
       "_agent/mcp_config.json": JSON.stringify({ mcpServers: {} }),
     });
-    lay(placement.home, { ".gemini/config/mcp_config.json": JSON.stringify({ other: 1 }) });
+    layUnder(placement.home, { ".gemini/config/mcp_config.json": JSON.stringify({ other: 1 }) });
     expect(externalRuns(placement)).toEqual([]);
 
     // A field of another shape than the MCP page gives refuses by name: the map, and an entry's switch.
@@ -192,7 +194,7 @@ test("an mcp_config.json names each server under mcpServers but a disabled one, 
       [{ mcpServers: { a: { disabled: "true" } } }, "sets mcpServers.a.disabled to no boolean"],
     ];
     for (const [body, said] of malformed) {
-      lay(placement.workspace, { ".agents/mcp_config.json": JSON.stringify(body) });
+      layUnder(placement.workspace, { ".agents/mcp_config.json": JSON.stringify(body) });
       expect(() => externalRuns(placement), said).toThrow(`${file} ${said}`);
     }
   });
@@ -202,14 +204,14 @@ test("a plug-in is named by its manifest, the nested one over the root one, unde
   await withScratch((dir) => {
     const placement = placementIn(dir);
     const plugins = join(placement.workspace, ".agents", "plugins");
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       ".agents/plugins/alpha/plugin.json": MANIFEST,
       ".agents/plugins/alpha/.antigravity-plugin/plugin.json": MANIFEST,
       ".agents/plugins/beta/.gemini-plugin/plugin.json": MANIFEST,
       ".agents/plugins/gamma/README.md": "# no manifest\n",
       "_agents/plugins/delta/plugin.json": MANIFEST,
     });
-    lay(dir, { "outside/linked/plugin.json": MANIFEST });
+    layUnder(dir, { "outside/linked/plugin.json": MANIFEST });
     symlinkSync(join(dir, "outside", "linked"), join(plugins, "linked"));
 
     expect(filesOf(externalRuns(placement))).toEqual([
@@ -226,7 +228,7 @@ test("a plug-in is named by its manifest, the nested one over the root one, unde
     // both lists kept; a folder scanned one level deep under its exclude names; a single plug-in folder; a
     // home-relative path; a relative path falling back to the repository root; a missing path; the manifest's own
     // exclude hides a name in every location.
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       "tools/plugins/kept/plugin.json": MANIFEST,
       "tools/plugins/both/plugin.json": MANIFEST,
       "tools/plugins/other/plugin.json": MANIFEST,
@@ -249,7 +251,7 @@ test("a plug-in is named by its manifest, the nested one over the root one, unde
         exclude: ["beta"],
       }),
     });
-    lay(placement.home, { "shared/plugin.json": MANIFEST });
+    layUnder(placement.home, { "shared/plugin.json": MANIFEST });
     expect(filesOf(externalRuns(placement))).toEqual([
       join(plugins, "alpha", ".antigravity-plugin", "plugin.json"),
       join(plugins, "linked", "plugin.json"),
@@ -263,7 +265,7 @@ test("a plug-in is named by its manifest, the nested one over the root one, unde
     ]);
 
     // A manifest inheriting another refuses by the manifest and the key, after the plug-ins found.
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       "_agent/plugins.json": JSON.stringify({
         inherits: [{ path: "~/.gemini/config/plugins.json" }],
       }),
@@ -295,10 +297,10 @@ test("a plug-in is named by its manifest, the nested one over the root one, unde
       [{ inherits: [{ path: 42 }] }, "sets inherits[0].path to no string"],
     ];
     for (const [body, said] of malformed) {
-      lay(placement.workspace, { "_agent/plugins.json": JSON.stringify(body) });
+      layUnder(placement.workspace, { "_agent/plugins.json": JSON.stringify(body) });
       expect(() => externalRuns(placement), said).toThrow(`${manifest} ${said}`);
     }
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       "solo/plugin.json": MANIFEST,
       "_agent/plugins.json": JSON.stringify({ entries: [{ path: "solo", exclude: [""] }] }),
     });
@@ -314,7 +316,7 @@ test("every directory up to the repository root is read; a relative manifest pat
     const root = join(dir, "repo");
     const tree = join(root, "services", "api");
     const workspace = join(dir, "claimed", "api");
-    lay(root, {
+    layUnder(root, {
       ".jj/repo": "",
       ".agents/hooks.json": JSON.stringify({ root: { PreInvocation: [HANDLER] } }),
       ".agents/plugins/rooted/plugin.json": MANIFEST,
@@ -356,11 +358,9 @@ test("every directory up to the repository root is read; a relative manifest pat
       join(workspace, "dotted", "plugin.json"),
     ]);
 
-    // A manifest that is not JSON under the laid tree refuses by its claimed path.
-    lay(root, { "services/api/.agents/plugins/bad/plugin.json": "{ not json" });
-    expect(() => externalRuns(placement)).toThrow(
-      `${join(workspace, ".agents", "plugins", "bad", "plugin.json")} is not JSON`,
-    );
+    // A manifest that is not JSON names no plug-in: agy loads none from it.
+    layUnder(root, { "services/api/.agents/plugins/bad/plugin.json": "{ not json" });
+    expect(filesOf(externalRuns(placement))).toEqual(filesOf(runs));
   });
 });
 
@@ -372,7 +372,7 @@ test("a home-relative manifest entry under the claimed workspace is read where t
     const workspace = join(home, "project");
     const tree = join(dir, "tree");
     mkdirSync(home, { recursive: true });
-    lay(tree, {
+    layUnder(tree, {
       "AGENTS.md": RULES,
       ".agents/plugins.json": JSON.stringify({ entries: [{ path: "~/project/tools" }] }),
       "tools/plugin.json": MANIFEST,
@@ -391,7 +391,7 @@ test("the derive refuses the first run as ExternalRunError, the file and key nam
     expect(control.system?.[0]?.text).toContain(RULES.trim());
 
     const hooks = join(placement.workspace, ".agents", "hooks.json");
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       ".agents/hooks.json": JSON.stringify({ "my-hooks": { SessionStart: [HANDLER] } }),
     });
     const [refused] = await attemptAsync(() => derive(placement));
@@ -402,7 +402,7 @@ test("the derive refuses the first run as ExternalRunError, the file and key nam
     );
 
     // A set of events after the first call, and a disabled set of an injecting one, leave the derive to proceed.
-    lay(placement.workspace, {
+    layUnder(placement.workspace, {
       ".agents/hooks.json": JSON.stringify({
         "my-hooks": { Stop: [HANDLER] },
         off: { enabled: false, SessionStart: [HANDLER] },
@@ -411,12 +411,128 @@ test("the derive refuses the first run as ExternalRunError, the file and key nam
     expect((await derive(placement)).system?.[0]?.text).toContain("<user_rules>");
 
     const plugin = join(placement.workspace, ".agents", "plugins", "alpha", "plugin.json");
-    lay(placement.workspace, { ".agents/plugins/alpha/plugin.json": MANIFEST });
+    layUnder(placement.workspace, { ".agents/plugins/alpha/plugin.json": MANIFEST });
     const [plugged] = await attemptAsync(() => derive(placement));
     expect(plugged).toBeInstanceOf(ExternalRunError);
     expect((plugged as ExternalRunError).run).toMatchObject({ kind: "plug-in", file: plugin });
     expect((plugged as Error).message).toMatch(
       /^.* a plug-in manifest, .*; the derive starts no plug-in outside the process \(GAPS external-runs\); run with --live, which leaves it to the harness$/,
     );
+  });
+});
+
+// A repository's personal customization folder (the discovery page: `.gemini/config.json` at the root naming
+// `personal_customization_dir`, `{user}` the USER variable, the `.agents` folder inside it read before the
+// project's) names runs like any folder, before the project's own; its manifests' relative paths start at the
+// repository root; another user's folder, or a config naming no folder, adds nothing.
+test("the repository's personal customization folder names its hooks and plug-ins first, {user} read from USER, its manifest paths from the repository root", async () => {
+  await withScratch(async (dir) => {
+    const root = join(dir, "repo");
+    const tree = join(root, "services", "api");
+    const workspace = join(dir, "claimed", "api");
+    const config = join(root, ".gemini", "config.json");
+    layUnder(root, {
+      ".jj/repo": "",
+      ".gemini/config.json": JSON.stringify({ personal_customization_dir: "people/{user}" }),
+      "people/alex/.agents/hooks.json": JSON.stringify({ PreInvocation: [HANDLER] }),
+      "people/alex/.agents/plugins.json": JSON.stringify({ entries: [{ path: "tools" }] }),
+      "people/alex/tools/other/plugin.json": MANIFEST,
+      "tools/one/plugin.json": MANIFEST,
+      "services/api/.agents/hooks.json": JSON.stringify({ SessionStart: [HANDLER] }),
+      "services/api/.agents/mcp_config.json": JSON.stringify({ mcpServers: { docs: SERVER } }),
+    });
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace,
+      tree,
+    };
+    const project: (readonly [string, string | undefined])[] = [
+      ["hook", "SessionStart"],
+      ["server", "mcpServers.docs"],
+    ];
+    const runsFor = (user: string) =>
+      withVariable("USER", user, async () => externalRuns(placement));
+
+    const runs = await runsFor("alex");
+    expect(keysOf(runs)).toEqual([["hook", "PreInvocation"], ...project, ["plug-in", undefined]]);
+    expect(filesOf(runs)).toEqual([
+      join(root, "people", "alex", ".agents", "hooks.json"),
+      join(workspace, ".agents", "hooks.json"),
+      join(workspace, ".agents", "mcp_config.json"),
+      join(root, "tools", "one", "plugin.json"),
+    ]);
+    expect(keysOf(await runsFor("sam"))).toEqual(project);
+    layUnder(root, { ".gemini/config.json": "{}" });
+    expect(keysOf(await runsFor("alex"))).toEqual(project);
+    // A folder of another shape refuses by name, as the other files do.
+    layUnder(root, { ".gemini/config.json": JSON.stringify({ personal_customization_dir: 1 }) });
+    expect(() => externalRuns(placement)).toThrow(
+      `${config} sets personal_customization_dir to no string`,
+    );
+  });
+});
+
+// An entry's `exclude` hides a single plug-in before its manifest is read, and a manifest agy cannot load names no
+// plug-in, so a malformed manifest under an excluded or a kept name is passed over alike.
+test("a single plug-in's malformed manifest is passed over, excluded or kept", async () => {
+  await withScratch((dir) => {
+    const root = join(dir, "repo");
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace: root,
+      tree: root,
+    };
+    layUnder(root, {
+      ".jj/repo": "",
+      ".agents/plugins.json": JSON.stringify({
+        entries: [{ path: "tools/broken", exclude: ["broken"] }],
+      }),
+      "tools/broken/plugin.json": "{ not json",
+    });
+    expect(externalRuns(placement)).toEqual([]);
+    layUnder(root, {
+      ".agents/plugins.json": JSON.stringify({ entries: [{ path: "tools/broken" }] }),
+    });
+    expect(externalRuns(placement)).toEqual([]);
+  });
+});
+
+// A `.gemini` that is a file at the root names no personal folder, and a personal directory that is the root
+// itself counts the root's folder once, as the personal one, so no run is named twice.
+test("a .gemini file at the root names no personal folder; a personal directory that is the root counts its folder once", async () => {
+  await withScratch((dir) => {
+    const root = join(dir, "repo");
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace: root,
+      tree: root,
+    };
+    layUnder(root, {
+      ".jj/repo": "",
+      ".gemini": "a file, not a folder\n",
+      ".agents/hooks.json": JSON.stringify({ PreInvocation: [HANDLER] }),
+    });
+    expect(keysOf(externalRuns(placement))).toEqual([["hook", "PreInvocation"]]);
+
+    unlinkSync(join(root, ".gemini"));
+    layUnder(root, { ".gemini/config.json": JSON.stringify({ personal_customization_dir: "." }) });
+    expect(keysOf(externalRuns(placement))).toEqual([["hook", "PreInvocation"]]);
+  });
+});
+
+// agy leaves `mcp_config.json` empty in a fresh home at its first start (seen on 1.6.6 by a fenced build), so an
+// empty home file holds no server and the derive after a live run proceeds; one naming a server refuses.
+test("an empty home mcp_config.json, as agy writes one at its first start, names no server; one naming a server refuses", async () => {
+  await withScratch((dir) => {
+    const placement = placementIn(dir);
+    layUnder(placement.home, { ".gemini/config/mcp_config.json": "" });
+    expect(externalRuns(placement)).toEqual([]);
+    layUnder(placement.home, {
+      ".gemini/config/mcp_config.json": JSON.stringify({ mcpServers: { docs: SERVER } }),
+    });
+    expect(keysOf(externalRuns(placement))).toEqual([["server", "mcpServers.docs"]]);
   });
 });

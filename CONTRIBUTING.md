@@ -22,7 +22,7 @@ Inside the fence, `TMPDIR`, `TMP`, `TEMP`, and bun's `BUN_TMPDIR` name a tmp dir
 
 The release tier lists the host's temp directory and the runtime parent's `vs-` entries before a build and after the last turn, and fails on an entry added. Under the container fence the sandbox's temp and runtime directories are bind-mounted from the host, so scratch under them lands on the host and scratch outside them stays in the container; a sandbox directory left behind is all that shows.
 
-A binary lookup's `--version` run, on the host outside any sandbox, gets `TMPDIR`, `TMP`, `TEMP`, and `BUN_TMPDIR` at a temp root of its own under the caller's temp directory, removed when the run ends, so scratch a binary lays under those four at start goes with it.
+A binary lookup's `--version` run, on the host, gets `TMPDIR`, `TMP`, `TEMP`, and `BUN_TMPDIR` at a temp root of its own under the caller's temp directory, removed when the run ends, so scratch a binary lays there at start goes with it, and the quiet switches a run carries over this process's environment (Claude Code's set through the npm launcher's `versionEnv`, Antigravity's auto-update switch handed to its own probe).
 
 The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/entry/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/imports/cli_imports.test.ts`); `src/api/entry/index.ts` is the surface the package exports.
 

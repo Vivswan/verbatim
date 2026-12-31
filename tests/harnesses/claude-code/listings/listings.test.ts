@@ -700,7 +700,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     // leaves it unseen, which refuses by file; the same row since the boundary seats it (GAPS `mcp-row-tool`).
     const seatedRows = [deferredRow([alpha]), ...listingRows(SESSION_COMMIT_LINE), NOTE_ROW];
     const servedFile = configureMcpServers(fixturePlacement, "example");
-    expect(reopened(seatedRows)).toThrow("names the MCP server example, none of whose tools");
+    expect(reopened(seatedRows)).toThrow("sets mcpServers.example, none of whose tools");
     expect(since(seatedRows)).not.toThrow();
     rmSync(servedFile);
     // The agents and skills listings and the note follow their rows since the boundary the same way, the note's

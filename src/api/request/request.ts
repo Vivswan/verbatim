@@ -27,6 +27,7 @@ import type {
   Reduced,
 } from "../../harnesses/contract/harness/harness.ts";
 import {
+  ExternalRunError,
   reduceSession,
   verifiedClauseFor,
   withDropped,
@@ -81,7 +82,7 @@ import { layoutOf, placementLayout, placementOf } from "../../sandbox/process/pl
 import type { SlotReading } from "../../sandbox/process/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
-import { freshDirectory, resolvedDirectory, within } from "../../shared/fs.ts";
+import { freshDirectory, rebased, resolvedDirectory, within } from "../../shared/fs.ts";
 import type { JsonObject } from "../../shared/json.ts";
 import { osTempDir } from "../../shared/temp.ts";
 import {
@@ -689,6 +690,21 @@ export function callerRefusal(
   return error;
 }
 
+// A refusal the derive raises against a sandbox's placement names the caller's file: the sandbox's home and user
+// home are copies of the caller's (`captureLive`), gone before the CLI prints, so a file under either is spelled
+// under the caller's own; a file under the claimed workspace is already named as the harness names it.
+function callerPlaced(error: unknown, placement: Placement, given: Placement): unknown {
+  if (!(error instanceof ExternalRunError) || placement === given) return error;
+
+  // The harness home before the user home, which may hold it: the first root that translates the file wins.
+  for (const root of ["home", "userHome"] as const) {
+    const file = rebased(error.run.file, placement[root], given[root]);
+    if (file !== error.run.file) return new ExternalRunError({ ...error.run, file });
+  }
+
+  return error;
+}
+
 // The profiles under the strings the plug-in names for the document, read before the derive under the own profile's
 // provider, since the derive is synchronous and starts no fenced build, which a missing profile needs; a refusal the
 // plug-in raises by path while naming them is read back as the derive's own.
@@ -740,7 +756,12 @@ async function derive(
       history,
     );
   } catch (error) {
-    throw callerRefusal(run.settings.session.trajectory, document.trajectory, removed, error);
+    throw callerRefusal(
+      run.settings.session.trajectory,
+      document.trajectory,
+      removed,
+      callerPlaced(error, placement, run.placement),
+    );
   }
 }
 

@@ -12,7 +12,7 @@ import { isInteger, isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
 import { visit } from "tree-visit";
 import { messageOf } from "./error.ts";
-import { isMissing } from "./fs.ts";
+import { errorCode, isMissing } from "./fs.ts";
 
 // How deep a wire body may nest. A parse with a reviver meets an engine limit some thousands of levels in (V8
 // recurses through its internalization and runs out about two thousand levels in, JavaScriptCore guards its
@@ -205,9 +205,7 @@ export function stringLeaves(value: JsonValue): string[] {
 
 // A failed call's errno code, or its message where it has none.
 function codeOf(error: unknown): string {
-  const code = (error as NodeJS.ErrnoException).code;
-
-  return typeof code === "string" ? code : messageOf(error);
+  return errorCode(error) ?? messageOf(error);
 }
 
 /**

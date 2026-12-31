@@ -43,6 +43,10 @@ import { locate } from "../session/locate.ts";
 import { startConversation } from "../session/write.ts";
 
 const BINARY_NAME = "agy";
+
+// The switch that keeps agy from updating itself, on every run and on the host's version probe alike (GAPS `quiet`).
+const QUIET_VARIABLES: Readonly<Record<string, string>> = { AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+
 const ARCHIVE_BINARY_NAME = "antigravity";
 const MANIFEST_BASE_URL =
   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -124,7 +128,8 @@ async function unpack(bytes: Buffer, url: string, into: string): Promise<string>
 }
 
 /**
- * The agy on a PATH-shaped search string, with the version it reports; undefined when none is there.
+ * The agy on a PATH-shaped search string, with the version it reports; undefined when none is there. The probe
+ * runs on this host, outside any fence, under the quiet switch a run carries.
  *
  * @throws {Error} an agy is there but its --version exits non-zero
  */
@@ -132,7 +137,7 @@ export async function binaryOn(searchPath: string): Promise<Binary | undefined> 
   const path = which.sync(BINARY_NAME, { nothrow: true, path: searchPath }) ?? undefined;
   if (path === undefined) return undefined;
 
-  const { code, stdout, stderr } = await versionRun([path], process.cwd());
+  const { code, stdout, stderr } = await versionRun([path], process.cwd(), QUIET_VARIABLES);
   if (code !== 0) throw new Error(`${path} --version exited ${code}: ${stderr.trim()}`);
 
   return { path, version: stdout.trim() };
@@ -229,7 +234,7 @@ async function env(input: EnvInput): Promise<Record<string, string>> {
     AGY_LLM_GATEWAY_API_KEY: bearerKey(HARNESS_NAME, endpoint),
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: GATEWAY_WIRE_PROTOCOL,
     AGY_LLM_GATEWAY_MODELS: modelIdOf(input.model),
-    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    ...QUIET_VARIABLES,
     ...headerVariable(endpoint, GATEWAY_HEADERS_VARIABLE, headerJson),
   };
 }

@@ -8,9 +8,20 @@ import {
   readdirSync,
   rmdirSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { errorCode } from "../../../src/shared/fs.ts";
+
+/** Writes each of `files` under `root` at its relative path, the directories made as needed: the one way a test lays a placement's files. */
+// fs-extra's `outputFileSync` is these two node:fs calls; the standard library comes first.
+export function layUnder(root: string, files: Readonly<Record<string, string>>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+}
 
 /** How a test spells a directory to the code under test; `SPELLINGS` lists them. */
 export type Spelling =
@@ -121,7 +132,8 @@ export function byteNamesTaken(): boolean {
   try {
     mkdirSync(probe);
   } catch (error) {
-    if (NAME_REFUSED.has(String((error as NodeJS.ErrnoException).code))) return false;
+    const code = errorCode(error);
+    if (code !== undefined && NAME_REFUSED.has(code)) return false;
 
     throw error;
   }
@@ -152,7 +164,7 @@ export function deniesWrites(directory: string): boolean {
   try {
     mkdirSync(probe);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EACCES") return true;
+    if (errorCode(error) === "EACCES") return true;
 
     throw error;
   }
