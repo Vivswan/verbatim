@@ -23,7 +23,7 @@ test("a session record carrying every field, and a second record, are no field t
 });
 
 // The nightly provider step feeds say-hello to `request --live` on the premise that every store writes it whole;
-// text-turn, the fixture it replaced, carries the v1 migration namespace every real store refuses and this file
+// text-turn, the fixture it replaced, carries the v1 migration namespace every harness's store refuses and this file
 // keeps. The registered walk slot is read beside the function, so a slot wired to another walk fails here.
 test("the provider step's fixture and the one it replaced walk clean, the v1 namespace kept, through the slot too", () => {
   const textTurn = fixtureDocument("text-turn");

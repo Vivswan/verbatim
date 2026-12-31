@@ -26,7 +26,7 @@ Across harnesses, a derived `request` writes no session of the caller's document
 
 Across the shipped harnesses, `to` writes a session row by row, so a document whose rows sum past the runtime's string limit (node builds no string past 0x1fffffe8 characters) writes, and `from` reads it back from every store; tests/scripts/build/large-session.test.ts measures each under the built CLI.
 
-A single row or field a store spells as one string (a JSON Lines row, a JSON column) past that limit fails at its spelling, unnamed: no real store has produced one, so no rule refuses it by path; antigravity binds a step as protobuf bytes, so no row is bound there.
+A single row or field a store spells as one string (a JSON Lines row, a JSON column) past that limit fails at its spelling, unnamed: no harness at its pin writes one, so no rule refuses it by path; antigravity binds a step as protobuf bytes, so no row is bound there.
 
 A claude-code message is bounded by the canonical JSON of one block and by the one text its system pieces join into, each refused by name with the limit where it is spelled, since no probe has drawn one.
 

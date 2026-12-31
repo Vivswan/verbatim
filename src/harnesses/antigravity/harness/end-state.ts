@@ -1,7 +1,7 @@
 // The end of an agy planner response in ATIF's words, by the one table the reader, the walk, and the renderer
 // share: the planner's `stop_reason`, a name of agy's StopReason enum (exa.codeium_common_pb), is the step's stop
 // reason and back. agy stamps STOP_REASON_STOP_PATTERN on every planner step, a text answer and a tool call alike
-// (measured on the real store), so the step's kind tells the two apart; the word ATIF's schema lists stands where
+// (measured at 1.6.5), so the step's kind tells the two apart; the word ATIF's schema lists stands where
 // one fits, the enum's own name otherwise, and the step's record holds the name either way. The walk holds a name
 // to the enum itself (store/schema.ts); the table holds the words alone.
 

@@ -101,7 +101,7 @@ function systemInstructionsOf(read: SessionDocument): string | undefined {
   return read.trajectory.trajectories[0]?.trajectory.agent.system_instructions;
 }
 
-// A real store written by 2.1.299 held two result rows answering one call under the call's row: a permission
+// At 2.1.299 the store writes two result rows answering one call under the call's row: a permission
 // denial, then on that branch a response, a person's turn and a notice, then the call run again, the file
 // continuing from the second row (GAPS forked-chain); the rows here are synthetic, in that shape. The harness
 // resumes the file from its last row, so the second result and the rows after it are the chain; the denial and the
@@ -2097,7 +2097,7 @@ test("an untimed notice placed back after a rendered response takes the time of 
   });
 });
 
-// The real store's census showed the chain hanging past a turn_duration row at times (the next row's parent the
+// The chain hangs past a turn_duration row at times (the next row's parent the
 // notice's own parent): the notice is off the chain the harness resumes, so it rides on the next row's record and
 // is no step; a writer that linked through it would rewrite an unchanged session's links.
 test("a notice the next row's parent skips rides on that row's record and stays skipped on write", async () => {

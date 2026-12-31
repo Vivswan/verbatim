@@ -213,8 +213,8 @@ export const SEVERAL_BLOCK_SESSION_ID = "44444444-4444-4444-8444-444444444444";
 
 /**
  * The hand-authored home whose responses are rows of several blocks, each its response's only row: a four-block
- * row (two thinkings, two calls), a two-block row (a thinking, a text), and a five-block row on the sidechain; a
- * real store holds such rows under a write path no probe drives (GAPS `several-block-row`).
+ * row (two thinkings, two calls), a two-block row (a thinking, a text), and a five-block row on the sidechain; the
+ * harness writes such rows by a write path no probe drives (GAPS `several-block-row`).
  */
 export const SEVERAL_BLOCK_HOME = join(ROOT, "several-block-rows", "home");
 

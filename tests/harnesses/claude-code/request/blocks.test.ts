@@ -994,8 +994,8 @@ test("the memory file is keyed by the project slot's root: a stored AutoMem path
   });
 });
 
-// A real session resumed in the fence drew the turn message as three text blocks where the derive sent one (field
-// pass 10): the notice, the memory reminder, and the text, a list on the wire with no cache mark, since the system
+// On resume the harness sends the turn message as three text blocks where the derive sent one (field pass 10):
+// the notice, the memory reminder, and the text, a list on the wire with no cache mark, since the system
 // turn after it takes the mark; the control's turn, the last message here, is the fixture's notification and its text block under the mark
 // (the string form of a bare block is `message-form`'s, pinned in derive.test.ts).
 test("the turn message goes out as a list of text blocks: the notice, the memory reminder, the fixture's notification, and the text; the control's last block carries the mark", async () => {

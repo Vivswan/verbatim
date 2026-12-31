@@ -1,6 +1,6 @@
 // The store boundary, row by row: a session another Claude Code wrote reads and keeps that version; a row the store
 // cannot hold is refused by name, the row's version beside the plug-in's. A boundary that let one through would
-// surface as a wrong document far from its cause; one that refused by version alone turned away every real session
+// surface as a wrong document far from its cause; one that refused by version alone turned away every session
 // written before or after the pin.
 //
 // The cases: an unknown row kind; a row out of shape (a result's content, an attachment's fragments, a response's
@@ -470,7 +470,7 @@ const LOCAL_COMMAND = {
   content: "<local-command-stdout>Session renamed to: example</local-command-stdout>",
   level: "info",
 };
-// The reader of a real store meets these rows between the turns; a reader that stopped at them, or sent their
+// The harness writes these rows between the turns; a reader that stopped at them, or sent their
 // text, would lose the session or change its request.
 test("a notice row reads as a system step with its whole row retained, a text only where its subtype carries one, the next row linked through it, and writes back byte for byte", async () => {
   const [first, hook, second, failure, command] = UUIDS;

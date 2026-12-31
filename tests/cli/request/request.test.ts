@@ -65,7 +65,7 @@ import { fixture, nestedRootFile } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
-// test's own cache: a real store whose refusal the with-image suite member meets, at the image's path.
+// test's own cache: its store refuses the with-image suite member at the image's path.
 const CLAUDE_CODE = printHarnessRef(fixtureProfile(claudeCodeHarness).harness);
 // The opencode fixture profile's version, which derives with no binary the same way: its store drops a system step
 // without a compaction, and its derive refuses a compaction turn whose history ends on a completed compaction, by path.

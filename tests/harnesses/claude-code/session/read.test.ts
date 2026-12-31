@@ -310,7 +310,7 @@ test("a document block reads as a document part by digest and writes back with i
   ).toThrow(/a audio part was refused by the walk/);
 });
 
-// A real store holds assistant rows of several blocks (GAPS several-block-row) and result rows holding a text
+// The harness writes assistant rows of several blocks (GAPS several-block-row) and result rows holding a text
 // block after the result (GAPS several-block-result-row), each by a write path no probe drives, where the measured
 // path writes one block per row; the hand-authored home gives a four-block response row (two thinkings, two calls),
 // a two-result row answering it, a result row with a text after its result, a two-block response row (a thinking,
