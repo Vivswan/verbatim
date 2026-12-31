@@ -1118,7 +1118,34 @@ export function writeCheck(): WriteCheck {
     extension: () => undefined,
   });
 
-  return { take: (raw) => inner.take(raw), finish: () => inner.finish().warnings };
+  return {
+    take: (raw) => inner.take(raw),
+    finish: () => inner.finish().warnings,
+  };
+}
+
+/**
+ * Holds `text`, the line `line` of a file past its first, to the record rules a line meets when read: parsed as
+ * the reader parses it (so a spelling the reader refuses, an integer past the safe range in exponent notation, is
+ * refused here), the schema and the single-record rules, an action's failure against its errored flag. For a
+ * writer checking a line it spelled before the line leaves.
+ *
+ * @throws {AtifError} the first rule the line breaks, with the line
+ */
+export function checkedLine(text: string, line: number): void {
+  checkedRecord(parseLine(text, line), line);
+}
+
+/**
+ * Holds `record`, the line `line` of a file past its first, to the record rules a line meets when read (the
+ * schema and the single-record rules, an action's failure against its errored flag), for a writer that holds the
+ * record and no line of it, since the line would pass the engine's string length.
+ *
+ * @throws {AtifError} the first rule the record breaks, with the line
+ */
+export function checkedRecord(record: JsonObject, line: number): void {
+  validateRecord(record, line);
+  if (record.type === "step") withErroredActions(record.step, line);
 }
 
 /**

@@ -8,6 +8,7 @@
         "@biomejs/biome": "2.6.12",
         "@biomejs/runtime": "2.6.12",
         "@commander-js/extra-typings": "15.1.0",
+        "@discoveryjs/json-ext": "1.1.0",
         "@opencode/ai": "2.7.0",
         "@opencode/core": "2.7.0",
         "@opencode/schema": "2.7.0",
@@ -165,6 +166,8 @@
     "@biomejs/runtime": ["@biomejs/runtime@2.6.12", "", {}, "sha512-QMxjJM7kxGGMRMeA17dhz4f6Madc2+vvn/gCLfMKzNlJ9PiXvyIuwk+4E68uMmfKZP/vgxelvnV2B3zrn2tK3Q=="],
 
     "@commander-js/extra-typings": ["@commander-js/extra-typings@15.1.0", "", { "peerDependencies": { "commander": "~15.1.0" } }, "sha512-FsI7l5tFON52RyyDKyCkvwFl+peHZuP5TZ7AhxbDFGo/5T6KQd4+KE48aJ8jrDSSAQDvZ8hYKX47fmwZ5bGFNw=="],
+
+    "@discoveryjs/json-ext": ["@discoveryjs/json-ext@1.1.0", "", {}, "sha512-Xc3VhU02wqZ1HvHRJUwL09HkZSTvidqY5Ya0NXBSYOxAp+Ln9dcJr9fySI+CkONzP3PekQo9WdzCv0PGER/mOA=="],
 
     "@effect/platform-node": ["@effect/platform-node@4.1.0", "", { "dependencies": { "@effect/platform-node-shared": "^4.1.0", "undici": "^8.12.2" }, "peerDependencies": { "effect": "^4.1.0", "redis": ">=5.0.0 <7.0.0" } }, "sha512-v+X7moGVF9k5oMVvz0slA+NgtEod+W+oygeI285MDJgSlUCW3JcqElj+cD3rlijFZtpKhC7RLkU1GuCxjGHTpA=="],
 

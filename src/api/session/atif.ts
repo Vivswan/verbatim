@@ -142,7 +142,7 @@ export async function writeAtif({ session, path }: WriteAtifOptions): Promise<vo
  * string; a document in memory and its blobs are read as the bytes are consumed and stay as given until the last,
  * and a streamed session is staged and checked whole before the first byte.
  *
- * @returns the NDJSON text as UTF-8, one line per chunk, or the archive's bytes
+ * @returns the NDJSON text as UTF-8 in pieces cut where the writer's reads fall, a line spanning pieces or a piece holding several, or the archive's bytes
  * @throws {AtifError} the document would not read back as valid ATIF, or, for the archive, a blob does not hash to
  * its digest; thrown before anything is given back; the text carries no blob and reads none
  */

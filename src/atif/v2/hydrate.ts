@@ -9,6 +9,7 @@ import { isJsonObject } from "../../shared/json.ts";
 import { buildLineage, current, type Lineage, stepIndex } from "../document/lineage.ts";
 import type {
   Action,
+  ActionPart,
   AtifTrajectory,
   ContentPart,
   FinalMetrics,
@@ -38,9 +39,12 @@ const STEP_READ = [
   "event_ids",
   "original_trajectory_id",
 ] as const;
+// The action fields hydration reads, and the one the reader's document rules read past them (parent_action_id for
+// the lineage), so a summary routes through those rules as the step would.
 const ACTION_READ = [
   "action_id",
   "name",
+  "parent_action_id",
   "event_ids",
   "start_time",
   "end_time",
@@ -53,6 +57,14 @@ const TOKEN_FIELDS = [
   "cache_write_tokens",
   "reasoning_tokens",
 ] as const;
+
+// What the rollups read of a step's or an action's metrics: the token counts, the cost and its source, and of each
+// granular item the same counts with its model and modality; a compaction's range by event or step id; the v1
+// extension's inference count. A summary keeps no more, so its spelling stays small whatever payload the step's
+// metrics or compaction carried.
+const METRICS_READ = [...TOKEN_FIELDS, "cost_usd", "cost_source", "granular"] as const;
+const GRANULAR_READ = ["model_name", "modality", ...TOKEN_FIELDS, "cost_usd"] as const;
+const COMPACTION_READ = ["event_id_start", "event_id_end", "step_id_start", "step_id_end"] as const;
 
 /** How hydrate fills a document. */
 export interface HydrateOptions {
@@ -82,23 +94,54 @@ function hasModelContent(step: Step): boolean {
 
 const MODEL_CONTENT: ContentPart = { type: "data", data: {} };
 
+// The content a summary keeps: each action marker as its type and action id, which the reader's document rules
+// read against the step's actions, and one empty data part for whatever else the step held.
+function summaryContent(step: Step): ContentPart[] {
+  const markers = (step.content ?? []).flatMap((part) =>
+    isJsonObject(part) && part.type === "action"
+      ? [{ type: "action", action_id: (part as ActionPart).action_id } satisfies ActionPart]
+      : [],
+  );
+
+  return hasModelContent(step) ? [...markers, MODEL_CONTENT] : markers;
+}
+
+function metricsRead(metrics: StepMetrics): StepMetrics {
+  const read = pick(metrics, METRICS_READ);
+
+  return read.granular === undefined
+    ? read
+    : { ...read, granular: read.granular.map((item) => pick(item, GRANULAR_READ)) };
+}
+
 function actionRead(action: Action): Action {
-  return pick(action, ACTION_READ);
+  const read = pick(action, ACTION_READ);
+
+  return read.metrics === undefined
+    ? read
+    : { ...read, metrics: metricsRead(read.metrics as StepMetrics) };
 }
 
 /**
  * The step less what neither hydration nor the lineage reads: its texts, arguments, outputs, the parts' payloads,
- * and every extension but the v1 namespace's. A writer that spells steps as they arrive keeps this of each, and
- * hydrates the headers from them when the steps end as it would from the steps.
+ * the metrics and compaction fields the rollups and the rules leave alone, and every extension but the v1
+ * namespace's inference count. A writer that spells steps as they arrive keeps this of each, and hydrates the
+ * headers from them when the steps end as it would from the steps.
  */
 export function hydrationStep(step: Step): Step {
-  const v1 = step.extensions?.[V1_EXTENSION_NAMESPACE];
+  const calls = declaredLlmCalls(step);
 
   return {
     ...pick(step, STEP_READ),
-    ...(hasModelContent(step) ? { content: [MODEL_CONTENT] } : {}),
+    ...(step.metrics === undefined ? {} : { metrics: metricsRead(step.metrics) }),
+    ...(step.compaction === undefined
+      ? {}
+      : { compaction: pick(step.compaction, COMPACTION_READ) }),
+    ...(step.content === undefined ? {} : { content: summaryContent(step) }),
     ...(step.actions === undefined ? {} : { actions: step.actions.map(actionRead) }),
-    ...(v1 === undefined ? {} : { extensions: { [V1_EXTENSION_NAMESPACE]: v1 } }),
+    ...(calls === undefined
+      ? {}
+      : { extensions: { [V1_EXTENSION_NAMESPACE]: { llm_call_count: calls } } }),
   };
 }
 
@@ -152,12 +195,20 @@ export function deriveEnd(steps: readonly Step[]): Timestamp | undefined {
   return steps.reduce<Timestamp | undefined>(endAfter, undefined);
 }
 
-// A v1 step says how many inferences it was; otherwise metrics, model content, or a stop reason mean one.
-function ownLlmCalls(step: Step): number {
+// The inference count a v1 step declares, where it is a count (a non-negative integer); nothing else is read of it.
+function declaredLlmCalls(step: Step): number | undefined {
   const v1 = step.extensions?.[V1_EXTENSION_NAMESPACE];
   const declared = isJsonObject(v1) ? v1.llm_call_count : undefined;
-  if (typeof declared === "number" && Number.isInteger(declared) && declared >= 0) return declared;
 
+  return typeof declared === "number" && Number.isInteger(declared) && declared >= 0
+    ? declared
+    : undefined;
+}
+
+// A v1 step says how many inferences it was; otherwise metrics, model content, or a stop reason mean one.
+function ownLlmCalls(step: Step): number {
+  const declared = declaredLlmCalls(step);
+  if (declared !== undefined) return declared;
   if (step.metrics !== undefined) return 1;
   if (step.source !== "agent") return 0;
 

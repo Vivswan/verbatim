@@ -15,7 +15,15 @@ import type {
   Step,
   Trajectory,
 } from "../../../src/atif/document/records.ts";
-import { serializeAtifStream, writeAtifStream } from "../../../src/atif/v2/stage.ts";
+import { type AtifError, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
+import { hydrationStep } from "../../../src/atif/v2/hydrate.ts";
+import {
+  recordSpelling,
+  type Staging,
+  serializeAtifStream,
+  stagedPieces,
+  writeAtifStream,
+} from "../../../src/atif/v2/stage.ts";
 import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { readSession } from "../../../src/harnesses/claude-code/session/read.ts";
 import type {
@@ -124,7 +132,8 @@ async function stagedBytes(session: SessionDocument, archive: boolean): Promise<
   return buffer(Readable.from(serializeAtifStream(streamOf(session), archive)));
 }
 
-// The NDJSON byte stream's chunks, each decoded: one per line, as serializeAtifStream frames them.
+// The NDJSON byte stream's pieces, each decoded, as serializeAtifStream gives them: the headers a line a piece, the
+// staged steps as the staged bytes come, so the pieces are held to their concatenation, not to a line each.
 async function stagedChunks(session: SessionDocument): Promise<string[]> {
   const chunks = await Array.fromAsync(serializeAtifStream(streamOf(session), false));
 
@@ -132,8 +141,27 @@ async function stagedChunks(session: SessionDocument): Promise<string[]> {
 }
 
 const FULL = await readSession(FULL_SESSION);
+// A meta field the reader does not know is a warning on both writers, not a refusal (the reader's leniency).
+const UNKNOWN_META: AtifTrajectory = {
+  ...EVERY_KIND,
+  meta: { ...EVERY_KIND.meta, future_hint: "v2.1-preview" } as AtifTrajectory["meta"],
+};
+// A field left undefined spells as absent, so the record as spelled is what both writers hold to the rules.
+const UNDEFINED_METRIC: AtifTrajectory = withOtherSteps([
+  {
+    source: "agent",
+    start_time: "2026-03-04T10:00:00Z",
+    content: [{ type: "text", text: "Counted." }],
+    metrics: { input_tokens: 10, output_tokens: 1, extra: undefined } as unknown as Step["metrics"],
+  },
+]);
 const DOCUMENTS: readonly (readonly [name: string, session: SessionDocument])[] = [
   ["every record kind", { trajectory: EVERY_KIND, blobs: new Map() }],
+  ["every record kind under an unknown meta field", { trajectory: UNKNOWN_META, blobs: new Map() }],
+  [
+    "a step with a metrics field left undefined",
+    { trajectory: UNDEFINED_METRIC, blobs: new Map() },
+  ],
   ["a Delta grandchild", { trajectory: deltaGrandchild(), blobs: new Map() }],
   ["the full claude-code fixture with its image", FULL],
 ];
@@ -160,7 +188,9 @@ test.each(DOCUMENTS)(
     expect(readFileSync(join(staged, "run.atif.tar.zst"))).toEqual(
       readFileSync(join(whole, "run.atif.tar.zst")),
     );
-    expect(await stagedChunks(session)).toEqual([...writeAtifV2(session.trajectory)]);
+    expect((await stagedChunks(session)).join("")).toBe(
+      [...writeAtifV2(session.trajectory)].join(""),
+    );
     expect(await stagedBytes(session, true)).toEqual(readFileSync(join(whole, "run.atif.tar.zst")));
     for (const [digest, bytes] of session.blobs) {
       expect(readFileSync(join(staged, blobPath(digest))).equals(bytes)).toBe(true);
@@ -169,53 +199,88 @@ test.each(DOCUMENTS)(
   },
 );
 
-// A step the whole writer refuses at its own line is refused by the staged writer at the same rule and line, the
-// one place both must name: a content marker naming an action the step does not declare breaks a record rule, and a
-// media part without its source breaks the schema, which the staged writer learns only when the check runs over
-// the staged lines, after the step's hydration summary was taken.
-const REFUSED: readonly (readonly [name: string, step: Step, rule: RuleSlug])[] = [
+// Steps the whole writer refuses at a line are refused by the staged writer at the same rule and line, the one
+// place both must name. The record check holds each step as it is spelled: the schema (a media part without its
+// source) and the reader's reading of the spelling (an integer past the safe range in exponent notation). The
+// document check holds the summaries and the headers: a marker naming an action the step does not declare, and
+// the same integer reading on a header once the counts are summed.
+const PAST_SAFE = Number.MAX_SAFE_INTEGER + 1;
+const NULL_PART: Step = {
+  source: "user",
+  start_time: "2026-03-04T10:00:00Z",
+  content: [null as unknown as ContentPart],
+};
+const REFUSED: readonly (readonly [name: string, steps: readonly Step[], rule: RuleSlug])[] = [
   [
     "a content marker naming an action the step does not declare",
-    {
-      source: "agent",
-      start_time: "2026-03-04T10:00:00Z",
-      content: [{ type: "action", action_id: "never-declared" }],
-    },
+    [
+      {
+        source: "agent",
+        start_time: "2026-03-04T10:00:00Z",
+        content: [{ type: "action", action_id: "never-declared" }],
+      },
+    ],
     "unresolved-action-ref",
   ],
   [
     "a media part without its source",
-    {
-      source: "user",
-      start_time: "2026-03-04T10:00:00Z",
-      content: [{ type: "image" } as unknown as ContentPart],
-    },
+    [
+      {
+        source: "user",
+        start_time: "2026-03-04T10:00:00Z",
+        content: [{ type: "image" } as unknown as ContentPart],
+      },
+    ],
     "invalid-content-part",
   ],
   [
     "a media part whose source is null",
-    {
-      source: "user",
-      start_time: "2026-03-04T10:00:00Z",
-      content: [{ type: "image", source: null } as unknown as ContentPart],
-    },
+    [
+      {
+        source: "user",
+        start_time: "2026-03-04T10:00:00Z",
+        content: [{ type: "image", source: null } as unknown as ContentPart],
+      },
+    ],
     "invalid-content-part",
   ],
+  ["a part that is null", [NULL_PART], "invalid-content-part"],
   [
-    "a part that is null",
-    {
-      source: "user",
-      start_time: "2026-03-04T10:00:00Z",
-      content: [null as unknown as ContentPart],
-    },
-    "invalid-content-part",
+    "a model context window past the safe integer range",
+    [
+      {
+        source: "agent",
+        start_time: "2026-03-04T10:00:00Z",
+        content: [{ type: "text", text: "Sized." }],
+        model: { name: "example-model", context_window_tokens: PAST_SAFE },
+      },
+    ],
+    "schema-violation",
+  ],
+  [
+    "two responses whose input counts sum past the safe integer range on the trajectory's header",
+    [
+      {
+        source: "agent",
+        start_time: "2026-03-04T10:00:00Z",
+        content: [{ type: "text", text: "One." }],
+        metrics: { input_tokens: PAST_SAFE / 2, output_tokens: 1 },
+      },
+      {
+        source: "agent",
+        start_time: "2026-03-04T10:00:01Z",
+        content: [{ type: "text", text: "Two." }],
+        metrics: { input_tokens: PAST_SAFE / 2, output_tokens: 1 },
+      },
+    ],
+    "schema-violation",
   ],
 ];
 
 test.each(REFUSED)(
   "the staged writer refuses %s as the whole writer does, at the same rule and line, and leaves no temp root behind the refusal",
-  async (_name, step, rule) => {
-    const marked = withOtherSteps([step]);
+  async (_name, steps, rule) => {
+    const marked = withOtherSteps(steps);
     using tmp = tmpdirScope("verbatim-atif-stage-");
     const session: SessionDocument = { trajectory: marked, blobs: new Map() };
 
@@ -278,6 +343,46 @@ function misnumberedStream(): SessionStream {
   return { sessions: [], trajectories: trajectories() };
 }
 
+// Six texts of 8 KiB each: a record past json-ext's buffer, which it spells in several pieces.
+const LONG_TEXTS: { type: "text"; text: string }[] = Array.from({ length: 6 }, (_, index) => ({
+  type: "text",
+  text: String.fromCharCode(97 + index).repeat(8 * 1024),
+}));
+
+// A step record the engine cannot spell as one string (JSON.stringify raises RangeError past its maximum string)
+// is spelled in pieces that concatenate to the one string JSON.stringify would give, through @discoveryjs/json-ext,
+// several pieces for a record past the library's buffer; the pieces carry no raw JSON, so an integer past the safe
+// range, which the one-string spelling writes in exponent notation, is refused by name there. The engine's refusal
+// is stood in for by a spelling that raises it.
+test("a record the engine refuses to spell as one string comes in pieces that concatenate to its text, an unsafe integer among them refused by name", () => {
+  const record = {
+    type: "step",
+    trajectory_id: "root",
+    step: { source: "user", start_time: "2026-03-04T09:00:00Z", content: LONG_TEXTS },
+  };
+  const refusing = () => {
+    throw new RangeError("Invalid string length");
+  };
+
+  expect(recordSpelling(record)).toEqual({ text: JSON.stringify(record) });
+  const spelling = recordSpelling(record, refusing);
+  if (!("pieces" in spelling)) throw new Error("spelled as one string");
+  const pieces = [...spelling.pieces];
+  expect(pieces.length).toBeGreaterThan(1);
+  expect(pieces.join("")).toBe(JSON.stringify(record));
+  const big = Number.MAX_SAFE_INTEGER + 2;
+  const unsafe = recordSpelling({ ...record, big }, refusing);
+  if (!("pieces" in unsafe)) throw new Error("spelled as one string");
+  expect(() => [...unsafe.pieces]).toThrow(
+    `no piece holds the integer ${big}, past the safe range`,
+  );
+  expect(() =>
+    recordSpelling(record, () => {
+      throw new Error("another failure");
+    }),
+  ).toThrow("another failure");
+});
+
 // A stream names where a trajectory's numbering starts before its steps and its header after them; the two must
 // agree, or the step records carry ids the trajectory record disowns. The fold and the staged writer read one rule
 // (numberedAlike), so a stream both consume refuses with one message from each.
@@ -319,4 +424,138 @@ test("a refusal mid-way through the stream returns the trajectory's steps and th
     ),
   ).rejects.toThrow("resolves no compaction event range");
   expect(returned).toEqual(["steps", "trajectories"]);
+});
+
+// The staging write can fail under the generators (a full disk), and the pipeline then returns the pieces
+// generator mid-way (Readable.from's destroy calling the iterator's return, observed on node 24 and bun): the return
+// reaches the trajectory's steps through the delegation, so the store's generators and what they hold open go; the
+// finally block of each says it ran.
+test("a return of the staged pieces mid-way returns the trajectory's steps and the stream's trajectories", async () => {
+  const returned: string[] = [];
+  async function* steps(): AsyncGenerator<Step, Trajectory> {
+    try {
+      yield { source: "user", start_time: "2026-03-04T09:00:00Z" };
+      yield { source: "user" };
+    } finally {
+      returned.push("steps");
+    }
+
+    return { agent: { name: "example-agent" } };
+  }
+  async function* trajectories() {
+    try {
+      yield { trajectory_id: "root", steps: steps() };
+    } finally {
+      returned.push("trajectories");
+    }
+
+    return { meta: META, extensions: [], blobs: new Map() };
+  }
+  const staging: Staging = { trajectories: [], bytes: 0, line: 1, tail: undefined };
+  const pieces = stagedPieces({ sessions: [], trajectories: trajectories() }, staging);
+
+  expect((await pieces.next()).done).toBe(false);
+  await pieces.return(undefined);
+  expect(returned).toEqual(["steps", "trajectories"]);
+});
+
+// The chunked spelling stages the one-string spelling's bytes, record by record (a record past json-ext's buffer
+// in several pieces), and a record the rules refuse is refused at the same rule and line through the record itself
+// (checkedRecord), since no line of it exists. The engine's refusal is stood in for by a spelling that raises it.
+test("the staged pieces spelled in pieces are the one-string staging's bytes, and a step the rules refuse is refused at its line all the same", async () => {
+  const refusing = () => {
+    throw new RangeError("Invalid string length");
+  };
+  const stagedText = async (session: SessionDocument, spell?: () => string) => {
+    const stream = streamOf(session);
+    const staging: Staging = {
+      trajectories: [],
+      bytes: 0,
+      line: 1 + stream.sessions.length,
+      tail: undefined,
+    };
+    const pieces = await Array.fromAsync(stagedPieces(stream, staging, spell));
+
+    return { text: pieces.join(""), bytes: staging.bytes, pieces: pieces.length };
+  };
+  const long: Step = { source: "user", start_time: "2026-03-04T10:00:00Z", content: LONG_TEXTS };
+  const session: SessionDocument = { trajectory: withOtherSteps([long]), blobs: new Map() };
+  const whole = await stagedText(session);
+  const inPieces = await stagedText(session, refusing);
+  expect(inPieces.text).toBe(whole.text);
+  expect(inPieces.bytes).toBe(whole.bytes);
+  expect(inPieces.pieces).toBeGreaterThan(whole.pieces);
+
+  const undefinedField: SessionDocument = { trajectory: UNDEFINED_METRIC, blobs: new Map() };
+  expect((await stagedText(undefinedField, refusing)).text).toBe(
+    (await stagedText(undefinedField)).text,
+  );
+
+  const refused: SessionDocument = { trajectory: withOtherSteps([NULL_PART]), blobs: new Map() };
+  const wholeRefusal = refusal(() => atifText(refused.trajectory));
+  const direct = await rejection(stagedText(refused));
+  const chunked = await rejection(stagedText(refused, refusing));
+  // The staging generator raises the reader's error itself; the writers' entry points wrap it (refusedForWrite).
+  const named = ({ rule, line }: AtifError) => [rule, line];
+  expect(named(direct)).toEqual(named(wholeRefusal));
+  expect([named(chunked), chunked.message]).toEqual([named(wholeRefusal), direct.message]);
+});
+
+// A step's summary carries what the rollups and the document rules read and nothing a step can make large: of its
+// metrics, and of each action's, the counts, the cost and the granular items' same fields; of a compaction its
+// range; of its extensions the v1 inference count. So the summary's spelling in the check stays one string
+// whatever the step's metrics, actions or compaction carried.
+test("the hydration summary keeps of a step's metrics, compaction and extensions what is read, not their payloads", () => {
+  const step: Step = {
+    source: "agent",
+    start_time: "2026-03-04T09:00:00Z",
+    metrics: {
+      input_tokens: 1,
+      output_tokens: 2,
+      cost_usd: 0.5,
+      granular: [{ model_name: "example-model", modality: "text", input_tokens: 1, cost_usd: 0.1 }],
+      extensions: { "com.example.note": { payload: "x".repeat(64) } },
+    },
+    compaction: {
+      trigger: "manual",
+      summary: "y".repeat(64),
+      event_id_start: "e1",
+      step_id_end: 3,
+      compaction_trajectory_id: "root",
+    },
+    actions: [
+      {
+        action_id: "call-1",
+        name: "shell",
+        arguments: { command: "bun test" },
+        output: [{ type: "text", text: "1 pass" }],
+        metrics: {
+          input_tokens: 3,
+          output_tokens: 1,
+          extensions: { "com.example.note": { payload: "w".repeat(64) } },
+        },
+        extensions: { "com.example.note": { payload: "w".repeat(64) } },
+      },
+    ],
+    extensions: {
+      [V1_EXTENSION_NAMESPACE]: { llm_call_count: 2, note: "z" },
+      "com.example.note": { payload: "z".repeat(64) },
+    },
+  };
+
+  expect(hydrationStep(step)).toEqual({
+    source: "agent",
+    start_time: "2026-03-04T09:00:00Z",
+    metrics: {
+      input_tokens: 1,
+      output_tokens: 2,
+      cost_usd: 0.5,
+      granular: [{ model_name: "example-model", modality: "text", input_tokens: 1, cost_usd: 0.1 }],
+    },
+    compaction: { event_id_start: "e1", step_id_end: 3 },
+    actions: [
+      { action_id: "call-1", name: "shell", metrics: { input_tokens: 3, output_tokens: 1 } },
+    ],
+    extensions: { [V1_EXTENSION_NAMESPACE]: { llm_call_count: 2 } },
+  });
 });

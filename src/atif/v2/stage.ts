@@ -1,15 +1,18 @@
 // A trajectories document written from its stream (AtifStream), so a document larger than the heap writes: each
-// trajectory's steps are spelled as they arrive into a file under a temp root and a hydration summary of each is
-// kept, the headers are hydrated and spelled when the stream ends (write.ts spells every record as it does for a
-// document in memory), every line of the file goes through the writer's check in file order before any byte
-// leaves, and the lines are then copied out, to the file, the archive, or a byte stream. Same document, same
-// bytes as writeAtifV2 gives it whole.
-import { createWriteStream } from "node:fs";
+// trajectory's steps are spelled as they arrive into a file under a temp root, in pieces where one string would not
+// hold a step's record, each held to the record rules as it is spelled and a hydration summary of each kept; the
+// headers are hydrated and spelled when the stream ends, the document's records go through the writer's check in
+// file order before any byte leaves, and the bytes are then copied out, the staged steps as they lie. Same
+// document, same bytes as writeAtifV2 gives it whole.
+
+import { createReadStream, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { JsonObject } from "../../shared/json.ts";
-import { chunked, fileLines, framed } from "../../shared/lines.ts";
+import { StringDecoder } from "node:string_decoder";
+import { stringifyChunked } from "@discoveryjs/json-ext";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
+import { chunked, framed } from "../../shared/lines.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import { type Blobs, writeArchive } from "../document/blobs.ts";
 import { numberedAlike } from "../document/model.ts";
@@ -24,12 +27,13 @@ import type {
 } from "../document/records.ts";
 import { utf8Lines } from "../document/util.ts";
 import { hydrate, hydrationStep } from "./hydrate.ts";
-import { writeCheck } from "./read.ts";
+import { checkedLine, checkedRecord, writeCheck } from "./read.ts";
 import {
   declaredOf,
   extensionRecord,
   namedFile,
   refusedForWrite,
+  type StepEnvelope,
   sessionRecord,
   stepRecord,
   stringifyRecord,
@@ -39,58 +43,124 @@ import {
 
 const STAGED_FILE = "steps.jsonl";
 
-/** One trajectory after its steps streamed by: its ids, a hydration summary per step (one per line it staged), and its header. */
+/** One trajectory after its steps streamed by: its ids, a hydration summary per step, its header, and where its step lines lie in the staged file. */
 interface StagedTrajectory {
   readonly entry: StreamedTrajectory;
   readonly steps: Step[];
   readonly trajectory: Trajectory;
+  readonly start: number;
+  readonly end: number;
 }
 
-/** What staging gathers beside the staged file: each trajectory in order, and the stream's tail. */
-interface Staging {
+/** What staging gathers beside the staged file: each trajectory in order, the bytes staged so far, the line of the last record staged, and the stream's tail. */
+export interface Staging {
   readonly trajectories: StagedTrajectory[];
+  bytes: number;
+  line: number;
   tail: StreamTail | undefined;
 }
 
-/** The file's text in pieces, given as many times as asked, with its UTF-8 size (the check's count), the same text a line at a time, and the blobs the document names. */
+/** The file's text in pieces, given as many times as asked, with its UTF-8 size (the check's count) and the blobs the document names. */
 interface StagedDocument extends AsyncIterable<string> {
   readonly byteLength: number;
-  readonly lines: () => AsyncGenerator<string>;
+  readonly pieces: () => AsyncGenerator<string>;
   readonly blobs: Blobs;
+}
+
+/** How a record is spelled as one string: stringifyRecord, or, in a test, a spelling that raises the engine's refusal. */
+type Spell = (record: JsonObject) => string;
+
+function envelopeOf(entry: StreamedTrajectory): StepEnvelope {
+  return { session_id: entry.session_id, trajectory_id: entry.trajectory_id, trajectory: entry };
 }
 
 // A compaction naming events is renumbered by hydration once the steps are known, after this writer spelled the
 // step: no reader writes one, so the step is refused by name rather than spelled wrong.
-function spelledStep(entry: StreamedTrajectory, step: Step, index: number): string {
+function withoutEventRange(entry: StreamedTrajectory, step: Step, index: number): void {
   const { compaction } = step;
   if (compaction?.event_id_start !== undefined || compaction?.event_id_end !== undefined) {
     throw new Error(
       `the streaming writer spells step ${index + 1} of trajectory "${entry.trajectory_id}" as it arrives and resolves no compaction event range; write the document whole`,
     );
   }
+}
 
-  return stringifyRecord(
-    stepRecord(
-      { session_id: entry.session_id, trajectory_id: entry.trajectory_id, trajectory: entry },
-      step,
-      index,
+// A value as a JSON spelling reads it back: a property left undefined is absent, an array slot left undefined is
+// null (JSON.stringify and stringifyChunked alike), so a record spelled in pieces is held to the rules in that
+// shape, as the one-string branch holds its parsed spelling.
+function spelledShape(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map((item) => spelledShape(item ?? null));
+  if (!isJsonObject(value)) return value;
+
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, item]) =>
+      item === undefined ? [] : [[key, spelledShape(item)]],
     ),
   );
 }
 
+/** A record's line as spelled: one string, or, where the engine holds none that long, pieces that concatenate to it. */
+export type RecordSpelling = { readonly text: string } | { readonly pieces: Iterable<string> };
+
 /**
- * One trajectory's step lines as they are spelled, a summary of each kept on `steps`; the header given back when
- * they end. The steps are drawn through `await using`, so a refusal mid-way returns the store's generator and
- * what it holds open (a file) goes.
+ * A record's line: the one string `spell` gives, or, where the engine refuses to build it (a RangeError, the record
+ * past the engine's maximum string), the pieces @discoveryjs/json-ext's stringifyChunked spells it in, the same
+ * text. The pieces take no raw JSON, so an integer past the safe range, which `spell` writes in exponent notation,
+ * is refused by name there.
  */
-async function* stepLines(
+export function recordSpelling(record: JsonObject, spell: Spell = stringifyRecord): RecordSpelling {
+  try {
+    return { text: spell(record) };
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
+
+  const replacer = (_key: string, value: unknown): unknown => {
+    if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      throw new Error(
+        `the streaming writer spells a record past the engine's maximum string in pieces, and no piece holds the integer ${value}, past the safe range`,
+      );
+    }
+
+    return value;
+  };
+
+  return { pieces: stringifyChunked(record, { replacer }) };
+}
+
+/**
+ * One trajectory's step lines in pieces as they are spelled, each record held to the record rules as its spelled
+ * line (checkedLine) or, in pieces, as the record (checkedRecord), a summary of each kept on `steps`, the bytes
+ * counted on `staging`; the header given back when the steps end. The steps are drawn through `await using`, so a
+ * refusal mid-way returns the store's generator and what it holds open (a file) goes.
+ */
+async function* stepPieces(
   entry: StreamedTrajectory,
   steps: Step[],
+  staging: Staging,
+  spell: Spell,
 ): AsyncGenerator<string, Trajectory> {
   await using given = entry.steps;
+  const envelope = envelopeOf(entry);
   let next = await given.next();
   while (!next.done) {
-    yield `${spelledStep(entry, next.value, steps.length)}\n`;
+    withoutEventRange(entry, next.value, steps.length);
+    const record = stepRecord(envelope, next.value, steps.length);
+    staging.line += 1;
+    const spelling = recordSpelling(record, spell);
+    if ("text" in spelling) {
+      checkedLine(spelling.text, staging.line);
+      staging.bytes += Buffer.byteLength(spelling.text);
+      yield spelling.text;
+    } else {
+      checkedRecord(spelledShape(record) as JsonObject, staging.line);
+      for (const piece of spelling.pieces) {
+        staging.bytes += Buffer.byteLength(piece);
+        yield piece;
+      }
+    }
+    staging.bytes += 1;
+    yield "\n";
     steps.push(hydrationStep(next.value));
     next = await given.next();
   }
@@ -99,14 +169,25 @@ async function* stepLines(
   return next.value;
 }
 
-/** Every trajectory's step lines in order, each trajectory kept on `staging` as its steps end, the tail when the last does. */
-async function* stagedLines(stream: AtifStream, staging: Staging): AsyncGenerator<string> {
+/**
+ * Every trajectory's step lines in order, each trajectory kept on `staging` with its byte range as its steps end,
+ * the tail when the last does. Each trajectory's steps are delegated to (yield*), so a return from below (the
+ * staging write failed) reaches the steps and the store's generators go. `spell` is a test's stand-in for the
+ * engine's refusal to spell a record as one string.
+ */
+export async function* stagedPieces(
+  stream: AtifStream,
+  staging: Staging,
+  spell: Spell = stringifyRecord,
+): AsyncGenerator<string> {
   await using trajectories = stream.trajectories;
   let next = await trajectories.next();
   while (!next.done) {
     const steps: Step[] = [];
-    const trajectory = yield* stepLines(next.value, steps);
-    staging.trajectories.push({ entry: next.value, steps, trajectory });
+    const start = staging.bytes;
+    staging.line += 1;
+    const trajectory = yield* stepPieces(next.value, steps, staging, spell);
+    staging.trajectories.push({ entry: next.value, steps, trajectory, start, end: staging.bytes });
     next = await trajectories.next();
   }
 
@@ -133,40 +214,69 @@ function summaryDocument(
   return { meta: tail.meta, sessions: stream.sessions, trajectories, extensions: tail.extensions };
 }
 
-// The file's lines in their order: the meta, the sessions, each trajectory's record then its staged step lines
-// (as many as it kept summaries, read on from the one staged file), the extension records.
-async function* fileLinesOf(
+// The bytes of the staged file from `start` up to `end`, decoded as the UTF-8 this writer staged, in the stream's
+// pieces; nothing for an empty range.
+async function* rangePieces(file: string, start: number, end: number): AsyncGenerator<string> {
+  if (end <= start) return;
+
+  const decoder = new StringDecoder("utf8");
+  for await (const chunk of createReadStream(file, { start, end: end - 1 })) {
+    yield decoder.write(chunk as Buffer);
+  }
+  const last = decoder.end();
+  if (last.length > 0) yield last;
+}
+
+/** The document's header and extension lines, in file order around the staged steps. */
+interface Framing {
+  readonly head: readonly string[];
+  readonly trajectories: readonly { readonly line: string; readonly staged: StagedTrajectory }[];
+  readonly tail: readonly string[];
+}
+
+// The meta, the sessions, each trajectory's record, and the extension records, spelled as lines, and the staged
+// trajectories each beside its line.
+function framingOf(
   meta: JsonObject,
   declared: AtifTrajectory,
   staged: readonly StagedTrajectory[],
-  file: string,
-): AsyncGenerator<string> {
-  yield* framed([meta, ...declared.sessions.map(sessionRecord)], stringifyRecord);
-  await using lines = fileLines(file);
-  for (const [index, entry] of declared.trajectories.entries()) {
-    yield `${stringifyRecord(trajectoryRecord(entry))}\n`;
-    const count = staged[index]?.steps.length ?? 0;
-    for (let at = 0; at < count; at += 1) {
-      const line = await lines.next();
-      if (line.done) {
-        throw new Error(`the staged file ends before step ${at + 1} of trajectory ${index}`);
-      }
-      yield `${line.value}\n`;
-    }
-  }
-  yield* framed(declared.extensions.map(extensionRecord), stringifyRecord);
+): Framing {
+  return {
+    head: [...framed([meta, ...declared.sessions.map(sessionRecord)], stringifyRecord)],
+    trajectories: declared.trajectories.map((entry, index) => {
+      const own = staged[index];
+      if (own === undefined) throw new Error(`no staged steps for trajectory ${index}`);
+
+      return { line: `${stringifyRecord(trajectoryRecord(entry))}\n`, staged: own };
+    }),
+    tail: [...framed(declared.extensions.map(extensionRecord), stringifyRecord)],
+  };
 }
 
-// Every line through the writer's check in file order, before any byte leaves; the byte count sizes tar's document
-// entry.
-async function checkedLines(lines: () => AsyncGenerator<string>): Promise<number> {
+// The document check, before any byte leaves: every record goes through the writer's check in file order as the
+// writer spells it, so a spelling the reader refuses (an integer summed past the safe range, in exponent notation)
+// is refused here as the whole writer refuses it. The headers and extensions go as their lines; each step goes as
+// its summary spelled, which carries what the rules over the whole document read of the step and no payload
+// (hydrationStep). The record check is the step's own line's, met as it was staged (stepPieces). The byte count
+// sizes tar's document entry.
+function checkedFraming(framing: Framing): number {
   try {
     const check = writeCheck();
     let byteLength = 0;
-    for await (const line of lines()) {
+    const take = (line: string): void => {
       byteLength += Buffer.byteLength(line);
       check.take(line.slice(0, -1));
+    };
+    for (const line of framing.head) take(line);
+    for (const { line, staged } of framing.trajectories) {
+      take(line);
+      const envelope = envelopeOf(staged.entry);
+      staged.steps.forEach((summary, at) => {
+        check.take(stringifyRecord(stepRecord(envelope, summary, at)));
+      });
+      byteLength += staged.end - staged.start;
     }
+    for (const line of framing.tail) take(line);
     check.finish();
 
     return byteLength;
@@ -175,25 +285,47 @@ async function checkedLines(lines: () => AsyncGenerator<string>): Promise<number
   }
 }
 
+// The file's text in pieces in their order: the meta and session lines, each trajectory's record then its staged
+// step bytes as they lie, the extension lines.
+async function* documentPieces(framing: Framing, file: string): AsyncGenerator<string> {
+  yield* framing.head;
+  for (const { line, staged } of framing.trajectories) {
+    yield line;
+    yield* rangePieces(file, staged.start, staged.end);
+  }
+  yield* framing.tail;
+}
+
 /**
- * Stages `stream` under `root`: every trajectory's steps to one file in order, the headers hydrated when the stream
- * ends, and every line of the document checked. The text given back reads the staged file again on each iteration,
- * so the root lives while it is read.
+ * Stages `stream` under `root`: every trajectory's steps to one file in order, each record held to the record
+ * rules at its line as it is spelled, the headers hydrated when the stream ends, and the document's records
+ * checked in file order. The text given back reads the staged file again on each iteration, so the root lives
+ * while it is read.
  *
  * @throws {AtifError} the document would not read back as valid ATIF; the rule and the offending line are named
  */
 async function staged(root: string, stream: AtifStream): Promise<StagedDocument> {
   const file = join(root, STAGED_FILE);
-  const staging: Staging = { trajectories: [], tail: undefined };
-  await pipeline(Readable.from(chunked(stagedLines(stream, staging))), createWriteStream(file));
+  const staging: Staging = {
+    trajectories: [],
+    bytes: 0,
+    line: 1 + stream.sessions.length,
+    tail: undefined,
+  };
+  try {
+    await pipeline(Readable.from(chunked(stagedPieces(stream, staging))), createWriteStream(file));
+  } catch (error) {
+    return refusedForWrite(error);
+  }
   const { tail, trajectories } = staging;
   if (tail === undefined) throw new Error("the stream ended without its tail");
 
   const { meta, declared } = declaredOf(hydrate(summaryDocument(stream, trajectories, tail)));
-  const lines = () => fileLinesOf(meta, declared, trajectories, file);
-  const byteLength = await checkedLines(lines);
+  const framing = framingOf(meta, declared, trajectories);
+  const byteLength = checkedFraming(framing);
+  const pieces = () => documentPieces(framing, file);
 
-  return { byteLength, lines, blobs: tail.blobs, [Symbol.asyncIterator]: () => chunked(lines()) };
+  return { byteLength, pieces, blobs: tail.blobs, [Symbol.asyncIterator]: () => chunked(pieces()) };
 }
 
 /**
@@ -215,9 +347,10 @@ export async function writeAtifStream(path: string, stream: AtifStream): Promise
 }
 
 /**
- * The bytes of `stream` as an ATIF v2 file, the NDJSON text one line per chunk or, with `archive`, the .atif.tar.zst
- * holding the blobs too, given once the whole document is staged and checked; the text carries no blob. The temp
- * root the steps pass through lives until the bytes are consumed or the iteration returns early.
+ * The bytes of `stream` as an ATIF v2 file, the NDJSON text in pieces of UTF-8 cut where the staged file's reads
+ * fall (a piece may hold several lines, a line may span pieces) or, with `archive`, the .atif.tar.zst holding the
+ * blobs too, given once the whole document is staged and checked; the text carries no blob. The temp root the steps
+ * pass through lives until the bytes are consumed or the iteration returns early.
  *
  * @throws {AtifError} the document would not read back as valid ATIF, or, for the archive, a blob does not hash to
  *   its digest; thrown before anything is given back
@@ -229,5 +362,5 @@ export async function* serializeAtifStream(
   using root = tempRoot("verbatim-atif-");
   const document = await staged(root.path, stream);
 
-  yield* archive ? writeArchive(document, document.blobs) : utf8Lines(document.lines());
+  yield* archive ? writeArchive(document, document.blobs) : utf8Lines(document.pieces());
 }

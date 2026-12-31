@@ -48,6 +48,19 @@ const V8_MAX_STRING_LENGTH = 0x1fffffe8;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";
 const WRITE_SESSION_ID = "44444444-4444-4444-8444-444444444444";
 const LONG_LINE_SESSION_ID = "55555555-5555-4555-8555-555555555556";
+const WIDE_STEP_SESSION_ID = "55555555-5555-4555-8555-555555555557";
+// The side rows a response carries on its record: each a file-history snapshot holding SNAPSHOT_BYTES of text,
+// SNAPSHOT_ROWS of them past the cap together, SNAPSHOT_CONTROL_ROWS well under it.
+const SNAPSHOT_BYTES = 2 * 1024 * 1024;
+const SNAPSHOT_ROWS = Math.floor(V8_MAX_STRING_LENGTH / SNAPSHOT_BYTES) + 2;
+const SNAPSHOT_CONTROL_ROWS = 3;
+// The whole writer's bytes for a session read whole, written by the source under node.
+const WHOLE_WRITE = `
+  const { readSession } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/harnesses/claude-code/session/read.ts"))});
+  const { writeAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/write.ts"))});
+  const document = await readSession(process.argv[1]);
+  await writeAtifFile(process.argv[2], document.trajectory, document.blobs);
+`;
 // The pieces of the one line past the cap: 1 MiB of text each, one more than the cap holds.
 const LONG_LINE_PIECE = 1024 * 1024;
 const LONG_LINE_PIECES = Math.floor(V8_MAX_STRING_LENGTH / LONG_LINE_PIECE) + 1;
@@ -195,6 +208,52 @@ function* longLinePieces(): Generator<string> {
   const piece = "x".repeat(LONG_LINE_PIECE);
   for (let index = 0; index < LONG_LINE_PIECES; index += 1) yield piece;
   yield `"${tail}\n`;
+}
+
+// A session whose one response carries `snapshots` side rows of SNAPSHOT_BYTES each on its record: the user row,
+// the snapshot rows, then the response, each line under the cap, the response's step record past it when the rows
+// sum past it.
+function* wideStepLines(sessionId: string, snapshots: number): Generator<string> {
+  const user = { ...USER_ROW, sessionId };
+  yield `${JSON.stringify(user)}\n`;
+  const text = "x".repeat(SNAPSHOT_BYTES);
+  for (let index = 0; index < snapshots; index += 1) {
+    yield `${JSON.stringify({
+      type: "file-history-snapshot",
+      messageId: user.uuid,
+      snapshot: {
+        messageId: user.uuid,
+        trackedFileBackups: {
+          [`/w/file-${index}`]: {
+            backupFileName: `${index}@v1`,
+            backupTime: "2026-03-04T09:00:00.500Z",
+            version: 1,
+            content: text,
+          },
+        },
+        timestamp: "2026-03-04T09:00:00.500Z",
+      },
+      isSnapshotUpdate: false,
+    })}\n`;
+  }
+  yield `${JSON.stringify({
+    ...user,
+    parentUuid: user.uuid,
+    uuid: "00000000-0000-4000-8000-000000000002",
+    timestamp: "2026-03-04T09:00:01.000Z",
+    type: "assistant",
+    requestId: "req_1",
+    message: {
+      id: "msg_1",
+      type: "message",
+      role: "assistant",
+      model: "example-model",
+      content: [{ type: "text", text: "done" }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 10, output_tokens: 5 },
+    },
+  })}\n`;
 }
 
 // The write's lines: RETAINED_ROWS user rows chained by uuid, each carrying RETAINED_BYTES of text the reader keeps.
@@ -387,6 +446,74 @@ test(
     expect(read.stderr).not.toContain("Invalid string length");
 
     rmSync(home, { recursive: true, force: true });
+  },
+  CAP,
+);
+
+// A step whose rows sum past the engine's maximum string (hundreds of snapshot side rows on one response's record)
+// stopped the staged writer in JSON.stringify; the record is spelled in pieces and the file writes, its step line
+// past what one string holds, which this reader refuses by number on the way back. The control under the cap is the
+// whole writer's bytes.
+test(
+  "the built CLI under node writes a session whose one step's rows sum past the engine's maximum string length, the step's line refused by number on the way back, and matches the whole writer under the cap",
+  async () => {
+    const home = join(scratch.path, "wide-step-home");
+    const control = join(scratch.path, "wide-step-control-home");
+    const cli = join(scratch.path, "wide-step-control.atif.jsonl");
+    const whole = join(scratch.path, "wide-step-whole.atif.jsonl");
+    const out = join(scratch.path, "wide-step.atif.jsonl");
+    try {
+      const controlPath = await plantSession(
+        control,
+        WORKSPACE,
+        WIDE_STEP_SESSION_ID,
+        wideStepLines(WIDE_STEP_SESSION_ID, SNAPSHOT_CONTROL_ROWS),
+      );
+      const read = node([
+        join(dist, "cli.js"),
+        "from",
+        "claude-code",
+        "--home",
+        control,
+        "--id",
+        WIDE_STEP_SESSION_ID,
+        "--out",
+        cli,
+      ]);
+      expect([read.stderr, read.code, read.stdout]).toEqual(["", 0, `${cli}\n`]);
+      const written = node(["--input-type=module", "-e", WHOLE_WRITE, controlPath, whole]);
+      expect([written.stderr, written.code]).toEqual(["", 0]);
+      expect(readFileSync(cli).equals(readFileSync(whole))).toBe(true);
+
+      const path = await plantSession(
+        home,
+        WORKSPACE,
+        WIDE_STEP_SESSION_ID,
+        wideStepLines(WIDE_STEP_SESSION_ID, SNAPSHOT_ROWS),
+      );
+      expect(statSync(path).size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
+      const wide = node([
+        join(dist, "cli.js"),
+        "from",
+        "claude-code",
+        "--home",
+        home,
+        "--id",
+        WIDE_STEP_SESSION_ID,
+        "--out",
+        out,
+      ]);
+      expect([wide.stderr, wide.code, wide.stdout]).toEqual(["", 0, `${out}\n`]);
+      expect(statSync(out).size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
+      const back = node(["--input-type=module", "-e", STEP_COUNTS, out]);
+      expect(back.code).toBe(1);
+      expect(back.stderr).toContain("line 5:");
+      expect(back.stderr).toContain("invalid-document-framing");
+    } finally {
+      for (const target of [home, control, cli, whole, out]) {
+        rmSync(target, { recursive: true, force: true });
+      }
+    }
   },
   CAP,
 );
