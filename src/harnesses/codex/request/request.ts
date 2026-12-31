@@ -1057,6 +1057,7 @@ function checkedDelta(
     world.top_level_tools,
     stored?.top_level_tools,
     new Set(Object.keys(stringMap(world.tools) ?? {})),
+    from.configured.features.incrementalExecTools,
   );
 
   return { ...deltaBlocks(stored, from), catalog };

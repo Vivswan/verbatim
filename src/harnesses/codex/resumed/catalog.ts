@@ -1,8 +1,8 @@
 // The Responses Lite tool catalog an incremental window compares on resume, and what Codex sends when it moved:
-// the declared tools by their hashes (`top_level_tools`) and the deferred namespaces listing (`tools`). Each
-// rule here is a port of the section's `render_diff` at rust-v0.180.0, `context/world_state/top_level_tools.rs`
-// and `context/world_state/tools.rs`, with the granular exec mode's update and removal fragments and the names-only
-// listing left out, each refused by name, and each rendered text measured in the fence on the probe's own rollout
+// the declared tools by their hashes (`top_level_tools`), the exec catalog's entries under the granular exec mode,
+// and the deferred namespaces listing (`tools`). Each rule here is a port of the section's `render_diff` at
+// rust-v0.180.0, `context/world_state/top_level_tools.rs` and `context/world_state/tools.rs`, with the names-only
+// listing left out and refused by name, and each rendered text measured in the fence on the probe's own rollout
 // with its stored world edited.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -27,12 +27,26 @@ const NAMESPACE_INSTRUCTIONS_PREFIX = "Updated instructions for the {name} names
 const NAMESPACE_INSTRUCTIONS_CLEARED =
   "The {name} namespace no longer has additional instructions.";
 const NAME_SLOT = "{name}";
+const EXEC_UPDATE_HINT =
+  "Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier version in full. Unlisted tools keep their latest definitions and `tools` methods.";
+const EXEC_REMOVED_HEADER =
+  "Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.";
 
 // The namespace Codex's own function tools declare under (`DEFAULT_FUNCTION_NAMESPACE`), which the deferred
 // namespaces listing never names (`deferred_tool_namespaces` skips it), and Code Mode's exec tool in it.
 const DEFAULT_NAMESPACE = "functions";
 const EXEC_TOOL = "exec";
 const EXEC_KEY = `${DEFAULT_NAMESPACE}.${EXEC_TOOL}`;
+const EXEC_UPDATE_NAMESPACE = `## Namespace: ${DEFAULT_NAMESPACE}\n`;
+
+// The exec catalog's entries as the exec declaration's description holds them (`build_exec_tool_description_and_definitions`
+// in `code-mode-protocol/src/description.rs`): a block opening after a blank line on a tool's heading, whose first
+// backticked name is the entry's identifier, or on a namespace's, whose first line names the namespace.
+const ENTRY_OPENING = /(?<=^|\n\n)(?=## |### `)/g;
+const TOOL_HEADING = /^### `([^`]+)`/;
+const NAMESPACE_HEADING = "## ";
+const TOOL_ENTRY_PREFIX = "Tool: tools.";
+const NAMESPACE_ENTRY_PREFIX = "Namespace instructions: ";
 
 // The deferred namespaces listing (`tools.rs`): its tags, its group labels, and the byte cap of the rendered block.
 const LISTING_OPEN = "<tools>";
@@ -56,8 +70,8 @@ const NAMES_ONLY_MARKERS = [
 /**
  * One update of the declared tools, placed as Codex places it (`Placement` in `context/world_state/mod.rs`): the
  * hint and the declaration are items of their own at the front, the namespace instructions a block that joins
- * the developer run, the removal notice a message of its own. The declaration update carries the live
- * declaration it takes its keys from.
+ * the developer run, the removal notice, the exec update and the exec removal each a message of its own. The
+ * declaration update carries the live declaration it takes its keys from.
  */
 export type CatalogUpdate =
   | { readonly kind: "tools_update_hint"; readonly text: string }
@@ -67,7 +81,9 @@ export type CatalogUpdate =
       readonly tools: readonly JsonObject[];
     }
   | { readonly kind: "namespace_instructions"; readonly text: string }
-  | { readonly kind: "tools_removed"; readonly text: string };
+  | { readonly kind: "tools_removed"; readonly text: string }
+  | { readonly kind: "exec_update"; readonly text: string }
+  | { readonly kind: "exec_removed"; readonly text: string };
 
 /** The kinds of the catalog's text updates, the ones a block carries. */
 export type CatalogBlockKind = Exclude<CatalogUpdate["kind"], "additional_tools">;
@@ -89,6 +105,8 @@ type StoredSnapshot =
       readonly exec: ReadonlyMap<string, string>;
       readonly execHelpers: string | undefined;
     };
+
+type ExecSnapshot = Extract<StoredSnapshot, { kind: "exec" }>;
 
 // A namespace or a built-in is named by its `name`, a built-in without one by its `type`
 // (`definition_name` in `top_level_tools.rs`).
@@ -226,7 +244,7 @@ function headerInstructions(definition: JsonObject, name: string): string {
 // The changed declarations and the namespace instruction updates (`render_declaration_updates`): a namespace
 // with only its changed members, a built-in whole, and for a namespace whose header alone changed the
 // instructions text; a namespace declared anew carries every member, since none was recorded. Against a known
-// catalog the granular exec mode leaves the exec member to `execUpdate` (`managed`).
+// catalog the granular exec mode leaves the exec member to `execUpdates` (`managed`).
 function declarationUpdates(
   declaration: JsonObject,
   tools: readonly JsonObject[],
@@ -302,43 +320,95 @@ function declaresExec(tools: readonly JsonObject[]): boolean {
   return execDeclaration(tools) !== undefined;
 }
 
-// What the granular exec mode draws for exec against a known catalog (`append_exec_updates`). A flat stored
+// The exec catalog's entries in catalog order, each under the key Codex records it by: a block runs from its
+// heading to the blank line before the next.
+function execEntries(description: string): [key: string, text: string][] {
+  const openings = [...description.matchAll(ENTRY_OPENING)].map((match) => match.index);
+
+  return openings.map((start, index) => {
+    const next = openings[index + 1];
+    const text = description.slice(start, next === undefined ? undefined : next - 2);
+    const tool = TOOL_HEADING.exec(text);
+    if (tool !== null) return [`${TOOL_ENTRY_PREFIX}${tool[1]}`, text];
+
+    const newline = text.indexOf("\n");
+    const name = text.slice(NAMESPACE_HEADING.length, newline < 0 ? undefined : newline);
+
+    return [`${NAMESPACE_ENTRY_PREFIX}${name}`, text];
+  });
+}
+
+// The exec member's description, which the exec declaration holds as its one member.
+function execDescription(exec: JsonObject): string {
+  const [member] = Array.isArray(exec.tools) ? exec.tools : [];
+
+  return isJsonObject(member) && typeof member.description === "string" ? member.description : "";
+}
+
+// Every entry the split finds must hash to the one the profile's own world recorded under its key, and none
+// beyond them: the split is proven on this very catalog, or the composition stops.
+function heldEntries(
+  exec: JsonObject,
+  recorded: ReadonlyMap<string, string>,
+): [key: string, text: string][] {
+  const entries = execEntries(execDescription(exec));
+  const hashes = new Map(entries.map(([key, text]) => [key, declarationHash(text)]));
+  if (!isDeepStrictEqual(hashes, new Map(recorded))) {
+    throw new Error(
+      "the derivation's split of the profile's exec declaration into catalog entries does not hash to the ones its world state recorded, so the port of Codex's exec catalog does not hold for this profile; use --live",
+    );
+  }
+
+  return entries;
+}
+
+// What the granular exec mode draws against a stored `WithExec` snapshot (`append_exec_updates`, measured at
+// 0.180.0 on the probe's rollout with its stored world edited): moved helper signatures the exec declaration as
+// an item of its own; else a changed or added entry the exec update, the entries' texts in catalog order under
+// the hint and the namespace line; then a gone entry the removal fragment, the keys in byte order.
+function granularUpdates(
+  declaration: JsonObject,
+  exec: JsonObject,
+  previous: ExecSnapshot,
+  recorded: ExecSnapshot,
+): CatalogUpdate[] {
+  const updates: CatalogUpdate[] = [];
+  const moved = [...recorded.exec].some(([key, hash]) => previous.exec.get(key) !== hash);
+  if (previous.execHelpers !== recorded.execHelpers) {
+    updates.push({ kind: "additional_tools", declaration, tools: [exec] });
+  } else if (moved) {
+    const texts = heldEntries(exec, recorded.exec)
+      .filter(([key]) => previous.exec.get(key) !== recorded.exec.get(key))
+      .map(([, text]) => text);
+    updates.push({
+      kind: "exec_update",
+      text: `${EXEC_UPDATE_HINT}\n\n${EXEC_UPDATE_NAMESPACE}${texts.join("\n\n")}`,
+    });
+  }
+
+  const gone = [...previous.exec.keys()].filter((key) => !recorded.exec.has(key)).sort(byUtf8Bytes);
+  if (gone.length > 0) {
+    updates.push({ kind: "exec_removed", text: `${EXEC_REMOVED_HEADER}\n- ${gone.join("\n- ")}` });
+  }
+
+  return updates;
+}
+
+// What the granular exec mode draws for exec against a known catalog (`append_exec_updates`): a flat stored
 // snapshot draws nothing while its exec hash stands and the exec declaration as an item of its own, after the
 // removal notice, where it moved (measured at 0.180.0: the field's shape, a moved exec beside withdrawn keys and
-// beside a moved member); a `WithExec` snapshot equal to the profile's in entries and helper signatures draws
-// nothing, one whose helper signatures moved the same item (the source alone). A changed or added entry draws
-// its definitions (`render_exec_update`), which the profile holds as hashes alone, and a gone entry the removal
-// fragment (`RemovedExecDefinitions`), neither measured, so each refuses by name.
-function execUpdate(
+// beside a moved member); a `WithExec` snapshot draws the granular updates.
+function execUpdates(
   declaration: JsonObject,
   exec: JsonObject,
   current: ReadonlyMap<string, string>,
   previous: StoredSnapshot,
-  recorded: Extract<StoredSnapshot, { kind: "exec" }>,
-): CatalogUpdate | undefined {
-  const item: CatalogUpdate = { kind: "additional_tools", declaration, tools: [exec] };
-  if (previous.kind === "flat") {
-    return previous.tools.get(EXEC_KEY) === current.get(EXEC_KEY) ? undefined : item;
-  }
+  recorded: ExecSnapshot,
+): CatalogUpdate[] {
+  if (previous.kind === "exec") return granularUpdates(declaration, exec, previous, recorded);
+  if (previous.tools.get(EXEC_KEY) === current.get(EXEC_KEY)) return [];
 
-  const gone = [...previous.exec.keys()].filter((key) => !recorded.exec.has(key));
-  if (gone.length > 0) {
-    throw new Error(
-      `the stored world's exec catalog lists ${gone.join(", ")}, which the current one lacks; Codex then sends the removal fragment (RemovedExecDefinitions in top_level_tools.rs), which no probe has measured, so use --live`,
-    );
-  }
-  if (previous.execHelpers !== recorded.execHelpers) return item;
-
-  const moved = [...recorded.exec]
-    .filter(([key, hash]) => previous.exec.get(key) !== hash)
-    .map(([key]) => key);
-  if (moved.length > 0) {
-    throw new Error(
-      `the exec catalog's entries ${moved.join(", ")} differ from the stored world's; Codex then sends their definitions (render_exec_update), which the profile holds as hashes alone, so use --live`,
-    );
-  }
-
-  return undefined;
+  return [{ kind: "additional_tools", declaration, tools: [exec] }];
 }
 
 // The spec types Codex's router sees as a plain tool (`ToolSpec::Function`, `ToolSpec::Freeform`).
@@ -425,37 +495,51 @@ function removalNotice(
  * What Codex sends for the declared tools at a turn of an incremental window (`TopLevelToolsState::render_diff`):
  * nothing while the stored snapshot matches the profile's `declaration` item and exec catalog; the whole
  * declaration anew where the stored world keeps none it can read; else the hint, the changed declarations, the
- * namespace instructions, the removal notice, and the exec declaration last, each only where it has content.
+ * namespace instructions, the removal notice, and the exec catalog's updates last, each only where it has content.
  *
  * @param recorded - the profile's own `top_level_tools` state, which must hash the declaration the same
  * @param deferred - the profile's deferred namespaces, whose tools the router routes instead of withdrawing
- * @throws {Error} the hash port fails, the profile predates the exec mode, an exec entry moved or went, a built-in changed, or a withdrawal may take a deferred route
+ * @param granular - whether the home keeps the granular exec mode on (`features.incremental_exec_tools`); off, the exec member is compared like any other and no exec update is drawn
+ * @throws {Error} the hash port fails, the profile predates the exec mode, the exec entries' split does not hash, a built-in changed, or a withdrawal may take a deferred route
  */
 export function catalogUpdates(
   declaration: JsonObject,
   recorded: JsonValue | undefined,
   stored: JsonValue | undefined,
   deferred: ReadonlySet<string>,
+  granular: boolean,
 ): CatalogUpdate[] {
   const tools = Array.isArray(declaration.tools) ? declaration.tools.filter(isJsonObject) : [];
   const current = declaredHashes(tools);
   const exec = execDeclaration(tools);
   const profile = checkedCurrent(current, recorded, exec);
   const previous = storedSnapshot(stored);
-  const managed = previous !== undefined && exec !== undefined && profile.kind === "exec";
-  const updates = declarationUpdates(declaration, tools, current, previous?.tools, managed);
+  // Only an advertised exec under the switch, against a known catalog, gets granular updates (`exec_definitions`).
+  const granularExec =
+    granular && previous !== undefined && exec !== undefined && profile.kind === "exec"
+      ? { exec, profile, previous }
+      : undefined;
+  const updates = declarationUpdates(
+    declaration,
+    tools,
+    current,
+    previous?.tools,
+    granularExec !== undefined,
+  );
   if (previous === undefined) return updates;
 
   const notice = removalNotice(current, previous.tools, routedNamespaces(tools, deferred));
-  const granular =
-    managed && profile.kind === "exec"
-      ? execUpdate(declaration, exec, current, previous, profile)
-      : undefined;
-  const ordered = [
-    ...updates,
-    ...(notice === undefined ? [] : [notice]),
-    ...(granular === undefined ? [] : [granular]),
-  ];
+  const execCatalog =
+    granularExec === undefined
+      ? []
+      : execUpdates(
+          declaration,
+          granularExec.exec,
+          current,
+          granularExec.previous,
+          granularExec.profile,
+        );
+  const ordered = [...updates, ...(notice === undefined ? [] : [notice]), ...execCatalog];
   const declaring = ordered.findIndex(
     (update) =>
       update.kind === "additional_tools" &&

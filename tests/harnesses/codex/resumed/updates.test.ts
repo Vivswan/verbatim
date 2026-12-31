@@ -68,7 +68,7 @@ test("an item closes the run before it, a standalone block stands alone, mergeab
   expect(mergeUpdates([])).toEqual([]);
 });
 
-test("the hint and the notice stand alone, the namespace instructions join the developer run, the declaration update is an item under a fresh at_ id, and the built-in provider's shape refuses them whole", () => {
+test("the hint, the notice and the exec fragments stand alone, the namespace instructions join the developer run, the declaration update is an item under a fresh at_ id, and the built-in provider's shape refuses them whole", () => {
   const declaration = {
     type: "additional_tools",
     id: "at_old",
@@ -85,12 +85,14 @@ test("the hint and the notice stand alone, the namespace instructions join the d
       },
       { kind: "namespace_instructions", text: "instructions" },
       { kind: "tools_removed", text: "removed" },
+      { kind: "exec_update", text: "exec update" },
+      { kind: "exec_removed", text: "exec removed" },
     ],
     MINTED,
   );
 
   // Merged with a developer block behind them: the hint alone, the declaration an item, the instructions sharing
-  // the run with the block that follows, the notice alone before it.
+  // the run with the block that follows, the notice and the two exec fragments each alone before it.
   const trailing = mergeable("developer", "skills");
   expect(
     mergeUpdates([...placed, trailing]).map((run) =>
@@ -101,6 +103,8 @@ test("the hint and the notice stand alone, the namespace instructions join the d
     "item",
     "namespace_instructions",
     "tools_removed",
+    "exec_update",
+    "exec_removed",
     "skills_instructions",
   ]);
   expect(

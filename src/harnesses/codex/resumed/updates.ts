@@ -54,12 +54,15 @@ const HIDDEN_SELECTED_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Skills update\nS
 
 const NO_SELECTED_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Skills update\nNo selected-environment skills are currently available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 
-// Where each of the catalog's text updates goes (`top_level_tools.rs`): the hint a prefix item and the notice a
-// standalone fragment, each a message of its own; the namespace instructions a mergeable developer fragment.
+// Where each of the catalog's text updates goes (`top_level_tools.rs`): the hint a prefix item and the notice, the
+// exec update and the exec removal standalone fragments, each a message of its own; the namespace instructions a
+// mergeable developer fragment.
 const CATALOG_PLACEMENTS = {
   tools_update_hint: "standalone",
   tools_removed: "standalone",
   namespace_instructions: "mergeable",
+  exec_update: "standalone",
+  exec_removed: "standalone",
 } as const;
 
 /** One block Codex injects at a turn: its text and its kind, a harness block's, the tool catalog's, the command sessions', or the model switch's. */

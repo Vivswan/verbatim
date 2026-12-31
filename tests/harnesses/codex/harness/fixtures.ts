@@ -74,6 +74,7 @@ export const ROLLOUTS = [
   "two-answers.jsonl",
   "two-messages.jsonl",
   "lite.jsonl",
+  "exec-update.jsonl",
   "legacy.jsonl",
   "openai.jsonl",
   "local-shell.jsonl",

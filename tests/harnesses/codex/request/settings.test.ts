@@ -743,7 +743,7 @@ test("the feature switches shape the effort update, the passthrough kinds, strea
   await withPlacement(
     {
       "home/config.toml":
-        'model_reasoning_summary = "detailed"\n[features]\nreasoning_effort_override = false\ncontent_item_kinds = false\nconcurrent_reasoning_summaries = false\noutput_token_replay = true\n',
+        'model_reasoning_summary = "detailed"\n[features]\nreasoning_effort_override = false\ncontent_item_kinds = false\nconcurrent_reasoning_summaries = false\noutput_token_replay = true\nincremental_exec_tools = false\n',
     },
     (laid) => {
       const request = derive(laid.home, PROFILE, plain);

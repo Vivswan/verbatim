@@ -95,7 +95,7 @@ const LITE_BASE_TEXT = "You are an example lite agent.";
 // A legacy window's prefix ids under the fresh thread (`id_by_content` in codex-rs/thread-context-ids): the v5
 // UUID of the tools declaration's JSON, and of the base text, each under the v5 UUID of the thread id in the OID
 // namespace.
-const LEGACY_TOOLS_ID = "at_b7fbac3c-5c61-567d-98b0-09549110f684";
+const LEGACY_TOOLS_ID = "at_1e264177-5343-5a7a-a50a-b97f6850452f";
 const LEGACY_BASE_ID = "msg_ec00e1ff-5b98-5846-8c25-09ccc0de4bbe";
 const TOOLS_BLOCK =
   "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>";

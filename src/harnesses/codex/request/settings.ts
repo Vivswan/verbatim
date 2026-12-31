@@ -654,6 +654,9 @@ export interface FeatureSwitches {
 
   /** `output_token_replay`: `output.encrypted_content` among `include`, under the built-in provider. */
   readonly tokenReplay: boolean;
+
+  /** `incremental_exec_tools`: the granular exec mode, under which an incremental window compares the stored exec catalog and draws its updates; off, the exec member compares like any other. */
+  readonly incrementalExecTools: boolean;
 }
 
 /** One switch's key in the table and its default (`features/src/lib.rs`). */
@@ -667,6 +670,7 @@ const SWITCH_KEYS: Readonly<Record<keyof FeatureSwitches, SwitchKey>> = {
   itemKinds: { key: "content_item_kinds", defaultOn: true },
   concurrentSummaries: { key: "concurrent_reasoning_summaries", defaultOn: true },
   tokenReplay: { key: "output_token_replay", defaultOn: false },
+  incrementalExecTools: { key: "incremental_exec_tools", defaultOn: true },
 };
 
 // The switches measured to move nothing the derivation renders: `fast_mode` gates the `priority` tier alone,

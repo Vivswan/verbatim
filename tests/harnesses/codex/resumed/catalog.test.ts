@@ -5,6 +5,7 @@
 // declaration is recorded under (`WorldStateHash::from_json`), the deferred namespaces listing a later turn
 // carries, and the shapes no probe measured, each refused by name.
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { apply as applyMergePatch } from "json-merge-patch";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
@@ -17,7 +18,7 @@ import type { Placement, SessionDocument } from "../../../../src/harnesses/contr
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { planted, without } from "../../census/record-contract.ts";
-import { PROFILE, readFixtureDocument } from "../harness/fixtures.ts";
+import { FIXTURES, linesOf, PROFILE, readFixtureDocument } from "../harness/fixtures.ts";
 import {
   FRESH_THREAD,
   fresh,
@@ -34,6 +35,17 @@ import {
 } from "../request/helpers.ts";
 
 const HASH = (letter: string): string => letter.repeat(40);
+
+// The wording measured on the wire for the granular exec mode's fragments (`incremental_tools.rs`).
+const EXEC_UPDATE_HINT =
+  "Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier version in full. Unlisted tools keep their latest definitions and `tools` methods.";
+const EXEC_REMOVED_HEADER =
+  "Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.";
+const WRITE_STDIN = "Tool: tools.write_stdin";
+const SLEEP = "Tool: tools.clock__sleep";
+const CLOCK = "Namespace instructions: clock";
+const GONE = "Tool: tools.gone_tool";
+const EXEC_STATE = ["exemplars", "world_state", "payload", "state", "top_level_tools"];
 
 // The wording measured on the wire, as `prompts/src/model_messages/incremental_tools.rs` bundles it.
 const HINT =
@@ -60,6 +72,37 @@ function declarationOf(profile: typeof PROFILE_LITE): JsonObject[] {
   return input[0]?.tools as JsonObject[];
 }
 
+/** The lite profile's own `WithExec` snapshot. */
+function recordedExec(): {
+  tools: Record<string, string>;
+  exec: Record<string, string>;
+  exec_helpers: string;
+} {
+  return structuredClone(getInUnsafe(PROFILE_LITE, EXEC_STATE)) as ReturnType<typeof recordedExec>;
+}
+
+/** The exec catalog entry opening on `heading` in the lite profile's exec declaration, to the blank line before the next heading. */
+function entryOf(heading: string): string {
+  const [functions] = declarationOf(PROFILE_LITE) as [JsonObject];
+  const [exec] = functions.tools as [JsonObject];
+  const description = exec.description as string;
+  const start = description.indexOf(heading);
+  const end = description.indexOf("\n\n##", start + 1);
+
+  return description.slice(start, end < 0 ? undefined : end);
+}
+
+const execUpdate = (...entries: string[]): unknown[] => [
+  "developer",
+  "msg_v7",
+  `${EXEC_UPDATE_HINT}\n\n## Namespace: functions\n${entries.join("\n\n")}`,
+];
+const execRemoved = (...keys: string[]): unknown[] => [
+  "developer",
+  "msg_v7",
+  `${EXEC_REMOVED_HEADER}\n- ${keys.join("\n- ")}`,
+];
+
 /** The document's stored catalog with `edits` merge-patched over it, a null removing a key. */
 function withCatalog(
   document: SessionDocument,
@@ -71,13 +114,13 @@ function withCatalog(
   return planted(document, path, applyMergePatch(catalog, edits));
 }
 
-function derive(document: SessionDocument) {
-  return deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+function derive(document: SessionDocument, placement: Placement = PLACEMENT) {
+  return deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, placement, RECORDED);
 }
 
 /** The items behind the last history item, each as its type, role, id prefix, and texts or declared tools. */
-function tail(document: SessionDocument): unknown[] {
-  const request = derive(document);
+function tail(document: SessionDocument, placement: Placement = PLACEMENT): unknown[] {
+  const request = derive(document, placement);
   const input = inputOf(request);
   const history = input.findLastIndex((item) => item.role === "assistant");
 
@@ -140,64 +183,61 @@ test("the field's catalog shape draws the removal notice, the hint, the changed 
   ]);
 });
 
-// The granular exec mode (`incremental_exec_tools`, on by default since 0.180.0; `append_exec_updates` in
-// `top_level_tools.rs`): a stored `WithExec` snapshot equal to the profile's draws nothing; moved helper signatures
-// draw the exec declaration alone; a changed, added or gone exec entry refuses, its fragment unmeasured; a flat
-// stored snapshot whose exec hash moved draws the exec item after the notice and after a moved member's
-// declaration (measured at 0.180.0: the field's shape, a moved exec with withdrawn keys, a moved wait with them);
-// a profile recording the flat map while declaring exec predates the pin.
-test("under the granular exec mode a matching exec catalog draws nothing, moved helpers the exec item, a moved or gone entry a refusal, and a flat snapshot's moved exec the item last", async () => {
+// The granular exec mode's rules (`incremental_exec_tools`, on by default since 0.180.0; `append_exec_updates` in
+// `top_level_tools.rs`), each measured at 0.180.0 on the probe's rollout with its stored world edited: the
+// fragments' wording is the bundled one (`incremental_tools.rs`), an entry's text the exec declaration's own block,
+// the entries in catalog order, the gone keys in byte order, each fragment a message of its own after the notice;
+// the exec declaration is frozen while its entries update; a flat stored snapshot whose exec hash moved draws the
+// exec item after the notice and after a moved member's declaration; a profile recording the flat map while
+// declaring exec predates the pin.
+test("under the granular exec mode a matching catalog draws nothing, a moved or added entry the exec update in catalog order, moved helpers the exec item, a gone entry the removal fragment last, a flat snapshot's moved exec the item last", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const [functions] = declarationOf(PROFILE_LITE) as [JsonObject];
   const [exec, wait] = functions.tools as [JsonObject, JsonObject];
-  const recorded = structuredClone(
-    getInUnsafe(PROFILE_LITE, [
-      "exemplars",
-      "world_state",
-      "payload",
-      "state",
-      "top_level_tools",
-    ]) as {
-      tools: Record<string, string>;
-      exec: Record<string, string>;
-      exec_helpers: string;
-    },
-  );
+  const recorded = recordedExec();
   const stored = (snapshot: JsonValue): SessionDocument =>
     planted(document, [...state, "top_level_tools"], snapshot);
+  const withExec = (
+    entries: Record<string, string>,
+    helpers: string | null = recorded.exec_helpers,
+  ): SessionDocument => stored({ ...recorded, exec: entries, exec_helpers: helpers });
   const execItem = ["additional_tools", "at_v7", [{ ...functions, tools: [exec] }]];
+  const hint = ["developer", "msg_v7", HINT];
   const turn = ["user", "msg_v7", "x"];
+  const moved = { ...recorded.exec, [WRITE_STDIN]: HASH("9") };
 
   expect(tail(stored(recorded))).toEqual([turn]);
-  expect(tail(stored({ ...recorded, exec_helpers: HASH("9") }))).toEqual([
-    ["developer", "msg_v7", HINT],
-    execItem,
+  expect(tail(withExec(moved))).toEqual([execUpdate(entryOf("### `write_stdin`")), turn]);
+  const { [SLEEP]: _added, ...before } = recorded.exec;
+  expect(tail(withExec(before))).toEqual([execUpdate(entryOf("### `clock__sleep`")), turn]);
+  expect(
+    tail(withExec({ ...recorded.exec, [CLOCK]: HASH("9"), "Tool: tools.exec_command": HASH("8") })),
+  ).toEqual([execUpdate(entryOf("### `exec_command`"), entryOf("## clock")), turn]);
+  expect(tail(withExec(recorded.exec, HASH("9")))).toEqual([hint, execItem, turn]);
+  expect(tail(withExec(moved, null))).toEqual([hint, execItem, turn]);
+  expect(
+    tail(withExec({ ...recorded.exec, [GONE]: HASH("a"), "Tool: tools.a_gone": HASH("a") })),
+  ).toEqual([execRemoved("Tool: tools.a_gone", GONE), turn]);
+  expect(tail(withExec({ ...moved, [GONE]: HASH("a") }))).toEqual([
+    execUpdate(entryOf("### `write_stdin`")),
+    execRemoved(GONE),
     turn,
   ]);
-  expect(() =>
-    derive(stored({ ...recorded, exec: { ...recorded.exec, "Tool: tools.wait": HASH("9") } })),
-  ).toThrow("Tool: tools.wait differ from the stored world's; Codex then sends their definitions");
-  expect(() =>
-    derive(stored({ ...recorded, exec: { ...recorded.exec, "Tool: tools.gone": HASH("9") } })),
-  ).toThrow(
-    "lists Tool: tools.gone, which the current one lacks; Codex then sends the removal fragment",
-  );
-  // The removal comes before the exec update (`append_exec_updates`), so moved helpers beside a gone entry refuse
-  // on the entry; beside an entry added since, the exec item carries the whole declaration and nothing refuses.
-  expect(() =>
-    derive(
-      stored({
-        ...recorded,
-        exec_helpers: HASH("9"),
-        exec: { ...recorded.exec, "Tool: tools.gone": HASH("9") },
-      }),
-    ),
-  ).toThrow("lists Tool: tools.gone");
-  const { "Tool: tools.wait": _added, ...before } = recorded.exec;
-  expect(tail(stored({ ...recorded, exec_helpers: HASH("9"), exec: before }))).toEqual([
-    ["developer", "msg_v7", HINT],
+  expect(tail(withExec({ ...recorded.exec, [GONE]: HASH("a") }, HASH("9")))).toEqual([
+    hint,
     execItem,
+    execRemoved(GONE),
+    turn,
+  ]);
+  const frozen = { ...recorded.tools, "functions.exec": HASH("f") };
+  expect(tail(stored({ ...recorded, tools: frozen }))).toEqual([turn]);
+  expect(tail(stored({ ...recorded, tools: { ...frozen, "functions.gone": HASH("c") } }))).toEqual([
+    [
+      "developer",
+      "msg_v7",
+      "The following tools are no longer available. Do not call them:\n- functions.gone",
+    ],
     turn,
   ]);
   expect(
@@ -208,23 +248,29 @@ test("under the granular exec mode a matching exec catalog draws nothing, moved 
       "msg_v7",
       "The following tools are no longer available. Do not call them:\n- functions.gone",
     ],
-    ["developer", "msg_v7", HINT],
+    hint,
     execItem,
     turn,
   ]);
   expect(
     tail(withCatalog(document, { "functions.exec": HASH("f"), "functions.wait": HASH("w") })),
   ).toEqual([
-    ["developer", "msg_v7", HINT],
+    hint,
     ["additional_tools", "at_v7", [{ ...functions, tools: [wait] }]],
     execItem,
     turn,
   ]);
-  const flat = setInUnsafe(
+  // A profile whose exec entries do not hash to the split of its own declaration cannot compose an update: the
+  // moved entry would need a text the port cannot prove, so the derive stops by name.
+  const unproven = setInUnsafe(
     PROFILE_LITE,
-    ["exemplars", "world_state", "payload", "state", "top_level_tools"],
-    recorded.tools,
+    [...EXEC_STATE, "exec", WRITE_STDIN],
+    HASH("2"),
   ) as typeof PROFILE_LITE;
+  expect(() =>
+    deriveRequest(withExec(moved), unproven, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("split of the profile's exec declaration into catalog entries does not hash");
+  const flat = setInUnsafe(PROFILE_LITE, EXEC_STATE, recorded.tools) as typeof PROFILE_LITE;
   expect(() =>
     deriveRequest(document, flat, { type: "user", text: "x" }, PLACEMENT, RECORDED),
   ).toThrow("the profile predates the pinned version");
@@ -238,6 +284,113 @@ test("under the granular exec mode a matching exec catalog draws nothing, moved 
       RECORDED,
     ),
   ).toThrow("the profile predates the pinned version");
+});
+
+// With the switch off Codex keeps no exec catalog (`exec_definitions` none): the exec member compares like any
+// other, so its moved hash draws the hint and the declaration update first, and a moved or gone entry draws
+// nothing (measured at 0.180.0 under `[features] incremental_exec_tools = false`).
+test("with incremental_exec_tools off a moved exec entry or helper hash draws nothing and a moved exec hash the hint and the declaration update before the notice", async () => {
+  const document = await readFixtureDocument("lite.jsonl");
+  const state = worldStatePath(document, true);
+  const [functions] = declarationOf(PROFILE_LITE) as [JsonObject];
+  const [exec] = functions.tools as [JsonObject];
+  const recorded = recordedExec();
+  const stored = (snapshot: JsonValue): SessionDocument =>
+    planted(document, [...state, "top_level_tools"], snapshot);
+  await withPlacement(
+    { "home/config.toml": "[features]\nincremental_exec_tools = false\n" },
+    (placement) => {
+      const turn = ["user", "msg_v7", "x"];
+      // The laid home moves the skills root, so the turn re-sends the skills block, which is not the catalog's.
+      const catalog = (snapshot: JsonValue): unknown[] =>
+        tail(stored(snapshot), placement).filter(
+          (item) => !String((item as unknown[])[2]).startsWith("<skills_instructions>"),
+        );
+
+      expect(catalog(recorded)).toEqual([turn]);
+      expect(
+        catalog({
+          ...recorded,
+          exec: { ...recorded.exec, [WRITE_STDIN]: HASH("9"), [GONE]: HASH("a") },
+          exec_helpers: HASH("9"),
+        }),
+      ).toEqual([turn]);
+      expect(
+        catalog({
+          ...recorded,
+          tools: { ...recorded.tools, "functions.exec": HASH("f"), "functions.gone": HASH("c") },
+        }),
+      ).toEqual([
+        ["developer", "msg_v7", HINT],
+        ["additional_tools", "at_v7", [{ ...functions, tools: [exec] }]],
+        [
+          "developer",
+          "msg_v7",
+          "The following tools are no longer available. Do not call them:\n- functions.gone",
+        ],
+        turn,
+      ]);
+    },
+  );
+});
+
+// The exec-update fixture lays a second turn as Codex writes one whose exec catalog gained an entry and lost
+// another (measured): the exec update and the removal fragment as developer messages of their own before the
+// turn's user text, then the snapshot's merge patch (the added key's hash, the gone key null). The reader takes the messages as the harness's steps, and the derive
+// composes from the first snapshot the texts the rows carry, so the fixture and the rule hold each other.
+test("the exec-update fixture: its two fragments read as the harness's steps, its next turn derives with the catalog quiet and the fragments in the history, and the derive composes from its first snapshot the texts its rows carry", async () => {
+  const document = await readFixtureDocument("exec-update.jsonl");
+  const fragments = linesOf(join(FIXTURES, "exec-update.jsonl")).flatMap((line) => {
+    const kinds = (
+      line.payload.internal_chat_message_metadata_passthrough as JsonObject | undefined
+    )?.content_item_kinds;
+    const fragment =
+      Array.isArray(kinds) &&
+      kinds.some(
+        (kind) => kind === "tools.incremental_update" || kind === "tools.removed_definition",
+      );
+
+    return line.type === "response_item" && fragment ? texts(line.payload as JsonObject) : [];
+  });
+  const [update, removed] = fragments;
+  if (update === undefined || removed === undefined)
+    throw new Error("the fixture lays no fragments");
+  expect(fragments).toEqual([
+    `${EXEC_UPDATE_HINT}\n\n## Namespace: functions\n${entryOf("### `write_stdin`")}`,
+    `${EXEC_REMOVED_HEADER}\n- ${GONE}`,
+  ]);
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const read = steps.flatMap((step) =>
+    (step.content ?? []).flatMap((part) =>
+      part.type === "text" && fragments.includes(part.text) ? [[step.source, part.text]] : [],
+    ),
+  );
+  expect(read).toEqual(fragments.map((text) => ["system", text]));
+
+  const input = inputOf(derive(document));
+  const first = input.findIndex((item) => item.role === "assistant");
+  const next = input.findIndex((item, index) => index > first && item.role === "user");
+  expect(input.slice(first + 1, next).map((item) => [item.role, ...texts(item)])).toEqual(
+    fragments.map((text) => ["developer", text]),
+  );
+  expect(tail(document)).toEqual([["user", "msg_v7", "x"]]);
+
+  const full = getInUnsafe(document.trajectory, [
+    ...worldStatePath(document, true),
+    "top_level_tools",
+  ]) as JsonValue;
+  const [declaration] = PROFILE_LITE.request.turn.body.input as [JsonObject];
+  const composed = catalogUpdates(
+    declaration,
+    getInUnsafe(PROFILE_LITE, EXEC_STATE) as JsonValue,
+    full,
+    new Set(["goals", "message_user"]),
+    true,
+  );
+  expect(composed.map((entry) => [entry.kind, "text" in entry ? entry.text : ""])).toEqual([
+    ["exec_update", update],
+    ["exec_removed", removed],
+  ]);
 });
 
 test("each catalog move alone draws what Codex measured: a changed member, a gone namespace, extra stored keys, a changed header, and no readable catalog", async () => {
@@ -646,16 +799,16 @@ test("the shapes no probe measured are refused by name: a routed withdrawal, a c
   const recorded = { tools: hashes, exec: {}, exec_helpers: null };
   const deferred = new Set<string>();
   expect(() =>
-    catalogUpdates(item, recorded, { ...hashes, tool_search: HASH("9") }, deferred),
+    catalogUpdates(item, recorded, { ...hashes, tool_search: HASH("9") }, deferred, true),
   ).toThrow("tool_search built-in");
-  expect(catalogUpdates(item, recorded, { ...hashes, "clock.sleep": HASH("9") }, deferred)).toEqual(
-    [
-      {
-        kind: "tools_removed",
-        text: "The following tools are no longer available. Do not call them:\n- clock.sleep",
-      },
-    ],
-  );
+  expect(
+    catalogUpdates(item, recorded, { ...hashes, "clock.sleep": HASH("9") }, deferred, true),
+  ).toEqual([
+    {
+      kind: "tools_removed",
+      text: "The following tools are no longer available. Do not call them:\n- clock.sleep",
+    },
+  ]);
 
   const edited = {
     ...PROFILE_LITE,
