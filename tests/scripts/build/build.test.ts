@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import manifest from "../../../package.json" with { type: "json" };
 import { dependencyDrift, externalImports } from "../../../scripts/build.ts";
+import { GIT_WORKER_SCRIPT } from "../../../src/git/sync.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
@@ -68,6 +69,13 @@ const ANSWERS = [
     1,
     "",
     `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.command} takes`,
+  ],
+  [
+    `${GIT_WORKER_SCRIPT}.js`,
+    [],
+    1,
+    "",
+    "git/worker is the git reader's worker thread, started by the derive alone",
   ],
 ] as const;
 // A consumer of the published declarations through the exports map's types path, on the ES2025 lib with Node's
@@ -134,7 +142,7 @@ test(
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
     const dist = await buildPackage(scratch.path, VERSION);
-    const scripts = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
+    const scripts = [...Object.values(SANDBOX_SCRIPTS), GIT_WORKER_SCRIPT, EXAMPLE_SCRIPT];
     const programs = ["cli.js", ...scripts.map((name) => `${name}.js`)];
     const built = pathsUnder(dist, (entry) => entry.isFile());
     const exported = manifest.exports["."];

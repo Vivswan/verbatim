@@ -76,6 +76,7 @@ const VALUES: SlotValues = {
   "os-version": "Linux 6.6.0-example",
   shell: "zsh",
   git: "false",
+  "git-user": "Example User",
   worktree: "false",
   project: "/tmp/probe/work",
   "token-budget": "190000",
@@ -143,6 +144,7 @@ const FOUND: readonly [name: string, text: string, marked: string, slots: SlotNa
   ["os-version", "OS Version: Linux 6.6.0-example", "OS Version: {os-version}", ["os-version"]],
   ["shell", "Shell: zsh", "Shell: {shell}", ["shell"]],
   ["git", "Is a git repository: false", "Is a git repository: {git}", ["git"]],
+  ["git-user", "Git user: Example User", "Git user: {git-user}", ["git-user"]],
   [
     "token-budget",
     "<budget>190000 tokens left</budget>",
@@ -185,6 +187,7 @@ test("the rules name the values from the inputs, and a slot with no value is abs
   expect(slotValues({ ...INPUTS, tree: join(scratch.path, "absent") })).toEqual({
     ...VALUES,
     git: undefined,
+    "git-user": undefined,
     os: platform(),
     "os-version": `${type()} ${release()}`,
     timezone: expect.any(String),
@@ -213,20 +216,16 @@ test("the rules name the values from the inputs, and a slot with no value is abs
 });
 
 // Claude Code's own reading (GAPS claude-code `resume-announcements`): a linked worktree's subdirectory stored the
-// flag, its main checkout and no repository did not; git's answer is the rule's, so no git, no repository, and an
-// empty .git read as none, and a git that prints other than the three paths refuses by name rather than reading one.
-// A tree spelled through a link reads by its target: git prints the physical git directory beside a relative
-// common one, which a link's spelling would resolve apart.
-test("the worktree slot is true under a linked worktree, its subdirectory included, and false under the main checkout, through a link to it, no repository, an empty .git, and no git on PATH; a git printing other than three paths refuses", () => {
+// flag, its main checkout and no repository did not; what git's discovery finds is the rule's, read from the files
+// (src/git/repository.ts), so no git on PATH, no repository, and an empty .git read as none. A tree spelled through
+// a link reads by its target, as git resolves the physical path.
+test("the worktree slot is true under a linked worktree, its subdirectory included, and false under the main checkout, through a link to it, no repository, an empty .git, and no git on PATH", () => {
   using scratch = tempRoot("verbatim-slots-");
   const { repository, linked, plain, withoutGit, env } = scratchRepositories(scratch.path);
   const viaLink = join(scratch.path, "via-link");
   const emptyGit = join(scratch.path, "empty-git");
-  const oneLineGit = join(scratch.path, "one-line-git");
   symlinkSync(repository, viaLink);
   mkdirSync(join(emptyGit, ".git"), { recursive: true });
-  mkdirSync(oneLineGit);
-  writeFileSync(join(oneLineGit, "git"), "#!/bin/sh\necho .git\n", { mode: 0o755 });
   const worktree = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
     slotValues({ ...INPUTS, tree, env: environment }).worktree;
 
@@ -240,9 +239,28 @@ test("the worktree slot is true under a linked worktree, its subdirectory includ
   expect(worktree(plain)).toBe("false");
   expect(worktree(join(scratch.path, "missing"))).toBe("false");
   expect(worktree(linked, { PATH: withoutGit })).toBe("false");
-  expect(() => worktree(repository, { PATH: oneLineGit })).toThrow(
-    /printed "\.git\\n", not the three paths the worktree and project slots read/,
-  );
+});
+
+// The reminder prints `git config user.name`: the user-level file under the user home and the repository's own,
+// the last winning, trimmed; none unset, empty, outside a repository, or with no git on PATH (GAPS claude-code
+// `git-user`). The same files reach the fence from a caller's home, so the slot reads inside it what it reads here.
+test("the git-user slot is the configured name under the user home, the repository's own over it, trimmed; none where it is empty, outside a repository, or with no git on PATH", () => {
+  using scratch = tempRoot("verbatim-slots-user-");
+  const { repository, plain, withoutGit, env, git } = scratchRepositories(scratch.path);
+  const user = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
+    slotValues({ ...INPUTS, tree, userHome: scratch.path, env: environment })["git-user"];
+
+  expect(user(repository)).toBeUndefined();
+  writeFileSync(join(scratch.path, ".gitconfig"), "[user]\n\tname =   Home User  \n");
+  expect(user(repository)).toBe("Home User");
+  expect(user(join(repository, "sub"))).toBe("Home User");
+  expect(user(plain)).toBeUndefined();
+  expect(user(repository, { PATH: withoutGit })).toBeUndefined();
+
+  git("-C", repository, "config", "user.name", "Repository User");
+  expect(user(repository)).toBe("Repository User");
+  git("-C", repository, "config", "user.name", "");
+  expect(user(repository)).toBeUndefined();
 });
 
 // Claude Code keys its auto-memory directory by this slot (GAPS claude-code `project`): measured two and three levels

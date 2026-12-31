@@ -4,6 +4,7 @@
 
 import type {
   ProbeFile,
+  ProbeRepository,
   ProbeStep,
   ProbeSuite,
   ToolCall,
@@ -25,12 +26,13 @@ const GIT_PLACEHOLDER: readonly ProbeFile[] = [
   { root: "workspace", path: ".git/objects/.keep", text: "" },
   { root: "workspace", path: ".git/refs/.keep", text: "" },
 ];
-const WORKSPACE_FILES: readonly ProbeFile[] = [
+// The files every suite's steps read: the project file, the notes, and the script the first turn edits.
+const PROJECT_FILES: readonly ProbeFile[] = [
   { root: "workspace", path: "CLAUDE.md", text: "# Probe project\n\nAnswer tersely.\n" },
   { root: "workspace", path: "notes.txt", text: "probe notes\n" },
   { root: "workspace", path: "hello.sh", text: "echo hello\n" },
-  ...GIT_PLACEHOLDER,
 ];
+const WORKSPACE_FILES: readonly ProbeFile[] = [...PROJECT_FILES, ...GIT_PLACEHOLDER];
 const GREET_SKILL: ProbeFile = {
   root: "workspace",
   path: ".claude/skills/greet/SKILL.md",
@@ -44,6 +46,44 @@ const TALLY_SKILL: ProbeFile = {
 };
 const PLACEMENT_FILES: readonly ProbeFile[] = [...WORKSPACE_FILES, GREET_SKILL];
 const MEMORY_TEXT = "# Memory\n\n- The probe likes short answers.\n";
+// A workspace with a history, so the git status reminder is measured over every line it has: a branch other than
+// the remote's default, two commits, a tracked file changed in the tree, one staged, untracked files, an untracked
+// directory (the skills folder), and a user the user-level configuration names. hello.sh stays untracked, since
+// the first turn edits it and the opening's status is read once; the reader's state is what the opening saw.
+const REPOSITORY_BRANCH = "probe-work";
+const REPOSITORY_REMOTE_HEAD = "develop";
+const NOTES_COMMITTED = "probe notes\nfirst draft\n";
+const GUIDE_TEXT = "# Guide\n\nRead the notes first.\n";
+const STAGED_TEXT = "staged before the session\n";
+const REPOSITORY_FILES: readonly ProbeFile[] = [
+  ...PROJECT_FILES,
+  { root: "workspace", path: "docs/guide.md", text: GUIDE_TEXT },
+  { root: "workspace", path: "staged.txt", text: STAGED_TEXT },
+  { root: "workspace", path: ".git/HEAD", text: `ref: refs/heads/${REPOSITORY_BRANCH}\n` },
+  {
+    root: "workspace",
+    path: ".git/config",
+    text: "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
+  },
+  { root: "workspace", path: ".git/objects/.keep", text: "" },
+  { root: "workspace", path: ".git/refs/.keep", text: "" },
+  GREET_SKILL,
+  // The user the reminder names, from the file git reads under the user home: the `git-user` slot's value.
+  {
+    root: "userHome",
+    path: ".gitconfig",
+    text: "[user]\n\tname = Probe Git User\n\temail = probe-git-user@probe.invalid\n",
+  },
+];
+const REPOSITORY: ProbeRepository = {
+  branch: REPOSITORY_BRANCH,
+  commits: [
+    { subject: "add the notes", files: { "notes.txt": NOTES_COMMITTED } },
+    { subject: "add the guide", files: { "docs/guide.md": GUIDE_TEXT } },
+  ],
+  staged: ["staged.txt"],
+  remoteHead: REPOSITORY_REMOTE_HEAD,
+};
 
 const FIRST_TURN: readonly ProbeStep[] = [
   { type: "user", text: "Read notes.txt, run hello.sh, then fix the greeting in it." },
@@ -141,6 +181,10 @@ function placementFiles(_placement: Placement): readonly ProbeFile[] {
   return PLACEMENT_FILES;
 }
 
+function repositoryFiles(_placement: Placement): readonly ProbeFile[] {
+  return REPOSITORY_FILES;
+}
+
 // The auto-memory file lives under the home where the request layout lays it, by the project root of the tree the
 // harness runs in (a plain workspace is its own); this member carries the other skill.
 function filesWithMemory(placement: Placement): readonly ProbeFile[] {
@@ -155,10 +199,7 @@ function read(path: string, expect: string): ToolCall {
   return { name: "Read", arguments: { file_path: path }, expect: { result_contains: expect } };
 }
 
-/**
- * The suites, each a whole session: the plain run, the same run with a memory file, the run compacted, and the run
- * whose skill is described anew between two of its turns.
- */
+/** The suites, each a whole session: the plain run, the same run with a skill described anew, with a memory file, over a repository with a history, and compacted. */
 export const PROBE: readonly ProbeSuite[] = [
   {
     name: "fresh-session",
@@ -173,6 +214,12 @@ export const PROBE: readonly ProbeSuite[] = [
   {
     name: "with-memory",
     files: filesWithMemory,
+    steps: [...FIRST_TURN, ...SECOND_TURN],
+  },
+  {
+    name: "with-repository",
+    files: repositoryFiles,
+    repository: REPOSITORY,
     steps: [...FIRST_TURN, ...SECOND_TURN],
   },
   {

@@ -28,6 +28,7 @@ import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, mapStrings } from "../../../shared/json.ts";
 import type { Fence } from "../../store/records.ts";
 import type { ModelStep, ProbeFile, ProbeSuite } from "./records.ts";
+import { materializeRepository } from "./repository.ts";
 import { beforeCompaction, type Segment, segmentsOf } from "./segments.ts";
 
 // What a reply reports when its step names no counts of its own; the last reply before a compact step reports the
@@ -383,9 +384,10 @@ export function compactsRemotely(
   );
 }
 
-// The sandbox a suite runs in: its files laid, the fence the options name.
+// The sandbox a suite runs in: its files laid, the fence the options name, and the workspace made into the suite's
+// repository where it declares one, before the harness reads the tree.
 async function suiteSandbox(suite: ProbeSuite, options: ProbeOptions): Promise<Sandbox> {
-  return options.sandboxes.use(
+  const sandbox = options.sandboxes.use(
     await openPickedSandbox(options.fence, {
       harness: options.plugin,
       homeLayout: "default",
@@ -396,6 +398,12 @@ async function suiteSandbox(suite: ProbeSuite, options: ProbeOptions): Promise<S
       configured: [],
     }),
   );
+  if (suite.repository !== undefined) {
+    const placement = sandboxPlacement(sandbox);
+    await materializeRepository(placement.tree, suite.repository, suite.files(placement));
+  }
+
+  return sandbox;
 }
 
 /**

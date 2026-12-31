@@ -76,6 +76,7 @@ export type SlotName =
   | "home"
   | "shell"
   | "git"
+  | "git-user"
   | "worktree"
   | "project"
   | "token-budget"

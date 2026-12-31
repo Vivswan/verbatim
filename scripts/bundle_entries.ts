@@ -1,4 +1,4 @@
-// What the package ships, named once: the programs (the bin and the sandbox's scripts) and the library, each one file
+// What the package ships, named once: the programs (the bin, the sandbox's scripts, the git reader's worker) and the library, each one file
 // for node with every import inlined. scripts/build.ts writes them under dist/, and scripts/third_party_notices.ts
 // bundles the same entries in memory to list the packages they inline. The two roots, src/cli.ts and src/index.ts,
 // exist in memory alone: Bun names every output [dir]/[name].js under root, so the bin lands at dist/cli.js and the
@@ -8,6 +8,7 @@
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BuildConfig } from "bun";
+import { GIT_WORKER_SCRIPT } from "../src/git/sync.ts";
 import { HARNESSES } from "../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../src/harnesses/contract/harness/rules.ts";
 import { EXAMPLE_SCRIPT } from "../src/harnesses/example/harness/records.ts";
@@ -16,7 +17,7 @@ import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 export const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 export const SRC = join(REPO_ROOT, "src");
 const CLI = "cli";
-const SCRIPTS = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
+const SCRIPTS = [...Object.values(SANDBOX_SCRIPTS), GIT_WORKER_SCRIPT, EXAMPLE_SCRIPT];
 
 /** The programs' names under dist/, the cli first, without the extension. */
 export const PROGRAMS = [CLI, ...SCRIPTS];

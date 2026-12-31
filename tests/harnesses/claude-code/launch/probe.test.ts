@@ -3,6 +3,7 @@
 // seen computed, and the memory file where the store's slug rule puts it. None of these is visible in the suite
 // data alone.
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { homeUnder } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { PROBE } from "../../../../src/harnesses/claude-code/launch/probe.ts";
 import { skillOfText } from "../../../../src/harnesses/claude-code/listings/skills.ts";
@@ -14,9 +15,11 @@ import { slotValues } from "../../../../src/profile/measure/slots.ts";
 import type {
   ModelStep,
   ProbeFile,
+  ProbeRepository,
   ProbeStep,
   ToolCall,
 } from "../../../../src/profile/probe/runner/records.ts";
+import { materializeRepository } from "../../../../src/profile/probe/runner/repository.ts";
 import { laidText } from "../../../../src/profile/probe/runner/run.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -105,12 +108,17 @@ interface LaidReading {
   readonly status: string | undefined;
 }
 
-// The git state the suites' workspaces show is git's own reading of the laid files (setup.c, is_git_directory),
-// which nothing in the suite data enforces: a placeholder short of a directory reads as no repository. The files
-// are laid as the runner lays them, through laidText into a sandbox home, and the reminder is derived on them.
-async function readingOf(files: readonly ProbeFile[]): Promise<LaidReading> {
+// The git state the suites' workspaces show is what git's discovery reads of the laid files (setup.c,
+// is_git_directory), which nothing in the suite data enforces: a placeholder short of a directory reads as no
+// repository. The files are laid as the runner lays them, through laidText into a sandbox home, the suite's
+// repository made over them where it declares one, and the reminder is derived on them under the slots read there.
+async function readingOf(
+  files: readonly ProbeFile[],
+  repository?: ProbeRepository,
+): Promise<LaidReading> {
   await using home = await makeHome("default", homeUnder, () => files.map(laidText));
   const placement = sandboxPlacement(home.paths);
+  if (repository !== undefined) await materializeRepository(placement.tree, repository, files);
   const slots = slotValues({
     ...placement,
     temp: home.paths.tempDir,
@@ -120,6 +128,15 @@ async function readingOf(files: readonly ProbeFile[]): Promise<LaidReading> {
   });
 
   return { git: slots.git, status: gitStatusText(placement, slots, "start") };
+}
+
+// What git itself prints for the laid tree under its user home, the lines of the status reminder the derive owes.
+function gitReading(tree: string, userHome: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd: tree,
+    env: { PATH: process.env.PATH ?? "", HOME: userHome, GIT_CONFIG_NOSYSTEM: "1" },
+    encoding: "utf8",
+  }).trimEnd();
 }
 
 // The fixture profile's opening carries the block the probe's own workspace drew, hand-authored from the measurement.
@@ -135,7 +152,7 @@ function fixtureGitStatus(): string | undefined {
 test("every suite's workspace reads as a repository to git and derives the git status the probe measured, a placeholder with no configuration file included; the files short of the refs directory do not", async () => {
   const measured = fixtureGitStatus();
   expect(measured).toBeDefined();
-  for (const suite of PROBE) {
+  for (const suite of PROBE.filter((candidate) => candidate.repository === undefined)) {
     const reading = await readingOf(suite.files(PLACEMENT));
     expect(reading.git).toBe("true");
     expect(reading.status).toBe(measured);
@@ -146,4 +163,57 @@ test("every suite's workspace reads as a repository to git and derives the git s
     (file) => !file.path.startsWith(".git/refs/"),
   );
   expect(await readingOf(shortOfRefs)).toEqual({ git: "false", status: undefined });
+});
+
+// The member with a history: its reminder carries every line the harness prints, each as git itself prints it for
+// the laid tree, read on the tree the test made as the runner makes it (the same texts, the same clock, so the
+// same shas); the user is the laid user-level configuration's, the `git-user` slot's value.
+test("the with-repository suite's workspace derives the reminder git itself prints: the branch, the remote's default branch, the laid user, the staged, changed, and untracked entries, and the two commits", async () => {
+  const suite = PROBE.find((candidate) => candidate.name === "with-repository");
+  if (suite?.repository === undefined) throw new Error("no with-repository suite");
+  await using home = await makeHome("default", homeUnder, () =>
+    suite.files(PLACEMENT).map(laidText),
+  );
+  const placement = sandboxPlacement(home.paths);
+  await materializeRepository(placement.tree, suite.repository, suite.files(PLACEMENT));
+  const reading = await readingOf(suite.files(PLACEMENT), suite.repository);
+  const status = gitReading(placement.tree, placement.userHome, [
+    "-c",
+    "color.status=false",
+    "status",
+    "--short",
+    "--ignore-submodules=dirty",
+  ]);
+  const log = gitReading(placement.tree, placement.userHome, [
+    "log",
+    "--no-show-signature",
+    "--no-color",
+    "--oneline",
+    "--encoding=none",
+    "-n",
+    "5",
+  ]);
+
+  expect(reading.git).toBe("true");
+  expect(reading.status).toContain(
+    [
+      "Current branch: probe-work",
+      "",
+      "Main branch (you will usually use this for PRs): develop",
+      "",
+      "Git user: Probe Git User",
+      "",
+      `Status:\n${status}`,
+      "",
+      `Recent commits:\n${log}`,
+    ].join("\n"),
+  );
+  expect(status.split("\n")).toEqual([
+    " M notes.txt",
+    "A  staged.txt",
+    "?? .claude/",
+    "?? CLAUDE.md",
+    "?? hello.sh",
+  ]);
+  expect(log.split("\n").map((line) => line.slice(8))).toEqual(["add the guide", "add the notes"]);
 });

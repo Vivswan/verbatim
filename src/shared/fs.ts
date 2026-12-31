@@ -552,3 +552,13 @@ export function pathsUnder(root: string, keep: (entry: Dirent) => boolean): stri
     .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
     .sort();
 }
+
+/** `text` with its ASCII letters lowered and no other letter touched, as git's case folding of a path reads it (tolower, strncasecmp). */
+export function asciiFolded(text: string): string {
+  return text.replace(/[A-Z]+/g, (upper) => upper.toLowerCase());
+}
+
+/** Whether `text` holds a character outside ASCII, which is more than one byte to git. */
+export function outsideAscii(text: string): boolean {
+  return Buffer.byteLength(text, "utf8") !== text.length;
+}

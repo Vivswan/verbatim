@@ -293,6 +293,7 @@
         "project",
         "shell",
         "git",
+        "git-user",
         "token-budget",
         "timezone",
         "temp"

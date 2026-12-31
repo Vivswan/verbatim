@@ -50,8 +50,8 @@ export interface ScratchRepositories {
   git(...args: string[]): void;
 }
 
-// The environment git runs under for `userHome`: the caller's PATH, that home, and the system configuration kept out.
-function gitEnv(userHome: string): Record<string, string> {
+/** The environment git runs under for `userHome`: the caller's PATH, that home, and the system configuration kept out; for a test that runs git itself where an exit other than 0 is an answer (check-ignore). */
+export function gitEnv(userHome: string): Record<string, string> {
   return { PATH: process.env.PATH ?? "", HOME: userHome, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
@@ -81,6 +81,17 @@ export function git(
 /** Make `tree` a repository on an unborn `main`, git making the directory and its missing parents, run under `userHome`. */
 export function initRepository(tree: string, userHome: string): void {
   git(userHome, userHome, ["init", "-q", "-b", "main", tree]);
+}
+
+/** A repository of one commit on `main`, `74d0105 add notes` over `notes.txt`, made by git at `scratch/<name>` under `scratch` as the home. */
+export function committedRepository(scratch: string, name = "work"): string {
+  const workspace = join(scratch, name);
+  initRepository(workspace, scratch);
+  writeFileSync(join(workspace, "notes.txt"), "probe notes\n");
+  git(workspace, scratch, ["add", "notes.txt"]);
+  git(workspace, scratch, ["commit", "-q", "-m", "add notes"]);
+
+  return workspace;
 }
 
 /**

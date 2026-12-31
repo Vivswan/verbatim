@@ -1127,8 +1127,8 @@ export type Digested = Pick<
   SlotDeclaration;
 
 /**
- * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement, the
- * suite trajectories, the plug-in's own members, the slot rules' identity, the leaves the grammar's rules declare,
+ * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement and the
+ * repository each makes of its workspace, the suite trajectories, the plug-in's own members, the slot rules' identity, the leaves the grammar's rules declare,
  * each under its rule's grammar (a declaration, or the rule it sits on, moves what every comparison of the profile
  * reads), the leaves the launcher owns under their token's grammar (the same reason: a declaration removed or narrowed
  * moves the verdict), the declared providers (a provider whose compaction policy moved has its profile rebuilt), and
@@ -1141,6 +1141,7 @@ export function probeDigest(plugin: Digested, model: string): string {
     name: suite.name,
     steps: suite.steps,
     files: suite.files(DIGEST_PLACEMENT),
+    repository: suite.repository ?? null,
   }));
   const histories: History[] = plugin.continuousHistory.derived
     ? ["resumed", "continuous"]

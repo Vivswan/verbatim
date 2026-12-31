@@ -15,6 +15,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -42,6 +43,7 @@ import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts
 import type {
   Placement,
   SessionDocument,
+  SlotInputs,
   Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
 import {
@@ -50,6 +52,7 @@ import {
   findSlots,
   localDate,
   rendererOf,
+  SLOT_RULES,
 } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
@@ -1867,17 +1870,18 @@ test(
   REPOSITORY_CAP,
 );
 
-// The live run lays nothing under its homes but the paths the plug-in lists, so a configuration under either home
-// is read by neither side: the reads switch the global and system configuration off. The broken case is the OS
-// home's alone; a broken configuration under the harness home is the slot rule's reading, another file's.
+// The harness's git reads the user-level configuration under the user home, which the live run lays from the
+// caller's (the plug-in's placement paths), so the derive reads it too: the user it names and the settings that
+// shape the status; a configuration under the harness home is another file, read by neither; a broken one under
+// the user home breaks every git reading, which the harness's own request is unmeasured for, so it refuses by name.
 test(
-  "a .gitconfig under the user home or the harness home changes nothing derived: no user line, no status setting; a broken one under the user home breaks nothing",
+  "a .gitconfig under the user home names the user and shapes the status as the harness's git reads it; one under the harness home changes nothing; a broken one under the user home refuses by name",
   async () => {
     const foreign = foreignDocument();
     await withScratch((scratch) => {
       const placement = oneCommitRepository(scratch);
       writeFileSync(join(placement.tree, "loose.txt"), "loose\n");
-      const expected = [
+      const unread = [
         "\nMain branch (you will usually use this for PRs): main",
         "",
         "Status:",
@@ -1889,12 +1893,25 @@ test(
       const configured = "[user]\n\tname = Someone Else\n[status]\n\tshowUntrackedFiles = no\n";
 
       writeFileSync(join(scratch, ".gitconfig"), configured);
-      expect(statusOf(foreign, placement)).toContain(expected);
+      expect(statusOf(foreign, placement)).toContain(
+        [
+          "\nMain branch (you will usually use this for PRs): main",
+          "",
+          "Git user: Someone Else",
+          "",
+          "Status:",
+          "(clean)",
+          "",
+          "Recent commits:",
+          "74d0105 add notes\n",
+        ].join("\n"),
+      );
+      rmSync(join(scratch, ".gitconfig"));
       writeFileSync(join(placement.home, ".gitconfig"), configured);
-      expect(statusOf(foreign, placement)).toContain(expected);
+      expect(statusOf(foreign, placement)).toContain(unread);
 
       writeFileSync(join(scratch, ".gitconfig"), "[[[\n");
-      expect(statusOf(foreign, placement)).toContain(expected);
+      expect(() => statusOf(foreign, placement)).toThrow(/bad config line 1 in file .*\.gitconfig/);
     });
   },
   REPOSITORY_CAP,
@@ -2222,7 +2239,7 @@ test(
 
 // The derive expands a `~` in the repository's own configuration under the user home, the HOME the launcher hands
 // the binary (launch.ts), never under the config directory: an include of `~/name.gitconfig` under a layout where
-// the two differ names the user home's file.
+// the two differ names the user home's file, to the git-user slot the block prints and to the status's own reading.
 test("a git reading expands a ~ in the repository's configuration under the user home, not the config directory", async () => {
   await withScratch((scratch) => {
     const userHome = join(scratch, "user-home");
@@ -2238,9 +2255,22 @@ test("a git reading expands a ~ in the repository's configuration under the user
     initRepository(tree, userHome);
     appendFileSync(join(tree, ".git", "config"), "[include]\n\tpath = ~/name.gitconfig\n");
 
+    const inputs: SlotInputs = {
+      workspace: WORKSPACE,
+      tree,
+      home,
+      userHome,
+      temp: join(scratch, "temp"),
+      model: "probe-model",
+      date: "2026-01-02",
+      tokenBudget: 190000,
+      env: { PATH: process.env.PATH ?? "" },
+    };
+    const user = SLOT_RULES["git-user"].value(inputs);
+    expect(user).toBe("user-home-user");
     const text = gitStatusText(
       { home, userHome, workspace: WORKSPACE, tree },
-      { git: "true" },
+      { git: "true", "git-user": user ?? "" },
       "start",
     );
 

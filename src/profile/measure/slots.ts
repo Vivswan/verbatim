@@ -10,6 +10,8 @@ import { platform, release, type, version } from "node:os";
 import { basename, dirname, relative } from "node:path";
 import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
 import { memoize } from "es-toolkit/compat";
+import { ConfigError, gitConfiguration, lastValue } from "../../git/config.ts";
+import { gitOnPath, headBranch, type Repository, repositoryAt } from "../../git/repository.ts";
 import type { Harness as Plugin, SlotProse } from "../../harnesses/contract/harness/harness.ts";
 import {
   claimedPath,
@@ -17,15 +19,7 @@ import {
   type SlotValueRule,
 } from "../../harnesses/contract/records/records.ts";
 import type { Span } from "../../request/records.ts";
-import {
-  type Collected,
-  GIT_DIRECTORIES_ARGS,
-  type GitDirectories,
-  gitDirectoriesOf,
-  gitEnvironment,
-  runCollectedSync,
-} from "../../sandbox/process/util.ts";
-import { within } from "../../shared/fs.ts";
+import { isDirectorySync, within } from "../../shared/fs.ts";
 import {
   type JsonKeys,
   type JsonObject,
@@ -95,25 +89,39 @@ export const SLOT_RULES: SlotRules = {
   },
   git: {
     kind: "word",
-    note: "whether git sees a work tree at the workspace's files, as true or false, read under the user home with the machine's git configuration out, from the git on PATH",
+    note: "whether git sees a work tree at the workspace's files, as true or false, read from the files as git's discovery reads them, where a git stands on PATH",
     // What git answers is what the harness prints: git.ts repo.discover runs `git rev-parse` beside the nearest
-    // `.git`. The caller's git variables stay out, as under the fence; a GIT_DIR would answer for another
-    // repository. HOME is the user home, where a `~` in the repository's configuration expands, never the harness
-    // home; the machine's configuration files stay out (gitEnvironment), as every git reading of a tree keeps them.
-    // Measured on the harness whose line this fills: a broken .gitconfig under the user home, under the harness home,
-    // or under $XDG_CONFIG_HOME/git leaves its line `true` (its GAPS git row). A host that cannot run git has no
-    // value: the fenced harness asks the image's own git, so a guessed `false` would be a wrong request.
+    // `.git`, which the in-process reading answers as that git would (src/git/repository.ts). The caller's git
+    // variables play no part, as under the fence; a GIT_DIR would answer for another repository. A host with no
+    // git on the harness's PATH has no value: the fenced harness asks the image's own git, so a guessed `false`
+    // would be a wrong request; a missing tree has none either.
     value: (inputs) => {
-      try {
-        const result = runCollectedSync(["git", "rev-parse", "--is-inside-work-tree"], {
-          cwd: inputs.tree,
-          env: gitEnvironment(inputs.env.PATH, inputs.userHome),
-        });
+      if (!gitOnPath(inputs.env.PATH) || !isDirectorySync(inputs.tree)) return undefined;
 
-        return String(result.code === 0 && result.stdout.trim() === "true");
-      } catch {
-        return undefined;
+      return String(repositoryOf(inputs) !== undefined);
+    },
+  },
+  "git-user": {
+    kind: "name",
+    note: "the user's name git's configuration names for the workspace's repository, trimmed; none where it is unset or empty, or outside a repository",
+    // The harness prints `git config user.name` in its git status reminder: the user-level files under the user
+    // home (which the fence lays from the caller's), then the repository's own, the last word winning; trimmed on
+    // both sides, an empty name being none (its GAPS git-status row).
+    value: (inputs) => {
+      const repository = repositoryOf(inputs);
+      if (repository === undefined) return undefined;
+
+      // A configuration git refuses leaves the name unread here; the status reading refuses by it.
+      let name: string;
+      try {
+        const entries = gitConfiguration(repository, inputs.userHome, branchOf(repository)).entries;
+        name = (lastValue(entries, "user.name") ?? "").trim();
+      } catch (error) {
+        if (error instanceof ConfigError) return undefined;
+        throw error;
       }
+
+      return name === "" ? undefined : name;
     },
   },
   worktree: {
@@ -125,9 +133,7 @@ export const SLOT_RULES: SlotRules = {
     value: (inputs) => {
       const repository = repositoryOf(inputs);
 
-      return String(
-        repository !== undefined && repository.directories.own !== repository.directories.common,
-      );
+      return String(repository !== undefined && repository.own !== repository.common);
     },
   },
   project: {
@@ -163,8 +169,8 @@ const SAMPLE_VALUES: readonly (readonly [SlotName, string])[] = [
 ];
 // The common directory's name beside a main checkout, which a linked worktree's project root is the parent of.
 const GIT_DIRECTORY = ".git";
-// One git run per inputs record, which slotValues hands every rule, so the worktree and project rules share the
-// reading; the record's identity is the key, held weakly.
+// One reading of the tree's repository per inputs record, which slotValues hands every rule, so the git, worktree,
+// project, and git-user rules share it; the record's identity is the key, held weakly.
 const repositoryOf = memoize(readRepository);
 repositoryOf.cache = new WeakMap();
 const WORD = /[A-Za-z0-9_]/;
@@ -212,6 +218,7 @@ const DIGEST_VALUES: Readonly<Record<SlotName, string>> = {
   shell: "sh",
   temp: `${DIGEST_ROOT}temp`,
   git: "true",
+  "git-user": "Digest User",
   worktree: "false",
   project: `${DIGEST_ROOT}project`,
   "token-budget": "1",
@@ -251,12 +258,6 @@ export type SlotDeclaration = Pick<Plugin, "slots" | "slotSite" | "slotRules" | 
 
 /** The placement a project root is read for: the roots the claim is named through, and the environment git is found in. */
 export type ProjectInputs = Pick<SlotInputs, "workspace" | "tree" | "home" | "userHome" | "env">;
-
-/** A tree's repository as git reads it at the tree's real path: that path, and the three directories read there. */
-interface TreeRepository {
-  readonly tree: string;
-  readonly directories: GitDirectories;
-}
 
 /** The slot rules as a profile's probe digest covers them: every rule's name, kind, and note in order, each declared slot's sites for a fixed value, and each slot's prose patterns as spelled. */
 export interface SlotIdentity {
@@ -565,39 +566,29 @@ function disjoint(matches: readonly SlotMatch[]): SlotMatch[] {
   return kept;
 }
 
-// The repository's directories at the tree's real path (a tree spelled through a link reads by its target), git run
-// as the git slot runs it: nothing where git is absent, the tree is missing, or the tree is in no work tree (no
-// repository, or a bare one's own directory); a git printing other than the three paths refuses by name rather
-// than reading one.
-function readRepository(inputs: ProjectInputs): TreeRepository | undefined {
-  let tree: string;
-  let result: Collected;
+// The tree's repository as git finds it (src/git/repository.ts), where a git stands on the harness's PATH to ask,
+// as the harness asks it: nothing where none does, the tree is missing, or no work tree holds it (no repository,
+// or a bare one's own directory).
+function readRepository(inputs: ProjectInputs): Repository | undefined {
+  if (!gitOnPath(inputs.env.PATH)) return undefined;
+
+  return repositoryAt(inputs.tree);
+}
+
+// HEAD's branch for a conditional include, none where HEAD is detached or names no branch git would name.
+function branchOf(repository: Repository): string | undefined {
   try {
-    tree = realpathSync.native(inputs.tree);
-    result = runCollectedSync(["git", ...GIT_DIRECTORIES_ARGS], {
-      cwd: tree,
-      env: gitEnvironment(inputs.env.PATH, inputs.userHome),
-    });
+    return headBranch(repository);
   } catch {
     return undefined;
   }
-  if (result.code !== 0) return undefined;
-
-  const directories = gitDirectoriesOf(result.stdout, tree);
-  if (directories === undefined) {
-    throw new Error(
-      `git ${GIT_DIRECTORIES_ARGS.join(" ")} at ${tree} printed ${JSON.stringify(result.stdout)}, not the three paths the worktree and project slots read`,
-    );
-  }
-
-  return { tree, directories };
 }
 
 // The root of the repository a tree sits in, as the harness keying its memory directory by it reads it (measured
 // under a main checkout, a linked worktree, a bare repository's worktree, and a submodule): the top level where
 // git's own directory is the common one, else the common directory less its `.git` (a linked worktree's main
 // checkout, or the bare repository itself).
-function projectRoot({ own, common, top }: GitDirectories): string {
+function projectRoot({ own, common, top }: Repository): string {
   if (own === common) return top;
 
   return basename(common) === GIT_DIRECTORY ? dirname(common) : common;
@@ -613,13 +604,11 @@ export function projectOf(inputs: ProjectInputs): string {
   const repository = repositoryOf(inputs);
   if (repository === undefined) return inputs.workspace;
 
-  const root = projectRoot(repository.directories);
-  if (!within(repository.tree, root)) return root;
+  const root = projectRoot(repository);
+  const tree = realpathSync.native(inputs.tree);
+  if (!within(tree, root)) return root;
 
-  return claimedPath(
-    { ...inputs, tree: repository.tree },
-    { root: "workspace", path: relative(repository.tree, root) },
-  );
+  return claimedPath({ ...inputs, tree }, { root: "workspace", path: relative(tree, root) });
 }
 
 /** The IANA zone this process resolves dates in, from TZ or the system: the one the sandbox hands the harness as TZ. */

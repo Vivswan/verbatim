@@ -42,6 +42,24 @@ export interface ProbeFile extends PlacementPath {
   readonly text: string;
 }
 
+/** One commit of a suite's repository: its subject, and the files it writes, each path under the workspace with its text as committed. */
+export interface ProbeCommit {
+  readonly subject: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+/**
+ * The repository a suite's workspace is, made from hand-written files before the harness starts (repository.ts):
+ * the branch HEAD names (the suite's `.git/HEAD` names it too), the commits in order, the paths staged after the
+ * last one, and the branch the remote's HEAD names, its ref at the tip; none leaves the remote unnamed.
+ */
+export interface ProbeRepository {
+  readonly branch: string;
+  readonly commits: readonly ProbeCommit[];
+  readonly staged: readonly string[];
+  readonly remoteHead?: string;
+}
+
 /**
  * One hand-authored trajectory of a harness's probe: the steps one session walks through and the files they read.
  * `files` is a function because a path under the home may derive from the workspace by the plug-in's own rule (a
@@ -51,4 +69,7 @@ export interface ProbeSuite {
   readonly name: string;
   readonly steps: readonly ProbeStep[];
   files(placement: Placement): readonly ProbeFile[];
+
+  /** The repository the workspace is made into once its files are laid; absent, the files stand as laid. */
+  readonly repository?: ProbeRepository;
 }

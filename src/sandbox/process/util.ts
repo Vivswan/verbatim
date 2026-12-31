@@ -221,10 +221,10 @@ export function gitDirectoriesOf(stdout: string, cwd: string): GitDirectories | 
 }
 
 /**
- * The environment of a git reading of a tree, one for every reading verbatim takes (the git slot's rule, a plug-in's
- * own): `path` to find git, `home` for a `~` in the repository's own configuration, and the user's and the system's
- * configuration files at the null device, so the repository's own alone speaks; an invalid global file would fail
- * every command under it, and a live placement lays none under its homes.
+ * The environment of a git reading a plug-in still takes through the binary (a project id and a top level; the
+ * reminder and the git slots read the files in-process, src/git/): `path` to find git, `home` for a
+ * `~` in the repository's own configuration, and the user's and the system's configuration files at the null
+ * device, so the repository's own alone speaks; an invalid global file would fail every command under it.
  */
 export function gitEnvironment(path: string | undefined, home: string): Record<string, string> {
   return {
