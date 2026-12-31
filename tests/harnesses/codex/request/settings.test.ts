@@ -1470,7 +1470,9 @@ test("compact_prompt and its file set the compaction prompt, the key over the fi
         RECORDED,
       );
     }),
-  ).rejects.toThrow("a file that is not UTF-8; Codex stops before any turn, so no request is sent");
+  ).rejects.toThrow(
+    ": the file is not UTF-8, which stops Codex before any turn, so no request is sent",
+  );
   // The file is read whatever the key says: a missing one stops Codex under a nonblank key too.
   await expect(
     lastText((home) => `${past}compact_prompt = "Mine."\n${file(home)}`, undefined),

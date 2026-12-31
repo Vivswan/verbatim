@@ -1,7 +1,6 @@
 // What settles a resumed thread's request beside its history: the compaction limit config.toml sets and the turn it
 // decides against the count Codex seeds from the rollout, and the request settings the thread's last owned settings
 // record and the home's config.toml settle, each rendered into the live body as a fenced run measured Codex sends it.
-import { isUtf8 } from "node:buffer";
 import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { Result, Schema, SchemaIssue } from "effect";
 import { isPlainObject, isString, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
@@ -30,7 +29,7 @@ import {
   usageOf,
   uuidSpelled,
 } from "../store/util.ts";
-import { fileBytes, fileText } from "./files.ts";
+import { fileText, strictText } from "./files.ts";
 import { approximateTokens, type ListingBudget, textTokens } from "./listing.ts";
 import type { ItemMetadata, WireShape } from "./wire.ts";
 
@@ -1592,25 +1591,20 @@ export function configuredHomePaths(config: HomeConfig): readonly HomePath[] {
 }
 
 // The compaction prompt file's text as Codex reads it (`try_read_non_empty_file`, over the file system's strict
-// UTF-8 read), whatever `compact_prompt` says: a file that cannot be read, one that is not UTF-8, or one empty
-// after a trim stops Codex before any turn, so it refuses by name.
+// UTF-8 read), whatever `compact_prompt` says: a missing file, one the strict reader raises (unreadable, or not
+// UTF-8), or one empty after a trim stops Codex before any turn, so it refuses by name.
 function compactPromptFile(config: HomeConfig, file: string | undefined): string | undefined {
   if (file === undefined) return undefined;
 
   const { path, sets } = promptFileOf(config, file);
-  const bytes = fileBytes(path);
-  if (bytes === undefined) {
+  const read = strictText(path, `${sets}: the file`);
+  if (read === undefined) {
     throw new Error(
       `${sets}, which cannot be read; Codex stops before any turn, so no request is sent`,
     );
   }
-  if (!isUtf8(bytes)) {
-    throw new Error(
-      `${sets}, a file that is not UTF-8; Codex stops before any turn, so no request is sent`,
-    );
-  }
 
-  const text = trimWhiteSpace(bytes.toString("utf8"));
+  const text = trimWhiteSpace(read);
   if (text === "") {
     throw new Error(
       `${sets}, a file empty after a trim; Codex stops before any turn, so no request is sent`,
