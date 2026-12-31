@@ -18,8 +18,8 @@ import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
-import { walk } from "../session/unsupported.ts";
 import { admit, writeSession } from "../session/write.ts";
+import { walk } from "../walk/walk.ts";
 import { HARNESS_NAME, homeUnder, STORE_VERSION } from "./records.ts";
 import { unstableSpan } from "./unstable.ts";
 

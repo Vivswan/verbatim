@@ -11,7 +11,7 @@ import {
   assigned,
   type Destination,
   type Landing,
-} from "../../../../src/harnesses/claude-code/session/identities.ts";
+} from "../../../../src/harnesses/claude-code/walk/identities.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 
 // The regression case's size, a set the search would not finish; the solver proves the class, not this bound.

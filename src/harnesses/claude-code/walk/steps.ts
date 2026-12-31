@@ -1,7 +1,7 @@
 // The claude-code walk over a step: its retained records (held to the shape the reader wrote, else set aside), its
 // parts and their payloads, its calls and their results, its model and metrics, and the turn and response content
 // rules, ending in `checkStep`; the trajectory, header, environment and link rules, and the walk's entry, stay in
-// unsupported.ts. Every path named is one the CLI can drop, and none under a record refused whole.
+// walk.ts. Every path named is one the CLI can drop, and none under a record refused whole.
 
 import { isDeepStrictEqual } from "node:util";
 import { difference, isEmptyObject, omit, pick, takeWhile } from "es-toolkit";
@@ -167,7 +167,7 @@ import {
   WRITTEN_HOLDERS,
   ZERO_COUNT,
   ZERO_COUNTS,
-} from "./walk-reasons.ts";
+} from "./reasons.ts";
 
 function recordKindOf(step: Step): RecordKind {
   if (step.source === "agent") return "response";
@@ -191,7 +191,7 @@ export interface Walk {
   readonly agentId: string | undefined;
   /** The plan of each response's results (resultPlan) by the step's path, kept for the header check after the steps. */
   readonly plans: Map<string, ResultPlan>;
-  /** The records decided gone before the walk, by path, with why (the carried-answers rule, unsupported.ts): each is refused where the walk first reads it, so every rule after sees it gone. */
+  /** The records decided gone before the walk, by path, with why (the carried-answers rule, walk.ts): each is refused where the walk first reads it, so every rule after sees it gone. */
   readonly verdicts: ReadonlyMap<string, string>;
 }
 

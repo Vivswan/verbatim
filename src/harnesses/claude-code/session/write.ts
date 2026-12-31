@@ -2,7 +2,7 @@
 // the content it now carries, in the order the file had them; a step from anywhere else is written as the rows the
 // profile's exemplars show, with the identity fields set for the target. Content goes back where this store keeps
 // it: after `role` in a user message, after `model` in a response, after `type` in a tool result block. What no row
-// has a place for is refused by path, every field at once (unsupported.ts), and every file's rows are built before
+// has a place for is refused by path, every field at once (walk.ts), and every file's rows are built before
 // the first is written, so a refusal leaves the home as it was. The task store the trajectory's task calls fill is
 // laid beside the session (store/tasks.ts), so a live turn shows the list the derive shows.
 
@@ -102,9 +102,9 @@ import {
 } from "../store/retained.ts";
 import { lastRowEffort } from "../store/rows.ts";
 import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
-import { isSidechainOf } from "./identities.ts";
+import { isSidechainOf } from "../walk/identities.ts";
+import { walk } from "../walk/walk.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
-import { walk } from "./unsupported.ts";
 
 const RESPONSE_PREFIX = "msg_";
 // References other passes settle: the chain links by the link pass, a result's source by the call pass.

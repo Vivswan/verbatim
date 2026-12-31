@@ -16,13 +16,13 @@ import type {
   TrajectoryWithSteps,
 } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import {
   blockIdentities,
   blockOfPart,
   identityBlocksOf,
   injectedKindOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { EMPTY_NAMESPACE } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";

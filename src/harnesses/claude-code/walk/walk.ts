@@ -56,6 +56,7 @@ import {
   NAMESPACE_KEYS,
   type StoreRow,
 } from "../harness/records.ts";
+import { environmentOf, systemInstructionsOf, toolDefinitionOf } from "../session/read.ts";
 import {
   callIdsOf,
   freshNameFault,
@@ -77,7 +78,6 @@ import {
   refusedOf,
   type StepJudgment,
 } from "./identities.ts";
-import { environmentOf, systemInstructionsOf, toolDefinitionOf } from "./read.ts";
 import {
   CARRIED_ANSWER,
   CARRIED_ANSWERS,
@@ -111,7 +111,7 @@ import {
   SUMMARY_FOLDED,
   TRAILING_DUPLICATE,
   UNDERIVED_STEP,
-} from "./walk-reasons.ts";
+} from "./reasons.ts";
 import {
   attachmentRowOf,
   checkModel,
@@ -125,7 +125,7 @@ import {
   retainedOfTrajectory,
   type Walk,
   writesNamespace,
-} from "./walk-steps.ts";
+} from "./steps.ts";
 
 function checkEnvironment(
   out: Out,

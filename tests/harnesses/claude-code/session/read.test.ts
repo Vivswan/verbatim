@@ -14,7 +14,6 @@ import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/rec
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { lay, locate } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import {
   blockOfPart,
   injectedKindOf,
@@ -25,6 +24,7 @@ import {
   recordOfAction,
   recordOfTrajectory,
 } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";

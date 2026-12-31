@@ -36,14 +36,6 @@ import {
   projectSlug,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import {
-  ACTION_ORDER,
-  CARRIED_ANSWER,
-  CARRIED_ANSWERS,
-  NO_DESTINATION,
-  TRAILING_DUPLICATE,
-} from "../../../../src/harnesses/claude-code/session/walk-reasons.ts";
 import {
   callIdsOf,
   recordOf,
@@ -52,6 +44,14 @@ import {
   resultIdsOf,
 } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
+import {
+  ACTION_ORDER,
+  CARRIED_ANSWER,
+  CARRIED_ANSWERS,
+  NO_DESTINATION,
+  TRAILING_DUPLICATE,
+} from "../../../../src/harnesses/claude-code/walk/reasons.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   type Placement,

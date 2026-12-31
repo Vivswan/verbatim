@@ -29,9 +29,9 @@ import {
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { lastRowEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";

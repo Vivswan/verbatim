@@ -8,7 +8,7 @@ import { setInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";

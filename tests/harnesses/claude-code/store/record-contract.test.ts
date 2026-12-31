@@ -15,13 +15,13 @@ import { deriveRequest } from "../../../../src/harnesses/claude-code/request/der
 import { composeMessages, sentForms } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
   type HashedMessage,
   messageHash,
 } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { sideRowsOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";

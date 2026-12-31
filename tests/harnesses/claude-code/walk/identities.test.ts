@@ -13,7 +13,7 @@ import type { Step, TrajectoryWithSteps } from "../../../../src/atif/document/re
 import { CHAIN_KINDS } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { sessionIdOf } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UNSPELLED_ID } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
