@@ -7,6 +7,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { omit } from "es-toolkit";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   binary,
@@ -14,6 +15,7 @@ import {
   env,
   fetchBinary,
   latest,
+  refuseManagedConnection,
   turnArgs,
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -109,7 +111,7 @@ test("a turn resumes a session the home holds and starts one under the id when i
   await withScratch(async (home) => {
     const workspace = "/tmp/example-work";
     const id = "44444444-4444-4444-8444-444444444444";
-    const fresh = await turnArgs(home, workspace, id, "hello");
+    const fresh = await turnArgs({ home, workspace, sessionId: id, text: "hello" }, {});
     expect(fresh).toEqual([
       "-p",
       "--permission-mode",
@@ -118,6 +120,8 @@ test("a turn resumes a session the home holds and starts one under the id when i
       "none",
       "--output-format",
       "json",
+      "--settings",
+      expect.any(String),
       "--session-id",
       id,
       "--",
@@ -127,8 +131,71 @@ test("a turn resumes a session the home holds and starts one under the id when i
     const path = sessionPath(home, workspace, id);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, "");
-    const resumed = await turnArgs(home, workspace, id, "hello");
+    const resumed = await turnArgs({ home, workspace, sessionId: id, text: "hello" }, {});
     expect(resumed.slice(-4)).toEqual(["--resume", id, "--", "hello"]);
+  });
+});
+
+// Measured before the pin: a user file's `env.ANTHROPIC_BASE_URL`, laid into the fenced home, sent the run to its URL,
+// exit 1 after the binary's retries and no request recorded. A variable `env` adds without a word on pinning fails here.
+test("every turn, fresh or resumed, pins the recorder's URL and token, the quiet switches, and the sandbox marker through --settings as the environment holds them; the model variables and the homes stay out", async () => {
+  await withScratch(async (home) => {
+    const workspace = "/tmp/example-work";
+    const sessionId = "44444444-4444-4444-8444-444444444444";
+    const variables = await env({
+      recorderUrl: "http://127.0.0.1:4242",
+      home,
+      osHome: "/tmp/example-os-home",
+      workspace,
+      model: "probe-model",
+      sessionId,
+    });
+    const modelVariables = [
+      "ANTHROPIC_MODEL",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      "ANTHROPIC_DEFAULT_FABLE_MODEL",
+      "ANTHROPIC_SMALL_FAST_MODEL",
+      "CLAUDE_CODE_SUBAGENT_MODEL",
+    ];
+    const homes = ["HOME", "CLAUDE_CONFIG_DIR"];
+    const environment = { ...variables, PATH: "/usr/bin", USER_OWN: "kept out" };
+    const pinnedBy = async (): Promise<{ env: Record<string, string> }> => {
+      const args = await turnArgs({ home, workspace, sessionId, text: "hello" }, environment);
+
+      return JSON.parse(args[args.indexOf("--settings") + 1] ?? "");
+    };
+
+    const fresh = await pinnedBy();
+    expect(fresh).toEqual({ env: omit(variables, [...modelVariables, ...homes]) });
+
+    const path = sessionPath(home, workspace, sessionId);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+    expect(await pinnedBy()).toEqual(fresh);
+  });
+});
+
+// A managed settings file sits above `--settings` (the settings page), so a connection variable set there would take
+// the fenced run off the recorder with nothing the launcher can pin; the refusal names the file and the variable.
+test("a managed settings file, or one under managed-settings.d, setting ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN refuses by file and name; one setting another variable, or no managed root, passes", async () => {
+  await withScratch(async (root) => {
+    const file = join(root, "managed-settings.json");
+    const dir = join(root, "managed-settings.d");
+    mkdirSync(dir);
+    expect(() => refuseManagedConnection(undefined)).not.toThrow();
+    expect(() => refuseManagedConnection(root)).not.toThrow();
+
+    writeFileSync(file, JSON.stringify({ env: { CLAUDE_CODE_EFFORT_LEVEL: "low" } }));
+    expect(() => refuseManagedConnection(root)).not.toThrow();
+
+    const dropped = join(dir, "10-proxy.json");
+    writeFileSync(dropped, JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "managed-token" } }));
+    expect(() => refuseManagedConnection(root)).toThrow(`${dropped} sets ANTHROPIC_AUTH_TOKEN`);
+
+    writeFileSync(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9/" } }));
+    expect(() => refuseManagedConnection(root)).toThrow(`${file} sets ANTHROPIC_BASE_URL`);
   });
 });
 
@@ -144,7 +211,10 @@ async function withStubOnPath<T>(script: string, body: () => Promise<T>): Promis
 
 test("the prompt follows the end of options, so a text that opens with a dash is a prompt and not an option", async () => {
   await withScratch(async (home) => {
-    const args = await turnArgs(home, WORKSPACE, "44444444-4444-4444-8444-444444444444", "-v");
+    const args = await turnArgs(
+      { home, workspace: WORKSPACE, sessionId: "44444444-4444-4444-8444-444444444444", text: "-v" },
+      {},
+    );
     expect(args.slice(-2)).toEqual(["--", "-v"]);
   });
 });
@@ -197,11 +267,12 @@ test("a resume passes the session's last stored perTurnEffort as --effort; a ses
       return rows;
     };
 
+    const turn = { home, workspace: WORKSPACE, sessionId: id, text: "hello" };
     await writeRows(path, atEfforts(["high", "high", "xhigh"]));
-    const resumed = await turnArgs(home, WORKSPACE, id, "hello");
+    const resumed = await turnArgs(turn, {});
     expect(resumed.slice(-6)).toEqual(["--effort", "xhigh", "--resume", id, "--", "hello"]);
 
     await writeRows(path, atEfforts([]));
-    expect(await turnArgs(home, WORKSPACE, id, "hello")).not.toContain("--effort");
+    expect(await turnArgs(turn, {})).not.toContain("--effort");
   });
 });

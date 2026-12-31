@@ -5,12 +5,17 @@
 // The platform package on npm holds the binary; the wrapper package only holds a launcher, so the fetch takes the
 // platform package directly, and `latest` is the version its `latest` tag names.
 
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { pick } from "es-toolkit";
 import { runCollected } from "../../../sandbox/process/util.ts";
-import { isFile } from "../../../shared/fs.ts";
+import { isFile, isMissing } from "../../../shared/fs.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 import { hostPlatform, npmLaunch } from "../../contract/launch.ts";
 import type { CompactInput, EnvInput, ResumeInput, Roots } from "../../contract/records.ts";
 import { isDefaultLayout, unlimited } from "../../contract/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
+import { jsonFileOf } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
 import { lastPerTurnEffort, readRows } from "../store/rows.ts";
 
@@ -34,9 +39,34 @@ const QUIET_VARIABLES: Readonly<Record<string, string>> = {
   CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1",
   CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
   DO_NOT_TRACK: "1",
-  IS_SANDBOX: "1",
 };
+
+// The harness's undocumented sandbox marker: under it bypassPermissions runs as root (anthropics/claude-code#110770).
+const SANDBOX_MARKER: Readonly<Record<string, string>> = { IS_SANDBOX: "1" };
+
+const BASE_URL_VARIABLE = "ANTHROPIC_BASE_URL";
+const AUTH_TOKEN_VARIABLE = "ANTHROPIC_AUTH_TOKEN";
 const AUTH_TOKEN = "verbatim-probe";
+const CONNECTION_VARIABLES = [BASE_URL_VARIABLE, AUTH_TOKEN_VARIABLE];
+const SETTINGS_FLAG = "--settings";
+
+// What `--settings` pins on every turn; the model variables stay a file's to move, which the request reader judges by name.
+const PINNED_VARIABLES = [
+  ...Object.keys(QUIET_VARIABLES),
+  ...Object.keys(SANDBOX_MARKER),
+  ...CONNECTION_VARIABLES,
+];
+
+const MANAGED_SETTINGS_FILE = "managed-settings.json";
+const MANAGED_SETTINGS_DIR = "managed-settings.d";
+
+// The system directory the binary reads managed settings from, by platform (https://code.claude.com/docs/en/managed-settings).
+const MANAGED_SETTINGS_ROOTS: Readonly<Record<string, string>> = {
+  darwin: "/Library/Application Support/ClaudeCode",
+  linux: "/etc/claude-code",
+  win32: "C:\\Program Files\\ClaudeCode",
+};
+
 const HEADLESS_ARGS = [
   "-p",
   "--permission-mode",
@@ -109,19 +139,72 @@ export function binaryEnvironment(placement: Roots): NodeJS.ProcessEnv {
 /** Nothing: with the quiet switches set the binary pulls nothing at start. */
 export async function seed(_home: string): Promise<void> {}
 
+// The directory's JSON files as the binary merges them: alphabetical, hidden names skipped; none for a missing directory.
+function managedDirectoryFiles(dir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if (isMissing(error)) return [];
+
+    throw error;
+  }
+
+  return names
+    .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+    .sort()
+    .map((name) => join(dir, name));
+}
+
+// The managed settings files the binary reads under `root`: the file, then the directory's; none off a platform without one.
+function managedSettingsFiles(root: string | undefined): string[] {
+  if (root === undefined) return [];
+
+  return [
+    join(root, MANAGED_SETTINGS_FILE),
+    ...managedDirectoryFiles(join(root, MANAGED_SETTINGS_DIR)),
+  ];
+}
+
+/**
+ * Refuses a managed settings file under `root` whose `env` block sets a connection variable: a managed file sits
+ * above `--settings` (https://code.claude.com/docs/en/settings#settings-precedence), so no pin keeps the run on the
+ * recorder.
+ *
+ * @throws {Error} a managed file sets ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN, named with the file, or cannot be
+ *   read as a JSON object
+ */
+export function refuseManagedConnection(root: string | undefined): void {
+  for (const file of managedSettingsFiles(root)) {
+    const env = jsonFileOf(file)?.env;
+    if (!isJsonObject(env)) continue;
+
+    const set = CONNECTION_VARIABLES.find((name) => env[name] !== undefined);
+    if (set !== undefined) {
+      throw new Error(
+        `${file} sets ${set}, which outranks the launcher's ${SETTINGS_FLAG}, so the fenced run would leave the recorder`,
+      );
+    }
+  }
+}
+
 /**
  * The environment that points the binary at the recorder and the placement's homes, asks for the model, and keeps
  * it quiet.
+ *
+ * @throws {Error} a managed settings file on this machine sets a connection variable
  */
 export async function env(input: EnvInput): Promise<Record<string, string>> {
+  refuseManagedConnection(MANAGED_SETTINGS_ROOTS[process.platform]);
   const models = Object.fromEntries(PROBE_MODEL_VARIABLES.map((name) => [name, input.model]));
 
   return {
     ...QUIET_VARIABLES,
+    ...SANDBOX_MARKER,
     ...models,
     ...homeVariables(input),
-    ANTHROPIC_BASE_URL: input.recorderUrl,
-    ANTHROPIC_AUTH_TOKEN: AUTH_TOKEN,
+    [BASE_URL_VARIABLE]: input.recorderUrl,
+    [AUTH_TOKEN_VARIABLE]: AUTH_TOKEN,
   };
 }
 
@@ -135,32 +218,39 @@ async function storedEffort(path: string): Promise<string | undefined> {
   return effort;
 }
 
-/** The arguments of one headless turn: a resume at the session's own effort when the session exists, a start under the id when it does not. */
+// A settings file's `env` block replaces a variable the binary inherited, so the fence's own ride again through
+// `--settings`, above every settings file but a managed one (https://code.claude.com/docs/en/settings#settings-precedence).
+function pinnedSettings(environment: NodeJS.ProcessEnv): string {
+  return JSON.stringify({ env: pick(environment, PINNED_VARIABLES) });
+}
+
+/** The arguments of one headless turn spawned in `environment`: the fence's variables pinned, then a resume at the session's own effort when the session exists, or a start under the id when it does not. */
 export async function turnArgs(
-  home: string,
-  workspace: string,
-  sessionId: string,
-  text: string,
+  turn: Pick<ResumeInput, "home" | "workspace" | "sessionId" | "text">,
+  environment: NodeJS.ProcessEnv,
 ): Promise<string[]> {
-  const path = sessionPath(home, workspace, sessionId);
+  const path = sessionPath(turn.home, turn.workspace, turn.sessionId);
   const exists = await isFile(path);
   const effort = exists ? await storedEffort(path) : undefined;
 
   return [
     ...HEADLESS_ARGS,
+    SETTINGS_FLAG,
+    pinnedSettings(environment),
     ...(effort === undefined ? [] : [EFFORT_FLAG, effort]),
     exists ? RESUME_FLAG : SESSION_ID_FLAG,
-    sessionId,
+    turn.sessionId,
     PROMPT_SEPARATOR,
-    text,
+    turn.text,
   ];
 }
 
 async function headless(input: ResumeInput): Promise<void> {
-  const args = await turnArgs(input.home, input.workspace, input.sessionId, input.text);
+  const environment = binaryEnvironment(input);
+  const args = await turnArgs(input, environment);
   const { code, stdout, stderr } = await runCollected([input.binary.path, ...args], {
     cwd: input.workspace,
-    env: binaryEnvironment(input),
+    env: environment,
   });
   if (code !== 0) {
     const output = [stderr.trim(), stdout.trim()].filter((text) => text !== "").join("\n");

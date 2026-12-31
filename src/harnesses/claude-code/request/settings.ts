@@ -371,9 +371,12 @@ export function refusedBy(setting: Pick<Setting, "file" | "name">): string {
   return `${setting.file} sets ${setting.name}`;
 }
 
-// The JSON object the file at `path` holds, or nothing for a file that is not there; a read that fails for any
-// reason but absence, or a text that is not a JSON object, is refused by its path.
-function jsonFileOf(path: string): JsonObject | undefined {
+/**
+ * The JSON object the file at `path` holds, or nothing for a file that is not there.
+ *
+ * @throws {Error} the read fails for any reason but absence, or the text is not a JSON object
+ */
+export function jsonFileOf(path: string): JsonObject | undefined {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
