@@ -26,7 +26,7 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
-import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
+import { admission, unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { type FieldKey, fieldKeys } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { RECORD_KEYS, refusalOf } from "../../../../src/harnesses/contract/walk/walk.ts";
@@ -1638,6 +1638,48 @@ test("a fresh model step named by a placeholder the rows name twice passes the w
     expect(back.trajectory.trajectories[0]?.steps.at(-1)?.model).toEqual({
       name: "MODEL_PLACEHOLDER_M341",
     });
+  });
+});
+
+// The header's start the pass settles is read off the reduced document, whose root sits where the drops leave it:
+// a child listed before the root goes whole (ONE_CONVERSATION), so the root moves up one, and the start is still
+// the root's.
+test("admission settles the root's start when a child trajectory listed before the root goes whole on the pass", async () => {
+  await withScratch(async (dir) => {
+    const path = join(dir, "child-first.db");
+    writeConversation(path, readFixture(CONVERSATION));
+    const document = await readTrajectory(path);
+    const [root] = document.trajectory.trajectories;
+    if (root === undefined || root.trajectory.start_time === undefined) {
+      throw new Error("the fixture has no root with a start");
+    }
+
+    const { start_time: _rootStart, ...undated } = root.trajectory;
+    const child: TrajectoryWithSteps = {
+      ...root,
+      trajectory_id: "00000000-0000-4000-8000-00000000c41d",
+      trajectory: { ...undated, parent_trajectory_id: root.trajectory_id },
+      steps: [],
+    };
+    const childFirst: AtifTrajectory = {
+      ...document.trajectory,
+      trajectories: [child, root],
+    };
+    const alone = admission(document.trajectory);
+    const settled = admission(childFirst);
+
+    expect(unsupportedFields(childFirst).map((field) => field.path)).toContain("trajectories[0]");
+    expect(settled.settled.start).toEqual(alone.settled.start);
+    expect(settled.settled.start).toBeDefined();
+
+    // A child with a start of its own, one second past the root's, listed first: the start settled is still the
+    // root's, never the child's.
+    const later = new Date(Date.parse(root.trajectory.start_time) + 1000).toISOString();
+    const dated: AtifTrajectory = {
+      ...childFirst,
+      trajectories: [{ ...child, trajectory: { ...child.trajectory, start_time: later } }, root],
+    };
+    expect(admission(dated).settled.start).toEqual(alone.settled.start);
   });
 });
 

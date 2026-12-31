@@ -154,7 +154,7 @@ const MARKER_STAGE = 3;
 /** The largest error code the wire keeps. */
 const UINT32_MAX = 4294967295;
 
-/** The two metadata timestamps the reader turns into text: a step's created_at and completed_at, a header's created_at. */
+/** The keys of Instants (session/admitted.ts), the metadata timestamps the reader turns into text. */
 const INSTANT_FIELDS: readonly (keyof Instants)[] = ["created_at", "completed_at"];
 
 // The reason each rule gives, in the words the refusal carries.
@@ -1178,14 +1178,8 @@ function reducedBy(document: AtifTrajectory, fields: readonly UnsupportedField[]
 // What the writer keeps of the header's record, read off the header as the refusals so far leave it: the names
 // the rows gave at read judge every step's retention, and the tables are the written conversation's (none once the
 // header changed or its record went, so a kept step's name is stamped into its record).
-function keptOf(
-  document: AtifTrajectory,
-  root: TrajectoryWithSteps,
-  out: readonly UnsupportedField[],
-): KeptHeader {
-  const left = withoutFolded(document, out).trajectories[rootIndex(document)]?.trajectory;
-
-  return keptHeaderOf(left ?? root.trajectory);
+function keptOf(document: AtifTrajectory, out: readonly UnsupportedField[]): KeptHeader {
+  return keptHeaderOf(rootTrajectory(withoutFolded(document, out)).trajectory);
 }
 
 // The agent's model name as the drops `out` names leave it: what the writer puts on the model steps naming none.
@@ -1510,9 +1504,9 @@ function headerRecordRefusals(
   at: readonly FieldKey[],
   header: ConversationHeader | undefined,
 ): void {
-  const left = withoutFolded(document, out).trajectories[rootIndex(document)]?.trajectory;
-  const kept = left === undefined ? undefined : verbatimExtension("trajectory", left)?.record;
-  if (left === undefined || kept === undefined || header === undefined) return;
+  const left = rootTrajectory(withoutFolded(document, out)).trajectory;
+  const kept = verbatimExtension("trajectory", left)?.record;
+  if (kept === undefined || header === undefined) return;
 
   if (!unchangedHeader(left, header)) {
     if (emptiedMessage(kept)) refuseField(out, [...at, ...RECORD_KEYS], EMPTIED_HEADER_RECORD);
@@ -1547,7 +1541,7 @@ export function admission(document: AtifTrajectory): Admission {
     at,
     checked === undefined ? undefined : Result.getOrUndefined(checked),
   );
-  const kept = keptOf(document, root, out);
+  const kept = keptOf(document, out);
   const others: Out = [];
   const rootAt = rootIndex(document);
   for (const index of document.trajectories.keys()) {
@@ -1562,8 +1556,8 @@ export function admission(document: AtifTrajectory): Admission {
   refuseDerived(out, document);
   // The header's start as the drops leave it, an instant (admitted.ts): a start the leaf check refused is gone, so
   // the parse holds on every pass.
-  const left = withoutFolded(document, out).trajectories[rootIndex(document)]?.trajectory;
-  const start = left?.start_time === undefined ? undefined : isoToTimestamp(left.start_time);
+  const left = rootTrajectory(withoutFolded(document, out)).trajectory;
+  const start = left.start_time === undefined ? undefined : isoToTimestamp(left.start_time);
 
   return { fields: out, settled: { root, steps, start, kept } };
 }
