@@ -1,7 +1,8 @@
 // The wire messages composed from the steps as the harness normalizes its rows for the API (wire.ts): which rows
-// await a response, the order of parallel calls' results, a call without a result, the two layouts, and what a
-// ToolSearch result carries on resume. A drift in the rendered request here is exactly the diff `request --check`
-// would print.
+// await a response, the order of parallel calls' results, a call without a result, the three layouts, and what a
+// ToolSearch result carries on resume; then the body a turn sends whatever rows its steps were read from, the
+// several-block and several-result rows among them. A drift in the rendered request here is exactly the diff
+// `request --check` would print.
 
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
@@ -45,6 +46,7 @@ import type { Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
+  attachmentStep,
   COMPACTION_PROMPT,
   conversation,
   derive,
@@ -64,6 +66,7 @@ import {
   PNG_BLOBS,
   PNG_PART,
   pendingDocument,
+  placementsUnder,
   profile,
   profileWithControl,
   reference,
@@ -92,6 +95,8 @@ import {
 } from "../harness/fixtures.ts";
 import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
+// The compaction prompt as a one-turn history gets it: without the sentence on the summarization request
+// itself, which the harness adds at two user turns or more.
 const COMPACTION_PROMPT_ONE_TURN =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
 
@@ -188,7 +193,7 @@ test("the harness's own command rows in user steps, the caveat, the command, and
     userStep("<local-command-stdout>Compacted (ctrl+o to see full summary)</local-command-stdout>"),
   ];
   await withScratch((scratch) => {
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const { placement } = placementsUnder(scratch);
     const turn: Turn = { type: "user", text: "Next." };
     const steps = foreign.trajectory.trajectories[0]?.steps.slice(0, 4) ?? [];
     for (const tail of [...rows.map((row) => [row]), rows]) {
@@ -225,6 +230,7 @@ function textOf(step: Step | undefined): string {
   return part?.type === "text" ? part.text : "";
 }
 
+// Prompts of the person's that open like the harness's own text, or carry no text at all, with the blob the image names.
 const PERSONS_PROMPTS: readonly Step[] = [
   userStep("<div>Fix this tag</div>"),
   { source: "user", content: [PNG_PART] },
@@ -243,7 +249,7 @@ const PERSONS_PROMPTS: readonly Step[] = [
 test("a person's prompt that opens with a tag or carries no text awaits a response, after a compaction too", async () => {
   const foreign = foreignDocument();
   await withScratch((scratch) => {
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const { placement } = placementsUnder(scratch);
     const turn: Turn = { type: "user", text: "Next." };
     const steps = foreign.trajectory.trajectories[0]?.steps ?? [];
     for (const prompt of PERSONS_PROMPTS) {
@@ -302,7 +308,7 @@ test("parallel calls' results follow the rows' order where the actions carry one
     agentStep("All read."),
   ];
   await withScratch((scratch) => {
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const { placement } = placementsUnder(scratch);
     const turn: Turn = { type: "user", text: "Next." };
     const resultsOf = (document: SessionDocument): string[] =>
       (derive(document, turn, placement, {}).messages?.[2]?.parts ?? []).map((part) =>
@@ -341,7 +347,7 @@ test("a call without a result goes without its tool_use block; the compaction af
     blobs: new Map(),
   };
   await withScratch((scratch) => {
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const { placement } = placementsUnder(scratch);
     const next = derive(carried, WITH_IMAGE.turn, placement, {});
     expect(next.messages?.[1]?.parts.map((part) => part.type)).toEqual(["text"]);
     expect(texts(next.messages?.[2])).toEqual(["A single dot."]);
@@ -365,7 +371,7 @@ test("a call without a result goes without its tool_use block; the compaction af
 // joins the last results; a user turn after the last call sends the whole history and the prompt on its own.
 test("the compaction request leaves out the response after the last call's results unless a user turn followed that call", async () => {
   await withScratch((scratch) => {
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const { placement } = placementsUnder(scratch);
     const tidy = derive(
       suiteDocument("probe-long", LONG_STEPS),
       { type: "compact" },
@@ -401,21 +407,15 @@ test("the compaction request leaves out the response after the last call's resul
 function withBudgetRow(
   call: Action = toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t"),
 ): SessionDocument {
-  const budgetRow = {
-    type: "attachment",
-    uuid: "b1",
-    attachment: { type: "total_tokens_reminder", text: PIECES.budget },
-    renderedRole: "system",
-    rendered: [{ content: wrapped(PIECES.budget) }],
-  } as unknown as StoreRow;
   const steps: Step[] = [
     userStep("Read it."),
     agentStep("Reading.", [call]),
-    {
-      source: "system",
-      content: [{ type: "text", text: wrapped(PIECES.budget) }],
-      extensions: kept(budgetRow),
-    },
+    attachmentStep(
+      "b1",
+      { type: "total_tokens_reminder", text: PIECES.budget },
+      PIECES.budget,
+      "system",
+    ),
     agentStep("Done."),
   ];
 
@@ -620,7 +620,7 @@ test("a ToolSearch result goes out with the references the run has and `Tool loa
 test("a reminders-layout profile opens a document from elsewhere as wrapped blocks in row order, the files regenerated, the task reminder before the budget at ten assistant rows", async () => {
   await withScratch((scratch) => {
     writeFileSync(join(scratch, "CLAUDE.md"), "# Project\n\nBe brief.\n");
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const { placement } = placementsUnder(scratch);
     const turn = { type: "user", text: "Next." } as const;
 
     const nine = deriveRequest(
@@ -724,7 +724,7 @@ function resultMessages(request: Request): string[][] {
 // from one row of several blocks (GAPS several-block-row) and a result row holding several results or a text after
 // its result (GAPS several-block-result-row) send what the same session read from one row per block sends, and so
 // does the session `to` writes from either, whose result and turn rows the harness merges on send
-// (`adjacent-user-rows`); the per-turn effort the derive reads off the rows the writer plans included.
+// (`adjacent-user-rows`).
 test("a session read from several-block rows, and the one `to` writes from it, derive the request the same session read from one row per block derives, for the main trajectory and for the sidechain", async () => {
   await withScratch(async (home) => {
     const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };

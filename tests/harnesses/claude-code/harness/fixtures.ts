@@ -1,5 +1,6 @@
-// The fixture side every claude-code test shares: the hand-authored home, the profile, and a scratch home that is
-// removed however the test ends.
+// The fixture side every claude-code test shares: the hand-authored home, the profile, a scratch home that is
+// removed however the test ends, and the helpers the request tests share: the derive as the CLI calls it, the
+// hand-built conversations, the per-turn control's readers, and the settings lab.
 
 import { expect } from "bun:test";
 import {
@@ -983,6 +984,90 @@ export function attributionAgain(commit: string): string {
   )}\n`;
 }
 
+/** The text the harness appends after a message's results, once per result still referencing a tool. */
+export const TOOL_LOADED = "Tool loaded.";
+
+/**
+ * The per-turn control, measured on 2.1.353 under claude-opus-5-5, claude-sonnet-5-5, and claude-haiku-5-5: the
+ * system message right after the conversation's first message carries `output_config` as a key of its own.
+ */
+export const CONTROL = { effort: "medium" };
+
+/**
+ * The compaction body's own control differs from the turn body's and from the fixture's top-level effort, so a
+ * compaction turn is seen to copy the body it clones.
+ */
+export const COMPACT_CONTROL = { effort: "low" };
+
+/**
+ * The settings tests share one placement: a config directory and a workspace under the scratch, the three settings
+ * files the derive reads, a profile with a controlled system turn and an Agent tool (the fixture's tools carry none,
+ * so one with the `effort` parameter joins them), and the full fixture session at xhigh for the stored-rows cases.
+ * The lab's skills piece: the fixture's bundled entry and the one the workflows switch hides with its tool.
+ */
+export const LAB_SKILLS = `${PIECES.skills}\n- workflow-authoring: Reference for writing a Workflow tool script.`;
+
+/**
+ * The fixture's compaction prompt as the probe's two-turn compaction carries it, with the sentence on the
+ * summarization request itself, which the harness adds at two user turns or more.
+ */
+export const COMPACTION_PROMPT =
+  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
+
+/** The bytes of the image fixture the person's prompts name. */
+export const PNG = Buffer.from("png");
+
+/** The blob store holding the one image the person's prompts name. */
+export const PNG_BLOBS: Blobs = new Map([[sha256Urn(PNG), PNG]]);
+
+/** The image part naming that blob by its digest. */
+export const PNG_PART = {
+  type: "image",
+  source: { media_type: "image/png", digest: sha256Urn(PNG) },
+} as const;
+
+/** The budget the harness persisted after the result, told from the profile's full one by its count. */
+export const STORED_BUDGET = "<total_tokens>14990000 tokens left</total_tokens>";
+
+/**
+ * The stop row as the harness writes it when its `-p` run hits the limit with a tool result pending: the exit not
+ * committed, the count past the limit.
+ */
+export const UNCOMMITTED_STOP = {
+  type: "max_turns_reached",
+  maxTurns: 4,
+  turnCount: 5,
+  exitCommitted: false,
+} as const;
+
+interface SettingsLab {
+  readonly placement: Placement;
+  readonly fixturePlacement: Placement;
+  readonly files: {
+    readonly user: string;
+    readonly project: string;
+    readonly local: string;
+    readonly fixtureUser: string;
+  };
+  readonly set: (file: string, settings: JsonObject | undefined) => void;
+  readonly env: (variables: Record<string, string>) => JsonObject;
+  readonly at: (document: SessionDocument, where?: Placement) => Request;
+  readonly controls: (request: Request) => JsonValue[];
+  readonly toolNames: (request: Request) => string[];
+  readonly agentParameters: (request: Request) => string[];
+  readonly listing: (request: Request) => string;
+  readonly listed: (request: Request) => string | undefined;
+  readonly heading: string;
+  readonly stored: () => SessionDocument;
+  readonly profile: Profile;
+}
+
+/** Where the authored rows go: `opening` after the session's date row, `between` after the pending result. */
+interface PendingRows {
+  readonly opening?: readonly Step[];
+  readonly between?: readonly Step[];
+}
+
 /**
  * The derive as the CLI calls it: the profile filled by the profile module for the placement, and the same values
  * beside it, the caller's fixed ones among them.
@@ -1017,9 +1102,6 @@ export function conversation(responses: number): SessionDocument {
   return suiteDocument("reminders-doc", steps);
 }
 
-/** The text the harness appends after a message's results, once per result still referencing a tool. */
-export const TOOL_LOADED = "Tool loaded.";
-
 /** A ToolSearch result's data part referencing the tool `name`. */
 export function reference(name: string): OutputContentPart {
   return { type: "data", data: { type: "tool_reference", tool_name: name } };
@@ -1035,18 +1117,6 @@ export function referenceBlock(name: string): JsonObject {
   return { type: "tool_reference", tool_name: name };
 }
 
-/**
- * The per-turn control, measured on 2.1.353 under claude-opus-5-5, claude-sonnet-5-5, and claude-haiku-5-5: the
- * system message right after the conversation's first message carries `output_config` as a key of its own.
- */
-export const CONTROL = { effort: "medium" };
-
-/**
- * The compaction body's own control differs from the turn body's and from the fixture's top-level effort, so a
- * compaction turn is seen to copy the body it clones.
- */
-export const COMPACT_CONTROL = { effort: "low" };
-
 /** The messages as the dialect renders them for the wire, each role and key as sent. */
 export function wireMessagesOf(request: Request): JsonObject[] {
   return anthropic.render(request).messages as JsonObject[];
@@ -1055,34 +1125,6 @@ export function wireMessagesOf(request: Request): JsonObject[] {
 /** Each wire message's `output_config`, by message, undefined where a message carries none. */
 export function controlsOf(request: Request): (JsonValue | undefined)[] {
   return wireMessagesOf(request).map((message) => message.output_config);
-}
-
-// The settings tests share one placement: a config directory and a workspace under the scratch, the three settings
-// files the derive reads, a profile with a controlled system turn and an Agent tool (the fixture's tools carry none,
-// so one with the `effort` parameter joins them), and the full fixture session at xhigh for the stored-rows cases.
-// The lab's skills piece: the fixture's bundled entry and the one the workflows switch hides with its tool.
-export const LAB_SKILLS = `${PIECES.skills}\n- workflow-authoring: Reference for writing a Workflow tool script.`;
-
-interface SettingsLab {
-  readonly placement: Placement;
-  readonly fixturePlacement: Placement;
-  readonly files: {
-    readonly user: string;
-    readonly project: string;
-    readonly local: string;
-    readonly fixtureUser: string;
-  };
-  readonly set: (file: string, settings: JsonObject | undefined) => void;
-  readonly env: (variables: Record<string, string>) => JsonObject;
-  readonly at: (document: SessionDocument, where?: Placement) => Request;
-  readonly controls: (request: Request) => JsonValue[];
-  readonly toolNames: (request: Request) => string[];
-  readonly agentParameters: (request: Request) => string[];
-  readonly listing: (request: Request) => string;
-  readonly listed: (request: Request) => string | undefined;
-  readonly heading: string;
-  readonly stored: () => SessionDocument;
-  readonly profile: Profile;
 }
 
 /** The settings tests' shared placement under `scratch`: the config directory, the workspace, the three settings files the derive reads, and the readers the tests share. */
@@ -1131,7 +1173,6 @@ export async function settingsLab(scratch: string): Promise<SettingsLab> {
     ),
   );
   const stored = await readSession(path);
-  const [heading] = PIECES.deferred.split("\n");
 
   return {
     placement,
@@ -1156,33 +1197,14 @@ export async function settingsLab(scratch: string): Promise<SettingsLab> {
     listing: (request) => texts(request.messages?.at(-1))[0] ?? "",
     // The names under the deferred heading, up to the next piece.
     listed: (request) =>
-      (texts(request.messages?.at(-1))[0] ?? "").split(`${heading}\n`)[1]?.split("\n\n")[0],
-    heading: heading ?? "",
+      (texts(request.messages?.at(-1))[0] ?? "")
+        .split(`${DEFERRED_HEADING}\n`)[1]
+        ?.split("\n\n")[0],
+    heading: DEFERRED_HEADING,
     stored: () => stored,
     profile: controlled,
   };
 }
-
-/**
- * The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
- * without the sentence on the summarization request itself, which the harness adds at two user turns or more.
- */
-export const COMPACTION_PROMPT =
-  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
-
-/**
- * Prompts of the person's that open like the harness's own text, or carry no text at all, with the blob the image names.
- */
-export const PNG = Buffer.from("png");
-
-/** The blob store holding the one image the person's prompts name. */
-export const PNG_BLOBS: Blobs = new Map([[sha256Urn(PNG), PNG]]);
-
-/** The image part naming that blob by its digest. */
-export const PNG_PART = {
-  type: "image",
-  source: { media_type: "image/png", digest: sha256Urn(PNG) },
-} as const;
 
 function bodyControlOf(request: Request): JsonValue | undefined {
   return (anthropic.render(request) as JsonObject).output_config;
@@ -1193,26 +1215,6 @@ export function bodyEffortOf(request: Request): JsonValue | undefined {
   const control = bodyControlOf(request);
 
   return isJsonObject(control) ? control.effort : undefined;
-}
-
-/** The budget the harness persisted after the result, told from the profile's full one by its count. */
-export const STORED_BUDGET = "<total_tokens>14990000 tokens left</total_tokens>";
-
-/**
- * The stop row as the harness writes it when its `-p` run hits the limit with a tool result pending: the exit not
- * committed, the count past the limit.
- */
-export const UNCOMMITTED_STOP = {
-  type: "max_turns_reached",
-  maxTurns: 4,
-  turnCount: 5,
-  exitCommitted: false,
-} as const;
-
-/** Where the authored rows go: `opening` after the session's date row, `between` after the pending result. */
-interface PendingRows {
-  readonly opening?: readonly Step[];
-  readonly between?: readonly Step[];
 }
 
 /**

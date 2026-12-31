@@ -39,6 +39,7 @@ import {
   fixtureValues,
   foreignDocument,
   LISTING_ATTACHMENTS,
+  placementsUnder,
   profile,
   rowsOf,
   SESSION_ID,
@@ -1124,7 +1125,7 @@ test("a reminder for a file the placement lacks is left out rather than quoted e
     const request = derive(
       foreign,
       { type: "user", text: "Next." },
-      { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
+      placementsUnder(scratch).placement,
       {},
     );
     expect(texts(request.messages?.at(-2)).map((text) => text.slice(0, 29))).toEqual([

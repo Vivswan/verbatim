@@ -10,6 +10,8 @@
 // not document that a capture measured. Nothing in the repository or its CI reads the live pages, so a name the
 // pages add or move after that date is a row to add here; the source holds the rule and its own lists, and the two
 // must agree.
+// The three tests at the end take the measured settings to the rendered request: the effort variable, its cap, and
+// the betas switch.
 
 import { expect, test } from "bun:test";
 import { join } from "node:path";
