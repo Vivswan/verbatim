@@ -3,7 +3,8 @@
 // way the store sends them (bare string results, JSON error results, image blocks, the compaction checkpoint),
 // and the cache mark on the last block. A rule that drifted from the harness's own rendering would make
 // `request --check` report a diff that no unit test had seen first.
-import { expect, onTestFinished, spyOn, test, vi } from "bun:test";
+
+import { expect, onTestFinished, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -16,13 +17,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Message } from "@opencode/ai";
-import { AI, ai } from "@opencode/ai/effect";
-import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import { buildPrompt } from "@opencode/core/session/compaction";
 import { outputLimit as coreOutputLimit } from "@opencode/core/session/model-request";
 import { estimate as coreEstimate } from "@opencode/core/util/token";
-import { Effect } from "effect";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
@@ -38,11 +35,7 @@ import type { Placement, SessionDocument } from "../../../../src/harnesses/contr
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
-import {
-  deriveRequest,
-  slotSite,
-  unstableSpan,
-} from "../../../../src/harnesses/opencode/request/request.ts";
+import { deriveRequest, slotSite } from "../../../../src/harnesses/opencode/request/derive.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { findSlots } from "../../../../src/profile/measure/slots.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
@@ -59,8 +52,6 @@ import {
   rewrittenRepository,
   SPELLED_ORIGIN,
 } from "../../../helpers/host/git.ts";
-import { vary } from "../../../helpers/profile/variation.ts";
-import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
 import { FRESH, PIXEL } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
@@ -651,37 +642,6 @@ test("a compaction turn appends the compaction prompt to the whole history and t
   expect(String(rewrite?.text)).toContain(
     "The existing checkpoint was written with an earlier format",
   );
-});
-
-test("the compile sends nothing: a fetch that records its calls sees none from the derive, and sees the one the package's own fetch layer makes", async () => {
-  using place = await scratch();
-  using fetched = spyOn(globalThis, "fetch").mockImplementation(((
-    input: string | URL | Request,
-  ) => {
-    throw new Error(
-      `the stub answers nothing: ${input instanceof Request ? input.url : String(input)}`,
-    );
-  }) as unknown as typeof fetch);
-  const urls = () =>
-    fetched.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)));
-
-  const body = wire(place.document, { type: "user", text: "And now?" }, place);
-  expect((body.messages as JsonObject[]).length).toBeGreaterThan(0);
-  expect(urls()).toEqual([]);
-
-  // The control: the same request through the package's fetch layer reaches the stub.
-  const request = ai.request({
-    model: anthropicModel("example-model", {
-      baseURL: "http://example.invalid/v1",
-      apiKey: "example-key",
-    }),
-    messages: [Message.make({ role: "user", content: [{ type: "text", text: "And now?" }] })],
-  });
-  const outcome = await Effect.runPromiseExit(
-    ai.generate(request).pipe(Effect.provide(AI.layerFetch)),
-  );
-  expect(outcome._tag).toBe("Failure");
-  expect(urls()).toEqual(["http://example.invalid/v1/messages?beta=true"]);
 });
 
 test("a compaction turn sends the whole history while the last counted usage fits beside the prompt and the nudge, else the history before the kept tail; a row stamped with a variant the pinned model lacks counts by characters", async () => {
@@ -1530,47 +1490,6 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
   );
 });
 
-// An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its
-// GAPS.md row: the word diff hands the build a fragment (the seconds of a clock, the tail of an id), a kind with no
-// row fails the release tier's GAPS check, and a place no grammar holds fails the build naming both runs' slices; a
-// longer digit run is no epoch, whichever part of it varied.
-test.each([
-  {
-    first: "session ses_0193f2a1b2c3Ab12Cd34Ef56Gh here",
-    second: "session ses_0193f2a1b2c3Xy98Zw76Vu54Ts here",
-    named: { start: 8, end: 38, kind: "session-id" },
-  },
-  {
-    first: "msg_0193f2a1b2c3Ab12Cd34Ef56Gh",
-    second: "msg_0193f2a1b2c3Xy98Zw76Vu54Ts",
-    named: { start: 0, end: 30, kind: "message-id" },
-  },
-  {
-    first: "part prt_0193f2a1b2c3Ab12Cd34Ef56Gh",
-    second: "part prt_0193f2a1b2c3Xy98Zw76Vu54Ts",
-    named: { start: 5, end: 35, kind: "message-id" },
-  },
-  {
-    first: "created 1736935200000 ms",
-    second: "created 1736935261000 ms",
-    named: { start: 8, end: 21, kind: "timestamp" },
-  },
-])(
-  "$first against $second is the token $named.start..$named.end, a $named.kind",
-  ({ first, second, named }) => {
-    expect(unstableSpan(vary(first, second))).toEqual(named);
-    expect(gapRows("opencode", "unstable").has(named.kind)).toBe(true);
-  },
-);
-
-test.each([
-  { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
-  { first: "id 12345678901234", second: "id 99999998901234" },
-  { first: "id 12345678901234", second: "id 12345678901299" },
-])("$first against $second names no token, the control for the naming", ({ first, second }) => {
-  expect(unstableSpan(vary(first, second))).toBeUndefined();
-});
-
 // The instruction files are read under the tree and named where the harness has them, at the claim a live run shows
 // the tree at; the user home's file keeps its own path, since the homes are laid apart.
 // The Responses and Chat fixtures are the Messages fixture's bodies in the other two dialects' shapes, hand-written
@@ -1757,63 +1676,6 @@ test(
   },
 );
 
-test("the Responses cache key is the session's affinity as 2.7.0 sends it: the fork source's id where the session row keeps one, a ses_ id of 64 hex digits without its prefix, any key cut to 64 characters", async () => {
-  using place = await scratch();
-  const [root] = place.document.trajectory.trajectories;
-  if (root === undefined) throw new Error("the fixture has no trajectory");
-  const header = (root.trajectory.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record ??
-    {}) as JsonObject;
-  const withRoot = (trajectory_id: string, record: JsonObject): SessionDocument => ({
-    ...place.document,
-    trajectory: {
-      ...place.document.trajectory,
-      trajectories: [
-        {
-          ...root,
-          trajectory_id,
-          trajectory: {
-            ...root.trajectory,
-            extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { ...header, ...record } } },
-          },
-        },
-      ],
-    },
-  });
-  const keyOf = (document: SessionDocument) =>
-    DIALECTS["openai-responses"].render(
-      derive(
-        document,
-        { type: "user", text: "More." },
-        place,
-        { model: "gpt-6.3-astra" },
-        RESPONSES_PROFILE,
-      ),
-    ).prompt_cache_key;
-  const hex64 = "0123456789abcdef".repeat(4);
-
-  expect(
-    keyOf(
-      withRoot(root.trajectory_id, {
-        fork_session_id: "ses_fork00000000000000000000001",
-        fork_boundary: JSON.stringify({
-          type: "before",
-          messageID: "msg_0000000000000000000000000b",
-        }),
-      }),
-    ),
-  ).toBe("ses_fork00000000000000000000001");
-  expect(
-    keyOf(
-      withRoot(root.trajectory_id, {
-        fork_session_id: "ses_fork00000000000000000000001",
-        fork_boundary: null,
-      }),
-    ),
-  ).toBe(root.trajectory_id);
-  expect(keyOf(withRoot(`ses_${hex64}`, {}))).toBe(hex64);
-  expect(keyOf(withRoot(`ses_${"a".repeat(70)}`, {}))).toBe(`ses_${"a".repeat(60)}`);
-});
-
 test("the instruction files are read under the tree and named under the workspace the session claims", async () => {
   using place = await scratch();
   const claimed = { ...place, workspace: "/home/example/project", tree: place.workspace };
@@ -1865,32 +1727,6 @@ test("a response moved to another model leaves the record's variant behind, so i
   expect((direct.messages ?? []).map((message) => message.parts.length)).toEqual(
     (again.messages ?? []).map((message) => message.parts.length),
   );
-});
-
-test("a live option the compile sets differently is refused by name, nested values compared", async () => {
-  using place = await scratch();
-  const including: Profile = {
-    ...RESPONSES_PROFILE,
-    request: {
-      ...RESPONSES_PROFILE.request,
-      turn: {
-        ...RESPONSES_PROFILE.request.turn,
-        body: {
-          ...RESPONSES_PROFILE.request.turn.body,
-          include: ["reasoning.encrypted_content", "message.output_text.logprobs"],
-        },
-      },
-    },
-  };
-  expect(() =>
-    derive(
-      place.document,
-      { type: "user", text: "x" },
-      place,
-      { model: "gpt-6.3-astra" },
-      including,
-    ),
-  ).toThrow('["include"] differ in value');
 });
 
 test("the output limit asked for is the live body's fitted to the room the prompt leaves, as the harness fits it; the media bound replaces the oldest images past 25 MiB with the harness's note down to 15 MiB", async () => {

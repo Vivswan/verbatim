@@ -1,5 +1,5 @@
 // A step as the harness itself builds it for the model (runner/to-llm-message.ts), in @opencode/ai 2.7.0's own
-// message vocabulary, which that package's request compiler then spells for the dialect (request.ts reaches it
+// message vocabulary, which that package's request compiler then spells for the dialect (wire.ts reaches it
 // through `ai.generate` under a capturing transport; measured byte-equal to every fenced live request of the three
 // families at 2.6.7 and to the probe's at 2.7.0). What a response replays of its parts follows the same source: a
 // cut response withholds the native data of its last part where that part is a text and drops the calls it never

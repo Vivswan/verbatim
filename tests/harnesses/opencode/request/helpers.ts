@@ -22,13 +22,13 @@ import {
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { takesPdf, wireOf } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { deriveRequest } from "../../../../src/harnesses/opencode/request/derive.ts";
 import {
   agentBuilt,
   prepared,
   replayOf,
   userBuilt,
 } from "../../../../src/harnesses/opencode/request/render.ts";
-import { deriveRequest } from "../../../../src/harnesses/opencode/request/request.ts";
 import { exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import {

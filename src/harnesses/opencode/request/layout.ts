@@ -166,7 +166,7 @@ function systemUpdateOf(message: Canonical): SystemUpdate {
 // (resolveEffortUpdates); the derive asks no effort, so they replay only when the last asks none, else every note
 // is stripped before the lowering. A first note that names a previous effort makes the compiler ask that effort of
 // the request itself, an option the live body does not carry, so the request is refused as unmeasured by the
-// options rule (request.ts assertOptionsMeasured) before any shape is predicted.
+// options rule (wire.ts assertOptionsMeasured) before any shape is predicted.
 function effortNotesKept(history: readonly Built[], supported: boolean): boolean {
   if (!supported) return false;
 
