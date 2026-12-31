@@ -3,15 +3,7 @@
 // with no rollout must locate to a path that is not there, since the launcher's seed and the profile build's
 // snapshot before a first turn test the located path's existence, as they do for every store.
 import { expect, test } from "bun:test";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempDisposableSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { files, lay, locate, pick } from "../../../../src/harnesses/codex/session/locate.ts";
@@ -25,19 +17,16 @@ const UNKNOWN = "00000000-0000-4000-8000-000000000009";
 // A home with one rollout per id, owned by the scope that runs `run`: made inside it and removed on every exit,
 // so a failed file write leaves nothing behind.
 function withHome<T>(ids: readonly string[], run: (home: string) => T): T {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-locate-"));
-  try {
-    for (const [index, id] of ids.entries()) {
-      const day = join(home, "sessions", "2026", "03", `0${index + 1}`);
-      mkdirSync(day, { recursive: true });
-      writeFileSync(join(day, `rollout-2026-03-0${index + 1}T09-00-00-${id}.jsonl`), "");
-      writeFileSync(join(day, "notes.txt"), "");
-    }
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-locate-"));
 
-    return run(home);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
+  for (const [index, id] of ids.entries()) {
+    const day = join(home.path, "sessions", "2026", "03", `0${index + 1}`);
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, `rollout-2026-03-0${index + 1}T09-00-00-${id}.jsonl`), "");
+    writeFileSync(join(day, "notes.txt"), "");
   }
+
+  return run(home.path);
 }
 
 test("an id selects its rollout among several, by the id in the file name; an id with none locates to the absent path its seed would take", () => {

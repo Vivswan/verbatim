@@ -2,7 +2,7 @@
 // writer builds; a kind missing from the set would leave the writer with nothing to clone; and the harness's
 // own block standing in for the person's message would give fresh user turns the wrong passthrough.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
@@ -132,14 +132,11 @@ test("the extracted response items of the local shell and web search fixtures st
     payload: { action: { type: "search", query: "" } },
   });
 
-  const directory = mkdtempSync(join(tmpdir(), "verbatim-codex-exemplars-"));
-  try {
-    const path = join(directory, "rollout.jsonl");
-    writeFileSync(path, `${[header, ...body].join("\n")}\n`);
-    const rollout = await readRollout(path);
+  using directory = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-exemplars-"));
 
-    expect(rollout.lines.length).toBe(body.length);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const path = join(directory.path, "rollout.jsonl");
+  writeFileSync(path, `${[header, ...body].join("\n")}\n`);
+  const rollout = await readRollout(path);
+
+  expect(rollout.lines.length).toBe(body.length);
 });

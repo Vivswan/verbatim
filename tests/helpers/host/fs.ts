@@ -6,10 +6,9 @@ import {
   chmodSync,
   type Dirent,
   mkdirSync,
-  mkdtempSync,
+  mkdtempDisposableSync,
   readdirSync,
   rmdirSync,
-  rmSync,
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,7 +185,8 @@ export interface LockedDirectory extends Disposable {
 
 /** Lays a mode-0555 directory under a scratch root for the tests that need a write refused, probed once at the laying. */
 export function lockedDirectory(): LockedDirectory {
-  const root = mkdtempSync(join(tmpdir(), "verbatim-locked-"));
+  const scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-locked-"));
+  const root = scratch.path;
   const path = join(root, "locked");
   mkdirSync(path);
   chmodSync(path, 0o555);
@@ -197,7 +197,7 @@ export function lockedDirectory(): LockedDirectory {
     denied: deniesWrites(path),
     [Symbol.dispose]: () => {
       chmodSync(path, 0o755);
-      rmSync(root, { recursive: true, force: true });
+      scratch[Symbol.dispose]();
     },
   };
 }

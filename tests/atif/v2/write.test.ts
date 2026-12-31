@@ -6,10 +6,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempDisposableSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -324,25 +322,21 @@ test.each([
 
 test("a .atif.jsonl with a blobs/ tree and a .atif.tar.zst read back to the same document and blob bytes", async () => {
   const blobs = new Map([[sha256Urn(PNG), PNG]]);
-  const scratch = mkdtempSync(join(tmpdir(), "verbatim-atif-write-"));
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
 
-  try {
-    const plain = join(scratch, "run.atif.jsonl");
-    const archive = join(scratch, "run.atif.tar.zst");
-    await writeAtifFile(plain, BARE, blobs);
-    await writeAtifFile(archive, BARE, blobs);
+  const plain = join(scratch.path, "run.atif.jsonl");
+  const archive = join(scratch.path, "run.atif.tar.zst");
+  await writeAtifFile(plain, BARE, blobs);
+  await writeAtifFile(archive, BARE, blobs);
 
-    const fromPlain = await readAtifFile(plain);
-    const fromArchive = await readAtifFile(archive);
-    const digest = sha256Urn(PNG);
+  const fromPlain = await readAtifFile(plain);
+  const fromArchive = await readAtifFile(archive);
+  const digest = sha256Urn(PNG);
 
-    expect(readFileSync(join(scratch, blobPath(digest)))).toEqual(Buffer.from(PNG));
-    expect(fromPlain.document).toEqual(fromArchive.document);
-    expect(atifText(fromArchive.document)).toBe(readFileSync(plain, "utf8"));
-    expect([fromPlain.blobs.get(digest), fromArchive.blobs.get(digest)]).toEqual([PNG, PNG]);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  expect(readFileSync(join(scratch.path, blobPath(digest)))).toEqual(Buffer.from(PNG));
+  expect(fromPlain.document).toEqual(fromArchive.document);
+  expect(atifText(fromArchive.document)).toBe(readFileSync(plain, "utf8"));
+  expect([fromPlain.blobs.get(digest), fromArchive.blobs.get(digest)]).toEqual([PNG, PNG]);
 });
 
 // The blobs/ tree is the document's sibling, placed by the document's spelling with its last component replaced, as

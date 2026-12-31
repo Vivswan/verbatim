@@ -1,8 +1,8 @@
 // `prefetch` is what the README tells a user to run first: a profile not reported where it was written, a kept
 // binary not reported, or a reference that fetches when the version is installed would each mislead the next step.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { existsSync, mkdtempDisposableSync, readFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
@@ -23,21 +23,21 @@ const PINNED_CPU = existsSync("/proc/self/status")
 // Every case launches the CLI, most of them twice, so the file runs under the CLI cap; a build keeps its own.
 setDefaultTimeout(CLI_CAP);
 
-let cache: string;
+let cache: ReturnType<typeof mkdtempDisposableSync>;
 
-beforeEach(async () => {
-  cache = await mkdtemp(join(tmpdir(), "verbatim-prefetch-cli-"));
+beforeEach(() => {
+  cache = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-cli-"));
 });
 
-afterEach(async () => {
-  await rm(cache, { recursive: true, force: true });
+afterEach(() => {
+  cache[Symbol.dispose]();
 });
 
 test(
   "no arguments warms every installed harness; a second run reports the profile present",
   async () => {
-    const env = { XDG_CACHE_HOME: cache };
-    const path = join(cache, "verbatim", "profiles", "example@1.0.0", "probe-model.json");
+    const env = { XDG_CACHE_HOME: cache.path };
+    const path = join(cache.path, "verbatim", "profiles", "example@1.0.0", "probe-model.json");
     const note = "; for the probe name alone (name a model string with --model)";
 
     const first = await verbatimWith(env, "prefetch");
@@ -58,8 +58,8 @@ test(
 test(
   "--model builds one profile per string named, each line naming its key and none the probe name's note; --concurrency takes a whole number",
   async () => {
-    const env = { XDG_CACHE_HOME: cache };
-    const under = join(cache, "verbatim", "profiles", "example@1.0.0");
+    const env = { XDG_CACHE_HOME: cache.path };
+    const under = join(cache.path, "verbatim", "profiles", "example@1.0.0");
 
     const outcome = await verbatimWith(
       env,
@@ -89,10 +89,10 @@ test(
 test.each(["0", "-1", "0.99999999999999999", "1e0", "x"])(
   "--concurrency %s is refused naming the rule, before any probe, and nothing is built",
   async (value) => {
-    const claude = nonsenseClaude(cache);
+    const claude = nonsenseClaude(cache.path);
 
     const outcome = await verbatimWith(
-      { XDG_CACHE_HOME: cache, ...claude.env },
+      { XDG_CACHE_HOME: cache.path, ...claude.env },
       "prefetch",
       "--concurrency",
       value,
@@ -103,7 +103,7 @@ test.each(["0", "-1", "0.99999999999999999", "1e0", "x"])(
       `option '--concurrency <n>' argument '${value}' is invalid. a whole number of sandboxes, 1 or more`,
     );
     expect(existsSync(claude.marker)).toBe(false);
-    expect(existsSync(join(cache, "verbatim"))).toBe(false);
+    expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
   },
 );
 
@@ -114,8 +114,8 @@ test.each(["0", "-1", "0.99999999999999999", "1e0", "x"])(
 test.skipIf(which.sync("taskset", { nothrow: true }) === null || PINNED_CPU === undefined)(
   "two model strings build under one host thread, where the fence's cap is one permit",
   async () => {
-    const env = { XDG_CACHE_HOME: cache };
-    const under = join(cache, "verbatim", "profiles", "example@1.0.0");
+    const env = { XDG_CACHE_HOME: cache.path };
+    const under = join(cache.path, "verbatim", "profiles", "example@1.0.0");
 
     const outcome = await verbatimThrough(
       ["taskset", "-c", PINNED_CPU ?? ""],
@@ -140,8 +140,8 @@ test.skipIf(which.sync("taskset", { nothrow: true }) === null || PINNED_CPU === 
 test(
   "--provider builds the profile under a provider the plug-in declares, its line naming both halves of the key, and refuses one it does not",
   async () => {
-    const env = { XDG_CACHE_HOME: cache };
-    const under = join(cache, "verbatim", "profiles", "example@1.0.0");
+    const env = { XDG_CACHE_HOME: cache.path };
+    const under = join(cache.path, "verbatim", "profiles", "example@1.0.0");
 
     const outcome = await verbatimWith(
       env,
@@ -172,9 +172,9 @@ test(
 test(
   "an uninstalled version reports the cache folder its binary was fetched into, which holds the binary after, and the kept folder with --keep",
   async () => {
-    const env = { XDG_CACHE_HOME: cache };
-    const binaries = join(cache, "verbatim", "binaries");
-    const profile = join(cache, "verbatim", "profiles", "example@2.0.0", "probe-model.json");
+    const env = { XDG_CACHE_HOME: cache.path };
+    const binaries = join(cache.path, "verbatim", "binaries");
+    const profile = join(cache.path, "verbatim", "profiles", "example@2.0.0", "probe-model.json");
     const note = "; for the probe name alone (name a model string with --model)";
 
     const fetched = await verbatimWith(env, "prefetch", "example@2.0.0");
@@ -194,7 +194,7 @@ test(
     );
     expect((await readdir(binaries)).sort()).toEqual(["example@2.0.0", "example@3.0.0"]);
     expect(
-      existsSync(join(cache, "verbatim", "kept", "example@3.0.0", "probe-model", "binary")),
+      existsSync(join(cache.path, "verbatim", "kept", "example@3.0.0", "probe-model", "binary")),
     ).toBe(true);
   },
   2 * BUILD_CAP,
@@ -205,7 +205,7 @@ test(
 // names the verified version whenever the profile's is another; at the verified version it names the kinds alone.
 // The profiles are hand-written and stored, so the lines read from the present path, which the built path shares.
 test("a present profile's line says derived served or off with its open kinds, the verified version named whenever the profile's is another", async () => {
-  const env = { XDG_CACHE_HOME: cache };
+  const env = { XDG_CACHE_HOME: cache.path };
   const root = cacheRoot(env);
   const verified = { name: "example", version: "1.0.0" };
   const other = { name: "example", version: "2.0.0" };
@@ -239,7 +239,7 @@ test("a present profile's line says derived served or off with its open kinds, t
 // `@latest` settles to the example's own version, the verified one: the notice says so, and the outcome line names
 // the settled version as a plain reference does; the profile is present, so nothing is built.
 test("@latest on a present profile gives notice of the version it settled to, the verified version here", async () => {
-  const env = { XDG_CACHE_HOME: cache };
+  const env = { XDG_CACHE_HOME: cache.path };
   const root = cacheRoot(env);
   await writeProfile(root, exampleProfile({ harness: { name: "example", version: "1.0.0" } }));
 
@@ -272,7 +272,7 @@ test.each([
   ],
 ])("two faults at once: %s", async (_name, refs, stderr) => {
   const outcome = await verbatimWith(
-    { XDG_CACHE_HOME: cache },
+    { XDG_CACHE_HOME: cache.path },
     "prefetch",
     ...refs,
     "--isolate",
@@ -286,22 +286,22 @@ test.each([
 // A plain prefetch, which would otherwise build the example's profile, refuses before building anything when a
 // probe failed, since that harness may well be installed.
 test("a plain prefetch refuses when a probe failed, and builds nothing", async () => {
-  const claude = nonsenseClaude(cache);
-  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache, ...claude.env }, "prefetch");
+  const claude = nonsenseClaude(cache.path);
+  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache.path, ...claude.env }, "prefetch");
 
   expect(existsSync(claude.marker)).toBe(true);
   expect(outcome.code).toBe(2);
   expect(outcome.stdout).toBe("");
   expect(outcome.stderr).toMatch(/^verbatim prefetch: claude-code: .*not a version/);
-  expect(existsSync(join(cache, "verbatim"))).toBe(false);
+  expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 
 // The same binary with a wrong --isolate: the flag is named before any binary is probed. The test above is the
 // control, the probe's failure reaching the user once the flags pass.
 test("a plain prefetch names a wrong --isolate before probing any binary", async () => {
-  const claude = nonsenseClaude(cache);
+  const claude = nonsenseClaude(cache.path);
   const outcome = await verbatimWith(
-    { XDG_CACHE_HOME: cache, ...claude.env },
+    { XDG_CACHE_HOME: cache.path, ...claude.env },
     "prefetch",
     "--isolate",
     "bad",
@@ -313,12 +313,12 @@ test("a plain prefetch names a wrong --isolate before probing any binary", async
     /^verbatim prefetch: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   );
   expect(outcome.stderr).not.toMatch(/not a version/);
-  expect(existsSync(join(cache, "verbatim"))).toBe(false);
+  expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 
 test("an unknown harness or a malformed reference is refused with exit 2", async () => {
-  const unknown = await verbatimWith({ XDG_CACHE_HOME: cache }, "prefetch", "nope");
-  const malformed = await verbatimWith({ XDG_CACHE_HOME: cache }, "prefetch", "Example@1");
+  const unknown = await verbatimWith({ XDG_CACHE_HOME: cache.path }, "prefetch", "nope");
+  const malformed = await verbatimWith({ XDG_CACHE_HOME: cache.path }, "prefetch", "Example@1");
 
   expect(unknown.code).toBe(2);
   expect(unknown.stderr).toMatch(/^verbatim prefetch: unknown harness "nope"/);

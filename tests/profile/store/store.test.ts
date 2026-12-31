@@ -2,17 +2,8 @@
 // served another version's profile or a corrupt one, or a missing-profile message that did not name the command
 // that builds it would each let a conversion run with the wrong prompt.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtempDisposableSync } from "node:fs";
+import { mkdir, readdir, readFile, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { count } from "neotraverse";
@@ -177,16 +168,16 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
   ],
 ];
 
-let scratch: string;
+let scratch: ReturnType<typeof mkdtempDisposableSync>;
 let root: CacheRoot;
 
-beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), "verbatim-store-"));
-  root = cacheRoot({ XDG_CACHE_HOME: scratch });
+beforeEach(() => {
+  scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-store-"));
+  root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
 });
 
-afterEach(async () => {
-  await rm(scratch, { recursive: true, force: true });
+afterEach(() => {
+  scratch[Symbol.dispose]();
 });
 
 test("a written profile reads back equal, and nothing but the one file is left beside it", async () => {
@@ -311,7 +302,7 @@ test("the listings read the reference grammar, the model file name, and the entr
   ]);
   expect(await keptProfiles(root, "example")).toEqual([OTHER_KEY]);
   expect(
-    await storedProfiles(cacheRoot({ XDG_CACHE_HOME: join(scratch, "missing") }), "example"),
+    await storedProfiles(cacheRoot({ XDG_CACHE_HOME: join(scratch.path, "missing") }), "example"),
   ).toEqual([]);
 });
 
@@ -332,7 +323,7 @@ function unfrozenIn(value: unknown): number {
 // control that the step moved what it says and nothing else.
 test("a read is served from memory while the file's mtime and size hold, and reads the file again when either moves or the store writes it", async () => {
   const path = profilePath(root, KEY);
-  const other = cacheRoot({ XDG_CACHE_HOME: join(scratch, "other") });
+  const other = cacheRoot({ XDG_CACHE_HOME: join(scratch.path, "other") });
   const at = new Date("2026-01-02T10:00:00Z");
   const later = new Date("2026-01-02T10:00:01Z");
   const first = exampleProfile();

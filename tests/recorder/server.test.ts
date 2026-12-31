@@ -201,19 +201,16 @@ async function withRecorder<T>(
   turns: readonly ScriptedTurn[],
   run: (recorder: Recorder) => Promise<T>,
 ): Promise<T> {
-  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
-  try {
-    await using recorder = await startRecorder({
-      directory,
-      harness: HARNESS,
-      turns,
-      callsBefore: 0,
-    });
+  await using directory = await fs.mkdtempDisposable(join(tmpdir(), "verbatim-recorder-"));
 
-    return await run(recorder);
-  } finally {
-    await fs.rm(directory, { recursive: true, force: true });
-  }
+  await using recorder = await startRecorder({
+    directory: directory.path,
+    harness: HARNESS,
+    turns,
+    callsBefore: 0,
+  });
+
+  return await run(recorder);
 }
 
 function post(
@@ -412,26 +409,23 @@ test("a client that drops its socket mid-body is recorded as unreadable, and the
 // Built without withRecorder, whose dispose would meet the same rejection; the stop in finally meets it too,
 // swallowed there so an assertion failure above it still surfaces.
 test("a write to requests.jsonl that fails still lets the call be answered, and stop rejects with that error", async () => {
-  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
+  await using directory = await fs.mkdtempDisposable(join(tmpdir(), "verbatim-recorder-"));
   const failure = new Error("the disk is full");
-  try {
-    const recorder = await startRecorder({
-      directory,
-      harness: HARNESS,
-      turns: [FIRST],
-      callsBefore: 0,
-    });
-    try {
-      failNextAppend = failure;
-      const response = await post(recorder, "/v1/messages", BUFFERED);
 
-      expect(response.status).toBe(200);
-      await expect(recorder.stop()).rejects.toBe(failure);
-    } finally {
-      await recorder.stop().catch(() => undefined);
-    }
+  const recorder = await startRecorder({
+    directory: directory.path,
+    harness: HARNESS,
+    turns: [FIRST],
+    callsBefore: 0,
+  });
+  try {
+    failNextAppend = failure;
+    const response = await post(recorder, "/v1/messages", BUFFERED);
+
+    expect(response.status).toBe(200);
+    await expect(recorder.stop()).rejects.toBe(failure);
   } finally {
-    await fs.rm(directory, { recursive: true, force: true });
+    await recorder.stop().catch(() => undefined);
   }
 });
 
@@ -573,36 +567,30 @@ test("overlapping calls settle in the order their bodies arrived, so the log ord
 });
 
 test("a recorder started past earlier calls numbers from the next, so a later run of one session repeats no answer id", async () => {
-  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
-  try {
-    await using recorder = await startRecorder({
-      directory,
-      harness: HARNESS,
-      turns: [FIRST],
-      callsBefore: 3,
-    });
-    const response = await post(recorder, "/v1/messages", BUFFERED);
+  await using directory = await fs.mkdtempDisposable(join(tmpdir(), "verbatim-recorder-"));
 
-    expect(((await response.json()) as { id: string }).id).toBe("msg_000004");
-    expect((await readLog(recorder.log)).map((line) => line.serial)).toEqual([4]);
-  } finally {
-    await fs.rm(directory, { recursive: true, force: true });
-  }
+  await using recorder = await startRecorder({
+    directory: directory.path,
+    harness: HARNESS,
+    turns: [FIRST],
+    callsBefore: 3,
+  });
+  const response = await post(recorder, "/v1/messages", BUFFERED);
+
+  expect(((await response.json()) as { id: string }).id).toBe("msg_000004");
+  expect((await readLog(recorder.log)).map((line) => line.serial)).toEqual([4]);
 });
 
 test("stopping a recorder twice resolves both times, so an explicit stop beside dispose cannot hang", async () => {
-  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
-  try {
-    const recorder = await startRecorder({
-      directory,
-      harness: HARNESS,
-      turns: [],
-      callsBefore: 0,
-    });
-    await recorder.stop();
+  await using directory = await fs.mkdtempDisposable(join(tmpdir(), "verbatim-recorder-"));
 
-    await expect(recorder.stop()).resolves.toBeUndefined();
-  } finally {
-    await fs.rm(directory, { recursive: true, force: true });
-  }
+  const recorder = await startRecorder({
+    directory: directory.path,
+    harness: HARNESS,
+    turns: [],
+    callsBefore: 0,
+  });
+  await recorder.stop();
+
+  await expect(recorder.stop()).resolves.toBeUndefined();
 });

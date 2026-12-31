@@ -20,10 +20,8 @@ import { expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -228,55 +226,52 @@ function fakeServe(dir: string, origin: string, stopped: string): Binary {
 }
 
 test("env writes the config into the OS home's config directory, points the harness at the recorder, and confines it: the store under the harness home, everything else under the OS home", async () => {
-  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-env-"));
-  const home = join(root, "home");
-  const osHome = join(root, "os-home");
-  try {
-    const env = await launch.env({
-      home,
-      osHome,
-      workspace: join(root, "ws"),
-      recorderUrl: "http://127.0.0.1:4242",
-      model: "probe-model",
-      sessionId: SESSION,
-    });
-    expect(env.XDG_DATA_HOME).toBe(join(home, ".local", "share"));
-    for (const key of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG"]) {
-      expect(env[key], key).toStartWith(`${osHome}/`);
-    }
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+  const home = join(root.path, "home");
+  const osHome = join(root.path, "os-home");
 
-    expect(env.HOME).toBe(osHome);
-    expect(env.ANTHROPIC_API_KEY).toBeDefined();
-    const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
-      model: string;
-      providers: Record<
-        string,
-        {
-          settings: { baseURL: string };
-          models: Record<string, { limit: { context: number; output: number } }>;
-        }
-      >;
-      agents: Record<string, { model: string }>;
-      update: string;
-      share: string;
-    };
-    const [provider] = Object.keys(config.providers);
-    const settings = config.providers[provider ?? ""];
-    expect(settings?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
-    expect(Object.keys(settings?.models ?? {})).toEqual(["probe-model"]);
-    expect(config.model).toBe(`${provider}/probe-model`);
-    for (const agent of ["title", "summary", "compaction"]) {
-      expect(config.agents[agent]?.model, agent).toBe(`${provider}/probe-model`);
-    }
-
-    const limit = settings?.models["probe-model"]?.limit;
-    expect((limit?.context ?? 0) > (limit?.output ?? 0)).toBe(true);
-    expect(launch.tokensBeforeCompact).toBeGreaterThan(MEASURED_NOT_COMPACTED);
-    expect(launch.tokensBeforeCompact).toBeLessThan(limit?.context ?? 0);
-    expect([config.update, config.share]).toEqual(["disable", "disabled"]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+  const env = await launch.env({
+    home,
+    osHome,
+    workspace: join(root.path, "ws"),
+    recorderUrl: "http://127.0.0.1:4242",
+    model: "probe-model",
+    sessionId: SESSION,
+  });
+  expect(env.XDG_DATA_HOME).toBe(join(home, ".local", "share"));
+  for (const key of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG"]) {
+    expect(env[key], key).toStartWith(`${osHome}/`);
   }
+
+  expect(env.HOME).toBe(osHome);
+  expect(env.ANTHROPIC_API_KEY).toBeDefined();
+  const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
+    model: string;
+    providers: Record<
+      string,
+      {
+        settings: { baseURL: string };
+        models: Record<string, { limit: { context: number; output: number } }>;
+      }
+    >;
+    agents: Record<string, { model: string }>;
+    update: string;
+    share: string;
+  };
+  const [provider] = Object.keys(config.providers);
+  const settings = config.providers[provider ?? ""];
+  expect(settings?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
+  expect(Object.keys(settings?.models ?? {})).toEqual(["probe-model"]);
+  expect(config.model).toBe(`${provider}/probe-model`);
+  for (const agent of ["title", "summary", "compaction"]) {
+    expect(config.agents[agent]?.model, agent).toBe(`${provider}/probe-model`);
+  }
+
+  const limit = settings?.models["probe-model"]?.limit;
+  expect((limit?.context ?? 0) > (limit?.output ?? 0)).toBe(true);
+  expect(launch.tokensBeforeCompact).toBeGreaterThan(MEASURED_NOT_COMPACTED);
+  expect(launch.tokensBeforeCompact).toBeLessThan(limit?.context ?? 0);
+  expect([config.update, config.share]).toEqual(["disable", "disabled"]);
 });
 
 test("binary reports nothing when PATH has no opencode, and the version line otherwise", async () => {

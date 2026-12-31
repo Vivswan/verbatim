@@ -2,7 +2,7 @@
 // unwalked inputs, the response and call builders, and the oracle over @opencode/core's own builders.
 
 import { expect } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { estimatePart } from "@opencode/core/session/compaction";
@@ -381,40 +381,37 @@ async function oracleRows(
   document: SessionDocument,
   workspace: string,
 ): Promise<{ readonly rows: JsonObject[]; readonly back: SessionDocument }> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-oracle-"));
-  try {
-    const files = await write(document, PROFILE, {
-      home,
-      osHome: home,
-      workspace,
-      tree: workspace,
-    });
-    const database = files.paths[0] ?? "";
-    const messages = tableRows(database, "session_message", "seq");
-    const parts = tableRows(database, "session_part", "message_id, ordinal");
-    const rows = messages.flatMap((row): JsonObject[] => {
-      const data = JSON.parse(String(row.data)) as JsonObject;
-      if (row.type === "compaction") return [];
-      const content = parts
-        .filter((part) => part.message_id === row.id)
-        .map((part) => JSON.parse(String(part.data)) as JsonObject);
-      const inline = Array.isArray(data.content) ? (data.content as JsonObject[]) : [];
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-oracle-"));
 
-      return [
-        {
-          ...data,
-          id: String(row.id),
-          type: String(row.type),
-          ...(row.type === "assistant" ? { content: content.length > 0 ? content : inline } : {}),
-        },
-      ];
-    });
-    const back = await readStore(home, files.sessionId);
+  const files = await write(document, PROFILE, {
+    home: home.path,
+    osHome: home.path,
+    workspace,
+    tree: workspace,
+  });
+  const database = files.paths[0] ?? "";
+  const messages = tableRows(database, "session_message", "seq");
+  const parts = tableRows(database, "session_part", "message_id, ordinal");
+  const rows = messages.flatMap((row): JsonObject[] => {
+    const data = JSON.parse(String(row.data)) as JsonObject;
+    if (row.type === "compaction") return [];
+    const content = parts
+      .filter((part) => part.message_id === row.id)
+      .map((part) => JSON.parse(String(part.data)) as JsonObject);
+    const inline = Array.isArray(data.content) ? (data.content as JsonObject[]) : [];
 
-    return { rows, back };
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+    return [
+      {
+        ...data,
+        id: String(row.id),
+        type: String(row.type),
+        ...(row.type === "assistant" ? { content: content.length > 0 ? content : inline } : {}),
+      },
+    ];
+  });
+  const back = await readStore(home.path, files.sessionId);
+
+  return { rows, back };
 }
 
 /** A document of `count` user steps, each with a 5 MiB png (four take the base64 past the image bound), the fixture's first step as the template. */

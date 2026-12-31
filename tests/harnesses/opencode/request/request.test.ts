@@ -7,7 +7,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Message } from "@opencode/ai";
@@ -1740,25 +1740,22 @@ test("a response moved to another model leaves the record's variant behind, so i
     model: "claude-opus-5",
   });
 
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-variant-"));
-  try {
-    const files = await write(document, PROFILE, {
-      home,
-      osHome: home,
-      workspace: place.workspace,
-      tree: place.workspace,
-    });
-    const written = await readStore(home, files.sessionId);
-    const again = derive(written, { type: "user", text: "More." }, place, {
-      model: "claude-opus-5",
-    });
-    expect(direct.messages?.length).toBe(again.messages?.length);
-    expect((direct.messages ?? []).map((message) => message.parts.length)).toEqual(
-      (again.messages ?? []).map((message) => message.parts.length),
-    );
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-variant-"));
+
+  const files = await write(document, PROFILE, {
+    home: home.path,
+    osHome: home.path,
+    workspace: place.workspace,
+    tree: place.workspace,
+  });
+  const written = await readStore(home.path, files.sessionId);
+  const again = derive(written, { type: "user", text: "More." }, place, {
+    model: "claude-opus-5",
+  });
+  expect(direct.messages?.length).toBe(again.messages?.length);
+  expect((direct.messages ?? []).map((message) => message.parts.length)).toEqual(
+    (again.messages ?? []).map((message) => message.parts.length),
+  );
 });
 
 test("a live option the compile sets differently is refused by name, nested values compared", async () => {

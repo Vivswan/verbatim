@@ -43,6 +43,11 @@
       "path": "./biome/no_literal_timeout.ts",
       "includes": ["tests/**"],
       "resolutionKind": "config"
+    },
+    {
+      "path": "./biome/no_mkdtemp.grit",
+      "includes": ["tests/**"],
+      "resolutionKind": "config"
     }
   ],
   "overrides": [
@@ -174,7 +179,9 @@
     // The unit tier never runs tests/e2e/ (bunfig.toml ignores it), so a test outside it importing from it runs a
     // module of a tier it never runs. A helper both tiers read lives under tests/helpers/. noCommonJs stands beside
     // the rule as under src/, since the installed biome reads a require() for the rule's paths option and not for its
-    // patterns. tests/lint/e2e_imports.test.ts plants each form.
+    // patterns. tests/lint/e2e_imports.test.ts plants each form. A temp directory under tests/ comes from node's
+    // disposable makers: the string makers' import is refused here and under tests/e2e/ below, their member call by
+    // biome/no_mkdtemp.grit.
     {
       "includes": ["tests/**", "!tests/e2e/**"],
       "linter": {
@@ -189,7 +196,43 @@
                     "group": ["**/e2e/**"],
                     "message": "The unit tier never runs tests/e2e/: a helper both tiers read lives under tests/helpers/, and only the tier's own files import from tests/e2e/."
                   }
-                ]
+                ],
+                "paths": {
+                  "node:fs": {
+                    "importNames": ["mkdtemp", "mkdtempSync"],
+                    "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."
+                  },
+                  "node:fs/promises": {
+                    "importNames": ["mkdtemp"],
+                    "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    // The tests-and-scripts override above switches the rule off for tests/e2e/, so the makers' ban is repeated
+    // for the tier's own files alone.
+    {
+      "includes": ["tests/e2e/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "node:fs": {
+                    "importNames": ["mkdtemp", "mkdtempSync"],
+                    "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."
+                  },
+                  "node:fs/promises": {
+                    "importNames": ["mkdtemp"],
+                    "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."
+                  }
+                }
               }
             }
           }

@@ -2,7 +2,8 @@
 // disk reported absent, a kept binary not listed, or a fetched binary not listed would each send them to the wrong
 // command.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtempDisposableSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
@@ -18,18 +19,18 @@ import { verbatimWith } from "../app/run.ts";
 // Every case launches the CLI and most have it probe every harness, so the file runs under the CLI cap.
 setDefaultTimeout(CLI_CAP);
 
-let cache: string;
+let cache: ReturnType<typeof mkdtempDisposableSync>;
 
-beforeEach(async () => {
-  cache = await mkdtemp(join(tmpdir(), "verbatim-harnesses-"));
+beforeEach(() => {
+  cache = mkdtempDisposableSync(join(tmpdir(), "verbatim-harnesses-"));
 });
 
-afterEach(async () => {
-  await rm(cache, { recursive: true, force: true });
+afterEach(() => {
+  cache[Symbol.dispose]();
 });
 
 test("one line per plug-in, each starting with its name, and nothing on stderr", async () => {
-  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "harnesses");
+  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache.path }, "harnesses");
   const lines = outcome.stdout.split("\n").filter((line) => line !== "");
 
   expect(outcome.code).toBe(0);
@@ -48,7 +49,7 @@ test("one line per plug-in, each starting with its name, and nothing on stderr",
 
 // One plug-in's row, the example's: the command reads every plug-in's cache the same way.
 test("a row shows its stored profile versions, kept versions, each with the model strings under it, a provider profile named by its provider, and the versions a fetched binary is cached for", async () => {
-  const root = cacheRoot({ XDG_CACHE_HOME: cache });
+  const root = cacheRoot({ XDG_CACHE_HOME: cache.path });
   const harness = { name: example.name, version: "9.9.9" };
   await writeProfile(root, exampleProfile({ harness }));
   await writeProfile(root, exampleProfile({ harness, model: "claude-sonnet-4-5" }));
@@ -60,7 +61,7 @@ test("a row shows its stored profile versions, kept versions, each with the mode
     await cachedBinary(example, version, root, () => {});
   }
 
-  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "harnesses");
+  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache.path }, "harnesses");
 
   expect(outcome.stdout).toMatch(
     /^example .* {2}profile 9\.9\.9 \("claude-sonnet-4-5", "probe-model", "probe-model" under openai\) {2}kept 9\.9\.8 \("probe-model"\) {2}fetched 9\.9\.10 9\.9\.7$/m,
@@ -71,7 +72,7 @@ test("a row shows its stored profile versions, kept versions, each with the mode
 // its own row says so, and the command refuses after the table naming the failure.
 test("a probe that fails between two that succeed still prints every row, then refuses naming it", async () => {
   const outcome = await verbatimWith(
-    { XDG_CACHE_HOME: cache, ...nonsenseClaude(cache).env },
+    { XDG_CACHE_HOME: cache.path, ...nonsenseClaude(cache.path).env },
     "harnesses",
   );
   const lines = outcome.stdout.split("\n").filter((line) => line !== "");
@@ -85,7 +86,7 @@ test("a probe that fails between two that succeed still prints every row, then r
 });
 
 test("an argument is refused with exit 2", async () => {
-  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "harnesses", "example");
+  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache.path }, "harnesses", "example");
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(/^verbatim harnesses: /);

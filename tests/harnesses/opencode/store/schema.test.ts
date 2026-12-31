@@ -3,7 +3,7 @@
 // word. The version column of a session row is no shape: rows another OpenCode wrote read, and the version they
 // carry rides on the trajectory, named against the verified one and taken back by the writer's walk.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
@@ -44,15 +44,12 @@ const CASES: readonly {
 
 for (const { name, edit, says } of CASES) {
   test(`${name} refuses and names the version this plug-in is verified at`, () => {
-    const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-schema-"));
-    try {
-      const schema = fixture<SchemaFixture>("schema.json");
-      buildStore(home, { ...schema, statements: schema.statements.map(edit) }, {});
-      expect(() => pick(home)).toThrow(says);
-      expect(() => pick(home)).toThrow(`this plug-in is verified at ${OPENCODE_VERSION}`);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
+    using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-schema-"));
+
+    const schema = fixture<SchemaFixture>("schema.json");
+    buildStore(home.path, { ...schema, statements: schema.statements.map(edit) }, {});
+    expect(() => pick(home.path)).toThrow(says);
+    expect(() => pick(home.path)).toThrow(`this plug-in is verified at ${OPENCODE_VERSION}`);
   });
 }
 
@@ -80,10 +77,7 @@ test("rows other versions wrote read, each trajectory carrying its row's, named 
 });
 
 test("a home without a store refuses with the path it looked at", () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-schema-"));
-  try {
-    expect(() => pick(home)).toThrow(`no OpenCode store at ${home}`);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-schema-"));
+
+  expect(() => pick(home.path)).toThrow(`no OpenCode store at ${home.path}`);
 });

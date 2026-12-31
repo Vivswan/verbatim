@@ -4,15 +4,7 @@
 // from the extension, a rollout refused for its version alone, or a line out of shape read as if it fit instead of
 // refused by name.
 import { expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempDisposableSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { jsonl } from "js-jsonl";
@@ -1164,15 +1156,12 @@ test("metadata on a line other than a response item is no line this version writ
   const planted = lines.map((line) =>
     line.type === "turn_context" ? { ...line, metadata: { planted: 1 } } : line,
   );
-  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
-  try {
-    const path = join(home, "planted.jsonl");
-    writeFileSync(path, `${planted.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-read-"));
 
-    await expect(read(path)).rejects.toThrow(/metadata/);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  const path = join(home.path, "planted.jsonl");
+  writeFileSync(path, `${planted.map((line) => JSON.stringify(line)).join("\n")}\n`);
+
+  await expect(read(path)).rejects.toThrow(/metadata/);
 });
 
 // A version stamp is not a shape: a rollout another codex-cli wrote reads, its lines held to the one line shapes,

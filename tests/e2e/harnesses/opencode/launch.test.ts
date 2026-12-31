@@ -4,7 +4,7 @@
 // rejects, a flag it renamed, or a route it moved shows here and nowhere in the unit tier.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
@@ -92,72 +92,65 @@ test.skipIf(installed() === undefined)(
       .trim()
       .replace(/^opencode v?/, "");
     const binary = { path: binaryPath, version };
-    const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-e2e-"));
-    const home = join(root, "home");
-    const workspace = join(root, "workspace");
-    const source = join(root, "source");
-    try {
-      mkdirSync(workspace, { recursive: true });
-      writeFileSync(join(workspace, "notes.txt"), "the note\n");
-      buildStore(
-        source,
-        fixture<SchemaFixture>("schema.json"),
-        fixture<RowsFixture>("session.json"),
-      );
-      const document = await readStore(source);
-      const [first] = document.trajectory.trajectories;
-      if (first === undefined) throw new Error("the fixture has no trajectory");
+    using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-e2e-"));
+    const home = join(root.path, "home");
+    const workspace = join(root.path, "workspace");
+    const source = join(root.path, "source");
 
-      const trimmed = {
-        blobs: document.blobs,
-        trajectory: {
-          ...document.trajectory,
-          trajectories: [{ ...first, steps: first.steps.slice(0, 4) }],
-        },
-      };
-      await using recorder = await startRecorder({
-        directory: join(root, "log"),
-        harness: { name: BINARY, version },
-        turns: [turn("Noted."), turn(SUMMARY)],
-        callsBefore: 0,
-      });
-      const env = await launch.env({
-        home,
-        osHome: home,
-        workspace,
-        recorderUrl: recorder.url,
-        model: "example-model",
-        sessionId: first.trajectory_id,
-      });
-      bootstrap(binaryPath, workspace, env);
-      const files = await write(trimmed, PROFILE, {
-        home,
-        osHome: home,
-        workspace,
-        tree: workspace,
-      });
-      await launch.resume({
-        binary,
-        home,
-        osHome: home,
-        workspace,
-        sessionId: files.sessionId,
-        text: "One more.",
-      });
-      await launch.compact({ binary, home, osHome: home, workspace, sessionId: files.sessionId });
-      const calls = (await readLog(recorder.log)).map(
-        (call) => JSON.parse(call.body) as { messages: { role: string }[] },
-      );
-      expect(calls).toHaveLength(2);
-      expect(calls[0]?.messages.map((message) => message.role)).toEqual(EXPECTED_ROLES);
-      const compaction = tableRows(files.paths[0] ?? "", "session_message", "seq").find(
-        (row) => row.type === "compaction",
-      );
-      const data = JSON.parse(String(compaction?.data)) as { status: string; summary?: string };
-      expect(data.status).toBe("completed");
-      expect(data.summary).toBe(SUMMARY);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "notes.txt"), "the note\n");
+    buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+    const document = await readStore(source);
+    const [first] = document.trajectory.trajectories;
+    if (first === undefined) throw new Error("the fixture has no trajectory");
+
+    const trimmed = {
+      blobs: document.blobs,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: [{ ...first, steps: first.steps.slice(0, 4) }],
+      },
+    };
+    await using recorder = await startRecorder({
+      directory: join(root.path, "log"),
+      harness: { name: BINARY, version },
+      turns: [turn("Noted."), turn(SUMMARY)],
+      callsBefore: 0,
+    });
+    const env = await launch.env({
+      home,
+      osHome: home,
+      workspace,
+      recorderUrl: recorder.url,
+      model: "example-model",
+      sessionId: first.trajectory_id,
+    });
+    bootstrap(binaryPath, workspace, env);
+    const files = await write(trimmed, PROFILE, {
+      home,
+      osHome: home,
+      workspace,
+      tree: workspace,
+    });
+    await launch.resume({
+      binary,
+      home,
+      osHome: home,
+      workspace,
+      sessionId: files.sessionId,
+      text: "One more.",
+    });
+    await launch.compact({ binary, home, osHome: home, workspace, sessionId: files.sessionId });
+    const calls = (await readLog(recorder.log)).map(
+      (call) => JSON.parse(call.body) as { messages: { role: string }[] },
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.messages.map((message) => message.role)).toEqual(EXPECTED_ROLES);
+    const compaction = tableRows(files.paths[0] ?? "", "session_message", "seq").find(
+      (row) => row.type === "compaction",
+    );
+    const data = JSON.parse(String(compaction?.data)) as { status: string; summary?: string };
+    expect(data.status).toBe("completed");
+    expect(data.summary).toBe(SUMMARY);
   },
 );

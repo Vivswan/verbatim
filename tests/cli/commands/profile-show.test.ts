@@ -1,7 +1,7 @@
 // `profile show` is the one window into a stored profile: a section left out, a slot list or gap list not shown,
 // or a reference resolved to the wrong version would each hide what a conversion is about to use.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderProfile } from "../../../src/cli/commands/profile-show.ts";
@@ -27,14 +27,14 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   ],
 ];
 
-let cache: string;
+let cache: ReturnType<typeof mkdtempDisposableSync>;
 
-beforeEach(async () => {
-  cache = await mkdtemp(join(tmpdir(), "verbatim-show-"));
+beforeEach(() => {
+  cache = mkdtempDisposableSync(join(tmpdir(), "verbatim-show-"));
 });
 
-afterEach(async () => {
-  await rm(cache, { recursive: true, force: true });
+afterEach(() => {
+  cache[Symbol.dispose]();
 });
 
 test("every section carries its data: header, prompt with slots, the two leaf lists, tools, wrapping, request, exemplars, gaps", () => {
@@ -72,7 +72,7 @@ test("every section carries its data: header, prompt with slots, the two leaf li
 });
 
 test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => {
-  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "profile", "show", ...args);
+  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache.path }, "profile", "show", ...args);
 
   expect(outcome.code).toBe(2);
   expect(outcome.stdout).toBe("");
@@ -83,16 +83,21 @@ test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => 
 test(
   "<name>@<version> prints the stored profile, and a version with none names the prefetch command",
   async () => {
-    const root = cacheRoot({ XDG_CACHE_HOME: cache });
+    const root = cacheRoot({ XDG_CACHE_HOME: cache.path });
     await writeProfile(root, exampleProfile({ harness: { name: "example", version: "9.9.9" } }));
     await writeProfile(
       root,
       exampleProfile({ harness: { name: "example", version: "9.9.9" }, model: "a-model" }),
     );
 
-    const shown = await verbatimWith({ XDG_CACHE_HOME: cache }, "profile", "show", "example@9.9.9");
+    const shown = await verbatimWith(
+      { XDG_CACHE_HOME: cache.path },
+      "profile",
+      "show",
+      "example@9.9.9",
+    );
     const named = await verbatimWith(
-      { XDG_CACHE_HOME: cache },
+      { XDG_CACHE_HOME: cache.path },
       "profile",
       "show",
       "example@9.9.9",
@@ -100,7 +105,7 @@ test(
       "a-model",
     );
     const missing = await verbatimWith(
-      { XDG_CACHE_HOME: cache },
+      { XDG_CACHE_HOME: cache.path },
       "profile",
       "show",
       "example@9.9.7",

@@ -21,14 +21,7 @@
 // cache that `to <name>@<verified>` finds empty (the nightly's bump of two pins reddened the large-session test
 // that way).
 import { expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempDisposableSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -228,40 +221,40 @@ test("no harness name appears under src/ outside its own folder and the registry
 });
 
 test("every spelling is seen, a cross-harness mention included; unrelated names, data files, and allowed places pass", () => {
-  const root = mkdtempSync(join(tmpdir(), "verbatim-registry-guard-"));
-  try {
-    mkdirSync(join(root, "sandbox"));
-    mkdirSync(join(root, "harnesses", "codex"), { recursive: true });
-    mkdirSync(join(root, "harnesses", "contract"));
-    writeFileSync(join(root, "sandbox", "home.ts"), "const home = env.CODEX_HOME;\n");
-    writeFileSync(
-      join(root, "sandbox", "run.ts"),
-      "const codexHome = home;\nfunction launchOpenCode(): void {}\nfunction launchAntiGravity(): void {}\n",
-    );
-    writeFileSync(
-      join(root, "sandbox", "fence.ts"),
-      "const codeX = 1;\nconst code_x = 2;\nconst code = { x: 3 };\nexport const sum = codeX + code_x + code.x;\n",
-    );
-    writeFileSync(
-      join(root, "harnesses", "codex", "launch.ts"),
-      "const home = env.CODEX_HOME; // unlike Claude Code's\n",
-    );
-    writeFileSync(join(root, REGISTRY), 'import { harness as codex } from "./codex/harness.ts";\n');
-    writeFileSync(
-      join(root, "harnesses", "codex", "descriptor.json"),
-      '{"enum": "MODEL_CODEX_LEGACY", "note": "opencode and antigravity"}\n',
-    );
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-guard-"));
 
-    expect(mentionsOutsideOwnFolder(root)).toEqual([
-      "harnesses/codex/launch.ts names claude-code",
-      "sandbox/home.ts names codex",
-      "sandbox/run.ts names codex",
-      "sandbox/run.ts names opencode",
-      "sandbox/run.ts names antigravity",
-    ]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  mkdirSync(join(root.path, "sandbox"));
+  mkdirSync(join(root.path, "harnesses", "codex"), { recursive: true });
+  mkdirSync(join(root.path, "harnesses", "contract"));
+  writeFileSync(join(root.path, "sandbox", "home.ts"), "const home = env.CODEX_HOME;\n");
+  writeFileSync(
+    join(root.path, "sandbox", "run.ts"),
+    "const codexHome = home;\nfunction launchOpenCode(): void {}\nfunction launchAntiGravity(): void {}\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "fence.ts"),
+    "const codeX = 1;\nconst code_x = 2;\nconst code = { x: 3 };\nexport const sum = codeX + code_x + code.x;\n",
+  );
+  writeFileSync(
+    join(root.path, "harnesses", "codex", "launch.ts"),
+    "const home = env.CODEX_HOME; // unlike Claude Code's\n",
+  );
+  writeFileSync(
+    join(root.path, REGISTRY),
+    'import { harness as codex } from "./codex/harness.ts";\n',
+  );
+  writeFileSync(
+    join(root.path, "harnesses", "codex", "descriptor.json"),
+    '{"enum": "MODEL_CODEX_LEGACY", "note": "opencode and antigravity"}\n',
+  );
+
+  expect(mentionsOutsideOwnFolder(root.path)).toEqual([
+    "harnesses/codex/launch.ts names claude-code",
+    "sandbox/home.ts names codex",
+    "sandbox/run.ts names codex",
+    "sandbox/run.ts names opencode",
+    "sandbox/run.ts names antigravity",
+  ]);
 });
 
 test("no two registered plug-ins share a name, or the CLI would pick one silently", () => {

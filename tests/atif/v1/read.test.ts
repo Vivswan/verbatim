@@ -4,10 +4,8 @@ import { expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,36 +96,32 @@ test("a v1 document with a byte order mark reads, with the warning the v2 reader
 // outside.json sits one level above the two segments, so a resolver without the parent-segment check would
 // find it: the test is red with that check removed and green with it.
 test("a continuation resolves beside the file, BOM and all; a path that leaves the directory stays unresolved", async () => {
-  const scratch = mkdtempSync(join(tmpdir(), "verbatim-atif-v1-"));
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-v1-"));
 
-  try {
-    mkdirSync(join(scratch, "run"));
-    writeFileSync(join(scratch, "run", "first.json"), segment("seg-1", "second.json"));
-    writeFileSync(
-      join(scratch, "run", "second.json"),
-      `\uFEFF${segment("seg-2", "../outside.json")}`,
-    );
-    writeFileSync(join(scratch, "outside.json"), segment("seg-outside", undefined));
+  mkdirSync(join(scratch.path, "run"));
+  writeFileSync(join(scratch.path, "run", "first.json"), segment("seg-1", "second.json"));
+  writeFileSync(
+    join(scratch.path, "run", "second.json"),
+    `\uFEFF${segment("seg-2", "../outside.json")}`,
+  );
+  writeFileSync(join(scratch.path, "outside.json"), segment("seg-outside", undefined));
 
-    const read = await readAtifFile(join(scratch, "run", "first.json"));
+  const read = await readAtifFile(join(scratch.path, "run", "first.json"));
 
-    expect(read.format).toBe("v1-minified");
-    expect(
-      read.document.trajectories.map((entry) => [entry.trajectory_id, entry.steps.length]),
-    ).toEqual([["seg-1", 2]]);
-    expect(read.warnings).toEqual([
-      {
-        rule: "reader-stripped-bom",
-        message: 'stripped a UTF-8 byte order mark from "second.json"',
-      },
-      {
-        rule: "migration-unresolved-external-ref",
-        message: 'seg-1: continued_trajectory_ref "../outside.json" did not resolve',
-      },
-    ]);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  expect(read.format).toBe("v1-minified");
+  expect(
+    read.document.trajectories.map((entry) => [entry.trajectory_id, entry.steps.length]),
+  ).toEqual([["seg-1", 2]]);
+  expect(read.warnings).toEqual([
+    {
+      rule: "reader-stripped-bom",
+      message: 'stripped a UTF-8 byte order mark from "second.json"',
+    },
+    {
+      rule: "migration-unresolved-external-ref",
+      message: 'seg-1: continued_trajectory_ref "../outside.json" did not resolve',
+    },
+  ]);
 });
 
 // The continuation is the document's sibling as the kernel places it: resolving the directory lexically collapsed a

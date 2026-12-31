@@ -1,0 +1,21 @@
+// A temp directory under tests/ comes from node's disposable makers, mkdtempDisposableSync or mkdtempDisposable,
+// whose scope removes it; a directory from mkdtemp or mkdtempSync is removed only by a finally or afterEach written
+// around it. The rule names the member call (`fs.mkdtempSync(...)`), which no import shows; the bare functions are
+// refused by their import (noRestrictedImports in biome.local.jsonc, which scopes both to tests/). A maker of our
+// own named mkdtemp takes `// biome-ignore lint/plugin/no_mkdtemp: <reason>`.
+language js(typescript)
+
+predicate report($span) {
+  register_diagnostic(span=$span, message="A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it, never from mkdtemp or mkdtempSync", severity="error")
+}
+
+// The member, bare or wrapped in parentheses or a non-null assertion.
+pattern mkdtemp_member() {
+  or {
+    JsStaticMemberExpression(member=$member) where { $member <: r"^mkdtemp(?:Sync)?$" },
+    JsParenthesizedExpression(expression=mkdtemp_member()),
+    TsNonNullAssertionExpression(expression=mkdtemp_member())
+  }
+}
+
+JsCallExpression(callee=mkdtemp_member()) as $call where { report($call) }

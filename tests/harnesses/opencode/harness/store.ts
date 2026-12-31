@@ -4,7 +4,7 @@
 // row made a test slow enough to pass bun's per-test timeout beside other suites.
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -173,14 +173,11 @@ export async function readStore(home: string, id = pick(home)): Promise<SessionD
 export async function fixtureDocument(
   rows: RowsFixture = fixture<RowsFixture>("session.json"),
 ): Promise<SessionDocument> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-fixture-"));
-  try {
-    buildStore(home, fixture<SchemaFixture>("schema.json"), rows);
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-fixture-"));
 
-    return await readStore(home);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), rows);
+
+  return await readStore(home.path);
 }
 
 // A tool record as the reader keeps one from a part row, over the state given: the shape the walk's schema holds a

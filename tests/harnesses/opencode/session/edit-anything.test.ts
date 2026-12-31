@@ -14,7 +14,7 @@
 // and rawFinish (under the namespace this comparison strips; round-trip.test.ts asserts them on the rows) and structural
 // edits on system steps.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
@@ -1715,19 +1715,16 @@ function expectUnboundColumns(written: AtifTrajectory, back: AtifTrajectory, lab
 }
 
 async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-edit-"));
-  try {
-    const files = await write(document, PROFILE, {
-      home,
-      osHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-edit-"));
 
-    return await readStore(home, files.sessionId);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  const files = await write(document, PROFILE, {
+    home: home.path,
+    osHome: home.path,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
+
+  return await readStore(home.path, files.sessionId);
 }
 
 /**

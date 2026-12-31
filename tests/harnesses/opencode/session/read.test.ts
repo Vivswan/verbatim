@@ -2,14 +2,7 @@
 // and tool parts, a failed tool, an edit's patch, a compaction, the idle rows and the agent switch among them, a
 // child session, and the token sums made inclusive. A field dropped or moved here would be lost silently by `from` and never put back by `to`.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempDisposableSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
@@ -41,14 +34,18 @@ const ROOT = "ses_example000000000000000000root";
 const CHILD = "ses_example00000000000000000child";
 
 async function readFixture(): Promise<{ document: AtifTrajectory; blobs: Blobs; home: string }> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-"));
+  const scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-"));
   try {
-    buildStore(home, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const { trajectory, blobs } = await readStore(home);
+    buildStore(
+      scratch.path,
+      fixture<SchemaFixture>("schema.json"),
+      fixture<RowsFixture>("session.json"),
+    );
+    const { trajectory, blobs } = await readStore(scratch.path);
 
-    return { document: trajectory, blobs, home };
+    return { document: trajectory, blobs, home: scratch.path };
   } catch (error) {
-    rmSync(home, { recursive: true, force: true });
+    scratch[Symbol.dispose]();
     throw error;
   }
 }
@@ -245,206 +242,194 @@ test("a user attachment is an image part whose bytes travel as a blob by digest,
 });
 
 test("a message type this plug-in has no step for is refused by name", async () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-unknown-"));
-  try {
-    const rows = fixture<RowsFixture>("session.json");
-    const shell = {
-      id: "msg_example00000000000000shell",
-      session_id: ROOT,
-      type: "shell",
-      seq: 60,
-      time_created: 1736935231000,
-      time_updated: 1736935231000,
-      data: { time: { created: 1736935231000 }, command: "ls" },
-    };
-    buildStore(home, fixture<SchemaFixture>("schema.json"), {
-      ...rows,
-      session_message: [...(rows.session_message ?? []), shell],
-    });
-    await expect(readStore(home)).rejects.toThrow(
-      'type "shell", which this plug-in has no step for',
-    );
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-unknown-"));
+
+  const rows = fixture<RowsFixture>("session.json");
+  const shell = {
+    id: "msg_example00000000000000shell",
+    session_id: ROOT,
+    type: "shell",
+    seq: 60,
+    time_created: 1736935231000,
+    time_updated: 1736935231000,
+    data: { time: { created: 1736935231000 }, command: "ls" },
+  };
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_message: [...(rows.session_message ?? []), shell],
+  });
+  await expect(readStore(home.path)).rejects.toThrow(
+    'type "shell", which this plug-in has no step for',
+  );
 });
 
 test("a call result item of a kind this plug-in has no part for is refused by name", async () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-result-kind-"));
-  try {
-    const rows = fixture<RowsFixture>("session.json");
-    const parts = (rows.session_part ?? []).map((row) =>
-      row.call_id === "call_read_1"
-        ? {
-            ...row,
-            data: {
-              ...(row.data as Record<string, unknown>),
-              state: {
-                status: "completed",
-                input: { path: "/home/example/project/notes.txt" },
-                content: [{ type: "file", mime: "image/png", uri: "file:///home/example/dot.png" }],
-              },
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-result-kind-"));
+
+  const rows = fixture<RowsFixture>("session.json");
+  const parts = (rows.session_part ?? []).map((row) =>
+    row.call_id === "call_read_1"
+      ? {
+          ...row,
+          data: {
+            ...(row.data as Record<string, unknown>),
+            state: {
+              status: "completed",
+              input: { path: "/home/example/project/notes.txt" },
+              content: [{ type: "file", mime: "image/png", uri: "file:///home/example/dot.png" }],
             },
-          }
-        : row,
-    );
-    buildStore(home, fixture<SchemaFixture>("schema.json"), { ...rows, session_part: parts });
-    await expect(readStore(home)).rejects.toThrow(
-      'call call_read_1 holds a result item of type "file", which this plug-in has no part for',
-    );
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+          },
+        }
+      : row,
+  );
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), { ...rows, session_part: parts });
+  await expect(readStore(home.path)).rejects.toThrow(
+    'call call_read_1 holds a result item of type "file", which this plug-in has no part for',
+  );
 });
 
 // 2.7.0 has a message's tokens and cost each optional, and an attachment's name: a row still streaming, or
 // interrupted, carries no usage, one may carry a cost alone, and a file no name; the reader gives back what the
 // row has and nothing of its own.
 test("an assistant row without usage reads back without metrics, one with a cost alone as that cost, and an attachment without a name without a filename", async () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-optional-"));
-  try {
-    const rows = fixture<RowsFixture>("session.json");
-    const messages = (rows.session_message ?? []).map((row) => {
-      const data = row.data as Record<string, unknown>;
-      if (row.id === "msg_example0000000000000000a1") {
-        const { tokens: _tokens, cost: _cost, ...rest } = data;
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-optional-"));
 
-        return { ...row, data: rest };
-      }
-      if (row.id === "msg_example0000000000000000a2") {
-        const { tokens: _tokens, ...rest } = data;
+  const rows = fixture<RowsFixture>("session.json");
+  const messages = (rows.session_message ?? []).map((row) => {
+    const data = row.data as Record<string, unknown>;
+    if (row.id === "msg_example0000000000000000a1") {
+      const { tokens: _tokens, cost: _cost, ...rest } = data;
 
-        return { ...row, data: { ...rest, cost: 0.25 } };
-      }
-      if (row.id === "msg_example0000000000000000u2") {
-        const files = (data.files as Record<string, unknown>[]).map(
-          ({ name: _name, ...file }) => file,
-        );
+      return { ...row, data: rest };
+    }
+    if (row.id === "msg_example0000000000000000a2") {
+      const { tokens: _tokens, ...rest } = data;
 
-        return { ...row, data: { ...data, files } };
-      }
+      return { ...row, data: { ...rest, cost: 0.25 } };
+    }
+    if (row.id === "msg_example0000000000000000u2") {
+      const files = (data.files as Record<string, unknown>[]).map(
+        ({ name: _name, ...file }) => file,
+      );
 
-      return row;
-    });
-    buildStore(home, fixture<SchemaFixture>("schema.json"), { ...rows, session_message: messages });
-    const { trajectory } = await readStore(home);
-    const first = steps(trajectory, ROOT)[1];
-    expect(first?.metrics).toBeUndefined();
-    expect(steps(trajectory, ROOT)[2]?.metrics).toEqual({ cost_usd: 0.25 });
-    const image = steps(trajectory, ROOT)[4]?.content?.[1];
-    expect(image?.type).toBe("image");
-    expect(image?.type === "image" ? Object.keys(image.source) : []).toEqual([
-      "digest",
-      "media_type",
-      "size_bytes",
-    ]);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+      return { ...row, data: { ...data, files } };
+    }
+
+    return row;
+  });
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_message: messages,
+  });
+  const { trajectory } = await readStore(home.path);
+  const first = steps(trajectory, ROOT)[1];
+  expect(first?.metrics).toBeUndefined();
+  expect(steps(trajectory, ROOT)[2]?.metrics).toEqual({ cost_usd: 0.25 });
+  const image = steps(trajectory, ROOT)[4]?.content?.[1];
+  expect(image?.type).toBe("image");
+  expect(image?.type === "image" ? Object.keys(image.source) : []).toEqual([
+    "digest",
+    "media_type",
+    "size_bytes",
+  ]);
 });
 
 // 2.7.0 holds a streaming call's input as the text received so far, where ATIF's arguments are an object: the
 // text stays under the record with the tool's name, and the action carries no arguments; a message with no tool
 // parts has no calls, not an empty list of them.
 test("a streaming call reads back without arguments, its input text and tool name under the record, and a message without tool parts without a list of calls", async () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-streaming-"));
-  try {
-    const rows = fixture<RowsFixture>("session.json");
-    const parts = (rows.session_part ?? []).map((row) => {
-      const data = row.data as Record<string, unknown>;
-      if (row.call_id !== "call_read_1") return row;
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-streaming-"));
 
-      return { ...row, data: { ...data, state: { status: "streaming", input: '{"pa' } } };
-    });
-    buildStore(home, fixture<SchemaFixture>("schema.json"), { ...rows, session_part: parts });
-    const { trajectory } = await readStore(home);
-    const all = steps(trajectory, ROOT);
-    const action = all[1]?.actions?.[0];
-    expect(action?.action_id).toBe("call_read_1");
-    expect("arguments" in (action ?? {})).toBe(false);
-    expect(verbatimExtension("action", action ?? {})?.record).toMatchObject({
-      name: "read",
-      state: { status: "streaming", input: '{"pa' },
-    });
-    const textOnly = all.filter(
-      (step) => step.source === "agent" && !step.content?.some((part) => part.type === "action"),
-    );
-    expect(textOnly.length).toBeGreaterThan(0);
-    expect(textOnly.every((step) => !("actions" in step))).toBe(true);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  const rows = fixture<RowsFixture>("session.json");
+  const parts = (rows.session_part ?? []).map((row) => {
+    const data = row.data as Record<string, unknown>;
+    if (row.call_id !== "call_read_1") return row;
+
+    return { ...row, data: { ...data, state: { status: "streaming", input: '{"pa' } } };
+  });
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), { ...rows, session_part: parts });
+  const { trajectory } = await readStore(home.path);
+  const all = steps(trajectory, ROOT);
+  const action = all[1]?.actions?.[0];
+  expect(action?.action_id).toBe("call_read_1");
+  expect("arguments" in (action ?? {})).toBe(false);
+  expect(verbatimExtension("action", action ?? {})?.record).toMatchObject({
+    name: "read",
+    state: { status: "streaming", input: '{"pa' },
+  });
+  const textOnly = all.filter(
+    (step) => step.source === "agent" && !step.content?.some((part) => part.type === "action"),
+  );
+  expect(textOnly.length).toBeGreaterThan(0);
+  expect(textOnly.every((step) => !("actions" in step))).toBe(true);
 });
 
 // 2.7.0 has a user row's files list, an attachment's description and mention, and a text part's native replay data
 // optional: a row without files is a text alone and keeps no list under its record, an attachment's own keys and a
 // text part's ride under the record, so the writer can put them back.
 test("a user row without files reads as its text alone, and an attachment's description and mention and a text part's native data ride under the record", async () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-own-keys-"));
-  try {
-    const rows = fixture<RowsFixture>("session.json");
-    const messages = (rows.session_message ?? []).map((row) => {
-      const data = row.data as Record<string, unknown>;
-      if (row.id === "msg_example0000000000000000u1") {
-        const { files: _files, ...rest } = data;
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-own-keys-"));
 
-        return { ...row, data: rest };
-      }
-      if (row.id === "msg_example0000000000000000u2") {
-        const files = (data.files as Record<string, unknown>[]).map((file) => ({
-          ...file,
-          description: "a dot",
-          mention: { start: 0, end: 8, text: "@dot.png" },
-        }));
+  const rows = fixture<RowsFixture>("session.json");
+  const messages = (rows.session_message ?? []).map((row) => {
+    const data = row.data as Record<string, unknown>;
+    if (row.id === "msg_example0000000000000000u1") {
+      const { files: _files, ...rest } = data;
 
-        return { ...row, data: { ...data, files } };
-      }
+      return { ...row, data: rest };
+    }
+    if (row.id === "msg_example0000000000000000u2") {
+      const files = (data.files as Record<string, unknown>[]).map((file) => ({
+        ...file,
+        description: "a dot",
+        mention: { start: 0, end: 8, text: "@dot.png" },
+      }));
 
-      return row;
-    });
-    const parts = (rows.session_part ?? []).map((row) =>
-      row.message_id === "msg_example0000000000000000a1" && row.ordinal === 0
-        ? {
-            ...row,
-            data: { ...(row.data as Record<string, unknown>), native: { signature: "abc" } },
-          }
-        : row,
-    );
-    buildStore(home, fixture<SchemaFixture>("schema.json"), {
-      ...rows,
-      session_message: messages,
-      session_part: parts,
-    });
-    const { trajectory } = await readStore(home);
-    const all = steps(trajectory, ROOT);
-    expect(all[0]?.content).toEqual([{ type: "text", text: "Read notes.txt and fix the typo." }]);
-    expect("files" in record(all[0] ?? {})).toBe(false);
-    const [file] = record(all[4] ?? {}).files as JsonObject[];
-    expect(file).toEqual({
-      data: expect.stringMatching(/^urn:sha256:[0-9a-f]{64}$/),
-      mime: "image/png",
-      source: { type: "inline" },
-      name: "dot.png",
-      description: "a dot",
-      mention: { start: 0, end: 8, text: "@dot.png" },
-    });
-    // The entry keeps the row's key order, the digest in the bytes' place, so the writer puts it back as it was.
-    expect(Object.keys(file ?? {})).toEqual([
-      "data",
-      "mime",
-      "source",
-      "name",
-      "description",
-      "mention",
-    ]);
-    const text = all[1]?.content?.[0];
-    expect(text?.type).toBe("text");
-    expect(verbatimExtension("part", text ?? {})?.record).toMatchObject({
-      native: { signature: "abc" },
-    });
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+      return { ...row, data: { ...data, files } };
+    }
+
+    return row;
+  });
+  const parts = (rows.session_part ?? []).map((row) =>
+    row.message_id === "msg_example0000000000000000a1" && row.ordinal === 0
+      ? {
+          ...row,
+          data: { ...(row.data as Record<string, unknown>), native: { signature: "abc" } },
+        }
+      : row,
+  );
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_message: messages,
+    session_part: parts,
+  });
+  const { trajectory } = await readStore(home.path);
+  const all = steps(trajectory, ROOT);
+  expect(all[0]?.content).toEqual([{ type: "text", text: "Read notes.txt and fix the typo." }]);
+  expect("files" in record(all[0] ?? {})).toBe(false);
+  const [file] = record(all[4] ?? {}).files as JsonObject[];
+  expect(file).toEqual({
+    data: expect.stringMatching(/^urn:sha256:[0-9a-f]{64}$/),
+    mime: "image/png",
+    source: { type: "inline" },
+    name: "dot.png",
+    description: "a dot",
+    mention: { start: 0, end: 8, text: "@dot.png" },
+  });
+  // The entry keeps the row's key order, the digest in the bytes' place, so the writer puts it back as it was.
+  expect(Object.keys(file ?? {})).toEqual([
+    "data",
+    "mime",
+    "source",
+    "name",
+    "description",
+    "mention",
+  ]);
+  const text = all[1]?.content?.[0];
+  expect(text?.type).toBe("text");
+  expect(verbatimExtension("part", text ?? {})?.record).toMatchObject({
+    native: { signature: "abc" },
+  });
 });
 
 // 2.7.0 writes a message's items into the row's own `content` when part rows are off, and keeps such rows from
@@ -452,67 +437,64 @@ test("a user row without files reads as its text alone, and an attachment's desc
 // row ordinal; a call with an empty input has no arguments, a message with no parts no content, and a session's
 // usage columns ride under its record as read (a fork's start at zero while its messages carry usage).
 test("inline message content reads as parts, an empty input as no arguments, no parts as no content, and the session's usage columns ride under the record", async () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-inline-"));
-  try {
-    const rows = fixture<RowsFixture>("session.json");
-    const a1 = "msg_example0000000000000000a1";
-    const a3 = "msg_example0000000000000000a3";
-    const inline = (rows.session_part ?? [])
-      .filter((row) => row.message_id === a1)
-      .map((row) => row.data as JsonObject);
-    const messages = (rows.session_message ?? []).map((row) =>
-      row.id === a1 ? { ...row, data: { ...(row.data as JsonObject), content: inline } } : row,
-    );
-    const parts = (rows.session_part ?? [])
-      .filter((row) => row.message_id !== a1 && row.message_id !== a3)
-      .map((row) => {
-        const data = row.data as JsonObject;
-        if (row.call_id !== "call_edit_1") return row;
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-inline-"));
 
-        return { ...row, data: { ...data, state: { ...(data.state as JsonObject), input: {} } } };
-      });
-    const sessions = (rows.session_v2 ?? []).map((row) =>
-      row.id === CHILD
-        ? {
-            ...row,
-            cost: 0,
-            tokens_input: 0,
-            tokens_output: 0,
-            tokens_reasoning: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
-          }
-        : row,
-    );
-    buildStore(home, fixture<SchemaFixture>("schema.json"), {
-      ...rows,
-      session_v2: sessions,
-      session_message: messages,
-      session_part: parts,
+  const rows = fixture<RowsFixture>("session.json");
+  const a1 = "msg_example0000000000000000a1";
+  const a3 = "msg_example0000000000000000a3";
+  const inline = (rows.session_part ?? [])
+    .filter((row) => row.message_id === a1)
+    .map((row) => row.data as JsonObject);
+  const messages = (rows.session_message ?? []).map((row) =>
+    row.id === a1 ? { ...row, data: { ...(row.data as JsonObject), content: inline } } : row,
+  );
+  const parts = (rows.session_part ?? [])
+    .filter((row) => row.message_id !== a1 && row.message_id !== a3)
+    .map((row) => {
+      const data = row.data as JsonObject;
+      if (row.call_id !== "call_edit_1") return row;
+
+      return { ...row, data: { ...data, state: { ...(data.state as JsonObject), input: {} } } };
     });
-    const { trajectory } = await readStore(home);
-    const all = steps(trajectory, ROOT);
-    const first = all[1];
-    expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
-    expect(first?.actions?.map((action) => action.action_id)).toEqual(["call_read_1"]);
-    expect(verbatimExtension("step", first ?? {})?.record.parts).toBe(2);
-    expect(record(first?.content?.[0] ?? {}).inline).toBe(0);
-    expect(record(first?.actions?.[0] ?? {}).inline).toBe(1);
-    const edit = all[2]?.actions?.find((action) => action.action_id === "call_edit_1");
-    expect(edit !== undefined && "arguments" in edit).toBe(false);
-    expect(all[3] !== undefined && "content" in all[3]).toBe(false);
-    const columns = (id: string): JsonObject => {
-      const entry = trajectory.trajectories.find((candidate) => candidate.trajectory_id === id);
+  const sessions = (rows.session_v2 ?? []).map((row) =>
+    row.id === CHILD
+      ? {
+          ...row,
+          cost: 0,
+          tokens_input: 0,
+          tokens_output: 0,
+          tokens_reasoning: 0,
+          tokens_cache_read: 0,
+          tokens_cache_write: 0,
+        }
+      : row,
+  );
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_v2: sessions,
+    session_message: messages,
+    session_part: parts,
+  });
+  const { trajectory } = await readStore(home.path);
+  const all = steps(trajectory, ROOT);
+  const first = all[1];
+  expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
+  expect(first?.actions?.map((action) => action.action_id)).toEqual(["call_read_1"]);
+  expect(verbatimExtension("step", first ?? {})?.record.parts).toBe(2);
+  expect(record(first?.content?.[0] ?? {}).inline).toBe(0);
+  expect(record(first?.actions?.[0] ?? {}).inline).toBe(1);
+  const edit = all[2]?.actions?.find((action) => action.action_id === "call_edit_1");
+  expect(edit !== undefined && "arguments" in edit).toBe(false);
+  expect(all[3] !== undefined && "content" in all[3]).toBe(false);
+  const columns = (id: string): JsonObject => {
+    const entry = trajectory.trajectories.find((candidate) => candidate.trajectory_id === id);
 
-      return (verbatimExtension("trajectory", entry?.trajectory ?? { agent: { name: "x" } })
-        ?.record ?? {}) as JsonObject;
-    };
-    expect(columns(CHILD).tokens_input).toBe(0);
-    expect(columns(CHILD).cost).toBe(0);
-    expect(columns(ROOT).tokens_input).toBe(5380);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+    return (verbatimExtension("trajectory", entry?.trajectory ?? { agent: { name: "x" } })
+      ?.record ?? {}) as JsonObject;
+  };
+  expect(columns(CHILD).tokens_input).toBe(0);
+  expect(columns(CHILD).cost).toBe(0);
+  expect(columns(ROOT).tokens_input).toBe(5380);
 });
 
 // A dropped database is the whole store: its WAL sidecars hold a live writer's rows and its blobs/ folder the
@@ -567,15 +549,12 @@ test("an assistant row whose finish says stop beside its tool parts reads as too
         : row,
     ),
   };
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-stop-"));
-  try {
-    buildStore(home, fixture<SchemaFixture>("schema.json"), respelled);
-    const { trajectory } = await readStore(home);
-    const first = steps(trajectory, ROOT)[1];
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-stop-"));
 
-    expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
-    expect(first?.stop_reason).toBe("tools");
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), respelled);
+  const { trajectory } = await readStore(home.path);
+  const first = steps(trajectory, ROOT)[1];
+
+  expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
+  expect(first?.stop_reason).toBe("tools");
 });

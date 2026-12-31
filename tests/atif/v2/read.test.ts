@@ -6,10 +6,8 @@ import { expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -95,17 +93,14 @@ test("the file reader resolves a blob beside the file by digest and refuses a ta
     read.blobs.get("urn:sha256:0000000000000000000000000000000000000000000000000000000000000000"),
   ).toBe(undefined);
 
-  const scratch = mkdtempSync(join(tmpdir(), "verbatim-atif-read-"));
-  try {
-    writeFileSync(join(scratch, "image.atif.jsonl"), fixture("image-by-digest.atif.jsonl"));
-    mkdirSync(join(scratch, "blobs", "sha256", "57"), { recursive: true });
-    writeFileSync(join(scratch, SVG_PATH), "not the bytes the digest names");
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-read-"));
 
-    const tampered = await readAtifFile(join(scratch, "image.atif.jsonl"));
-    expect(refusal(() => tampered.blobs.get(SVG_DIGEST)).rule).toBe("blob-digest-mismatch");
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  writeFileSync(join(scratch.path, "image.atif.jsonl"), fixture("image-by-digest.atif.jsonl"));
+  mkdirSync(join(scratch.path, "blobs", "sha256", "57"), { recursive: true });
+  writeFileSync(join(scratch.path, SVG_PATH), "not the bytes the digest names");
+
+  const tampered = await readAtifFile(join(scratch.path, "image.atif.jsonl"));
+  expect(refusal(() => tampered.blobs.get(SVG_DIGEST)).rule).toBe("blob-digest-mismatch");
 });
 
 test("the reader keeps the spec's two leniencies, each with a warning: a byte order mark, unknown meta keys", () => {

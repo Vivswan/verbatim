@@ -5,8 +5,7 @@
 // settled record edited to name another version beside its binary is refused by type before anything runs.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { profileFor } from "../../src/api/harnesses.ts";
 import {
@@ -26,26 +25,21 @@ import { binaryDir, cacheRoot, keptDir, PROBE_MODEL } from "../../src/profile/st
 import { writeProfile } from "../../src/profile/store/store.ts";
 import { nonsenseClaude } from "../cli/app/nonsense-claude.ts";
 import { STORE_CAP } from "../helpers/host/constants.ts";
-import { onPath } from "../helpers/host/env.ts";
+import { type FolderScope, folderScope, onPath } from "../helpers/host/env.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { exampleProfile } from "../helpers/profile/example.ts";
 
 // Most cases write a store of profiles or probe every harness, so the file runs under the store cap; a build keeps its own.
 setDefaultTimeout(STORE_CAP);
 
-let cache: string;
-let previousCache: string | undefined;
+let cache: FolderScope;
 
-beforeEach(async () => {
-  cache = await mkdtemp(join(tmpdir(), "verbatim-api-harnesses-"));
-  previousCache = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = cache;
+beforeEach(() => {
+  cache = folderScope("XDG_CACHE_HOME", "verbatim-api-harnesses-");
 });
 
-afterEach(async () => {
-  if (previousCache === undefined) delete process.env.XDG_CACHE_HOME;
-  else process.env.XDG_CACHE_HOME = previousCache;
-  await rm(cache, { recursive: true, force: true });
+afterEach(() => {
+  cache[Symbol.dispose]();
 });
 
 test("harnesses lists the registry in order with each plug-in's verified version and its binary's state: the example installed, the rest absent in the unit tier", async () => {
@@ -75,7 +69,7 @@ test("resolveHarness with no version and no binary refuses naming the reference 
 // A `claude` on PATH whose --version prints no version fails claude-code's probe; the listing still reports the
 // example before it and codex after it, and the failure is that row's state with the probe's message.
 test("a probe that fails between two that succeed is one row's state, not the listing's end", async () => {
-  const statuses = await onPath(nonsenseClaude(cache).env.PATH, () => harnesses());
+  const statuses = await onPath(nonsenseClaude(cache.path).env.PATH, () => harnesses());
 
   expect(statuses.map((status) => [status.name, status.binary.state])).toEqual([
     ["example", "installed"],
@@ -173,7 +167,7 @@ test("a settled record whose binary is of another version is refused by type bef
     name: "example",
     version: "9.9.9",
   });
-  expect(existsSync(join(cache, "verbatim"))).toBe(false);
+  expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 
 // A profile built under other probe suites or slot rules is unproven under the current ones, so it is no profile:
