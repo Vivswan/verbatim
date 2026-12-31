@@ -9,7 +9,6 @@
 
 import {
   type Dirent,
-  existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -51,13 +50,7 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
-import {
-  ancestorDirectories,
-  GIT_MARKER,
-  type RepositoryMarker,
-  repositoryDirectories,
-  within,
-} from "../../../shared/fs.ts";
+import { ancestorDirectories, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
@@ -82,7 +75,7 @@ import {
   wireOf,
 } from "../harness/records.ts";
 import { probe } from "../launch/probe.ts";
-import { GIT_CONFIGURATION_PATHS } from "../session/project.ts";
+import { GIT_CONFIGURATION_PATHS, vcsRootOf } from "../session/project.ts";
 import { compactionRetained, exemplarOf, recentRow, writtenProjectId } from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
 import { layoutOrigins } from "./layout.ts";
@@ -170,9 +163,6 @@ const WORKSPACE_ROOT_PREFIX = "Workspace root folder: ";
 const INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
 const INSTRUCTIONS_PREFIX = "Instructions from: ";
 const INSTRUCTION_MAX_BYTES = 512 * 1024;
-// The marks a project is found by (project.ts Project.resolve), the first found walking up deciding.
-const HG_MARKER: RepositoryMarker = { name: ".hg" };
-const PROJECT_MARKERS: readonly RepositoryMarker[] = [GIT_MARKER, HG_MARKER];
 // Where 2.7.0 looks under the user home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
 // config/plugin/instruction.ts): the XDG config directory, the two compatibility trees, and the project folder; the
 // harness home holds the store alone.
@@ -455,16 +445,13 @@ function ancestorsThrough(start: string, stop: string): string[] {
 // its own project under no version control. An `.hg` counts as it stands. The caller's git variables stay out, as
 // the git slot keeps them.
 function projectRootOf(tree: string, userHome: string): ProjectRoot {
-  const [root = tree] = repositoryDirectories(tree, PROJECT_MARKERS);
-  if (!existsSync(join(root, GIT_MARKER.name))) {
-    return existsSync(join(root, HG_MARKER.name))
-      ? { root, vcs: "hg" }
-      : { root: tree, vcs: undefined };
-  }
+  const found = vcsRootOf(tree);
+  if (found === undefined) return { root: tree, vcs: undefined };
+  if (found.vcs === "hg") return found;
 
   try {
     const result = runCollectedSync(["git", "rev-parse", "--show-toplevel"], {
-      cwd: root,
+      cwd: found.root,
       env: { PATH: process.env.PATH ?? "", HOME: userHome },
     });
     if (result.code !== 0) return { root: tree, vcs: undefined };
@@ -658,10 +645,10 @@ function probeSkillIds(placement: Placement, model: string): Set<string> {
   return ids;
 }
 
-// The listing rebuilt from the marked one, read filled since it holds no path and a marker may stand where the
-// model string met a tag or an id: the built-in entries are kept, the probe's own dropped, the placement's added,
-// each listed while the session's rules allow it; nothing when no skill is listed, where the harness drops the
-// guidance whole.
+// The listing rebuilt from the marked one, read filled since it holds no path and a marker may stand in it where a
+// declared site of a slot falls on a tag or an id (`siteMatches`): the built-in entries are kept, the probe's own
+// dropped, the placement's added, each listed while the session's rules allow it; nothing when no skill is listed,
+// where the harness drops the guidance whole.
 function renderSkills(marked: string, site: Regenerated): string | undefined {
   const { placement, model, policy, slots } = site;
   const probeIds = probeSkillIds(placement, model);

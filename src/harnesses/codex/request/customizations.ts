@@ -9,6 +9,7 @@
 
 import { type Dirent, readdirSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { uniqBy } from "es-toolkit";
 import {
   type Document,
   isAlias,
@@ -696,20 +697,15 @@ function listed(directory: string): boolean {
   return policy?.allow_implicit_invocation !== false;
 }
 
-// UTF-8 byte order, as Codex compares the names and the paths.
-export function byBytes(a: string, b: string): number {
-  return Buffer.compare(Buffer.from(a), Buffer.from(b));
-}
-
-// The path the fence has a host path at inside a laid tree: resolved where its target stays inside the tree, since
-// the fence keeps such a link; its own place under its parent's laid path otherwise, since the fence lays what a
-// link out of the tree reaches as a copy there.
-function laidPath(laid: LaidTree, path: string): string {
+// The place inside a laid tree the fence has a host path at: the path resolved where its target stays inside the
+// tree, since the fence keeps such a link; its own place under its parent's otherwise, since the fence lays what a
+// link out of the tree reaches as a copy there. (The contract's `laidPath` maps the other way, a claim to its host path.)
+function placeInLaidTree(laid: LaidTree, path: string): string {
   const real = resolvedPath(path);
   if (real !== undefined && within(laid.path, real)) return real;
   if (dirname(path) === path) return path;
 
-  return join(laidPath(laid, dirname(path)), basename(path));
+  return join(placeInLaidTree(laid, dirname(path)), basename(path));
 }
 
 // The path the harness canonicalizes a host path under a root to, inside the fence: spelled through the root's
@@ -717,7 +713,10 @@ function laidPath(laid: LaidTree, path: string): string {
 function visiblePath(root: RootPlace, path: string): string {
   const spelled = join(root.spelled, relative(root.path, path));
 
-  return spelledUnder(root.laid.named, relative(root.laid.path, laidPath(root.laid, spelled)));
+  return spelledUnder(
+    root.laid.named,
+    relative(root.laid.path, placeInLaidTree(root.laid, spelled)),
+  );
 }
 
 // What an entry is to the walk: a directory or a file as it stands; a link out of the laid tree the copy of what
@@ -753,7 +752,7 @@ function statOrNothing(path: string): Stats | undefined {
 // A directory's entries in byte order of their names, the order the walk reads them in.
 function sortedEntries(directory: string): Dirent[] {
   return readdirSync(directory, { withFileTypes: true }).toSorted((a, b) =>
-    byBytes(a.name, b.name),
+    byUtf8Bytes(a.name, b.name),
   );
 }
 
@@ -935,18 +934,16 @@ export function skillRoots(
   // Two roots the harness sees at one path are one root, whatever host directory each reads; a skill is listed
   // under the first root that reaches the path the harness canonicalizes it to inside the fence.
   const seen = new Set<string>();
-  const once = roots
-    .filter((root, index) => roots.findIndex((other) => other.named === root.named) === index)
-    .map((root) => ({
-      ...root,
-      skills: root.skills.filter((skill) => {
-        if (skill.canonical === "") return true;
-        if (seen.has(skill.canonical)) return false;
+  const once = uniqBy(roots, (root) => root.named).map((root) => ({
+    ...root,
+    skills: root.skills.filter((skill) => {
+      if (skill.canonical === "") return true;
+      if (seen.has(skill.canonical)) return false;
 
-        seen.add(skill.canonical);
-        return true;
-      }),
-    }));
+      seen.add(skill.canonical);
+      return true;
+    }),
+  }));
 
   return once.filter((root) => root.skills.length > 0);
 }

@@ -8,15 +8,15 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { projectPathToHash } from "cc-session-io";
 import { omit } from "es-toolkit";
-import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   COMPACT_BOUNDARY,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   instructionsText,
+  type LaunchEnvironment,
+  launchSplices,
   memoryPath,
-  withLaunchLines,
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -27,7 +27,7 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
-import { fillProfile, rendererOf } from "../../../../src/profile/measure/slots.ts";
+import { fillSpliced } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Request } from "../../../../src/request/records.ts";
@@ -255,13 +255,7 @@ function derivedAt(
 ): Request {
   const values = fixtureValues(placement, { ...FULL_SLOTS, model: SESSION_MODEL, ...slots });
 
-  return deriveRequest(
-    document,
-    fillProfile(profile(), values, rendererOf(harness)),
-    turn,
-    placement,
-    values,
-  );
+  return deriveRequest(document, profile(), turn, placement, values);
 }
 
 // Measured each field alone (the cwd moved by the fence in every run): the working directory and the git state
@@ -321,9 +315,8 @@ test("an OS version other than the snapshot's draws the whole environment piece 
       model: SESSION_MODEL,
       "os-version": "Linux 7.0.0-example",
     });
-    const filled = fillProfile(marked, slots, rendererOf(harness));
 
-    expect(tail(deriveRequest(document, filled, TURN, moved, slots)).system).toEqual([
+    expect(tail(deriveRequest(document, marked, TURN, moved, slots)).system).toEqual([
       ENVIRONMENT_PIECE("bash", "linux").replace("Linux 6.6.0-example", "Linux 7.0.0-example"),
     ]);
     expect(tail(derivedAt(document, here))).toEqual({
@@ -431,6 +424,35 @@ test.each<{
     });
   },
 );
+
+// The launch's lines go around the environment piece's git line, found in the marked piece: a recorded cwd that
+// spells a git line inside its path put the listing inside the path, the real git line untouched.
+test("a workspace spelling a git line in its path keeps the launch's directories after the real git line", async () => {
+  await withScratch(async (home) => {
+    const dirs = launchingWith(home, ({ alpha }) => [alpha]);
+    const cwd = "/project/\n - Is a git repository: false\n/sub";
+    const opening = placed(home, cwd, NO_FILES);
+    const piece = tail(derivedAt(foreignDocument(), opening, { git: "false" })).system?.[0]?.split(
+      "\n\n",
+    )[0];
+
+    expect(piece).toContain(
+      ` - Primary working directory: ${cwd}\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
+    );
+
+    // A cwd spelling a worktree line keeps it: the lines come out of the marked piece, where the cwd is a marker.
+    const spelled = `/project/\n${WORKTREE_LINE}\n/sub`;
+    const worktree = tail(
+      derivedAt(foreignDocument(), placed(home, spelled, NO_FILES), {
+        git: "false",
+        worktree: "true",
+      }),
+    ).system?.[0]?.split("\n\n")[0];
+    expect(worktree).toContain(
+      ` - Primary working directory: ${spelled}\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
+    );
+  });
+});
 
 // Measured at a fenced opening and in the piece sent again for a changed shell (the row storing the launch's set;
 // the piece beside a changed set is unmeasured), the launch's directories listed after the git line; the replayed
@@ -554,9 +576,14 @@ test("the environment piece of a profile built inside a worktree carries the wor
   const none = { worktree: false, directories: [] };
   const worktree = { worktree: true, directories: [] };
 
-  expect(withLaunchLines(captured, none)).toBe(plain);
-  expect(withLaunchLines(captured, worktree)).toBe(captured);
-  expect(withLaunchLines(plain, worktree)).toBe(captured);
+  const applied = (piece: string, launch: LaunchEnvironment): string => {
+    const { bare, splices } = launchSplices(piece, launch);
+
+    return fillSpliced(bare, splices, {});
+  };
+  expect(applied(captured, none)).toBe(plain);
+  expect(applied(captured, worktree)).toBe(captured);
+  expect(applied(plain, worktree)).toBe(captured);
 });
 
 // A session recorded in a worktree (the row's flag planted) resumed at its own working directory: under no worktree
@@ -1104,13 +1131,7 @@ test("an opening quotes the config directory's CLAUDE.md before the workspace's 
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
     layUnderHome(home, "CLAUDE.md", USER_CONTENT);
     const values = fixtureValues(placement, FULL_SLOTS);
-    const opening = deriveRequest(
-      foreignDocument(),
-      fillProfile(profile(), values, rendererOf(harness)),
-      TURN,
-      placement,
-      values,
-    );
+    const opening = deriveRequest(foreignDocument(), profile(), TURN, placement, values);
     const [instructions] = texts(opening.messages?.at(-2));
 
     expect(instructions).toBe(

@@ -34,7 +34,7 @@ import { projectPathToHash } from "cc-session-io";
 import { difference, partition, union, uniqBy } from "es-toolkit";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import { fillProfile, fillText } from "../../../profile/measure/slots.ts";
+import { fillProfile, fillSpliced, fillText, rulesOf } from "../../../profile/measure/slots.ts";
 import type {
   LiveRequest,
   LiveRequests,
@@ -66,6 +66,7 @@ import {
   type StoreRow,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
+import { shellRule } from "../launch/shell.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "../listings/agents.ts";
 import {
   CONFIG_SKILLS_DIR,
@@ -96,6 +97,7 @@ import {
   instructionsText,
   type LaunchEnvironment,
   launchedRows,
+  launchSplices,
   memoryPathAt,
   memoryText,
   type ResumedInstructions,
@@ -110,7 +112,6 @@ import {
   unwrappedRun,
   type Values,
   withAttribution,
-  withLaunchLines,
 } from "./blocks.ts";
 import {
   answersCalls,
@@ -381,6 +382,51 @@ const NEXT_CONTEXT = "The next context cannot see what happened here";
 const EARLIER_SUMMARY_LEAD =
   "This summary takes the place of any such earlier summary, which the next context cannot see either: carry over what is still needed from it. ";
 
+/** The slots claude-code's requests carry, which the harness declares and the derive fills by. */
+export const DECLARED_SLOTS: readonly SlotName[] = [
+  "cwd",
+  "home",
+  "project",
+  "model",
+  "date",
+  "os",
+  "os-version",
+  "shell",
+  "git",
+  "token-budget",
+];
+
+/** The plug-in's own reading of a slot: the shell as claude-code picks it (`shellRule`), the shared rules for the rest. */
+export const OWN_SLOT_RULES = { shell: shellRule } as const;
+
+/**
+ * Where the harness prints a slot: a path as it is wherever it refers to it; the project root as its projects/
+ * folder slug alone, which the memory directory the system prompt names carries; the model in the body's `model`
+ * and in the model piece, by name and id or as the one sentence of an unnamed model; every other slot after its
+ * label in the environment, date, or budget piece.
+ */
+export function slotSite(name: SlotName, value: string): SlotSites {
+  const own = { before: "", text: value };
+  if (name === "project") {
+    return [{ before: `${PROJECTS_DIR}/`, text: projectPathToHash(resolve(value)), form: "slug" }];
+  }
+  if (name === "model") {
+    return [
+      { at: "body.model", before: "", text: value },
+      { before: MODEL_NAME_LABEL, text: value },
+      { before: MODEL_ID_LABEL, text: value },
+      { before: MODEL_SENTENCE_LABEL, text: `${value}.`, form: SENTENCE_FORM },
+    ];
+  }
+
+  const label = SLOT_LABELS[name];
+
+  return label === undefined ? [own] : [{ before: label, text: value }];
+}
+
+// The rules the derive fills by: the shared ones, the shell's the plug-in's own, so a refusal names its reading.
+const RULES = rulesOf({ slots: DECLARED_SLOTS, slotSite, slotRules: OWN_SLOT_RULES });
+
 /** How the harness meets a turn: a session it has not written yet or one verbatim wrote, a turn after its own compaction with no snapshot row since the boundary, or one more turn. */
 type Situation = "opening" | "reopening" | "continuing";
 
@@ -501,9 +547,6 @@ interface TurnPieces {
   readonly added: readonly string[];
   readonly announced: Announced | undefined;
   readonly resumed: Resumed;
-
-  /** The placement's worktree and the launch's additional working directories, which the environment piece carries wherever it goes out. */
-  readonly launch: LaunchEnvironment;
 
   /** The project root the memory file is keyed by: the `project` slot's value. */
   readonly project: string;
@@ -1015,13 +1058,22 @@ function openingPieces(messages: readonly WireMessage[], layout: Layout): System
   return layout === "wrapped-system-turns" ? wrappedPieces(text) : systemPieces(text);
 }
 
-// The opening's pieces cut in the marked turn body under its layout, where a recorded cwd cannot spell an opening
-// or a listing's heading (the environment piece carries it before every later opening), each filled once cut.
-function markedPieces(marked: LiveRequest, layout: Layout, slots: SlotValues): SystemPiece[] {
-  return openingPieces(bodyMessages(marked.body), layout).map((piece) => ({
-    ...piece,
-    text: fillText(piece.text, slots, slotSite),
-  }));
+// The opening's pieces cut in the marked turn body under its layout, where a recorded cwd cannot spell an opening,
+// a listing's heading, or the git line the launch's lines go around (the environment piece carries the cwd before
+// every later opening and before its git line), each filled once cut, the launch's lines kept out of the fill.
+function markedPieces(
+  marked: LiveRequest,
+  layout: Layout,
+  slots: SlotValues,
+  launch: LaunchEnvironment,
+): SystemPiece[] {
+  return openingPieces(bodyMessages(marked.body), layout).map((piece) => {
+    if (piece.kind !== "environment")
+      return { ...piece, text: fillText(piece.text, slots, slotSite, RULES) };
+    const { bare, splices } = launchSplices(piece.text, launch);
+
+    return { ...piece, text: fillSpliced(bare, splices, slots, slotSite, RULES) };
+  });
 }
 
 // The task reminder's text, from the probe's last user turn, which drew it under a model whose task tools are on;
@@ -1308,7 +1360,7 @@ function withdrawalsOf({
 function contextPieces(
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { listing, agents, announced, launch, hiddenSkills }: TurnPieces,
+  { listing, agents, announced, hiddenSkills }: TurnPieces,
 ): SystemPiece[] {
   const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
     if (piece.kind === "deferred") return withListedTools(piece, names);
@@ -1318,9 +1370,6 @@ function contextPieces(
       return { ...piece, text: withSkillListing(piece.text, placement, hiddenSkills, added) };
     }
     if (piece.kind === "agents") return { ...piece, text: agents.text };
-    if (piece.kind === "environment") {
-      return { ...piece, text: withLaunchLines(piece.text, launch) };
-    }
 
     return piece;
   };
@@ -1373,7 +1422,7 @@ function openingAttachments(
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
-  const { task, added, announced, resumed, launch, reminders, gitStatus, project } = turnPieces;
+  const { task, added, announced, resumed, reminders, gitStatus, project } = turnPieces;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
@@ -1386,12 +1435,7 @@ function openingAttachments(
     .flatMap((piece) =>
       rowsOn("system", asBlocks([piece]), piece.kind === "budget" ? BUDGET_KIND : SYSTEM_TURN_KIND),
     );
-  const changed = resumedRows(resumed, () =>
-    ofKind("environment").map((piece) => ({
-      ...piece,
-      text: withLaunchLines(piece.text, launch),
-    })),
-  );
+  const changed = resumedRows(resumed, () => ofKind("environment"));
   // The environment change, the context pieces, the tool additions, the task reminder, and the per-turn rows lead
   // every turn's rows in that order.
   const lead = [
@@ -1679,11 +1723,6 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
       ? NOTHING_ANNOUNCED
       : turnAnnouncement(inputs, reminders, agents.types);
 
-  const launch: LaunchEnvironment = {
-    worktree: inputs.slots.worktree === "true",
-    directories: settings.directories,
-  };
-
   // The background agents' notification is the row the harness queues right before the text, after every reminder
   // and a reopening's command rows (fenced resumes under fable, GAPS `resume-announcements`); `#withTurn` seams it.
   // One process from the first step resumes nothing.
@@ -1701,7 +1740,6 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
       announced,
       resumed,
       project: projectRootOf(inputs.slots, placement),
-      launch,
       reminders,
       hiddenSkills: hiddenSkillsOf(settings),
       // The row is read only where the turn sends one, so no git runs for a turn that sends none.
@@ -1768,10 +1806,6 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
   const budget = pieces.find((piece) => piece.kind === "budget");
   const agents = placementAgentListing(pieces, placement);
   const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
-  const launch: LaunchEnvironment = {
-    worktree: inputs.slots.worktree === "true",
-    directories: settings.directories,
-  };
   // The status row as the turn at that place would carry it, by the one rule the resumed turn reads (`gitStatusAt`):
   // the first person's turn opens, so it reads the start; a later one continues, so none.
   const turnPieces = (
@@ -1785,7 +1819,6 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     announced,
     resumed: NOTHING_RESUMED,
     project: projectRootOf(inputs.slots, placement),
-    launch,
     reminders,
     hiddenSkills: hiddenSkillsOf(settings),
     added: inputs.added,
@@ -2027,31 +2060,6 @@ function headOf(live: LiveRequest, sessionId: string, toolSearch: boolean): Head
       : { ...live.headers, [SESSION_HEADER]: sessionId };
 
   return { query: live.query, headers: toolSearch ? named : withoutAdvancedToolUse(named) };
-}
-
-/**
- * Where the harness prints a slot: a path as it is wherever it refers to it; the project root as its projects/
- * folder slug alone, which the memory directory the system prompt names carries; the model in the body's `model`
- * and in the model piece, by name and id or as the one sentence of an unnamed model; every other slot after its
- * label in the environment, date, or budget piece.
- */
-export function slotSite(name: SlotName, value: string): SlotSites {
-  const own = { before: "", text: value };
-  if (name === "project") {
-    return [{ before: `${PROJECTS_DIR}/`, text: projectPathToHash(resolve(value)), form: "slug" }];
-  }
-  if (name === "model") {
-    return [
-      { at: "body.model", before: "", text: value },
-      { before: MODEL_NAME_LABEL, text: value },
-      { before: MODEL_ID_LABEL, text: value },
-      { before: MODEL_SENTENCE_LABEL, text: `${value}.`, form: SENTENCE_FORM },
-    ];
-  }
-
-  const label = SLOT_LABELS[name];
-
-  return label === undefined ? [own] : [{ before: label, text: value }];
 }
 
 /**
@@ -2300,7 +2308,7 @@ function composeRequest(
   const main = rootTrajectory(document.trajectory);
   refuseAutoMode(main);
 
-  const filled = fillProfile(profile, slots, slotSite);
+  const filled = fillProfile(profile, slots, slotSite, RULES);
   const written = mainFileRows(document, filled, placement);
   const answers = firstAnswers(written.rows);
   const opened = openedAt(main, history);
@@ -2321,7 +2329,11 @@ function composeRequest(
   const layout: Layout = layoutOf(turnMessages);
   // The probe's turn body is read once here for every reader: the opening's pieces under its layout, cut in the
   // marked body, and the deferred listing as the settings leave it.
-  const pieces = markedPieces(exemplarsOf(profile, opened, turn).turn, layout, slots);
+  const launch: LaunchEnvironment = {
+    worktree: slots.worktree === "true",
+    directories: settings.directories,
+  };
+  const pieces = markedPieces(exemplarsOf(profile, opened, turn).turn, layout, slots, launch);
   const deferred = deferredListingOf(pieces, settings);
   const { inline, resume, loaded } = resumeOf(
     main,

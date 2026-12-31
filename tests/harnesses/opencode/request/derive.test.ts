@@ -2040,9 +2040,9 @@ test.each(["/home/example/Today's date: x/project", "/available_skills"])(
   },
 );
 
-// The build marks every spelling of a slot's value, so a model string equal to the probe skill's id leaves
-// `<id>{model}</id>` on its entry; the listing is read filled, so the entry is still the probe's and goes. The
-// control is the same derivation under a model string that overlaps nothing.
+// The build marks a model string at its declared sites alone (`siteMatches`), so this test plants `{model}` on the
+// probe skill's entry itself, `<id>{model}</id>`; the listing is read filled, so the entry is still the probe's and
+// goes. The control is the same derivation under a model string that overlaps nothing.
 test("a model string equal to the probe skill's id drops the entry as the plain model string does", async () => {
   using place = await scratch();
   const control = "opencode-control-1";

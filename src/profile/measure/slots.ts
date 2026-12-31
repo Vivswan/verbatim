@@ -1106,8 +1106,9 @@ export function fillText(
   text: string,
   values: SlotValues,
   render: SlotRenderer = sameText,
+  rules: SlotRules = SLOT_RULES,
 ): string {
-  return fillSlots({ text, slots: slotsMarkedIn(text) }, values, render);
+  return fillSlots({ text, slots: slotsMarkedIn(text) }, values, render, rules);
 }
 
 /**
@@ -1123,6 +1124,7 @@ export function fillSpliced(
   splices: readonly Splice[],
   values: SlotValues,
   render: SlotRenderer = sameText,
+  rules: SlotRules = SLOT_RULES,
 ): string {
   let out = "";
   let at = 0;
@@ -1133,11 +1135,11 @@ export function fillSpliced(
       );
     }
 
-    out += fillText(marked.slice(at, splice.from), values, render) + splice.text;
+    out += fillText(marked.slice(at, splice.from), values, render, rules) + splice.text;
     at = splice.to;
   }
 
-  return out + fillText(marked.slice(at), values, render);
+  return out + fillText(marked.slice(at), values, render, rules);
 }
 
 /**

@@ -15,9 +15,15 @@ import {
   tokensBeforeCompact,
 } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
-import { shellRule } from "../launch/shell.ts";
 import { suite } from "../launch/suite.ts";
-import { deriveRequest, historyOf, placementPaths, slotSite } from "../request/derive.ts";
+import {
+  DECLARED_SLOTS,
+  deriveRequest,
+  historyOf,
+  OWN_SLOT_RULES,
+  placementPaths,
+  slotSite,
+} from "../request/derive.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
@@ -60,19 +66,8 @@ export const harness: Harness = {
   },
   probe: () => PROBE,
   suite,
-  slots: [
-    "cwd",
-    "home",
-    "project",
-    "model",
-    "date",
-    "os",
-    "os-version",
-    "shell",
-    "git",
-    "token-budget",
-  ],
-  slotRules: { shell: shellRule },
+  slots: DECLARED_SLOTS,
+  slotRules: OWN_SLOT_RULES,
   placementPaths,
   // The list the home's plugins and MCP servers extend, and the user_id metadata whose device and account ids the
   // config file holds; a system block a real home also moves stays undeclared until the block is known. The

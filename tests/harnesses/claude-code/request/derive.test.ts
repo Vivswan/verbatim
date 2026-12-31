@@ -17,6 +17,7 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { Row, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { shellRule } from "../../../../src/harnesses/claude-code/launch/shell.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { sessionIdOf, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -3783,9 +3784,9 @@ test.each([
   },
 );
 
-// The build marks every spelling of a slot's value, a name the listing carries included, so a model string equal
-// to the probe skill's name leaves `- {model}:` where its entry stands; the listing is read filled, so the entry
-// is still the probe's and goes. The control is the same derivation under a model string that overlaps nothing.
+// The build marks a model string at its declared sites alone (`siteMatches`), so this test plants `{model}` where
+// the probe skill's entry names it, `- {model}:`; the listing is read filled, so the entry is still the probe's and
+// goes. The control is the same derivation under a model string that overlaps nothing.
 test("a model string equal to the probe skill's name drops its entry as the plain model string does", async () => {
   await withScratch((scratch) => {
     const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
@@ -3814,5 +3815,27 @@ test("a model string equal to the probe skill's name drops its entry as the plai
 
     expect(JSON.stringify(plain)).not.toContain("- greet:");
     expect(JSON.stringify(marked)).toBe(JSON.stringify(plain).replaceAll(control, "greet"));
+  });
+});
+
+// The derive fills with the plug-in's own slot rules, so a value the rules leave empty is refused by the plug-in's
+// note: the shell is claude-code's own reading (CLAUDE_CODE_SHELL, SHELL, zsh), not the shared rule's SHELL alone.
+test("a fill without a shell value refuses by claude-code's own shell rule", async () => {
+  await withScratch((scratch) => {
+    const home = join(scratch, "home");
+    const tree = join(scratch, "tree");
+    mkdirSync(tree, { recursive: true });
+    const placement = { home, userHome: home, workspace: "/home/example/project", tree };
+    const { shell: _shell, ...values } = fixtureValues(placement, {});
+
+    expect(() =>
+      deriveRequest(
+        foreignDocument(),
+        profile(),
+        { type: "user", text: "Next." },
+        placement,
+        values,
+      ),
+    ).toThrow(`no value for the shell slot: ${shellRule.note}`);
   });
 });

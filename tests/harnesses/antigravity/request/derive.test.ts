@@ -2672,10 +2672,10 @@ test.each([
   });
 });
 
-// The build marks every spelling of a slot's value, so a model string equal to the probe skill's name leaves
-// `{model}` in its listing line's name and path; the line's fields are read filled, so the line is still the probe
-// placement's own and goes, and the placement's skill of that name is listed once. The control is the same
-// derivation under a model string that overlaps nothing.
+// The build marks a model string at its declared sites alone (`siteMatches`), so this test plants `{model}` in the
+// probe skill's listing line itself, in its name and its path; the line's fields are read filled, so the line is
+// still the probe placement's own and goes, and the placement's skill of that name is listed once. The control is
+// the same derivation under a model string that overlaps nothing.
 test("a model string equal to the probe skill's name lists the skill as the plain model string does", async () => {
   const fixture = profileFixture();
   await withScratch(async (dir) => {

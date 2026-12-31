@@ -16,7 +16,7 @@ import { difference } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { visit } from "tree-visit";
-import { projectOf } from "../../../profile/measure/slots.ts";
+import { projectOf, type Splice } from "../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../profile/store/records.ts";
 import { firstLine, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
@@ -1197,15 +1197,23 @@ function storedWorktree(snapshot: JsonObject): boolean | undefined {
   return stored;
 }
 
+/** Where the launch's lines go in the environment piece: the piece with the worktree lines it carried taken out, and the splices that put the launch's lines around its git line. */
+export interface LaunchSplices {
+  readonly bare: string;
+  readonly splices: readonly Splice[];
+}
+
 /**
- * The environment piece with the launch's lines around its git line, as the harness prints them at an opening and
- * in the piece sent again (fenced captures of 2.1.353): the worktree lines before it in a linked worktree, the
- * additional working directories listed after it. A profile built with the probe's tree inside a linked worktree
- * carries the worktree lines in its opening already, so they come out first and go back in by the launch's value.
+ * The launch's lines around the environment piece's git line, as the harness prints them at an opening and in the
+ * piece sent again (fenced captures of 2.1.353): the worktree lines before it in a linked worktree, the additional
+ * working directories listed after it. The piece is read marked, so a recorded cwd that spells a git line inside its
+ * path cannot draw the lines; the splices keep the lines out of the fill, since a directory may spell a marker. A
+ * profile built with the probe's tree inside a linked worktree carries the worktree lines in its opening already,
+ * so they come out first and go back in by the launch's value.
  *
  * @throws {Error} the piece has no git line, so the profile's environment piece is not the measured block
  */
-export function withLaunchLines(piece: string, launch: LaunchEnvironment): string {
+export function launchSplices(piece: string, launch: LaunchEnvironment): LaunchSplices {
   const bare = piece
     .split("\n")
     .filter((line) => !WORKTREE_LINES.includes(line))
@@ -1215,14 +1223,20 @@ export function withLaunchLines(piece: string, launch: LaunchEnvironment): strin
     launch.directories.length === 0
       ? []
       : [DIRECTORIES_HEADING, ...launch.directories.map(DIRECTORY_LINE)];
-  if (before.length === 0 && after.length === 0) return bare;
-  if (!GIT_LINE.test(bare)) {
+  if (before.length === 0 && after.length === 0) return { bare, splices: [] };
+  const line = GIT_LINE.exec(bare);
+  if (line === null) {
     throw new Error(
       "the profile's environment piece has no git line to place the worktree lines before or the additional working directories after",
     );
   }
+  const start = line.index;
+  const stop = start + line[0].length;
+  const splices: Splice[] = [];
+  if (before.length > 0) splices.push({ from: start, to: start, text: `${before.join("\n")}\n` });
+  if (after.length > 0) splices.push({ from: stop, to: stop, text: `\n${after.join("\n")}` });
 
-  return bare.replace(GIT_LINE, (line) => [...before, line, ...after].join("\n"));
+  return { bare, splices };
 }
 
 /**

@@ -30,6 +30,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { onPath, pathWith } from "../../../helpers/host/env.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
@@ -1015,6 +1016,41 @@ test.each([
   place.git(repository, "remote", "add", "origin", url);
 
   expect(projectIdOf(place.at(repository))).toBe(REMOTE_ID);
+});
+
+// 2.7.0 takes the nearest `.git` or `.hg` (project.ts resolve, fs.up with both targets): under `.hg` the id cached
+// in `.hg/opencode` names the project first, and with none cached and no hg answering, the directory digest of the
+// root; an `.hg` nearer than a repository's `.git` wins. The writer's row and the request's header share the rule.
+test("a workspace under .hg takes the id cached in .hg/opencode, else the smallest root changeset hg gives, else its root's directory digest; a nearer .hg wins over .git", async () => {
+  using place = projectScratch();
+  const cached = join(place.root, "cached");
+  mkdirSync(join(cached, ".hg"), { recursive: true });
+  writeFileSync(join(cached, ".hg", "opencode"), "hg-cached-id\n");
+  expect(projectIdOf(place.at(cached))).toBe("hg-cached-id");
+  expect(projectIdOf(place.at(join(cached, "sub")))).toBe("hg-cached-id");
+
+  const bare = join(place.root, "bare");
+  mkdirSync(join(bare, ".hg"), { recursive: true });
+  // No hg on PATH answers for the empty store, whatever the host has.
+  await onPath("", async () => {
+    expect(projectIdOf(place.at(bare))).toBe(directoryId(bare));
+  });
+
+  // Several roots: the harness sorts the printed nodes and takes the smallest (project.ts hgRoot), as it does
+  // git's root commits; an hg standing in on PATH prints two.
+  const bin = join(place.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "hg"), "#!/bin/sh\nprintf 'ffff\\n0000\\n'\n", { mode: 0o755 });
+  const repository = place.repository("outer", 1);
+  const inner = join(repository, "inner");
+  mkdirSync(join(inner, ".hg"), { recursive: true });
+  writeFileSync(join(inner, ".hg", "opencode"), "inner-hg-id\n");
+  await onPath(pathWith(bin), async () => {
+    expect(projectIdOf(place.at(bare))).toBe("0000");
+    // The cached id comes before the root hg answers with (hgDiscover: previous, then hgRoot), under either store.
+    expect(projectIdOf(place.at(cached))).toBe("hg-cached-id");
+    expect(projectIdOf(place.at(inner))).toBe("inner-hg-id");
+  });
 });
 
 test("an origin that is a local path or a file URL is no remote: the root commit names the project", () => {
