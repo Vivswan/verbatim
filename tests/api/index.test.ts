@@ -13,8 +13,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { extract } from "tar";
+import { REPO_ROOT } from "../../scripts/bundle_entries.ts";
 import * as api from "../../src/api/index.ts";
 import { type Collected, runCollectedSync } from "../../src/sandbox/process/util.ts";
 import { scaled } from "../helpers/host/constants.ts";
@@ -23,7 +24,6 @@ import { builtDist } from "../helpers/repo/build.ts";
 
 setDefaultTimeout(scaled(180_000));
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const FIXTURE = join(REPO_ROOT, "tests", "fixtures", "atif", "text-turn.atif.jsonl");
 const PACKED_FILES = [
   "package.json",

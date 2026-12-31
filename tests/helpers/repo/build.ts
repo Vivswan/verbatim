@@ -5,13 +5,13 @@
 // the seconds that takes, never a fact a test pins.
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import pRetry from "p-retry";
 import { lock } from "proper-lockfile";
+import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { scaled } from "../host/constants.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 // The run's one build, under the launcher's temp directory, which goes with the run; read at load, before a test
 // points TMPDIR elsewhere.
 const SHARED = join(tmpdir(), "verbatim-built-package");
