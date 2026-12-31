@@ -6,7 +6,9 @@
 // body shows which): under the system turns it stands apart and the system turn goes after the user message, its
 // pieces bare or each in a reminder; under the reminders layout a turn's reminders of both sides form one list of
 // wrapped blocks before the row's text, with no newline among them, and one after a tool result rides inside that
-// result's content. A tool result holding tool references goes with the references the run has and the harness's
+// result's content. A rendered row of a kind that quotes a file or a directory (OWN_BLOCK_KINDS) never rides
+// inside a result: it is a text block of its own after the results, and a row after it merges as a block too,
+// the result no longer being the message's last block. A tool result holding tool references goes with the references the run has and the harness's
 // loaded text after the message's results, a reminder after it then a block of its own after the text. A tool result
 // the harness's own run left pending under an uncommitted max-turns stop takes the next turn into its message, the
 // turn's reminder rows inside the result's content. Each message names the step it renders, and a block another
@@ -27,6 +29,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import { compareTimestamps, isTimestamp } from "../../../atif/document/util.ts";
 import { callsOrigin, type Head, type Origin } from "../../../request/records.ts";
+import { atFoldSeam } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   type Block,
@@ -99,6 +102,9 @@ const BATCHING_REMINDER_KIND = "batching_reminder_sent";
 // The note a compaction leaves per file read before it: the one reminder the harness joins to a note before it with
 // the seam newline (the after-compaction suite; a session with two such rows before a session_context row).
 const FILE_REFERENCE_KIND = "compact_file_reference";
+// The kinds that quote a file or a directory, which the harness sends as a text block of their own after a tool
+// result; every other kind measured folds into the result, whatever its stored form (GAPS `result-reminders`).
+const OWN_BLOCK_KINDS: ReadonlySet<string> = new Set(["nested_memory", "file", "directory"]);
 
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
 
@@ -322,12 +328,20 @@ interface ResponseItem extends ItemFields {
   readonly unanswered: readonly string[];
 }
 
+/**
+ * How an attachment's text joins the user message before it, by its row's kind: a row of OWN_BLOCK_KINDS is a
+ * block of its own, never inside a result (`block`); any other folds into a tool result it joins, else merges as a
+ * block (`fold`), and a compaction's file-reference note does the same while taking the seam newline from a note
+ * before it (`note`).
+ */
+type Joining = "note" | "block" | "fold";
+
 /** An attachment on its row's side, with what only an attachment can be. */
 interface AttachmentItem extends ItemFields {
   readonly kind: "attachment";
 
-  /** A compaction's file-reference note, which takes the seam newline from a note before it. */
-  readonly reference: boolean;
+  /** How the piece's text joins the message before it, by its row's kind. */
+  readonly joining: Joining;
 
   /** A piece the harness sent in the one request made right after its row and sends on no later request: the batching reminder's text. */
   readonly sentOnce: boolean;
@@ -493,11 +507,13 @@ export function withAgentEntrypoint(headers: Head["headers"], entrypoint: string
 }
 
 // A reminder row's piece of texts alone, which the harness folds into a tool result it joins; a block of the turn's
-// own message, and a reminder carrying an image, merge as blocks (the latter unmeasured, kept as before).
+// own message, a row of a kind that stands as its own block, and a reminder carrying an image, merge as blocks (the
+// last unmeasured, kept as before).
 function isFoldable(item: Item): boolean {
   return (
     item.kind === "attachment" &&
     item.side !== "prompt" &&
+    item.joining !== "block" &&
     item.blocks.every((block) => block.type === TEXT && typeof block.text === "string")
   );
 }
@@ -554,7 +570,7 @@ function composedOf(item: Item, role: WireMessage["role"]): Composed {
     folds: isFoldable(item) ? item.blocks.length : 0,
     seamedPrefix: false,
     seamed: item.kind !== "attachment",
-    tailReference: item.kind === "attachment" && item.reference,
+    tailReference: item.kind === "attachment" && item.joining === "note",
   };
 }
 
@@ -587,9 +603,10 @@ function wrappedBlock(block: Block): Block {
 
 // The piece's leading reminder texts, already wrapped, folded into the tool result it joins, as the harness sends a
 // budget reminder under the reminders layout and a turn's rows joining a pending result under either (GAPS
-// `max-turns-stop`): each after a blank line at the end of the last result's content, the content's trailing
-// whitespace gone; a result with block content takes a text block. What follows them (the turn's own blocks) merges
-// after the result as blocks, where no text precedes it to take a seam newline.
+// `max-turns-stop`): each after a blank line at the end of the last result's content, the content's whitespace at
+// both ends gone (a `cat -n` result's leading spaces went with the fold, the other results' stayed); a result with
+// block content takes a text block. What follows them (the turn's own blocks) merges after the result as blocks,
+// where no text precedes it to take a seam newline.
 function foldedIntoResult(last: Composed, piece: Composed): Composed {
   const blocks = originated(last.message);
   const result = blocks.at(-1);
@@ -605,7 +622,7 @@ function foldedIntoResult(last: Composed, piece: Composed): Composed {
   const content = result.block.content;
   const folded: Block =
     typeof content === "string"
-      ? { ...result.block, content: joined([content.trimEnd(), text]) }
+      ? { ...result.block, content: joined([atFoldSeam(content), text]) }
       : {
           ...result.block,
           content: [...((content ?? []) as Block[]), { type: TEXT, text }] as unknown as JsonValue,
@@ -704,7 +721,7 @@ function walked(items: readonly Item[]): Composed[] {
     const role = roleOf(item);
     const last = out.at(-1);
     if (role === "user" && last?.message.role === "user") {
-      const seam = item.kind !== "attachment" || (item.reference && last.tailReference);
+      const seam = item.kind !== "attachment" || (item.joining === "note" && last.tailReference);
       out[out.length - 1] = joinedUser(last, composedOf(item, role), seam);
       continue;
     }
@@ -966,6 +983,13 @@ export function attachmentOf(step: Step): JsonObject | undefined {
 
 function attachmentKindOf(step: Step): unknown {
   return attachmentOf(step)?.type;
+}
+
+// How a row's text joins the message before it, by the row's kind (Joining).
+function joiningOf(kind: unknown): Joining {
+  if (kind === FILE_REFERENCE_KIND) return "note";
+
+  return typeof kind === "string" && OWN_BLOCK_KINDS.has(kind) ? "block" : "fold";
 }
 
 // The harness's stop row with its exit not committed, measured in the fence at 2.1.353 under fable, sonnet-5-5,
@@ -1384,13 +1408,7 @@ class Composer {
     };
     if (kind === "assistant") return { ...fields, kind, unanswered: [] };
     if (kind !== "attachment") return { ...fields, kind };
-
-    return {
-      ...fields,
-      kind,
-      reference: attachmentKindOf(step) === FILE_REFERENCE_KIND,
-      sentOnce: false,
-    };
+    return { ...fields, kind, joining: joiningOf(attachmentKindOf(step)), sentOnce: false };
   }
 
   #addAgent(step: Step, stepId: number, index: number): void {
@@ -1592,7 +1610,7 @@ function attachmentItems(attachments: readonly TurnAttachment[]): AttachmentItem
       awaited: false,
       meta: false,
       called: false,
-      reference: false,
+      joining: "fold",
       tail: false,
       stop: false,
       sentOnce: false,

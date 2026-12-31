@@ -54,6 +54,7 @@ import { documentKeys, valueAt } from "../../harnesses/contract/walk/paths.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
 import { type History, type NamedSpan, type Request, systemText } from "../../request/records.ts";
+import { atFoldSeam } from "../../request/util.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import { pickFence } from "../../sandbox/fence/select/pick.ts";
 import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
@@ -529,15 +530,14 @@ function placementPieces(
   return pieces.sort((a, b) => a.start - b.start);
 }
 
-// A block read at the seam a fold leaves: the harness drops a result's trailing whitespace before the folded
-// piece, so an unfolded block pairs with a lifted one only read this way. A result's own content sits under the
-// key a message keeps its blocks under.
+// A block read at the seam a fold leaves (atFoldSeam), so an unfolded block pairs with a lifted one only read this
+// way. A result's own content sits under the key a message keeps its blocks under.
 function atSeam(block: unknown): unknown {
   if (!isJsonObject(block)) return block;
 
   const content = block[BLOCKS];
 
-  return typeof content === "string" ? { ...block, [BLOCKS]: content.trimEnd() } : block;
+  return typeof content === "string" ? { ...block, [BLOCKS]: atFoldSeam(content) } : block;
 }
 
 // A block less the last `length` units of its content.
@@ -612,8 +612,8 @@ function samePermutation(
 // Whether two block lists are one batch in another order with a piece folded onto each side's last block: the
 // last blocks that differ end in the piece, and with it lifted off they pair with the other side's blocks, the
 // unfolded block read at its seam, the lifted one as the fold left it, so a changed separator before the piece,
-// or a fold that kept the result's trailing whitespace, stays a difference. The piece's length is read off the
-// blocks it could pair with.
+// or a fold that kept the result's whitespace at either end, stays a difference. The piece's length is read off
+// the blocks it could pair with.
 function liftedPermutation(
   mine: readonly unknown[],
   theirs: readonly unknown[],

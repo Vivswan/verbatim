@@ -32,7 +32,7 @@ import {
   type MeasuredFields,
   rendererOf,
 } from "../../../../src/profile/measure/slots.ts";
-import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
+import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
   type LiveRequest,
   PROBE_MODEL,
@@ -734,6 +734,62 @@ test("a document from elsewhere opens on the new turn: the reminders regenerated
   });
 });
 
+// The harness keys nothing on an "opened" flag: each context piece goes out where its own row is missing, so a
+// session carrying a rendered reminder row and none of the rows an opening writes (environment, model, date) is
+// opened afresh like one carrying a snapshot row alone (twenty hand-authored sessions in the fence at 2.1.358 under
+// fable, GAPS `result-reminders`); one carrying an environment row is the harness's own and announces by its rows.
+test("a session whose only attachment row is a rendered reminder opens afresh on the new turn, the context pieces, the date and the attribution sent; one carrying an environment row does not", async () => {
+  const reads = agentStep("Reading.", [
+    toolAction("call_1", "Read", { file_path: "/w/notes.txt" }, "     1\tnotes"),
+  ]);
+  const memory = attachmentStep(
+    "memory-row",
+    { type: "nested_memory", path: "/w/notes/CLAUDE.md" },
+    "Contents of /w/notes/CLAUDE.md (project instructions, checked into the codebase):\n\n# Notes",
+    "user",
+  );
+  const alone = suiteDocument("reminder-alone", [
+    userStep("Read it."),
+    reads,
+    memory,
+    agentStep("Read."),
+  ]);
+  const withEnvironment = suiteDocument("reminder-and-environment", [
+    userStep("Read it."),
+    attachmentStep(
+      "environment-row",
+      { type: "environment", snapshot: { workingDirectory: "/w", isGitRepo: false } },
+      "# Environment",
+      "system",
+    ),
+    reads,
+    memory,
+    agentStep("Read."),
+  ]);
+  await withScratch((scratch) => {
+    const { placement } = placementsUnder(scratch);
+    const turn = { type: "user", text: "Next." } as const;
+
+    const opened = derive(alone, turn, placement);
+    const systemTurn = texts(opened.messages?.at(-1))[0] ?? "";
+    expect(opened.messages?.at(-1)).toMatchObject({ extras: { role: "system" } });
+    expect(systemTurn).toContain(` - Primary working directory: ${placement.workspace}`);
+    expect(systemTurn).toContain("You are powered by the model probe-model.");
+    expect(systemTurn).toEndWith(`Today's date is ${localDate()}.`);
+    expect(texts(opened.messages?.at(-2)).at(0)).toStartWith("<system-reminder>\nAttribution");
+    const results = opened.messages?.at(-4);
+    expect(results?.parts.map((part) => part.type)).toEqual(["tool_result", "text"]);
+
+    // With the row the session is the harness's own: the turn announces the change against the row (the update
+    // line), never the whole piece or the model piece.
+    const continued = derive(withEnvironment, turn, placement);
+    const later = texts(continued.messages?.at(-1))[0] ?? "";
+    expect(later).toStartWith("# Environment update\n - Primary working directory: ");
+    expect(later).not.toContain("You have been invoked");
+    expect(later).not.toContain("You are powered by");
+  });
+});
+
 test("a slot the caller fixes wins over the rule: the date and the model as given", async () => {
   const foreign = foreignDocument();
   await withScratch((scratch) => {
@@ -1068,7 +1124,12 @@ test("the merged system turn names the first step that gives it a text: a system
   const environment = textStep(
     "system",
     "# Environment\nShell: bash",
-    kept({ type: "attachment", uuid: "t2", renderedRole: "system" }),
+    kept({
+      type: "attachment",
+      attachment: { type: "environment" },
+      uuid: "t2",
+      renderedRole: "system",
+    }),
   );
   const document: SessionDocument = {
     trajectory: {

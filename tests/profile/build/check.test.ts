@@ -737,73 +737,87 @@ test("a message's blocks in another order are the harness's own: two tool result
 // results landed in the other order carry it on different results, a block after the batch standing on both sides.
 // The fold's evidence is the blank-line seam, text after it, and the trimmed result before it, so a tail two
 // changed results share, whitespace alone after a blank line, a changed separator, or a fold that kept the
-// result's trailing whitespace lifts nothing.
-test("a swapped batch with the folded piece on its last result is the harness's own, as text or blocks; a changed result, another piece, the piece on one side, a shared character tail, a whitespace tail, or a changed seam is drift", () => {
-  const gamma = "1\tgamma\n2\t";
-  const next = { type: "text", text: "Next." };
-  const paths = (stored: readonly ToolResult[], rebuilt: readonly ToolResult[]): string[] =>
-    profileDrift(resulted(stored), resulted(rebuilt), example).entries.map((entry) => entry.path);
-  const batch = [0, 1].flatMap((at) => [
-    `request.turn.body.messages[0].content[${at}].content`,
-    `request.turn.body.messages[0].content[${at}].tool_use_id`,
-  ]);
+// result's whitespace at either end lifts nothing.
+test(
+  "a swapped batch with the folded piece on its last result is the harness's own, as text or blocks; " +
+    "a changed result, another piece, the piece on one side, a shared character tail, a whitespace tail, " +
+    "a changed seam, or kept leading spaces is drift",
+  () => {
+    const gamma = "     1\tgamma\n     2\t";
+    const next = { type: "text", text: "Next." };
+    const paths = (stored: readonly ToolResult[], rebuilt: readonly ToolResult[]): string[] =>
+      profileDrift(resulted(stored), resulted(rebuilt), example).entries.map((entry) => entry.path);
+    const batch = [0, 1].flatMap((at) => [
+      `request.turn.body.messages[0].content[${at}].content`,
+      `request.turn.body.messages[0].content[${at}].tool_use_id`,
+    ]);
 
-  expect(
-    paths([FIRST_RESULT, folded(SECOND_RESULT)], [SECOND_RESULT, folded(FIRST_RESULT)]),
-  ).toEqual([]);
-  expect(
-    paths(
-      [asBlocks(FIRST_RESULT), folded(asBlocks(SECOND_RESULT))],
-      [asBlocks(SECOND_RESULT), folded(asBlocks(FIRST_RESULT))],
-    ),
-  ).toEqual([]);
-  expect(
-    profileDrift(
-      resulted([FIRST_RESULT, folded(SECOND_RESULT), next]),
-      resulted([SECOND_RESULT, folded(FIRST_RESULT), next]),
-      example,
-    ).entries,
-  ).toEqual([]);
-  expect(
-    paths([FIRST_RESULT, folded(SECOND_RESULT)], [FIRST_RESULT, folded(result("call-2", gamma))]),
-  ).toEqual(["request.turn.body.messages[0].content[1].content"]);
-  expect(
-    paths([FIRST_RESULT, folded(SECOND_RESULT)], [SECOND_RESULT, folded(result("call-1", gamma))]),
-  ).toEqual(batch);
-  expect(
-    paths(
-      [FIRST_RESULT, folded(SECOND_RESULT)],
-      [SECOND_RESULT, folded(FIRST_RESULT, PIECE.replace("14998760", "14998761"))],
-    ),
-  ).toEqual(batch);
-  expect(paths([FIRST_RESULT, folded(SECOND_RESULT)], [SECOND_RESULT, FIRST_RESULT])).toEqual(
-    batch,
-  );
-  expect(
-    paths(
-      [FIRST_RESULT, result("call-2", "420")],
-      [result("call-2", "42"), result("call-1", "1\talpha\n2\t0")],
-    ),
-  ).toEqual(batch);
-  expect(
-    paths(
-      [FIRST_RESULT, result("call-2", "1\tbeta\n2\n\n  ")],
-      [SECOND_RESULT, result("call-1", "1\talpha\n2\n\n  ")],
-    ),
-  ).toEqual(batch);
-  expect(
-    paths(
-      [FIRST_RESULT, folded(SECOND_RESULT)],
-      [SECOND_RESULT, result("call-1", `1\talpha\n2\n\n\n${PIECE}`)],
-    ),
-  ).toEqual(batch);
-  expect(
-    paths(
-      [FIRST_RESULT, folded(SECOND_RESULT)],
-      [SECOND_RESULT, result("call-1", `1\talpha\n2\t\n\n${PIECE}`)],
-    ),
-  ).toEqual(batch);
-});
+    expect(
+      paths([FIRST_RESULT, folded(SECOND_RESULT)], [SECOND_RESULT, folded(FIRST_RESULT)]),
+    ).toEqual([]);
+    expect(
+      paths(
+        [asBlocks(FIRST_RESULT), folded(asBlocks(SECOND_RESULT))],
+        [asBlocks(SECOND_RESULT), folded(asBlocks(FIRST_RESULT))],
+      ),
+    ).toEqual([]);
+    expect(
+      profileDrift(
+        resulted([FIRST_RESULT, folded(SECOND_RESULT), next]),
+        resulted([SECOND_RESULT, folded(FIRST_RESULT), next]),
+        example,
+      ).entries,
+    ).toEqual([]);
+    expect(
+      paths([FIRST_RESULT, folded(SECOND_RESULT)], [FIRST_RESULT, folded(result("call-2", gamma))]),
+    ).toEqual(["request.turn.body.messages[0].content[1].content"]);
+    expect(
+      paths(
+        [FIRST_RESULT, folded(SECOND_RESULT)],
+        [SECOND_RESULT, folded(result("call-1", gamma))],
+      ),
+    ).toEqual(batch);
+    expect(
+      paths(
+        [FIRST_RESULT, folded(SECOND_RESULT)],
+        [SECOND_RESULT, folded(FIRST_RESULT, PIECE.replace("14998760", "14998761"))],
+      ),
+    ).toEqual(batch);
+    expect(paths([FIRST_RESULT, folded(SECOND_RESULT)], [SECOND_RESULT, FIRST_RESULT])).toEqual(
+      batch,
+    );
+    expect(
+      paths(
+        [FIRST_RESULT, result("call-2", "420")],
+        [result("call-2", "42"), result("call-1", "     1\talpha\n     2\t0")],
+      ),
+    ).toEqual(batch);
+    expect(
+      paths(
+        [FIRST_RESULT, result("call-2", "1\tbeta\n     2\n\n  ")],
+        [SECOND_RESULT, result("call-1", "1\talpha\n     2\n\n  ")],
+      ),
+    ).toEqual(batch);
+    expect(
+      paths(
+        [FIRST_RESULT, folded(SECOND_RESULT)],
+        [SECOND_RESULT, result("call-1", `1\talpha\n     2\n\n\n${PIECE}`)],
+      ),
+    ).toEqual(batch);
+    expect(
+      paths(
+        [FIRST_RESULT, folded(SECOND_RESULT)],
+        [SECOND_RESULT, result("call-1", `1\talpha\n     2\t\n\n${PIECE}`)],
+      ),
+    ).toEqual(batch);
+    expect(
+      paths(
+        [FIRST_RESULT, folded(SECOND_RESULT)],
+        [SECOND_RESULT, result("call-1", `     1\talpha\n     2\n\n${PIECE}`)],
+      ),
+    ).toEqual(batch);
+  },
+);
 
 // The body's own lists are the request's order, which the derive reads back (codex clones the last input item
 // as the next turn's), so a swap there is a difference; the parts inside one item are a message's blocks.

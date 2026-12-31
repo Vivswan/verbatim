@@ -448,6 +448,15 @@ export function urlFromImageSource(source: ImageSource): string {
   return `data:${source.media_type};base64,${source.data}`;
 }
 
+/**
+ * A tool result's string content as a harness leaves it before a reminder it folds in after a blank line: trimmed
+ * at both ends (measured: a `cat -n` result's leading spaces went with the fold). A plug-in's derive folds with it,
+ * and the profile check lifts a folded piece off a result by it, so a swapped batch reads as a reorder.
+ */
+export function atFoldSeam(content: string): string {
+  return content.trim();
+}
+
 /** The text of a content that is one text part carrying nothing else: the one a provider also spells as a bare string. */
 export function bareText(parts: readonly Part[]): string | undefined {
   const [only] = parts;

@@ -1287,10 +1287,16 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
 
     // A deferred_tools_delta row beside a tool-search-off row: the opening after the listing moved is unmeasured,
     // so the derive refuses by name. With tool search on the row reads as the harness's own opening, so the turn
-    // continues: the listing cut to the names the row has not listed, then the agents and skills listings.
+    // continues: the listing cut to the names the row has not listed, then the agents and skills listings. The
+    // environment row makes the session the harness's own; without it a delta row alone opens afresh, the whole
+    // listing sent (measured in the fence, GAPS `prompt-snapshot`).
     const withDelta = (tools: readonly JsonObject[]): SessionDocument =>
       suiteDocument("snapshot-delta-doc", [
         userStep("Say hello."),
+        attachmentStep("00000000-0000-4000-8000-0000000000a2", {
+          type: "environment",
+          snapshot: {},
+        }),
         attachmentStep("00000000-0000-4000-8000-0000000000a3", DEFERRED_ATTACHMENT),
         snapshotRow(tools),
         agentStep("Hello."),

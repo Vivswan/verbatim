@@ -11,7 +11,7 @@ import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, partition } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
-import type { Action, Step } from "../../../../src/atif/document/records.ts";
+import type { Action, Step, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
 import {
   type ApiRequestBlobRow,
   type ApiRequestRow,
@@ -1010,9 +1010,85 @@ test("a compaction keeps the response after a background launch's result and sen
   }
 });
 
+// A rendered row after a response's results, by its kind (GAPS `result-reminders`, fenced resumes at 2.1.358 under
+// fable and sonnet-4-5): a nested memory, an @-mentioned file, or a directory stands as a text block of its own
+// after the results with no newline on it, and a row after it merges as a block too; any other kind folds into the
+// last result's content, the content trimmed at both ends (a `cat -n` result's leading spaces go with the fold).
+const SPACED_RESULT = "     1\t# Delta\n     2\t\n     3\tThe delta note.\t";
+const TRIMMED_RESULT = "1\t# Delta\n     2\t\n     3\tThe delta note.";
+const FIRST_RESULT = "     1\t# Alpha";
+const OWN_BLOCK_KINDS = ["nested_memory", "file", "directory"] as const;
+const FOLDING_KINDS = ["edited_text_file", "compact_file_reference", "example_note"] as const;
+
+// Two Read results, then one rendered user-side row per entry of `rows`, then the response.
+function withRowsAfterResults(
+  rows: readonly (readonly [kind: string, text: string])[],
+): TrajectoryWithSteps {
+  const steps: Step[] = [
+    userStep("Read both."),
+    agentStep("Reading.", [
+      toolAction("call_1", "Read", { file_path: "/w/a" }, FIRST_RESULT),
+      toolAction("call_2", "Read", { file_path: "/w/b" }, SPACED_RESULT),
+    ]),
+    ...rows.map(([kind, text], index) =>
+      attachmentStep(`row-${index}`, { type: kind }, text, "user"),
+    ),
+    agentStep("Done."),
+  ];
+
+  return rootTrajectory(suiteDocument("rows-doc", steps).trajectory);
+}
+
+test("a rendered row after the results: a nested memory, file, or directory row is a block of its own after them, and a row after it a block too; any other kind folds into the last result, trimmed at both ends, under either layout", () => {
+  const resultsOf = (
+    rows: readonly (readonly [kind: string, text: string])[],
+    layout: Layout,
+  ): string[] => {
+    const [, , message] = composeMessages(
+      withRowsAfterResults(rows),
+      new Map(),
+      layout,
+      "all",
+    ).messages;
+
+    return blockTexts(message as ComposedMessage);
+  };
+  for (const layout of ["system-turns", "reminders"] as const) {
+    for (const kind of OWN_BLOCK_KINDS) {
+      expect(resultsOf([[kind, "A note."]], layout), `${kind} under ${layout}`).toEqual([
+        JSON.stringify(FIRST_RESULT),
+        JSON.stringify(SPACED_RESULT),
+        wrapped("A note."),
+      ]);
+    }
+    for (const kind of FOLDING_KINDS) {
+      expect(resultsOf([[kind, "A note."]], layout), `${kind} under ${layout}`).toEqual([
+        JSON.stringify(FIRST_RESULT),
+        JSON.stringify(`${TRIMMED_RESULT}\n\n${wrapped("A note.")}`),
+      ]);
+    }
+
+    // The notice before the memory folds and the memory follows as a block; after the memory the notice is a
+    // block too, the result no longer the message's last block (both orders measured under fable).
+    const edited = ["edited_text_file", "Edited."] as const;
+    const nested = ["nested_memory", "Memory."] as const;
+    expect(resultsOf([edited, nested], layout), `notice first under ${layout}`).toEqual([
+      JSON.stringify(FIRST_RESULT),
+      JSON.stringify(`${TRIMMED_RESULT}\n\n${wrapped("Edited.")}`),
+      wrapped("Memory."),
+    ]);
+    expect(resultsOf([nested, edited], layout), `memory first under ${layout}`).toEqual([
+      JSON.stringify(FIRST_RESULT),
+      JSON.stringify(SPACED_RESULT),
+      wrapped("Memory."),
+      wrapped("Edited."),
+    ]);
+  }
+});
+
 // A session the harness wrote: `call` answered, the budget row it persisted after the result, then its response.
 function withBudgetRow(
-  call: Action = toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t"),
+  call: Action = toolAction("call_1", "Read", { file_path: "/w/a" }, "  line\t"),
 ): SessionDocument {
   const steps: Step[] = [
     userStep("Read it."),
@@ -1085,7 +1161,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     "user",
     "system",
   ]);
-  expect(blockTexts(systemTurns[2] as ComposedMessage)).toEqual([JSON.stringify("line\t")]);
+  expect(blockTexts(systemTurns[2] as ComposedMessage)).toEqual([JSON.stringify("  line\t")]);
   expect(blockTexts(systemTurns[3] as ComposedMessage)).toEqual([PIECES.budget]);
   expect(blockTexts(systemTurns[5] as ComposedMessage)).toEqual([
     `${wrapped(PIECES.attribution)}\n`,
@@ -1102,7 +1178,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   expect(wrappedTurns.map((message) => message.role)).toEqual(
     systemTurns.map((message) => message.role),
   );
-  expect(blockTexts(wrappedTurns[2] as ComposedMessage)).toEqual([JSON.stringify("line\t")]);
+  expect(blockTexts(wrappedTurns[2] as ComposedMessage)).toEqual([JSON.stringify("  line\t")]);
   expect(blockTexts(wrappedTurns[3] as ComposedMessage)).toEqual([wrapped(PIECES.budget)]);
   expect(blockTexts(wrappedTurns[5] as ComposedMessage)).toEqual([
     `${wrapped(PIECES.attribution)}\n`,

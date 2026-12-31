@@ -1,11 +1,36 @@
 // The plug-in's own members of the writer's suite, written through this plug-in and resumed live by a build like the
 // shared budget's: sessions in this harness's own row shapes, which no other harness's store carries.
 
+import { upperFirst } from "es-toolkit";
 import type { Step } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
-import { agentStep, at, document, userStep } from "../../../profile/probe/suite/util.ts";
+import {
+  agentStep,
+  at,
+  document,
+  toolAction,
+  userStep,
+} from "../../../profile/probe/suite/util.ts";
+import type { JsonObject } from "../../../shared/json.ts";
 import { INLINE_TOOLS_MEMBER, STORE_VERSION } from "../harness/records.ts";
+import { reminder } from "../request/blocks.ts";
+
+// The member holding a turn's results and the rows the harness renders after them (GAPS `result-reminders`).
+const RESULT_REMINDERS_MEMBER = "result-reminders";
+
+// The identity every planted row carries; the writer rechains the row and gives it the session's own. The build
+// resumes a member headless (`-p`), whose rows the harness stamps `sdk-cli`; the derive reads the entrypoint back
+// off the rows into the billing metadata, so a planted row says what the live rows say.
+const ROW_IDENTITY = {
+  isSidechain: false,
+  userType: "external",
+  entrypoint: "sdk-cli",
+  cwd: "/home/user/project",
+  sessionId: "00000000-0000-4000-8000-0000000000a0",
+  version: STORE_VERSION,
+  gitBranch: "main",
+} as const;
 
 // The prompt the snapshot row replays, one section, so the live prompt block is this text and not the string's.
 const PROMPT_SECTION = "\nYou are an agent working with the user toward their goals.\n";
@@ -23,23 +48,14 @@ const UNKNOWN_TOOL = {
 };
 
 // A snapshot row without ToolSearch naming no tool of the string's, so the resume runs with tool search off and
-// every definition it sends is the binary's own (GAPS `tool-order`); the writer rechains the row and gives it the
-// session's identity.
+// every definition it sends is the binary's own (GAPS `tool-order`).
 const SNAPSHOT_ROW = {
   parentUuid: null,
-  isSidechain: false,
   type: "attachment",
   attachment: { type: "prompt_snapshot", systemPrompt: [PROMPT_SECTION], tools: [UNKNOWN_TOOL] },
   uuid: "00000000-0000-4000-8000-0000000000a1",
   timestamp: at(1),
-  userType: "external",
-  // The build resumes the member headless (`-p`), whose rows the harness stamps `sdk-cli`; the derive reads the
-  // entrypoint back off the rows into the billing metadata, so the planted row says what the live rows say.
-  entrypoint: "sdk-cli",
-  cwd: "/home/user/project",
-  sessionId: "00000000-0000-4000-8000-0000000000a0",
-  version: STORE_VERSION,
-  gitBranch: "main",
+  ...ROW_IDENTITY,
 };
 
 // The step the reader gives a prompt_snapshot row: the harness's own, no content, the row its retained record.
@@ -52,6 +68,65 @@ const SNAPSHOT_STEP: Step = {
   },
 };
 
+// The four notes one turn reads, each result in the Read tool's `cat -n` form, whose leading spaces the fold trims
+// off the last result alone.
+const NOTES_DIR = "/home/user/project/notes";
+const NOTE_NAMES = ["alpha", "beta", "gamma", "delta"] as const;
+const NOTE_RESULT = (name: string): string =>
+  `     1\t# ${upperFirst(name)}\n     2\t\n     3\tThe ${name} note.`;
+
+// The two rows the harness renders on the user's side after the results, worded as 2.1.358 words them for a
+// made-up file: the file-changed notice, which the resume folds into the last result, and the nested CLAUDE.md,
+// which it sends as a text block of its own after the results (GAPS `result-reminders`).
+const EDITED_FILE = `${NOTES_DIR}/alpha.md`;
+const EDITED_SNIPPET = "     1\t# Alpha\n     2\t\n     3\tThe first note, edited.";
+const EDITED_NOTICE = reminder(
+  [
+    [
+      `Note: ${EDITED_FILE} was modified, either by the user or by a linter. Don't tell the user this, since they are already aware.`,
+      " This change was intentional, so make sure to take it into account as you proceed (ie. don't revert it unless the user asks you to).",
+      " So that you don't need to re-read the file, here's the result of running `cat -n` on a snippet of the edited file:",
+    ].join(""),
+    EDITED_SNIPPET,
+  ].join("\n"),
+);
+const NESTED_FILE = `${NOTES_DIR}/CLAUDE.md`;
+const NESTED_CONTENT = "# Notes\n\nKeep every note under ten lines.\n";
+const NESTED_MEMORY = reminder(
+  `Contents of ${NESTED_FILE} (project instructions, checked into the codebase):\n\n${NESTED_CONTENT}`,
+);
+
+// A row the harness rendered on the user's side, as its step reads: the text as the step's one part, the record
+// keeping the fragment's form alone (a bare string, the empty string).
+function renderedRowStep(uuid: string, line: number, attachment: JsonObject, text: string): Step {
+  return {
+    source: "system",
+    content: [{ type: "text", text }],
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        record: {
+          entries: [
+            {
+              line,
+              before: [],
+              row: {
+                parentUuid: null,
+                type: "attachment",
+                attachment,
+                uuid,
+                timestamp: at(line - 1),
+                rendered: [{ content: "" }],
+                renderedRole: "user",
+                ...ROW_IDENTITY,
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+}
+
 /** One exchange under a snapshot row without ToolSearch, so the profile keeps the inline-all tool list, every deferred tool's definition in it. */
 export const INLINE_TOOLS: SuiteMembers[string] = {
   trajectory: document("probe-inline-tools", [
@@ -62,5 +137,44 @@ export const INLINE_TOOLS: SuiteMembers[string] = {
   turn: { type: "user", text: "Say it again." },
 };
 
+/** Four Read results, then a file-changed notice and a nested CLAUDE.md row, so the live resume pins where each goes: the notice inside the last result, the memory a block of its own after it. */
+export const RESULT_REMINDERS: SuiteMembers[string] = {
+  trajectory: document("probe-result-reminders", [
+    userStep("Read the four notes."),
+    agentStep(
+      "Reading all four.",
+      NOTE_NAMES.map((name, index) =>
+        toolAction(
+          `call-${index + 1}`,
+          "Read",
+          { file_path: `${NOTES_DIR}/${name}.md` },
+          NOTE_RESULT(name),
+        ),
+      ),
+    ),
+    renderedRowStep(
+      "00000000-0000-4000-8000-0000000000b1",
+      3,
+      { type: "edited_text_file", filename: EDITED_FILE, snippet: EDITED_SNIPPET },
+      EDITED_NOTICE,
+    ),
+    renderedRowStep(
+      "00000000-0000-4000-8000-0000000000b2",
+      4,
+      {
+        type: "nested_memory",
+        path: NESTED_FILE,
+        content: { path: NESTED_FILE, type: "Project", content: NESTED_CONTENT },
+      },
+      NESTED_MEMORY,
+    ),
+    agentStep("All four read."),
+  ]),
+  turn: { type: "user", text: "Which note is longest?" },
+};
+
 /** The plug-in's members by name, in the order a build runs them after the shared budget. */
-export const suite: SuiteMembers = { [INLINE_TOOLS_MEMBER]: INLINE_TOOLS };
+export const suite: SuiteMembers = {
+  [INLINE_TOOLS_MEMBER]: INLINE_TOOLS,
+  [RESULT_REMINDERS_MEMBER]: RESULT_REMINDERS,
+};

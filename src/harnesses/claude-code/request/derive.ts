@@ -314,6 +314,13 @@ const AUTO_MODE_KIND = "auto_mode";
 // rows the harness writes when it lists the deferred tools and the agents (a delta of names each), the skills, and
 // the auto-mode note (`AUTO_MODE_KIND`), and the row holding the attribution lines it sent.
 const MODEL_ROW_KIND = "model";
+// The rows every opening of the harness's own writes, whatever the placement: a session carrying none of them is
+// one verbatim wrote, which the harness opens afresh (`harnessOpened`).
+const OPENING_ROW_KINDS: ReadonlySet<string> = new Set([
+  ENVIRONMENT_ROW_KIND,
+  MODEL_ROW_KIND,
+  DATE_ROW_KIND,
+]);
 
 const DEFERRED_DELTA_KIND = "deferred_tools_delta";
 
@@ -627,15 +634,16 @@ function recordsAutoMode(trajectory: TrajectoryWithSteps): boolean {
   );
 }
 
-// A session the harness itself opened carries its attachment rows; one verbatim wrote has none, and the harness
-// opens it afresh, so the derive opens it the same way. A prompt_snapshot row alone counts for nothing: a
-// hand-authored session carrying one opened afresh, every context piece, the date and the attribution sent
-// (fable; GAPS `prompt-snapshot`).
+// A session the harness itself opened carries the rows its opening writes (OPENING_ROW_KINDS); one verbatim wrote
+// has none, and the harness opens it afresh, so the derive opens it the same way. A prompt_snapshot row, a
+// deferred_tools_delta row, or a reminder row alone counts for nothing: hand-authored sessions carrying one opened
+// afresh, every context piece, the date and the attribution sent (fable; GAPS `prompt-snapshot`,
+// `result-reminders`).
 function harnessOpened(trajectory: TrajectoryWithSteps): boolean {
   return trajectory.steps.some((step) => {
-    const row = recordOf(step)?.entries[0]?.row;
+    const kind = attachmentOf(step)?.type;
 
-    return row?.type === "attachment" && attachmentOf(step)?.type !== SNAPSHOT_KIND;
+    return typeof kind === "string" && OPENING_ROW_KINDS.has(kind);
   });
 }
 

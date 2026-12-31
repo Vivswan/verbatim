@@ -1,7 +1,9 @@
 // A parallel batch as claude-code's wrapped-block strings send it when the budget reminder follows the results:
 // two hand-authored tool results, and the fold of a piece into one of them as the harness folds a reminder into
-// the last result (the result's trailing whitespace dropped, a blank line, the piece; a result of block content
+// the last result (the result's content trimmed at both ends, a blank line, the piece; a result of block content
 // takes a text block).
+
+import { atFoldSeam } from "../../../src/request/util.ts";
 
 /** A text block of a result's content. */
 export type TextBlock = {
@@ -25,9 +27,9 @@ export function result(id: string, text: string): ToolResult {
   return { type: "tool_result", tool_use_id: id, content: text };
 }
 
-/** The batch's two results, each a numbered line and an empty one, as a file read prints them. */
-export const FIRST_RESULT = result("call-1", "1\talpha\n2\t");
-export const SECOND_RESULT = result("call-2", "1\tbeta\n2\t");
+/** The batch's two results, each a numbered line and an empty one as a file read prints them, the numbers padded with the leading spaces a fold trims. */
+export const FIRST_RESULT = result("call-1", "     1\talpha\n     2\t");
+export const SECOND_RESULT = result("call-2", "     1\tbeta\n     2\t");
 
 function textBlock(text: string): TextBlock {
   return { type: "text", text };
@@ -45,6 +47,6 @@ export function folded(result: ToolResult, piece = PIECE): ToolResult {
   const { content } = result;
 
   return typeof content === "string"
-    ? { ...result, content: `${content.trimEnd()}\n\n${piece}` }
+    ? { ...result, content: `${atFoldSeam(content)}\n\n${piece}` }
     : { ...result, content: [...content, textBlock(piece)] };
 }
