@@ -13,7 +13,6 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { base64ToBlob } from "../../../../src/harnesses/antigravity/session/util.ts";
 import {
   startConversation,
@@ -24,6 +23,7 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
+import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";

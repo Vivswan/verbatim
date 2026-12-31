@@ -3,7 +3,7 @@
 // metadata, and side tables the header retained (the generator rows' step indices moved to the written rows) or
 // the exemplar supplies. Before anything is built, every key the
 // store has no home for, every value a field cannot hold, and every field the reader would not give back is
-// refused by path, all at once (unsupported.ts); the read-back of the whole conversation before the write is the
+// refused by path, all at once (walk.ts); the read-back of the whole conversation before the write is the
 // writer's own last assertion, which the walk's pass leaves nothing for.
 
 import { randomUUID } from "node:crypto";
@@ -38,11 +38,11 @@ import {
 } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { writeConversation } from "../store/store.ts";
+import { walk } from "../walk/walk.ts";
 import { locate } from "./locate.ts";
 import { agentModelOf, generationsOf, stepNamesOf, stepsOf, trajectoryHeader } from "./read.ts";
 import { type Identity, storedStepsOf, throughWire, withAgentModel } from "./render.ts";
 import { contentOf, exemplarRecord, keptHeaderOf } from "./retained.ts";
-import { walk } from "./unsupported.ts";
 import { isoToTimestamp } from "./util.ts";
 
 /** The project agy files a CLI conversation under when the metadata names none. */

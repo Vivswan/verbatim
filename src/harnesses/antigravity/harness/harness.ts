@@ -8,8 +8,8 @@ import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
-import { walk } from "../session/unsupported.ts";
 import { admit, mint, writeTrajectory } from "../session/write.ts";
+import { walk } from "../walk/walk.ts";
 import { HARNESS_NAME, STORE_VERSION } from "./records.ts";
 
 /** The antigravity plug-in. */

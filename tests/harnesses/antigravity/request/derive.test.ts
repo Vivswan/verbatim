@@ -20,11 +20,11 @@ import {
   readTrajectory,
 } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
-import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
+import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   fillSlots,

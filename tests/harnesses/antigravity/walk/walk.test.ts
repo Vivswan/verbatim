@@ -19,12 +19,12 @@ import {
   STORE_VERSION,
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
+import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import { type FieldKey, fieldKeys } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { RECORD_KEYS, refusalOf } from "../../../../src/harnesses/contract/walk.ts";

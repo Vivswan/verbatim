@@ -518,7 +518,7 @@ function refuseCanceled(written: WrittenStep): void {
 // Go's Unmarshal reads an escaped lone surrogate as U+FFFD, in a key as in a value, and Marshal writes that rune
 // raw, as the stringify writes the literal toWellFormed gives. Marshal's own spelling of an invalid UTF-8 byte,
 // the six characters `\ufffd`, has no input here: a call's arguments travel as escaped JSON text, and a result
-// text the wire's UTF-8 cannot carry is refused before the derive (session/unsupported.ts).
+// text the wire's UTF-8 cannot carry is refused before the derive (walk/walk.ts).
 function toWellFormedJson(value: JsonObject): JsonObject;
 function toWellFormedJson(value: JsonValue): JsonValue;
 function toWellFormedJson(value: JsonValue): JsonValue {

@@ -85,9 +85,6 @@ import {
   type StoredStep,
   type TrajectoryMetadata,
 } from "../harness/records.ts";
-import { differences } from "../store/difference.ts";
-import { recordFault } from "../store/record-schema.ts";
-import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import {
   agentModelOf,
   generationsOf,
@@ -95,16 +92,24 @@ import {
   stepNamesOf,
   stepsOf,
   unresolvedWords,
-} from "./read.ts";
-import { RENDERING_IDENTITY, storedStepsOf, wiredSteps, withAgentModel } from "./render.ts";
+} from "../session/read.ts";
+import {
+  RENDERING_IDENTITY,
+  storedStepsOf,
+  wiredSteps,
+  withAgentModel,
+} from "../session/render.ts";
 import {
   keptHeaderOf,
   storedRecord,
   unchangedHeader,
   unchangedSinceRead,
   writesResultStep,
-} from "./retained.ts";
-import { timestampToIso } from "./util.ts";
+} from "../session/retained.ts";
+import { timestampToIso } from "../session/util.ts";
+import { differences } from "../store/difference.ts";
+import { recordFault } from "../store/record-schema.ts";
+import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 
 /** The enum a stop reason must name. */
 const STOP_REASON_ENUM = "exa.codeium_common_pb.StopReason";
