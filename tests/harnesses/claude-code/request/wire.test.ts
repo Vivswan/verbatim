@@ -136,7 +136,7 @@ test("an action no content part names still sends its tool_use, as the writer st
     const request = derive(
       bare,
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     const [, response, result] = request.messages ?? [];
@@ -279,7 +279,7 @@ test("a person's prompt that opens with a tag or carries no text awaits a respon
 test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's: the next turn reopens nothing", async () => {
   const document = withRowsBeforeCompaction(await readSession(FULL_SESSION), LISTING_ATTACHMENTS);
   await withScratch((home) => {
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
     for (const prompt of PERSONS_PROMPTS) {
       const continued = {
@@ -727,14 +727,14 @@ function resultMessages(request: Request): string[][] {
 // (`adjacent-user-rows`).
 test("a session read from several-block rows, and the one `to` writes from it, derive the request the same session read from one row per block derives, for the main trajectory and for the sidechain", async () => {
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const own = { ...filledProfile(placement, { model: ROWS_MODEL }), model: ROWS_MODEL };
     const derive = (document: SessionDocument) => deriveRequest(document, own, TURN, placement, {});
     const several = await readSession(SEVERAL_BLOCK_SESSION);
     const control = await readSession(await oneBlockSession(join(home, "control")));
     const written = await writeChecked(several, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -771,13 +771,13 @@ test("a session read from several-block rows, and the one `to` writes from it, d
 test("a text after a result the boundary preserves derives after the compaction, from the row and from the rows written", async () => {
   const rows = await withTextAfterResult("toolu_004", "Keep this instruction.");
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -808,13 +808,13 @@ test("a text after a result the boundary does not preserve stays behind with it 
       };
     });
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -844,7 +844,7 @@ test("a result whose content the harness left out derives with no parts, as the 
     } as unknown as typeof row;
   });
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const partsOf = (document: SessionDocument) =>
@@ -857,7 +857,7 @@ test("a result whose content the harness left out derives with no parts, as the 
     expect(partsOf(given)).toEqual([undefined]);
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -874,7 +874,7 @@ test("a result whose content the harness left out derives with no parts, as the 
 // boundary decides what the derive keeps.
 test("a fresh result with an empty output derives an empty list before writing and after rereading", async () => {
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const partsOf = (document: SessionDocument) =>
@@ -890,7 +890,7 @@ test("a fresh result with an empty output derives an empty list before writing a
     expect(partsOf(fresh)).toEqual([[]]);
     const written = await writeChecked(fresh, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -918,7 +918,7 @@ function rolesAndTexts(request: Request): [string, string[]][] {
 // same session cut after a user turn draws `No response requested.` (GAPS dangling-user-turn).
 test("the own-rows session derives as the harness resumes it: the flagged row dropped and its turn merged, the unflagged row sent, the queued commands by their rendering, and no response of the harness's own after a synthetic row", async () => {
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const read = await readSession(OWN_ROWS_SESSION);
@@ -990,7 +990,7 @@ function answersTo(
 // holds the rerun, with its text and error flag. The control takes the branch off the record: the chain's own answers.
 test("the derive answers a call with the first result row in the file for it: the forked home's denial, carried off the chain, at the place the chain holds the rerun; with that row off the record, the chain's own", async () => {
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const forked = await readSession(FORKED_SESSION);
@@ -1028,7 +1028,7 @@ test("the derive answers a call with the first result row in the file for it: th
 // first row and answers, while one riding after the step's rows comes after the fresh row, which answers.
 test("the first result row in the written file answers its call: a carried row's block as spelled, omitted content included; a fresh result or the carried sibling by where the writer lays the fresh row", async () => {
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -1234,7 +1234,7 @@ function leadingText(rows: readonly Row[]): Row[] {
 // one row or one per row (GAPS response-block-order).
 test("a response whose text follows its calls derives with the text first, as the harness renders it on resume, from the home and from the rows written; the same response with its text first derives as read", async () => {
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     // Each assistant message's parts: a call as its id, any other part as its kind.
@@ -1253,7 +1253,7 @@ test("a response whose text follows its calls derives with the text first, as th
     expect(resultMessages(derive(given))).toEqual([["toolu_901", "toolu_902"]]);
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1409,7 +1409,7 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
   await withScratch(async (scratch) => {
     const placement: Placement = {
       home: scratch,
-      osHome: scratch,
+      userHome: scratch,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     };

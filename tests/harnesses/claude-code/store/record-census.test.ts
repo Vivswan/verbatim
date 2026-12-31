@@ -212,7 +212,7 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
       const scratch = `${home}/${holder.label.replaceAll(/\W/g, "_")}-${fieldPath(...keys).replaceAll(/\W/g, "_")}-${attempt}`;
       const written = await writeChecked({ ...document, trajectory: reduced }, profile(), {
         home: scratch,
-        osHome: scratch,
+        userHome: scratch,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });

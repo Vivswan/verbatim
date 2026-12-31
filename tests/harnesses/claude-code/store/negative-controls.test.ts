@@ -225,7 +225,7 @@ test.each(CONTROLS.map((control) => [control.name, control] as const))(
     await withScratch(async (home) => {
       const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -242,7 +242,7 @@ test("the checker names a blank line between two rows", async () => {
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -265,7 +265,7 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -296,7 +296,7 @@ test("a response regenerated without relinking the next row is named by the chec
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -330,7 +330,7 @@ test("a usage count written from the record while the step speaks is named again
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -354,7 +354,7 @@ test("a text block written from its block's old text instead of the part is name
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -405,7 +405,7 @@ test("a tool input carrying reference-shaped keys and uuid-shaped values is writ
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -418,7 +418,7 @@ test("the checker names a sidechain meta whose call the main session does not ma
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });

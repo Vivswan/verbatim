@@ -33,8 +33,8 @@ import {
   action,
   dropUnsupportedOption,
   type FlagsOf,
+  fenceOption,
   harnessArgument,
-  isolateOption,
   notice,
   report,
 } from "../app/util.ts";
@@ -67,8 +67,8 @@ function line() {
     .addOption(new Option("--compact", "a compaction in place of a user turn").conflicts("turn"))
     .addOption(dropUnsupportedOption("the store, or the shape asked for"))
     .optionsGroup("Placement:")
-    .option("--home <dir>", "the harness's own home (default: its place under --os-home)")
-    .option("--os-home <dir>", "HOME as the harness reads it (default: a new temp directory)")
+    .option("--home <dir>", "the harness's own home (default: its place under --user-home)")
+    .option("--user-home <dir>", "HOME as the harness reads it (default: a new temp directory)")
     .option(
       "--workspace <dir>",
       "the directory the workspace's files come from (default: a new temp directory); the session's cwd is the trajectory's recorded one, else this directory, and a live run has the fence show the files there, or refuses",
@@ -112,7 +112,7 @@ function line() {
       "--keep-session <dir>",
       "with --live, copy the session files the harness left in the sandbox home into this directory, laid as the store lays them under a home, so `from --home <dir>` reads them (made when absent, refused unless empty)",
     )
-    .addOption(isolateOption("--live, --check, and the profile built on first use"));
+    .addOption(fenceOption("--live, --check, and the profile built on first use"));
 }
 
 type Flags = FlagsOf<typeof line>;
@@ -199,11 +199,11 @@ async function runRequest(
     atif: flags.atif,
     turn,
     home: flags.home,
-    osHome: flags.osHome,
+    userHome: flags.userHome,
     workspace: flags.workspace,
     model: flags.model,
     dropUnsupported: flags.dropUnsupported === true,
-    isolate: flags.isolate,
+    fence: flags.fence,
     notice,
   };
   // --date conflicts with --live, so a live request takes none and a derived one takes the flag's; a kept session

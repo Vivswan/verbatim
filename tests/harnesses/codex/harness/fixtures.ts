@@ -99,7 +99,7 @@ export const STORE = "(the store's)";
 export const NEXT_TURN = { type: "user", text: "Next." } as const;
 export const PLACEMENT = {
   home: "/home/example/.codex",
-  osHome: "/home/example",
+  userHome: "/home/example",
   workspace: WORKSPACE,
   tree: WORKSPACE,
 };
@@ -190,7 +190,12 @@ export async function writeInto(
   workspace = WORKSPACE,
   profile = PROFILE,
 ): Promise<Written> {
-  const files = await write(document, profile, { home, osHome: home, workspace, tree: workspace });
+  const files = await write(document, profile, {
+    home,
+    userHome: home,
+    workspace,
+    tree: workspace,
+  });
   const path = files.paths.at(-1);
   if (path === undefined) throw new Error("nothing written");
 
@@ -322,7 +327,7 @@ export function firstText(item: Record<string, unknown> | undefined): string | u
 // A part without its extensions; an image as the reader gives it back: by digest with its blob's size where the
 // edit names none (the store's own on read back, GAPS `atif-fields`; a size of its own is the walk's to judge,
 // and stands here), a base64 data URL as the blob its bytes are, by digest with their size (the digest spelling the
-// end-to-end law compares a data URL in).
+// release tier's law compares a data URL in).
 export function bare(part: ContentPart, blobs: Blobs): Record<string, unknown> {
   const { extensions: _extensions, ...rest } = part;
   if (rest.type !== "image") return rest;
@@ -745,7 +750,7 @@ export function uncounted(step: Step): Step {
 /** The typed refusal a write gives, or the error it threw instead. */
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
   try {
-    await write(document, PROFILE, { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE });
+    await write(document, PROFILE, { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE });
   } catch (error) {
     return error;
   }

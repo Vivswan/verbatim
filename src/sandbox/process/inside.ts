@@ -48,7 +48,7 @@ export function harnessEnvironment(
   return {
     PATH: machine.PATH ?? "",
     ...Object.fromEntries(kept),
-    HOME: paths.osHome,
+    HOME: paths.userHome,
     XDG_CONFIG_HOME: paths.configDir,
     ...tempVariables(paths.tempDir),
     LANG: LOCALE,
@@ -65,13 +65,13 @@ function inputsOf(
   environment: Readonly<Record<string, string>>,
   instant: Date,
 ): SlotInputs {
-  const { workspace, home, osHome, tempDir } = input.paths;
+  const { workspace, home, userHome, tempDir } = input.paths;
 
   return {
     workspace,
     tree: workspace,
     home,
-    osHome,
+    userHome,
     temp: tempDir,
     model: input.model,
     date: localDate(instant, input.zone),
@@ -129,7 +129,7 @@ async function drive(
   check: NetworkCheck | undefined,
 ): Promise<InsideResult> {
   const harness = harnessNamed(input.harness);
-  const { home, osHome, workspace, tempDir, runtimeDir } = input.paths;
+  const { home, userHome, workspace, tempDir, runtimeDir } = input.paths;
   await using recorder = await startRecorder({
     directory: input.logDirectory,
     harness: { name: input.harness, version: input.binary.version },
@@ -145,7 +145,7 @@ async function drive(
     const env = await harness.launch.env({
       recorderUrl: recorder.url,
       home,
-      osHome,
+      userHome,
       workspace,
       tempDir,
       runtimeDir,
@@ -160,9 +160,16 @@ async function drive(
     const { turn, sessionId } = input.run;
     const binary = input.binary;
     if (turn.type === "user") {
-      await harness.launch.resume({ binary, home, osHome, workspace, sessionId, text: turn.text });
+      await harness.launch.resume({
+        binary,
+        home,
+        userHome,
+        workspace,
+        sessionId,
+        text: turn.text,
+      });
     } else {
-      await harness.launch.compact({ binary, home, osHome, workspace, sessionId });
+      await harness.launch.compact({ binary, home, userHome, workspace, sessionId });
     }
   } catch (error) {
     failure = messageOf(error);

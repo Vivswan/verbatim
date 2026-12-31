@@ -682,7 +682,7 @@ async function expectReducedWrites(
   );
   const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
     home,
-    osHome: home,
+    userHome: home,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   }).catch((thrown: unknown) => {
@@ -716,7 +716,7 @@ async function attempted(
   try {
     written = await writeTrajectory(mutated, profile, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -840,7 +840,7 @@ async function attemptedHeaderEdit(fixture: HeaderFixture, edit: HeaderEdit): Pr
   try {
     written = await writeTrajectory(withHeader(fixture.document, edit.header), fixture.profile, {
       home: join(fixture.dir, label),
-      osHome: join(fixture.dir, label),
+      userHome: join(fixture.dir, label),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1005,7 +1005,7 @@ test.each(CONVERSATIONS)(
         document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd ?? WORKSPACE;
       const written = await writeTrajectory(document, profile, {
         home: dir,
-        osHome: dir,
+        userHome: dir,
         workspace,
         tree: workspace,
       });

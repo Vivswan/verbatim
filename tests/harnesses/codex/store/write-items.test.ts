@@ -874,7 +874,7 @@ test("a part the store has no form for is refused by its path, and a profile wit
     await expect(
       write(document, withoutExemplars, {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -885,7 +885,7 @@ test("a part the store has no form for is refused by its path, and a profile wit
     await expect(
       write({ ...document, trajectory: { ...document.trajectory, trajectories: [] } }, PROFILE, {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),

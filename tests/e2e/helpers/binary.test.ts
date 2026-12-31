@@ -4,7 +4,7 @@
 // else refused; `latest` settles through the plug-in first.
 //
 // The unserved cause is a class both fetch paths throw, so two cases drive the real paths against loopback servers,
-// a plain Error in the same words the control. The rule the gate judges by is pinned whole: a wrong cell would skip
+// a plain Error in the same words the control. The rule the tier judges by is pinned whole: a wrong cell would skip
 // a broken pin or stall the nightly's pin bump.
 //
 // The example's own discovery never looks in the folder, so the discovering variants below run the fetched launcher

@@ -111,7 +111,7 @@ function placementIn(dir: string, withRules: boolean): Placement {
   }
   if (withRules) writeFileSync(join(workspace, "AGENTS.md"), RULES);
 
-  return { home, osHome: home, workspace, tree: workspace };
+  return { home, userHome: home, workspace, tree: workspace };
 }
 
 // The placement paths and the two time slots become markers, so the expectation is a fixture.
@@ -155,7 +155,7 @@ test("the fixture conversation plus one user turn derives the expected request, 
     // CLI would, derives the same request.
     const slashed = {
       home: `${placement.home}/`,
-      osHome: `${placement.osHome}/`,
+      userHome: `${placement.userHome}/`,
       workspace: `${placement.workspace}/`,
       tree: `${placement.workspace}/`,
     };
@@ -220,17 +220,17 @@ test("the time slots are the local wall clock with offset and UTC seconds, as ag
   });
 });
 
-// agy keeps the store and the app data under HOME alone, so a harness home apart from the OS home is no agy run.
-test("a placement whose harness home is not its OS home is refused by name before anything is derived; the one-directory placement derives", async () => {
+// agy keeps the store and the app data under HOME alone, so a harness home apart from the user home is no agy run.
+test("a placement whose harness home is not its user home is refused by name before anything is derived; the one-directory placement derives", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(profileFixture(), document, placement);
-    const apart = { ...placement, osHome: join(dir, "other") };
-    const spelled = { ...placement, osHome: `${placement.home}${sep}.${sep}` };
+    const apart = { ...placement, userHome: join(dir, "other") };
+    const spelled = { ...placement, userHome: `${placement.home}${sep}.${sep}` };
 
     expect(() => deriveRequest(document, profile, SAY_HELLO, apart, values)).toThrow(
-      "the harness home must be the OS home",
+      "the harness home must be the user home",
     );
     expect(deriveRequest(document, profile, SAY_HELLO, spelled, values)).toEqual(
       deriveRequest(document, profile, SAY_HELLO, placement, values),
@@ -1162,7 +1162,7 @@ test("the skills block keeps its shape with one newline before its close, with n
   await withScratch(async (dir) => {
     const placement = {
       home: join(dir, "home"),
-      osHome: join(dir, "home"),
+      userHome: join(dir, "home"),
       workspace: join(dir, "bare"),
       tree: join(dir, "bare"),
     };
@@ -1820,7 +1820,7 @@ test("a conversation that switched gateway models renders each user step's setti
     const home = join(dir, "home");
     const written = await writeTrajectory(retypedFirst, fixtureProfile, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: join(dir, "workspace"),
       tree: join(dir, "workspace"),
     });
@@ -2145,7 +2145,7 @@ test("under a profile whose compaction body opens with the first user request no
     expect(() => deriveOf(retypedHeavy)).toThrow("reported 95001 input tokens");
     const written = await writeTrajectory(retypedHeavy, untrimmed, {
       home: join(dir, "retyped-home"),
-      osHome: join(dir, "retyped-home"),
+      userHome: join(dir, "retyped-home"),
       workspace: join(dir, "workspace"),
       tree: join(dir, "workspace"),
     });
@@ -2199,7 +2199,7 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
     const rereadOf = async (document: SessionDocument, name: string) => {
       const written = await writeTrajectory(document, fixtureProfile, {
         home: join(dir, name),
-        osHome: join(dir, name),
+        userHome: join(dir, name),
         workspace: join(dir, "workspace"),
         tree: join(dir, "workspace"),
       });

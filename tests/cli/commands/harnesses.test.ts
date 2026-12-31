@@ -1,4 +1,4 @@
-// `harnesses` is how a user learns what to type after `prefetch`: a plug-in missing from the table, a profile on
+// `harnesses` is how a user learns what to type after `profile build`: a plug-in missing from the table, a profile on
 // disk reported absent, a kept binary not listed, or a fetched binary not listed would each send them to the wrong
 // command.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";

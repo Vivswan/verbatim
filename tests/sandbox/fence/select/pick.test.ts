@@ -154,7 +154,7 @@ test.skipIf(REFUSED_OUTRIGHT === undefined)(
     if (REFUSED_OUTRIGHT === undefined) throw new Error("unreachable");
 
     await expect(pickFence(REFUSED_OUTRIGHT.name, () => {})).rejects.toThrow(
-      `--isolate ${REFUSED_OUTRIGHT.name}`,
+      `--fence ${REFUSED_OUTRIGHT.name}`,
     );
   },
 );
@@ -198,7 +198,7 @@ test("none asked for a claim refuses it by name, with no notice", async () => {
   const notices: string[] = [];
 
   await expect(pickFence("none", (line) => notices.push(line), CLAIMING)).rejects.toThrow(
-    `--isolate none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`,
+    `--fence none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`,
   );
   expect(notices).toEqual([]);
 });
@@ -216,7 +216,7 @@ test("auto asked for a claim: a backend passing both controls is taken with the 
   if (picked !== undefined) {
     const { backend, probes } = picked;
     expect(notices).toEqual([
-      `isolate: ${backend.name} (${backend.tool}), the workspace at ${CLAIM}`,
+      `fence: ${backend.name} (${backend.tool}), the workspace at ${CLAIM}`,
     ]);
     expect(probes.at(-1)).toEqual({ fence: backend.name, tool: backend.tool, works: true });
     expectBackendProbes(probes);

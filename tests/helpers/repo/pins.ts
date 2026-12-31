@@ -1,5 +1,5 @@
 // The pins file at the boundary: an object of harness name to pin, a pin the version the tiers run the harness at
-// and the model strings the end-to-end tier builds and judges beyond the probe name, which every pin carries and
+// and the model strings the release tier builds and judges beyond the probe name, which every pin carries and
 // none lists. The schema holds the shape, the probe name's exclusion included (its one error, "must NOT be valid",
 // is spelled out as the rule); each name and version is then a reference in the CLI grammar that names a plug-in.
 // Anything else is refused at its path before a binary is fetched or a pin moved: both tiers and
@@ -13,7 +13,7 @@ import {
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { PROBE_MODEL } from "../../../src/profile/store/records.ts";
 
-/** One pin: the plug-in, the version the tiers run it at, and the model strings the gate builds and judges beyond the probe name, in the file's order. */
+/** One pin: the plug-in, the version the tiers run it at, and the model strings the release tier builds and judges beyond the probe name, in the file's order. */
 export interface Pin {
   readonly plugin: Harness;
   readonly version: string;

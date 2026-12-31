@@ -1,10 +1,10 @@
-// `prefetch`: the profiles of one harness version made to exist, one per model string asked for. The binary is the
-// installed one or the cache's fetched one, fetched on the first build that needs it and only when a profile is to
-// be built; the models' profiles are built at once and written, and the fetched binary stays in the cache for the
-// next build or live run, `--keep` copying it and the probe's evidence under the cache's kept folder, under each
-// model's key.
+// `buildProfiles`: the profiles of one harness version made to exist, one per model string asked for. The binary is
+// the installed one or the cache's fetched one, fetched on the first build that needs it and only when a profile is
+// to be built; the models' profiles are built at once and written, and the fetched binary stays in the cache for
+// the next build or live run, the one copy of it; `--keep` keeps the probe's evidence of each build that ran under
+// the cache's kept folder, under the model's key, and asks for no build itself.
 import { cp, mkdir, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { once } from "es-toolkit";
 import {
   type Binary,
@@ -16,7 +16,6 @@ import {
 } from "../../harnesses/contract/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../shared/error.ts";
-import { isPresent, realInside } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import { cachedBinary } from "../store/binaries.ts";
 import {
@@ -32,16 +31,15 @@ import { storedProfile, writeProfile } from "../store/store.ts";
 import { buildProfile, type Concurrency, settledInOrder, staleDigests } from "./build.ts";
 
 const LATEST = "latest";
-const KEPT_BINARY = "binary";
 const KEPT_EVIDENCE = "evidence";
 
 /**
- * What a prefetch runs with; `models` is each model string to build a profile under, in order, at least one,
+ * What a build runs with; `models` is each model string to build a profile under, in order, at least one,
  * `provider` the plug-in's provider identity every build runs under (the launcher's own when absent); `each` hears
  * every outcome in the models' order, each once it and the ones before it have settled, a later model that built
  * reported after an earlier one failed.
  */
-export interface PrefetchOptions {
+export interface BuildProfilesOptions {
   readonly root: CacheRoot;
   readonly models: readonly [string, ...string[]];
   readonly provider?: string;
@@ -49,7 +47,7 @@ export interface PrefetchOptions {
   readonly rebuild: boolean;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
-  readonly each?: (outcome: PrefetchOutcome) => void;
+  readonly each?: (outcome: ProfileBuildOutcome) => void;
 
   /** How many sandboxes each build runs at once, as `BuildInput.concurrency`. */
   readonly concurrency?: Concurrency;
@@ -64,7 +62,7 @@ interface OutcomeFields {
 }
 
 /** A stored profile that stood: nothing was built, so nothing was fetched or kept. */
-export interface StandingOutcome extends OutcomeFields {
+export interface StoredOutcome extends OutcomeFields {
   readonly built: false;
 }
 
@@ -76,10 +74,10 @@ export interface BuiltOutcome extends OutcomeFields {
 }
 
 /** What one reference came to under one model string: the stored profile that stood, or the one built. */
-export type PrefetchOutcome = StandingOutcome | BuiltOutcome;
+export type ProfileBuildOutcome = StoredOutcome | BuiltOutcome;
 
 /** The outcomes of one reference, one per model string asked for, in that order: at least one, as the models are. */
-export type PrefetchOutcomes = readonly [PrefetchOutcome, ...PrefetchOutcome[]];
+export type ProfileBuildOutcomes = readonly [ProfileBuildOutcome, ...ProfileBuildOutcome[]];
 
 /** Where a build's binary comes from: the installed one, or the cache's fetched one, with the folder it was fetched into. */
 interface Source {
@@ -96,23 +94,11 @@ interface Built {
   readonly kept: string | undefined;
 }
 
-// The kept folder is replaced whole, so nothing of an earlier build stays mixed in, except a binary folder the build
-// ran from (the kept binary on PATH is the installed one, by its own path or through a link to it), which stays as
-// it is. A fetched binary folder is copied as it is, a relative link inside it kept relative (a launcher linked at
-// the folder's top), so the copy resolves on its own.
-async function keepUnder(kept: string, source: Source, evidence: string): Promise<void> {
-  const binaries = join(kept, KEPT_BINARY);
-  // The installed path is resolved from the working directory first, as the run resolves it: a relative PATH entry
-  // yields a relative one, which the containment would otherwise place under the kept folder.
-  const ranFromKept =
-    source.fetched === undefined &&
-    isPresent(binaries) &&
-    realInside(binaries, resolve(source.binary.path)) !== undefined;
-  await rm(ranFromKept ? join(kept, KEPT_EVIDENCE) : kept, { recursive: true, force: true });
+// The kept folder is replaced whole, so nothing of an earlier build stays mixed in; the binary is copied nowhere,
+// since the cache's binaries folder holds the fetched one and the installed one is where it is.
+async function keepUnder(kept: string, evidence: string): Promise<void> {
+  await rm(kept, { recursive: true, force: true });
   await mkdir(kept, { recursive: true });
-  if (source.fetched !== undefined) {
-    await cp(source.fetched, binaries, { recursive: true, verbatimSymlinks: true });
-  }
   await cp(evidence, join(kept, KEPT_EVIDENCE), { recursive: true });
 }
 
@@ -135,7 +121,7 @@ async function wantedVersion(
   plugin: Plugin,
   ref: HarnessRef,
   installed: Binary | undefined,
-  notice: PrefetchOptions["notice"],
+  notice: BuildProfilesOptions["notice"],
 ): Promise<string> {
   if (ref.version === LATEST) {
     const latest = await plugin.launch.latest();
@@ -155,7 +141,7 @@ async function buildAndKeep(
   plugin: Plugin,
   source: Source,
   key: ProfileKey,
-  options: PrefetchOptions,
+  options: BuildProfilesOptions,
 ): Promise<Built> {
   await using evidence = options.keep ? tempRoot("verbatim-evidence-") : undefined;
   const profile = await buildProfile({
@@ -172,7 +158,7 @@ async function buildAndKeep(
   if (evidence === undefined) return { profile, kept: undefined };
 
   const kept = keptDir(options.root, key);
-  await keepUnder(kept, source, evidence.path);
+  await keepUnder(kept, evidence.path);
 
   return { profile, kept };
 }
@@ -182,9 +168,9 @@ async function buildAndKeep(
 async function standingProfile(
   plugin: Plugin,
   key: ProfileKey,
-  options: PrefetchOptions,
+  options: BuildProfilesOptions,
 ): Promise<Profile | undefined> {
-  if (options.rebuild || options.keep) return undefined;
+  if (options.rebuild) return undefined;
 
   const stored = await storedProfile(options.root, key);
   return stored !== undefined && staleDigests(stored, plugin) === undefined ? stored : undefined;
@@ -195,9 +181,9 @@ async function standingProfile(
 async function outcomeOf(
   plugin: Plugin,
   key: ProfileKey,
-  options: PrefetchOptions,
+  options: BuildProfilesOptions,
   sourceOf: SourceOf,
-): Promise<PrefetchOutcome> {
+): Promise<ProfileBuildOutcome> {
   const path = profilePath(options.root, key);
   const verified = plugin.verifiedVersion;
   const standing = await standingProfile(plugin, key, options);
@@ -225,10 +211,10 @@ async function outcomeOf(
 // Reported once it and the model before it have settled, whichever ended first, so the report reads in the models'
 // order; a model that failed reports nothing and still holds the ones after it until it has settled.
 async function reportedAfter(
-  outcome: Promise<PrefetchOutcome>,
+  outcome: Promise<ProfileBuildOutcome>,
   earlier: Promise<unknown>,
-  each: PrefetchOptions["each"],
-): Promise<PrefetchOutcome> {
+  each: BuildProfilesOptions["each"],
+): Promise<ProfileBuildOutcome> {
   await Promise.allSettled([earlier, outcome]);
   const settled = await outcome;
   each?.(settled);
@@ -237,20 +223,20 @@ async function reportedAfter(
 }
 
 /**
- * Make the profiles of a reference exist, one per model string. `--keep` means keep: every build runs even when
- * the profile is present, so there is evidence to keep, and the installed binary is left where it is while a fetched
- * one is copied. The models build at once, their sandboxes under the fence's shared pool, and are reported and handed
+ * Make the profiles of a reference exist, one per model string. `keep` means keep: the probe's evidence of each
+ * build that runs goes under the cache's kept folder, and a profile that stands is kept as it is, nothing built for
+ * it (`rebuild` builds again); the binary is copied nowhere. The models build at once, their sandboxes under the fence's shared pool, and are reported and handed
  * back in order; a version that is not installed comes from the cache's binaries folder, fetched there at the first
  * build that needs it unless an earlier run did, and not at all when no wanted profile is to be built.
  *
  * @throws {Error} the reference names no version and no binary is installed (the refusal names the verified version),
  *   `latest` could not be settled, the fetch failed, or a build failed, which names its model string with its cause
  */
-export async function prefetch(
+export async function buildProfiles(
   plugin: Plugin,
   ref: HarnessRef,
-  options: PrefetchOptions,
-): Promise<PrefetchOutcomes> {
+  options: BuildProfilesOptions,
+): Promise<ProfileBuildOutcomes> {
   const installed = await installedBinary(plugin, ref);
   const wanted = await wantedVersion(plugin, ref, installed, options.notice);
   const own = installed !== undefined && installed.version === wanted ? installed : undefined;
@@ -266,7 +252,7 @@ export async function prefetch(
 
   const provider = options.provider === undefined ? {} : { provider: options.provider };
   let earlier: Promise<unknown> = Promise.resolve();
-  const build = (model: string): Promise<PrefetchOutcome> => {
+  const build = (model: string): Promise<ProfileBuildOutcome> => {
     const outcome = outcomeOf(plugin, { harness, model, ...provider }, options, sourceOf);
     const reported = reportedAfter(outcome, earlier, options.each);
     earlier = reported;

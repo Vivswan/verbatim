@@ -90,7 +90,7 @@ const PACKAGES: Readonly<Record<string, Published>> = {
 
 // The two homes as the binary reads them: its host roots from HOME, everything of its own from CODEX_HOME.
 function homesOf(placement: Roots): Record<string, string> {
-  return { HOME: placement.osHome, [HOME_VARIABLE]: placement.home };
+  return { HOME: placement.userHome, [HOME_VARIABLE]: placement.home };
 }
 
 // The provider the config names is the thread's own: Codex resumes a rollout under the provider its newest file
@@ -293,8 +293,8 @@ export const launch: Launch = {
     installRoot,
   }),
 
-  homeUnder(osHome: string): string {
-    return join(osHome, DEFAULT_HOME_DIR);
+  homeUnder(userHome: string): string {
+    return join(userHome, DEFAULT_HOME_DIR);
   },
 
   async seed(home: string): Promise<void> {

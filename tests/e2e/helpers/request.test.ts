@@ -1,4 +1,4 @@
-// The gate once took any JSON object on stdout for a printed request, `{}` included; the reader now asks for the
+// The release tier once took any JSON object on stdout for a printed request, `{}` included; the reader now asks for the
 // neutral shape's required fields, and these are its controls: the shape comes back as the object, and what is
 // not it comes back as nothing.
 //

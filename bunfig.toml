@@ -1,5 +1,5 @@
 # The unit tier: `bun run test` runs `bun test` under this file, so discovery is rooted at tests/ and skips the
-# end-to-end tier, which bunfig.e2e.toml roots. Auto-install is off: a package missing from node_modules fails the run
+# release tier's files under tests/e2e/, which bunfig.e2e.toml roots. Auto-install is off: a package missing from node_modules fails the run
 # instead of being fetched by it, and only `bun install` installs.
 [install]
 auto = "disable"

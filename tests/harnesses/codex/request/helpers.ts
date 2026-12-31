@@ -28,7 +28,7 @@ export const PASSTHROUGH = "internal_chat_message_metadata_passthrough";
 
 export const PLACEMENT = {
   home: "/home/example/.codex",
-  osHome: "/home/example",
+  userHome: "/home/example",
   workspace: "/home/example/project",
   tree: "/home/example/project",
 };
@@ -123,7 +123,7 @@ export function fresh(id = FRESH_THREAD): SessionDocument {
   };
 }
 
-/** A placement laid under a temp root from `home/...`, `os-home/...`, and `workspace/...` paths, removed on every exit. */
+/** A placement laid under a temp root from `home/...`, `user-home/...`, and `workspace/...` paths, removed on every exit. */
 export async function withPlacement<T>(
   files: Readonly<Record<string, string>>,
   run: (placement: Placement) => T | Promise<T>,
@@ -135,12 +135,12 @@ export async function withPlacement<T>(
     writeFileSync(join(root, path), text);
   }
   mkdirSync(join(root, "home"), { recursive: true });
-  mkdirSync(join(root, "os-home"), { recursive: true });
+  mkdirSync(join(root, "user-home"), { recursive: true });
   mkdirSync(join(root, "workspace"), { recursive: true });
 
   return await run({
     home: realpathSync(join(root, "home")),
-    osHome: realpathSync(join(root, "os-home")),
+    userHome: realpathSync(join(root, "user-home")),
     workspace: realpathSync(join(root, "workspace")),
     tree: realpathSync(join(root, "workspace")),
   });

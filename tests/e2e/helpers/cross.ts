@@ -1,4 +1,4 @@
-// The cross-harness member's pieces apart from the gate, each held by a test with no binary: the one-segment suite a
+// The cross-harness member's pieces apart from the tier's harness test, each held by a test with no binary: the one-segment suite a
 // source's session is written from, what a written session must hold before it counts, the texts of a session a
 // request resuming it must carry, and which of them a request lacks.
 import { rootTrajectory } from "../../../src/atif/document/model.ts";

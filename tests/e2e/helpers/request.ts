@@ -1,15 +1,21 @@
-// What the CLI prints, read back for the gate: a call's refusal, the profile a `prefetch` made exist, the neutral
+// What the CLI prints, read back for the release tier: a call's refusal, the profile a `profile build` made exist, the neutral
 // request `verbatim request` prints with no `--as` (src/request/records.ts `Request`), and the verdict on
 // `--check --drop-unsupported` over a suite member as given. `to` and `request` write the session by one rule, so the
 // check must list the paths `to` listed for the same member; what else each reading asks for is its function's own.
 import { isDeepStrictEqual } from "node:util";
+import { parseCommandString } from "execa";
 import { EXIT_DRIFT, EXIT_OK } from "../../../src/cli/app/records.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
-import { cacheRoot, type Profile, type ProfileKey } from "../../../src/profile/store/records.ts";
+import {
+  cacheRoot,
+  type Fence,
+  type Profile,
+  type ProfileKey,
+} from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
-import type { FenceChoice } from "../../../src/sandbox/fence/select/records.ts";
 import type { Collected } from "../../../src/sandbox/process/util.ts";
 import { isJsonObject, type JsonObject, parsedObject } from "../../../src/shared/json.ts";
+import { verbatimWith } from "../../cli/app/run.ts";
 import { droppedPaths } from "../../helpers/atif/dropped.ts";
 import { type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 
@@ -17,12 +23,17 @@ const UNDROPPED =
   "request --drop-unsupported: to dropped nothing of any member, so no member exercises the drop on the way in";
 
 /** The commands the tier runs; `request` is one step per mode flag in the timing table. */
-export type Command = "prefetch" | "to" | "from" | "request";
+export type Command = "profile build" | "to" | "from" | "request";
 
 /** `verbatim <command> <flags>` in a harness's environment. */
 export type Run = (command: Command, ...flags: string[]) => Promise<Collected>;
 
-/** What a prefetch came to: the profile it made exist, or why there is none. */
+/** `verbatim` in `env`: a command's words (`profile build` is two of them), then its flags. */
+export function verbatimIn(env: Readonly<Record<string, string>>): Run {
+  return (command, ...flags) => verbatimWith(env, ...parseCommandString(command), ...flags);
+}
+
+/** What a build came to: the profile it made exist, or why there is none. */
 export type Built =
   | { readonly profile: Profile; readonly failure?: never }
   | { readonly profile?: never; readonly failure: string };
@@ -52,27 +63,27 @@ export function neutralRequest(text: string): JsonObject | undefined {
 }
 
 /**
- * The profile `verbatim prefetch` makes exist under `key` through `run`, inside the fence `isolate` names, built
- * again when `rebuild` even where `cache` holds one, and read back from `cache`: prefetch's own refusal is the
+ * The profile `verbatim profile build` makes exist under `key` through `run`, inside the fence `fence` names, built
+ * again when `rebuild` even where `cache` holds one, and read back from `cache`: the build's own refusal is the
  * failure, and so is a build that ran with no fence, since the harness could then reach the network.
  */
-export async function prefetchedProfile(
+export async function builtProfile(
   run: Run,
   key: ProfileKey,
   cache: string,
-  isolate: FenceChoice,
+  fence: Exclude<Fence, "none">,
   rebuild: boolean,
 ): Promise<Built> {
   const outcome = await run(
-    "prefetch",
+    "profile build",
     printHarnessRef(key.harness),
     "--model",
     key.model,
     ...(rebuild ? ["--rebuild"] : []),
-    "--isolate",
-    isolate,
+    "--fence",
+    fence,
   );
-  const failure = refusal("prefetch", outcome);
+  const failure = refusal("profile build", outcome);
   if (failure !== undefined) return { failure };
 
   const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: cache }), key);

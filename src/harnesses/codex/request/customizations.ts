@@ -513,7 +513,7 @@ function exemplarSystemSkills(exemplar: string): Skill[] {
 }
 
 // Codex's roots in its order (`host_roots.rs`), each with its symlinks resolved as Codex canonicalizes it: the
-// home's own `skills`, the OS home's `.agents/skills` (by HOME, not CODEX_HOME: measured with the two apart), the
+// home's own `skills`, the user home's `.agents/skills` (by HOME, not CODEX_HOME: measured with the two apart), the
 // system root it installs under the home, then `.agents/skills` from the project root down to the workspace, each
 // path once; a skill reached under two roots is listed under the first (`host_merge.rs`), and a root with no skill
 // to list has no alias. The system root of a home Codex has not run in lists what it installs on its first run.
@@ -541,7 +541,7 @@ function skillRoots(
   const system = canonical(join(placement.home, SYSTEM_SKILLS));
   const roots: SkillRoot[] = [
     host(canonical(join(placement.home, USER_SKILLS)), USER_RANK),
-    host(canonical(join(placement.osHome, AGENTS_SKILLS)), USER_RANK),
+    host(canonical(join(placement.userHome, AGENTS_SKILLS)), USER_RANK),
     {
       path: system,
       named: system,

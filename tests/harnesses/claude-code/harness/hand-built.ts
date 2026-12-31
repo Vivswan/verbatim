@@ -255,7 +255,7 @@ export async function expectWrittenByteEqual(
 ): Promise<void> {
   const written = await writeChecked(document, profile(), {
     home,
-    osHome: home,
+    userHome: home,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

@@ -185,9 +185,9 @@ async function fetchBinary(version: string, into: string): Promise<Binary> {
   return fetchRelease(manifestUrl(), version, into);
 }
 
-// agy keeps its store and its app data under HOME alone, so the harness home is the OS home.
-function homeUnder(osHome: string): string {
-  return osHome;
+// agy keeps its store and its app data under HOME alone, so the harness home is the user home.
+function homeUnder(userHome: string): string {
+  return userHome;
 }
 
 // agy pulls nothing at start: a run in an empty home inside the fence completes without a seed.

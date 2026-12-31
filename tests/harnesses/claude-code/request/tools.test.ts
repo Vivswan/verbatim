@@ -124,7 +124,7 @@ function snapshotTool(name: string, description: string, properties: JsonObject 
 test("the prompt block and the named tools come from the latest prompt_snapshot row since the last compaction under any model string, the preamble from the string; no row since, the profile's; a row that does not read as one refuses", async () => {
   await withScratch(async (home) => {
     const read = await readSession(await beforeCompaction(home));
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const turn = { type: "user", text: "And now?" } as const;
     const [first, latest] = snapshotSteps(read);
     if (first === undefined || latest === undefined)
@@ -292,7 +292,7 @@ async function snapshotRowFixture(
   edit?: (row: StoreRow) => StoreRow,
 ): Promise<SnapshotRowFixture> {
   const read = await readSession(await beforeCompaction(home, [], edit));
-  const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+  const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
   const latest = snapshotSteps(read).at(-1);
   if (latest === undefined) throw new Error("the fixture lost its snapshot rows");
 
@@ -682,7 +682,7 @@ test("a derived ToolSearch result keeps the references to the profile's inline a
   ];
   const document = suiteDocument("search-derive-doc", steps);
   await withScratch((scratch) => {
-    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
     const request = derive(document, { type: "user", text: "Next." }, placement, {});
     const results = request.messages?.find((message) => message.parts[0]?.type === "tool_result");
     const [result, text] = results?.parts ?? [];
@@ -740,7 +740,7 @@ test("a bare deny rule drops a stored reference to its tool, inline or deferred,
 });
 
 // A snapshot row's MCP tools follow the config file (fenced resumes of a planted row under fable and sonnet-5-5
-// with a stdio server named in the os-home's config file, and without one, GAPS mcp-row-tool), which nothing but
+// with a stdio server named in the user-home's config file, and without one, GAPS mcp-row-tool), which nothing but
 // this test holds the derive to: one whose server the file names rides after the own tools with the row's
 // definition, the kept ones in code-unit name order whatever the row's (the server offered zeta before alpha), the
 // placeholder before the last, on a user turn and a compaction alike; one whose server the file does not name drops;
@@ -1222,7 +1222,7 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     // A workspace path carrying the listing's heading: the pieces are cut from the probe's body, so the listing stays whole.
     const heading = join(scratch, "The following deferred tools are now available via ToolSearch");
     mkdirSync(heading);
-    const there = { home: scratch, osHome: scratch, workspace: heading, tree: heading };
+    const there = { home: scratch, userHome: scratch, workspace: heading, tree: heading };
     expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]), there)).toEqual(cronPlaced);
   });
 });

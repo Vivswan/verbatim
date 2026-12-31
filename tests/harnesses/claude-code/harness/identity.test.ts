@@ -29,7 +29,7 @@ test("an unwritten session beside the written one reads as none yet with no file
   await withScratch(async (home) => {
     const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -54,7 +54,7 @@ test("a .jsonl under a project folder whose name is no UUID is no session: alone
 
     const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -89,7 +89,7 @@ test("a regular file where the task store directory would be leaves files() with
   await withScratch(async (home) => {
     const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });

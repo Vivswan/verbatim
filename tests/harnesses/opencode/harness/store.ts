@@ -225,7 +225,7 @@ export async function rewritten(
   const document = await readStore(join(root, "source"));
   const files = await write(edit(document), PROFILE, {
     home: join(root, "target"),
-    osHome: join(root, "target"),
+    userHome: join(root, "target"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

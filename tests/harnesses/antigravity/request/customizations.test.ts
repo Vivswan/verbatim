@@ -79,7 +79,7 @@ function probeTree(dir: string): Placement {
     "home/.gemini/skills/gemini-skill/SKILL.md": skill("gemini-skill", "Gemini root."),
   });
 
-  return { home, osHome: home, workspace, tree: workspace };
+  return { home, userHome: home, workspace, tree: workspace };
 }
 
 test("the rules block lists the home's files under one tag, each directory's files root down, the always-on folder rules (legacy first), then the model-decision ones; manual, glob and bare files and a folder named like a rule leave no trace", async () => {
@@ -138,7 +138,7 @@ test("a .jj directory and a .git file mark the repository root, a .jj file and a
     const home = join(dir, "home");
     mkdirSync(home);
     const at = (workspace: string) =>
-      rulesBlock({ home, osHome: home, workspace, tree: workspace });
+      rulesBlock({ home, userHome: home, workspace, tree: workspace });
 
     expect(at(join(dir, "jj", "workspace"))).toBe(
       `<user_rules>\n${PREAMBLE}${block(join(dir, "jj", "AGENTS.md"), "rule: jj root\n")}${block(join(dir, "jj", "workspace", "AGENTS.md"), "rule: jj workspace\n")}</user_rules>\n`,
@@ -175,7 +175,7 @@ test("the directories end at the repository root: a workspace holding .git lists
     expect(
       rulesBlock({
         home,
-        osHome: home,
+        userHome: home,
         workspace: join(dir, "a", "repo"),
         tree: join(dir, "a", "repo"),
       }),
@@ -185,7 +185,7 @@ test("the directories end at the repository root: a workspace holding .git lists
     expect(
       rulesBlock({
         home,
-        osHome: home,
+        userHome: home,
         workspace: join(dir, "b", "workspace"),
         tree: join(dir, "b", "workspace"),
       }),
@@ -193,7 +193,7 @@ test("the directories end at the repository root: a workspace holding .git lists
       `<user_rules>\n${PREAMBLE}${block(join(dir, "b", "workspace", "AGENTS.md"), "rule: workspace no git\n")}</user_rules>\n`,
     );
     expect(
-      rulesBlock({ home, osHome: home, workspace: join(dir, "home"), tree: join(dir, "home") }),
+      rulesBlock({ home, userHome: home, workspace: join(dir, "home"), tree: join(dir, "home") }),
     ).toBeUndefined();
   });
 });
@@ -226,7 +226,7 @@ test("with directories above the workspace, each directory's top files precede t
     const mid = join(repo, "mid");
     const workspace = join(mid, "workspace");
 
-    expect(rulesBlock({ home, osHome: home, workspace, tree: workspace })).toBe(
+    expect(rulesBlock({ home, userHome: home, workspace, tree: workspace })).toBe(
       `<user_rules>\n${PREAMBLE}${[
         block(join(repo, "AGENTS.md"), "rule: root AGENTS\n"),
         block(join(repo, ".agents/AGENTS.md"), "rule: root dot-agents AGENTS\n"),
@@ -266,7 +266,7 @@ test("a rule file past 24,000 bytes is cut to the whole lines that fit with a ma
     const workspace = join(dir, "workspace");
 
     expect(Buffer.byteLength(big)).toBe(29_215);
-    expect(rulesBlock({ home, osHome: home, workspace, tree: workspace })).toBe(
+    expect(rulesBlock({ home, userHome: home, workspace, tree: workspace })).toBe(
       `<user_rules>\n${PREAMBLE}${[
         block(
           join(workspace, "AGENTS.md"),
@@ -388,7 +388,7 @@ test("the rules block reads the workspace's files under the tree and names them 
     const home = join(dir, "home");
     const placement = {
       home,
-      osHome: home,
+      userHome: home,
       workspace: "/home/example/project",
       tree: join(dir, "tree"),
     };

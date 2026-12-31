@@ -423,16 +423,16 @@ export function compactCommandOf(text: string): string | undefined {
 
 /**
  * The one home agy has: it keeps its store and its app data under HOME alone, so a placement names one directory as
- * the harness home and the OS home, in any spelling, and one that names two is for a run agy cannot make. The
+ * the harness home and the user home, in any spelling, and one that names two is for a run agy cannot make. The
  * directory comes back resolved, as agy prints it and as the slots render it.
  *
- * @throws {Error} the harness home is not the OS home
+ * @throws {Error} the harness home is not the user home
  */
 export function homeOf(placement: Roots): string {
   const home = resolve(placement.home);
-  if (home !== resolve(placement.osHome)) {
+  if (home !== resolve(placement.userHome)) {
     throw new Error(
-      `${HARNESS_NAME} keeps its store and app data under HOME alone, so the harness home must be the OS home; got ${placement.home} and ${placement.osHome}`,
+      `${HARNESS_NAME} keeps its store and app data under HOME alone, so the harness home must be the user home; got ${placement.home} and ${placement.userHome}`,
     );
   }
 

@@ -210,17 +210,17 @@ test("a written profile reads back equal, and nothing but the one file is left b
   expect(await readFile(path, "utf8")).toEndWith("}\n");
 });
 
-test("a missing profile refuses with the prefetch command for that exact version and model", async () => {
+test("a missing profile refuses with the build command for that exact version and model", async () => {
   expect(await storedProfile(root, KEY)).toBeUndefined();
   const refusal = await readProfile(root, KEY).catch((error: unknown) => error);
 
   expect(refusal).toBeInstanceOf(MissingProfileError);
   expect((refusal as Error).message).toBe(
-    `no profile for example@1.0.0 under the model probe-model at ${profilePath(root, KEY)}; run \`verbatim prefetch example@1.0.0 --model probe-model\``,
+    `no profile for example@1.0.0 under the model probe-model at ${profilePath(root, KEY)}; run \`verbatim profile build example@1.0.0 --model probe-model\``,
   );
   const named = await readProfile(root, NAMED).catch((error: unknown) => error);
   expect((named as Error).message).toEndWith(
-    "run `verbatim prefetch example@1.0.0 --model 'example-model[1m]'`",
+    "run `verbatim profile build example@1.0.0 --model 'example-model[1m]'`",
   );
 });
 
@@ -245,7 +245,7 @@ test("a provider profile is stored, read, listed, and asked for under its key al
     (error: unknown) => error,
   );
   expect((missing as Error).message).toBe(
-    `no profile for example@1.0.0 under the model example-model[1m] under the provider openai at ${profilePath(root, { ...NAMED, provider: "openai" })}; run \`verbatim prefetch example@1.0.0 --model 'example-model[1m]' --provider openai\``,
+    `no profile for example@1.0.0 under the model example-model[1m] under the provider openai at ${profilePath(root, { ...NAMED, provider: "openai" })}; run \`verbatim profile build example@1.0.0 --model 'example-model[1m]' --provider openai\``,
   );
 });
 
@@ -258,7 +258,7 @@ test.each(CORRUPT)("%s is refused, naming the rebuild command", async (_name, te
 
   await expect(refusal).rejects.toThrow(message);
   await expect(refusal).rejects.toThrow(
-    "verbatim prefetch example@1.0.0 --model probe-model --rebuild",
+    "verbatim profile build example@1.0.0 --model probe-model --rebuild",
   );
   await expect(storedProfile(root, KEY)).rejects.toThrow(message);
 });
@@ -390,7 +390,7 @@ test("a key naming the cached file's path under another version is refused on a 
 
   await expect(refusal).rejects.toThrow(/another harness version/);
   await expect(refusal).rejects.toThrow(
-    "verbatim prefetch example@1.0.0/ --model probe-model --rebuild",
+    "verbatim profile build example@1.0.0/ --model probe-model --rebuild",
   );
 });
 

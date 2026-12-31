@@ -1252,7 +1252,7 @@ export function writtenProjectId(root: TrajectoryWithSteps, roots: ProjectRoots)
 // The project row for the workspace: the one already there, else the root's recorded project over the exemplar,
 // under the id it was read with where the workspace is the directory it recorded (the row as read, byte for
 // byte), and under the id the harness resolves at the placement's roots where it names another directory (git at
-// the tree, the claimed workspace in a digest, the OS home for git's environment).
+// the tree, the claimed workspace in a digest, the user home for git's environment).
 function projectRow(
   db: DatabaseSync,
   profile: Profile,
@@ -1276,7 +1276,7 @@ function projectRow(
   const id =
     recorded !== undefined && !taken
       ? recorded
-      : projectIdOf({ workspace, tree: target.tree, osHome: target.osHome });
+      : projectIdOf({ workspace, tree: target.tree, userHome: target.userHome });
   // The id the writer would give the workspace held by a row for another directory is the destination's state,
   // named before the store's own constraint would.
   const held = db.prepare("SELECT worktree FROM project WHERE id = ?").get(id) as

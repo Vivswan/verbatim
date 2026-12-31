@@ -1,6 +1,6 @@
 ## example
 
-The template plug-in, a script in the package that the unit tier builds in place of a real harness; tests/profile/build.test.ts holds this section to the build as the end-to-end tier holds the others, so a plug-in copied from the example starts with the contract in place.
+The template plug-in, a script in the package that the unit tier builds in place of a real harness; tests/profile/build.test.ts holds this section to the build as the release tier holds the others, so a plug-in copied from the example starts with the contract in place.
 
 ### settled
 

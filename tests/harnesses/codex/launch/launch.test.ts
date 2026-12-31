@@ -143,7 +143,7 @@ async function configOf(home: string, rollout: string): Promise<ProviderConfig> 
   writeFileSync(path, rollout);
   await launch.env({
     home,
-    osHome: home,
+    userHome: home,
     workspace: home,
     recorderUrl: "http://127.0.0.1:4242",
     tempDir: "/tmp/example-temp",
@@ -167,7 +167,7 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
   const home = scratch.path;
   const env = await launch.env({
     home,
-    osHome: home,
+    userHome: home,
     workspace: join(home, "ws"),
     recorderUrl: "http://127.0.0.1:4242",
     tempDir: "/tmp/example-temp",
@@ -237,7 +237,7 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
   );
   await launch.env({
     home,
-    osHome: home,
+    userHome: home,
     workspace: join(home, "ws"),
     recorderUrl: "http://127.0.0.1:4242",
     tempDir: "/tmp/example-temp",
@@ -293,7 +293,7 @@ test("env refuses a laid config.toml that is not TOML by its path and position, 
   try {
     await launch.env({
       home,
-      osHome: home,
+      userHome: home,
       workspace: join(home, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
       tempDir: "/tmp/example-temp",
@@ -317,7 +317,7 @@ test("env writes a config a TOML parser reads back whole, a model name carrying 
   const model = "example\u007fmodel";
   await launch.env({
     home,
-    osHome: home,
+    userHome: home,
     workspace: home,
     recorderUrl: "http://127.0.0.1:1",
     tempDir: "/tmp/example-temp",
@@ -439,7 +439,7 @@ test("resume refuses a home whose sessions path cannot be read, rather than seed
   writeFileSync(join(home, "sessions"), "not a directory");
 
   await expect(
-    launch.resume({ home, osHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary }),
+    launch.resume({ home, userHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary }),
   ).rejects.toThrow("ENOTDIR");
   expect(existsSync(join(home, "args.txt"))).toBe(false);
 });
@@ -454,7 +454,7 @@ test("resume runs the given binary in the workspace: the headless flags, the con
   const binary = { path: fakeCodex(dir), version: "9.9.9" };
   await launch.env({
     home,
-    osHome: dir,
+    userHome: dir,
     workspace,
     recorderUrl: "http://127.0.0.1:1",
     tempDir: "/tmp/example-temp",
@@ -465,7 +465,7 @@ test("resume runs the given binary in the workspace: the headless flags, the con
   await launch.seed(home);
   await launch.resume({
     home,
-    osHome: dir,
+    userHome: dir,
     workspace: dir,
     sessionId: SESSION,
     text: "-C is text here",
@@ -500,7 +500,7 @@ test("env on a home without the thread names the asked provider, and resume seed
   const envUnder = (provider: string) =>
     launch.env({
       home,
-      osHome: dir,
+      userHome: dir,
       workspace: dir,
       recorderUrl: "http://127.0.0.1:4242",
       tempDir: "/tmp/example-temp",
@@ -519,7 +519,14 @@ test("env on a home without the thread names the asked provider, and resume seed
     "a Codex built-in the launcher does not point at the recorder",
   );
 
-  await launch.resume({ home, osHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary });
+  await launch.resume({
+    home,
+    userHome: dir,
+    workspace: dir,
+    sessionId: SESSION,
+    text: "x",
+    binary,
+  });
   const [meta] = readFileSync(locate(home, SESSION), "utf8").trimEnd().split("\n");
   const payload = (JSON.parse(meta ?? "{}") as { payload: { model_provider: string } }).payload;
   expect(payload.model_provider).toBe("openai");
@@ -537,7 +544,7 @@ test("resume on a home without the thread seeds one session_meta line under the 
   await launch.seed(home);
   await launch.resume({
     home,
-    osHome: dir,
+    userHome: dir,
     workspace: dir,
     sessionId: SESSION,
     text: "Hello.",
@@ -545,7 +552,7 @@ test("resume on a home without the thread seeds one session_meta line under the 
   });
   await launch.resume({
     home,
-    osHome: dir,
+    userHome: dir,
     workspace: dir,
     sessionId: SESSION,
     text: "Again.",
@@ -582,7 +589,7 @@ test("compact is one more resumed turn, and a non-zero exit surfaces with the bi
   await launch.seed(home);
   await launch.compact({
     home,
-    osHome: dir,
+    userHome: dir,
     workspace: dir,
     sessionId: SESSION,
     binary: { path: fakeCodex(dir), version: "9.9.9" },
@@ -593,7 +600,7 @@ test("compact is one more resumed turn, and a non-zero exit surfaces with the bi
   await expect(
     launch.resume({
       home,
-      osHome: dir,
+      userHome: dir,
       workspace: dir,
       sessionId: SESSION,
       text: "x",

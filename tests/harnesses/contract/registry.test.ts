@@ -346,7 +346,7 @@ test("the control for none yet: a session the example wrote reads back and names
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-written-"));
   const target = {
     home: join(root.path, "home"),
-    osHome: join(root.path, "home"),
+    userHome: join(root.path, "home"),
     workspace: join(root.path, "workspace"),
     tree: join(root.path, "workspace"),
   };

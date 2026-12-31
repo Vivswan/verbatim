@@ -26,7 +26,7 @@ test("an unwritten session reads as none yet with no files; once written it read
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-identity-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -59,7 +59,7 @@ test("pick names the written session's id and refuses an empty home", async () =
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-identity-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };

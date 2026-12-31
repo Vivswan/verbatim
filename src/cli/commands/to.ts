@@ -15,8 +15,8 @@ import {
   action,
   dropUnsupportedOption,
   type FlagsOf,
+  fenceOption,
   harnessArgument,
-  isolateOption,
   notice,
   report,
 } from "../app/util.ts";
@@ -43,7 +43,7 @@ function line() {
       "the session's cwd when the trajectory records none (default: the process's); a recorded cwd is kept",
     )
     .addOption(dropUnsupportedOption("the store"))
-    .addOption(isolateOption("the profile built on first use"));
+    .addOption(fenceOption("the profile built on first use"));
 }
 
 // The harness settles inside the action, after commander has read the whole line, so a wrong flag is named before
@@ -60,7 +60,7 @@ async function runTo(
     home: flags.home,
     workspace: flags.workspace,
     dropUnsupported: flags.dropUnsupported === true,
-    isolate: flags.isolate,
+    fence: flags.fence,
     notice,
   });
 

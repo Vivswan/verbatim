@@ -18,9 +18,9 @@ import type { FenceChoice, NetworkCheck } from "../fence/select/records.ts";
 export type SlotReading = { readonly values: SlotValues } | { readonly refusal: string };
 
 /**
- * Where the sandbox lays the harness home: `default` is the plug-in's place under the OS home, as the harness has it
+ * Where the sandbox lays the harness home: `default` is the plug-in's place under the user home, as the harness has it
  * when nothing names its home; `apart` is a directory of its own, for a placement whose harness home the caller
- * named, so a file laid under the OS home's default tree never reaches it.
+ * named, so a file laid under the user home's default tree never reaches it.
  */
 export type HomeLayout = "default" | "apart";
 
@@ -88,7 +88,7 @@ export interface SandboxPaths extends Placement {
   /** The canonical mkdtemp root the homes, the tree, and the temp directory are under. */
   readonly root: string;
 
-  /** The OS home's `.config`, which `XDG_CONFIG_HOME` names inside the fence. */
+  /** The user home's `.config`, which `XDG_CONFIG_HOME` names inside the fence. */
   readonly configDir: string;
 
   /** The sandbox's own temp directory, which `TMPDIR`, `TMP`, `TEMP`, and `BUN_TMPDIR` name inside the fence, so what the harness makes there goes with the root. */

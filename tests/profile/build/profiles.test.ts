@@ -1,19 +1,12 @@
-// prefetch writes a profile ahead of its first use and builds from the cache's fetched binary when the version is
+// buildProfiles writes a profile ahead of its first use and builds from the cache's fetched binary when the version is
 // not installed: a profile not written, a binary fetched outside the cache's binaries folder or fetched twice, a kept
 // binary or kept evidence missing, or a rebuild that reused the old profile would each go unseen by the commands
 // that read the cache.
 import { expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempDisposableSync,
-  readlinkSync,
-  realpathSync,
-  symlinkSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync } from "node:fs";
 import { readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
@@ -22,10 +15,10 @@ import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.t
 import { read as readExampleSession } from "../../../src/harnesses/example/session/read.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
 import {
-  type PrefetchOptions,
-  type PrefetchOutcome,
-  prefetch,
-} from "../../../src/profile/build/prefetch.ts";
+  type BuildProfilesOptions,
+  buildProfiles,
+  type ProfileBuildOutcome,
+} from "../../../src/profile/build/profiles.ts";
 import {
   binaryDir,
   type CacheRoot,
@@ -39,8 +32,6 @@ import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
 
-// The name a linking plug-in gives the relative link beside its launcher.
-const LINK = "link";
 // The two strings of the overlap test, and how long the first string's build polls for the second string's
 // profile: far over any sandbox under load, so the poll giving up reads as the strings building one after another,
 // never as load.
@@ -48,7 +39,10 @@ const FIRST_STRING = "first-model";
 const SECOND_STRING = "second-model";
 const OVERLAP_HOLD_MS = 120_000;
 
-function options(root: CacheRoot, overrides: Partial<PrefetchOptions> = {}): PrefetchOptions {
+function options(
+  root: CacheRoot,
+  overrides: Partial<BuildProfilesOptions> = {},
+): BuildProfilesOptions {
   return {
     root,
     models: [PROBE_MODEL],
@@ -63,7 +57,7 @@ function options(root: CacheRoot, overrides: Partial<PrefetchOptions> = {}): Pre
 test.concurrent(
   "a current stored profile stands until --rebuild, which replaces it with a fresh build",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const installed = await example.launch.binary();
     if (installed === undefined) throw new Error("the example binary is not installed");
@@ -72,9 +66,9 @@ test.concurrent(
     const seeded = exampleProfile({ harness });
     await writeProfile(root, seeded);
 
-    const [kept] = await prefetch(example, { name: "example" }, options(root));
+    const [kept] = await buildProfiles(example, { name: "example" }, options(root));
     const stillSeeded = await readProfile(root, key);
-    const [rebuilt] = await prefetch(
+    const [rebuilt] = await buildProfiles(
       example,
       { name: "example" },
       options(root, { rebuild: true }),
@@ -91,17 +85,17 @@ test.concurrent(
 );
 
 // A stored profile under another probe digest or another rules digest is unproven under the current rules, so a
-// plain prefetch builds it afresh, where one under the current digests stands; nothing else in the unit tier drives
-// prefetch's own reading, so each digest is moved alone.
+// plain build builds it afresh, where one under the current digests stands; nothing else in the unit tier drives
+// the build's own reading, so each digest is moved alone.
 const STALE_DIGESTS: readonly [name: string, overrides: Partial<ProfileFields>][] = [
   ["another probe digest", { probe_digest: "sha256:0" }],
   ["another rules digest", { rules_digest: "sha256:0" }],
 ];
 
 test.concurrent.each(STALE_DIGESTS)(
-  "a stored profile built under %s is replaced by a plain prefetch, and the replacement then stands",
+  "a stored profile built under %s is replaced by a plain build, and the replacement then stands",
   async (_name, overrides) => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const installed = await example.launch.binary();
     if (installed === undefined) throw new Error("the example binary is not installed");
@@ -109,9 +103,9 @@ test.concurrent.each(STALE_DIGESTS)(
     const key = { harness, model: PROBE_MODEL };
     await writeProfile(root, exampleProfile({ harness, ...overrides }));
 
-    const [replaced] = await prefetch(example, { name: "example" }, options(root));
+    const [replaced] = await buildProfiles(example, { name: "example" }, options(root));
     const fresh = await readProfile(root, key);
-    const [kept] = await prefetch(example, { name: "example" }, options(root));
+    const [kept] = await buildProfiles(example, { name: "example" }, options(root));
 
     expect(replaced).toMatchObject({ key, built: true, fetched: undefined });
     expect(fresh.probe_digest).toBe(probeDigest(example, PROBE_MODEL));
@@ -122,7 +116,7 @@ test.concurrent.each(STALE_DIGESTS)(
 );
 
 test.concurrent("latest is settled through the plug-in into a version before the cache is read, and a profile stored under that version is reported without a fetch", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
   const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
   const harness = { name: "example", version: "9.9.7" };
   const fetched: string[] = [];
@@ -140,7 +134,11 @@ test.concurrent("latest is settled through the plug-in into a version before the
   };
   await writeProfile(root, exampleProfile({ harness }));
 
-  const [outcome] = await prefetch(plugin, { name: "example", version: "latest" }, options(root));
+  const [outcome] = await buildProfiles(
+    plugin,
+    { name: "example", version: "latest" },
+    options(root),
+  );
 
   expect(outcome).toMatchObject({ key: { harness, model: PROBE_MODEL }, built: false });
   expect(outcome.path).toBe(profilePath(root, { harness, model: PROBE_MODEL }));
@@ -150,11 +148,15 @@ test.concurrent("latest is settled through the plug-in into a version before the
 test.concurrent(
   "a version that is not installed is fetched for the build into the cache's binaries folder, named in the outcome, where the binary stays once the profile exists",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const folder = binaryDir(root, { name: "example", version: "9.9.9" });
 
-    const [outcome] = await prefetch(example, { name: "example", version: "9.9.9" }, options(root));
+    const [outcome] = await buildProfiles(
+      example,
+      { name: "example", version: "9.9.9" },
+      options(root),
+    );
     const profile = await readProfile(root, outcome.key);
 
     expect(outcome).toMatchObject({ built: true, fetched: folder, kept: undefined });
@@ -166,35 +168,18 @@ test.concurrent(
 );
 
 test.concurrent(
-  "--keep keeps a fetched binary folder with its relative launcher link resolving, replaces the evidence whole each time, and keeps the binary folder when the build ran from it, by its path or through a link",
+  "--keep keeps each build's evidence under the key's kept folder, replaced whole each time, copies no binary, and keeps nothing where the profile stands",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
-    // A plug-in that links its launcher at the folder's top by a relative path, as codex's fetch does, and
-    // remembers the launcher's name.
-    let launcher = "";
-    const linking: Harness = {
-      ...example,
-      launch: {
-        ...example.launch,
-        fetch: async (version, into) => {
-          const binary = await example.launch.fetch(version, into);
-          launcher = basename(binary.path);
-          symlinkSync(launcher, join(into, LINK));
+    const ref = { name: "example", version: "9.9.8" };
 
-          return binary;
-        },
-      },
-    };
-
-    const [outcome] = await prefetch(
-      linking,
-      { name: "example", version: "9.9.8" },
-      options(root, { keep: true }),
-    );
+    const [outcome] = await buildProfiles(example, ref, options(root, { keep: true }));
     const kept = keptDir(root, outcome.key);
     const folder = binaryDir(root, outcome.key.harness);
     expect(outcome).toMatchObject({ built: true, fetched: folder, kept });
+    // The evidence alone: the fetched binary is the cache's one copy, under its binaries folder.
+    expect((await readdir(kept)).sort()).toEqual(["evidence"]);
     expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
     expect(
       existsSync(
@@ -208,52 +193,33 @@ test.concurrent(
         ),
       ),
     ).toBe(true);
-    // The link is copied as the relative path it was, so it resolves inside the kept folder once the fetched
-    // directory is gone; one resolved against that directory would dangle.
-    expect(readlinkSync(join(kept, "binary", LINK))).toBe(launcher);
-    expect(existsSync(join(kept, "binary", LINK))).toBe(true);
 
+    // The profile stands, so keep alone builds nothing and keeps nothing; the first build's evidence stays.
     await writeFile(join(kept, "evidence", "stale"), "");
-    const [again] = await prefetch(
-      linking,
-      { name: "example", version: "9.9.8" },
-      options(root, { keep: true }),
-    );
+    const [standing] = await buildProfiles(example, ref, options(root, { keep: true }));
+    expect(standing).toMatchObject({ built: false, key: outcome.key });
+    expect(existsSync(join(kept, "evidence", "stale"))).toBe(true);
+
+    // Rebuild with keep builds again and replaces the kept folder whole.
+    const [again] = await buildProfiles(example, ref, options(root, { keep: true, rebuild: true }));
     expect(again).toMatchObject({ built: true, fetched: folder, kept });
     expect(existsSync(join(kept, "evidence", "stale"))).toBe(false);
-
-    // The kept binary on PATH is the installed one, found by its own path, through a link outside the kept folder,
-    // or by a relative path (a relative PATH entry): a build that ran from it keeps it, replacing the evidence alone.
-    const link = join(scratch.path, "tools", "example");
-    mkdirSync(join(scratch.path, "tools"));
-    symlinkSync(join(kept, "binary", launcher), link);
-    for (const path of [join(kept, "binary", launcher), link, relative(process.cwd(), link)]) {
-      const onPath: Harness = {
-        ...linking,
-        launch: { ...linking.launch, binary: async () => ({ path, version: "9.9.8" }) },
-      };
-      await writeFile(join(kept, "evidence", "stale"), "");
-      const [fromKept] = await prefetch(
-        onPath,
-        { name: "example", version: "9.9.8" },
-        options(root, { keep: true }),
-      );
-      expect(fromKept).toMatchObject({ built: true, fetched: undefined, kept });
-      expect(existsSync(join(kept, "binary", launcher))).toBe(true);
-      expect(readlinkSync(join(kept, "binary", LINK))).toBe(launcher);
-      expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
-    }
+    expect((await readdir(kept)).sort()).toEqual(["evidence"]);
   },
-  5 * BUILD_CAP,
+  3 * BUILD_CAP,
 );
 
 test.concurrent(
-  "--keep on the installed version builds and keeps the evidence, with the binary left where it is, on an empty cache and over an earlier kept binary folder, which goes",
+  "--keep on the installed version builds and keeps the evidence, with the binary left where it is, on an empty cache; with --rebuild the kept folder is replaced whole, an earlier build's binary folder gone",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
 
-    const [first] = await prefetch(example, { name: "example" }, options(root, { keep: true }));
+    const [first] = await buildProfiles(
+      example,
+      { name: "example" },
+      options(root, { keep: true }),
+    );
     expect(first).toMatchObject({ built: true, fetched: undefined });
     expect(existsSync(join(keptDir(root, first.key), "binary"))).toBe(false);
 
@@ -262,7 +228,11 @@ test.concurrent(
     mkdirSync(earlier, { recursive: true });
     await writeFile(join(earlier, "stale"), "");
 
-    const [outcome] = await prefetch(example, { name: "example" }, options(root, { keep: true }));
+    const [outcome] = await buildProfiles(
+      example,
+      { name: "example" },
+      options(root, { keep: true }),
+    );
     const kept = keptDir(root, outcome.key);
 
     expect(outcome).toMatchObject({ built: true, fetched: undefined, kept });
@@ -273,11 +243,11 @@ test.concurrent(
 );
 
 test("a reference with no version and no installed binary is refused naming the version form", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
   const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
   const uninstalled = { ...example, launch: { ...example.launch, binary: async () => undefined } };
 
-  await expect(prefetch(uninstalled, { name: "example" }, options(root))).rejects.toThrow(
+  await expect(buildProfiles(uninstalled, { name: "example" }, options(root))).rejects.toThrow(
     "no installed example binary; name a version as example@<version>; the verified version is example@1.0.0",
   );
 });
@@ -289,7 +259,7 @@ test("a reference with no version and no installed binary is refused naming the 
 test(
   "a latest reference gives notice of the version it settled to, the verified version named when it is another; a named version gives none",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const lines: string[] = [];
     const noticed = options(root, { notice: (line) => lines.push(line) });
@@ -297,9 +267,9 @@ test(
     await writeProfile(root, exampleProfile({ harness: { name: "example", version: "2.0.0" } }));
     const newer = { ...example, launch: { ...example.launch, latest: async () => "2.0.0" } };
 
-    await prefetch(example, { name: "example", version: "latest" }, noticed);
-    await prefetch(newer, { name: "example", version: "latest" }, noticed);
-    await prefetch(example, { name: "example", version: "2.0.0" }, noticed);
+    await buildProfiles(example, { name: "example", version: "latest" }, noticed);
+    await buildProfiles(newer, { name: "example", version: "latest" }, noticed);
+    await buildProfiles(example, { name: "example", version: "2.0.0" }, noticed);
 
     expect(lines).toEqual([
       "example@latest is 1.0.0, the verified version",
@@ -314,14 +284,14 @@ test(
 test(
   "an outcome carries the profile reported, the stored one where none was built, and the verified version",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const harness = { name: "example", version: "2.0.0" };
     const stored = exampleProfile({ harness }, ["system"]);
     await writeProfile(root, stored);
 
-    const [present] = await prefetch(example, harness, options(root));
-    const [built] = await prefetch(example, harness, options(root, { rebuild: true }));
+    const [present] = await buildProfiles(example, harness, options(root));
+    const [built] = await buildProfiles(example, harness, options(root, { rebuild: true }));
 
     expect(present).toMatchObject({ built: false, verified: "1.0.0" });
     expect(present.profile).toEqual(stored);
@@ -333,9 +303,9 @@ test(
 );
 
 test.concurrent(
-  "several model strings build one profile each from one fetch of the binary, present ones standing, --keep keeps each build's evidence under its own key, and a later prefetch of the version builds from the cached binary without a fetch",
+  "several model strings build one profile each from one fetch of the binary, present ones standing, --keep keeps each build's evidence under its own key, and a later build of the version builds from the cached binary without a fetch",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const harness = { name: "example", version: "9.9.6" };
     const fetched: string[] = [];
@@ -352,7 +322,7 @@ test.concurrent(
     };
     await writeProfile(root, exampleProfile({ harness, model: "present-model" }));
 
-    const outcomes = await prefetch(
+    const outcomes = await buildProfiles(
       plugin,
       { name: "example", version: "9.9.6" },
       options(root, { models: ["present-model", "a-model", "b/model:1[1m]"] }),
@@ -378,10 +348,10 @@ test.concurrent(
       model: "{model}",
     });
 
-    const kept = await prefetch(
+    const kept = await buildProfiles(
       plugin,
       { name: "example", version: "9.9.6" },
-      options(root, { keep: true, models: ["a-model", "b/model:1[1m]"] }),
+      options(root, { keep: true, rebuild: true, models: ["a-model", "b/model:1[1m]"] }),
     );
     expect(fetched).toEqual(["9.9.6"]);
     expect(kept.map((outcome) => outcome.built && outcome.kept)).toEqual([
@@ -404,7 +374,7 @@ test.concurrent(
 test.concurrent(
   "the strings build at once from one fetch, and the outcomes come back and are reported in the strings' order whichever build ended first",
   async () => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
     const harness = { name: "example", version: "9.9.4" };
     const firstProfile = profilePath(root, { harness, model: FIRST_STRING });
@@ -440,7 +410,7 @@ test.concurrent(
       },
     };
 
-    const outcomes = await prefetch(
+    const outcomes = await buildProfiles(
       plugin,
       { name: "example", version: "9.9.4" },
       options(root, {
@@ -461,8 +431,8 @@ test.concurrent(
   2 * BUILD_CAP,
 );
 
-test.concurrent("the stored profile is reported before prefetch rejects with the fetch error message: a stored profile of an uninstalled version comes through each, the missing one's fetch fails, and the rejection is the fetch's own", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+test.concurrent("the stored profile is reported before buildProfiles rejects with the fetch error message: a stored profile of an uninstalled version comes through each, the missing one's fetch fails, and the rejection is the fetch's own", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
   const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
   const harness = { name: "example", version: "9.9.5" };
   await writeProfile(root, exampleProfile({ harness, model: "a-model" }));
@@ -475,10 +445,10 @@ test.concurrent("the stored profile is reported before prefetch rejects with the
       },
     },
   };
-  const seen: PrefetchOutcome[] = [];
+  const seen: ProfileBuildOutcome[] = [];
 
   await expect(
-    prefetch(
+    buildProfiles(
       offline,
       { name: "example", version: "9.9.5" },
       options(root, { models: ["a-model", "b-model"], each: (outcome) => seen.push(outcome) }),
@@ -489,7 +459,7 @@ test.concurrent("the stored profile is reported before prefetch rejects with the
 });
 
 test.concurrent("a named version with its profile stored is reported without a fetch even when the executable on PATH fails its probe; with no version named the probe's failure is the reference's", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
   const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
   const harness = { name: "example", version: "9.9.4" };
   await writeProfile(root, exampleProfile({ harness }));
@@ -506,9 +476,13 @@ test.concurrent("a named version with its profile stored is reported without a f
     },
   };
 
-  const [outcome] = await prefetch(broken, { name: "example", version: "9.9.4" }, options(root));
+  const [outcome] = await buildProfiles(
+    broken,
+    { name: "example", version: "9.9.4" },
+    options(root),
+  );
   expect(outcome).toMatchObject({ key: { harness, model: PROBE_MODEL }, built: false });
-  await expect(prefetch(broken, { name: "example" }, options(root))).rejects.toThrow(
+  await expect(buildProfiles(broken, { name: "example" }, options(root))).rejects.toThrow(
     "example --version printed no version",
   );
 });

@@ -83,7 +83,7 @@ test("a conversation read, written, and read again keeps every ATIF field, recor
 
     const written = await writeTrajectory(document, profile, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -120,7 +120,7 @@ test("a removed action is gone from the written conversation, its result step wi
 
     const written = await writeTrajectory(edited, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -174,7 +174,7 @@ test("a planner whose own record went keeps its result's generator row at the re
 
     const written = await writeTrajectory(recordless, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -215,7 +215,7 @@ test("a header whose start moved keeps every unchanged step's record, its config
 
     const written = await writeTrajectory(restarted, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -252,7 +252,7 @@ test("a reply copied with its record under a placeholder the rows name twice pas
 
     const written = await writeTrajectory(copied, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -282,7 +282,7 @@ test("an action that left no output, error, or times gets no result step; one th
 
     const written = await writeTrajectory(edited, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -317,7 +317,7 @@ test("a trajectory from another harness is written from the exemplars and keeps 
   await withScratch(async (dir) => {
     const written = await writeTrajectory(document, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -429,7 +429,7 @@ test("a trajectory naming its model on agent.model alone writes it on every mode
   await withScratch(async (dir) => {
     const written = await writeTrajectory(document, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -472,7 +472,7 @@ test("a child trajectory listed before the root is refused whole alone, and the 
   await withScratch(async (dir) => {
     const written = await writeTrajectory({ ...document, trajectory: lessChild }, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -530,7 +530,7 @@ test("agent.model is refused whole where the last model step names another model
 
     const lifted = await writeTrajectory({ ...lastNamesAnother, trajectory: lessModel }, profile, {
       home: join(dir, "lifted"),
-      osHome: join(dir, "lifted"),
+      userHome: join(dir, "lifted"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -540,7 +540,7 @@ test("agent.model is refused whole where the last model step names another model
     });
     const kept = await writeTrajectory(earlierNamesItsOwn, profile, {
       home: join(dir, "kept"),
-      osHome: join(dir, "kept"),
+      userHome: join(dir, "kept"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -568,7 +568,7 @@ test("a step whose input the cache covers whole writes no input count, which agy
 
     const written = await writeTrajectory(document, profile, {
       home: join(dir, "home"),
-      osHome: join(dir, "home"),
+      userHome: join(dir, "home"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -597,7 +597,7 @@ test("a document with more than one trajectory refuses every record past the roo
     const home = join(dir, "home");
     const error = await writeTrajectory(document, profile, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }).then(
@@ -629,7 +629,7 @@ test("an extension on the document header and an extension record are refused by
     const home = join(dir, "home");
     const error = await writeTrajectory(document, profile, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }).then(
@@ -646,7 +646,7 @@ test("an extension on the document header and an extension record are refused by
 
     const written = await writeTrajectory(lessRefused(document, "the extension records"), profile, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -661,7 +661,7 @@ test("writing a conversation that already exists in the home refuses", async () 
     const home = join(dir, "home");
     await writeTrajectory(document, profile, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -669,7 +669,7 @@ test("writing a conversation that already exists in the home refuses", async () 
     await expect(
       writeTrajectory(document, profile, {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -692,7 +692,7 @@ test("the tables beside the steps come back from the trajectory's record, row fo
 
     const written = await writeTrajectory(document, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -720,7 +720,7 @@ test("a side row whose blob is no protobuf passes the walk and is written back a
 
     const written = await writeTrajectory(document, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -751,7 +751,7 @@ test("a header unchanged since read keeps its further workspace URIs, its trajec
 
     const written = await writeTrajectory(document, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -789,7 +789,7 @@ async function writtenSteps(steps: Step[]): Promise<Conversation["steps"]> {
     const written = await writeTrajectory(
       { trajectory: document, blobs: new Map() },
       profileFixture(),
-      { home: dir, osHome: dir, workspace: WORKSPACE, tree: WORKSPACE },
+      { home: dir, userHome: dir, workspace: WORKSPACE, tree: WORKSPACE },
     );
 
     return readConversation(written.paths[0] as string).steps;
@@ -887,7 +887,7 @@ test("a rendered checkpoint after a kept one carries the kept one's captured req
 
     const written = await writeTrajectory(carried, profileFixture(), {
       home: join(dir, "home"),
-      osHome: join(dir, "home"),
+      userHome: join(dir, "home"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -930,7 +930,7 @@ test("a rendered checkpoint after a kept one whose body is absent or empty lists
 
       const written = await writeTrajectory(carried, profileFixture(), {
         home: join(dir, "home"),
-        osHome: join(dir, "home"),
+        userHome: join(dir, "home"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -995,7 +995,7 @@ test("a rendered checkpoint's entries carry a kept user record's media, and a ba
 
     const written = await writeTrajectory(compacted, profileFixture(), {
       home: join(dir, "home"),
-      osHome: join(dir, "home"),
+      userHome: join(dir, "home"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1022,7 +1022,7 @@ test("a rendered user step after the first carries the exemplar's user_config as
 
     const written = await writeTrajectory(fresh, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1072,7 +1072,7 @@ test("a kept step's identity keeps the metadata_index agy stamped, under the wri
 
     const written = await writeTrajectory(document, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1097,7 +1097,7 @@ test("a workspace spelled with a trailing separator stores the same URI as one w
     const firstUri = async (name: string, workspace: string): Promise<string | undefined> => {
       const written = await writeTrajectory(document, profile, {
         home: join(dir, name),
-        osHome: join(dir, name),
+        userHome: join(dir, name),
         workspace,
         tree: workspace,
       });
@@ -1176,7 +1176,7 @@ test("a step with any of its times respelled to its own instant is written from 
             });
             const written = await writeTrajectory(edited, profile, {
               home: join(dir, label),
-              osHome: join(dir, label),
+              userHome: join(dir, label),
               workspace: WORKSPACE,
               tree: WORKSPACE,
             });
@@ -1208,7 +1208,7 @@ test("a tool's arguments are the tool's JSON: an extensions key and a plainly sp
 
     const written = await writeTrajectory(edited, profile, {
       home: dir,
-      osHome: dir,
+      userHome: dir,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1288,7 +1288,7 @@ test("a call left unanswered beside a retained copy of its result refuses, as th
     const unanswering = withFirstCall(document, trajectory, unanswered(action));
     const refusal = await writeTrajectory(unanswering, profile, {
       home: join(dir, "a"),
-      osHome: join(dir, "a"),
+      userHome: join(dir, "a"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }).then(
@@ -1301,7 +1301,7 @@ test("a call left unanswered beside a retained copy of its result refuses, as th
     const { reduced } = expectOnePass(unsupportedFields, unanswering.trajectory, "retained copy");
     const written = await writeTrajectory({ ...unanswering, trajectory: reduced }, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1325,7 +1325,7 @@ test("three retained copies of an unanswered call's result go in one pass, since
     const { reduced } = expectOnePass(unsupportedFields, unanswering.trajectory, "three copies");
     const written = await writeTrajectory({ ...unanswering, trajectory: reduced }, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1353,7 +1353,7 @@ test("a call the wire drops frees no copy: an unanswered call with an empty name
     const { reduced } = expectOnePass(unsupportedFields, nameless.trajectory, "nameless call");
     const written = await writeTrajectory({ ...nameless, trajectory: reduced }, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1376,7 +1376,7 @@ test("an output refused whole leaves its call unanswered, so the retained copy g
     const { reduced } = expectOnePass(unsupportedFields, emptied.trajectory, "empty output");
     const written = await writeTrajectory({ ...emptied, trajectory: reduced }, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1445,7 +1445,7 @@ test("tool steps read as steps of their own, each with an unanswered call, write
 
     const written = await writeTrajectory(document, profile, {
       home: join(dir, "a"),
-      osHome: join(dir, "a"),
+      userHome: join(dir, "a"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1506,7 +1506,7 @@ test("a bare result record answers its call: the reader's own output, one copy f
 
     const written = await writeTrajectory(document, profile, {
       home: join(dir, "a"),
-      osHome: join(dir, "a"),
+      userHome: join(dir, "a"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1543,7 +1543,7 @@ test("a bare retained copy whose call gained an empty output goes whole in one p
     const { reduced } = expectOnePass(unsupportedFields, emptied.trajectory, "emptied copy");
     const written = await writeTrajectory({ ...emptied, trajectory: reduced }, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1571,7 +1571,7 @@ test("a full retained copy whose call lost its output is a changed step, the out
     const { reduced } = expectOnePass(unsupportedFields, emptied.trajectory, "changed copy");
     const written = await writeTrajectory({ ...emptied, trajectory: reduced }, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1631,7 +1631,7 @@ test("an orphan tool step with an agent name loses the name alone, and the orpha
     const { reduced } = expectOnePass(unsupportedFields, named.trajectory, "named orphan");
     const written = await writeTrajectory({ ...named, trajectory: reduced }, profile, {
       home: join(dir, "a"),
-      osHome: join(dir, "a"),
+      userHome: join(dir, "a"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1679,7 +1679,7 @@ test("a copy behind a foreign-kind step that goes whole goes in the same pass", 
     const { reduced } = expectOnePass(unsupportedFields, edited.trajectory, "history then copy");
     const written = await writeTrajectory({ ...edited, trajectory: reduced }, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1715,7 +1715,7 @@ test("a tool step read as a step of its own writes back as that one step unchang
 
     const same = await writeTrajectory(document, profile, {
       home: join(dir, "a"),
-      osHome: join(dir, "a"),
+      userHome: join(dir, "a"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1740,7 +1740,7 @@ test("a tool step read as a step of its own writes back as that one step unchang
 
     const changed = await writeTrajectory(edited, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1774,7 +1774,7 @@ test("a zero count, a zero error code, and a code above 32 bits refuse by path i
 
       return writeTrajectory(edited, profile, {
         home: join(dir, home),
-        osHome: join(dir, home),
+        userHome: join(dir, home),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -1819,7 +1819,7 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
 
     const same = await writeTrajectory(document, profile, {
       home: join(dir, "a"),
-      osHome: join(dir, "a"),
+      userHome: join(dir, "a"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1840,7 +1840,7 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
 
     const rejected = writeTrajectory(edited, profile, {
       home: join(dir, "b"),
-      osHome: join(dir, "b"),
+      userHome: join(dir, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1872,7 +1872,7 @@ test("a document with no session id is written under its trajectory id when that
 
     const byTrajectory = await writeTrajectory(withTrajectory(unsessioned), profile, {
       home: join(dir, "by-trajectory"),
-      osHome: join(dir, "by-trajectory"),
+      userHome: join(dir, "by-trajectory"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1886,7 +1886,7 @@ test("a document with no session id is written under its trajectory id when that
       profile,
       {
         home: join(dir, "plain"),
-        osHome: join(dir, "plain"),
+        userHome: join(dir, "plain"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -1899,7 +1899,7 @@ test("a document with no session id is written under its trajectory id when that
       profile,
       {
         home: join(dir, "minted"),
-        osHome: join(dir, "minted"),
+        userHome: join(dir, "minted"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -1914,7 +1914,7 @@ test("a document with no session id is written under its trajectory id when that
       profile,
       {
         home: join(dir, "lone"),
-        osHome: join(dir, "lone"),
+        userHome: join(dir, "lone"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },

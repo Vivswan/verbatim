@@ -24,7 +24,7 @@ const next = await request({
 });
 ```
 
-The library offers one function per command, `request` taking `live: true` for `--live`, with `requestCheck` for `--check` and `requestMap` for `--map` as functions of their own, each taking one options record and returning one result record (`prefetch` one per model string, at least one); the two listings, `harnesses` and `inventory`, take none and `harnesses` returns the list itself, `serializeAtif` streams bytes and `writeAtif` resolves to nothing.
+The library offers one function per command, `request` taking `live: true` for `--live`, with `requestCheck` for `--check` and `requestMap` for `--map` as functions of their own, each taking one options record and returning one result record (`profileBuild` one per model string, at least one); the two listings, `harnesses` and `inventory`, take none and `harnesses` returns the list itself, `serializeAtif` streams bytes and `writeAtif` resolves to nothing.
 
 A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/index.ts` is the whole surface.
 
@@ -52,9 +52,9 @@ The check row sets the home's own content aside: a difference under a wire path 
 | `antigravity` | one conversation database, `<id>.db`, with `brain/<id>/` beside it when given                  | `conversations/<id>.db` and `brain/<id>/` under the store                                                                                                                             |
 | `opencode`    | one database, with its `-wal` and `-shm` sidecars and the `blobs/` folder beside it when there | the store's database path under the data directory                                                                                                                                    |
 
-`request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
+`request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--user-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
 
-`--os-home` and `--workspace` default to new temp directories, so a real home enters a request only when named: `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --os-home ~ --live`.
+`--user-home` and `--workspace` default to new temp directories, so a real home enters a request only when named: `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --user-home ~ --live`.
 
 `to` and `request` refuse by default any field the harness's store cannot carry, naming every such field at once by its path from the root trajectory down (`agent.identifier`, `steps[4].metrics.cost_usd`, `steps[2].extensions["com.example.other"]`, another record whole as `trajectories[1]`): `to` writes no session and `request` builds no request.
 
@@ -126,13 +126,13 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 
 A real one carries the whole system prompt, every tool, and every header as the harness sends them.
 
-`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice).
+`--live` runs the harness binary against the recorder under the fence `--fence` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice).
 
-The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites, slot rules, or derive rules is refused, naming what changed and the rebuilding `prefetch`.
+The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites, slot rules, or derive rules is refused, naming what changed and the rebuilding `profile build`.
 
 A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then takes the first fence passing that placement control too.
 
-Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--isolate none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
+Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--fence none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
 
 `--live --keep-session <dir>` (`keepSession` in the library) copies the session files the harness left in the sandbox home into `<dir>` once the request is captured and before the sandbox goes, laid as the store lays them under a home, so `from --home <dir>` reads the session as the harness left it. The directory is made when absent and refused unless empty. Without `--live` the flag is refused.
 
@@ -188,19 +188,19 @@ The Anthropic Messages API (version 2026-10-21) takes no sampling parameters: a 
 ## How the request is exact
 
 ```text
-verbatim prefetch <harness>    builds the profile once per harness version and model string (--model, else the
-                               probe name): from the installed binary, ahead of time or on the first `to` or
-                               `request` under that string; from a version named, fetched for the build, here alone
-                               and again on first use with the binary installed, when the probe suites, slot rules,
-                               or derive rules changed since the build; without the binary such a profile is refused,
-                               naming what changed, until prefetch rebuilds it
+verbatim profile build <harness>  builds the profile once per harness version and model string (--model, else the
+                                  probe name): from the installed binary, ahead of time or on the first `to` or
+                                  `request` under that string; from a version named, fetched for the build, here alone
+                                  and again on first use with the binary installed, when the probe suites, slot rules,
+                                  or derive rules changed since the build; without the binary such a profile is refused,
+                                  naming what changed, until a profile build rebuilds it
   the harness runs twice in a sandbox, a recorder playing the model
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable
 
-verbatim to                    reads the profile, and one per model string the session's request index records
-verbatim request               derived from the profile; served only where the build's derived request equalled
-                               the live one after the slots and the unstable spans, else it refuses and names the open kinds
-verbatim request --live        the real binary, exact by construction
+verbatim to                       reads the profile, and one per model string the session's request index records
+verbatim request                  derived from the profile; served only where the build's derived request equalled
+                                  the live one after the slots and the unstable spans, else it refuses and names the open kinds
+verbatim request --live           the real binary, exact by construction
 ```
 
 The cache's tree, under `$XDG_CACHE_HOME/verbatim`, else `~/.cache/verbatim`:
@@ -215,7 +215,7 @@ kept/<harness>@<version>/
 binaries/<harness>@<version>/    fetched once, reused by later builds and runs
 ```
 
-A fetch writes into a sibling of its `binaries/` folder and renames it into place, so a failed fetch leaves nothing there and two runs fetching one version at once keep the folder one of them placed. Nothing under `binaries/` is copied into a profile, an artifact, or the package: a profile names its binary's path, and `prefetch --keep` is the one copy, into `kept/`.
+A fetch writes into a sibling of its `binaries/` folder and renames it into place, so a failed fetch leaves nothing there and two runs fetching one version at once keep the folder one of them placed. Nothing under `binaries/` is copied into a profile, an artifact, or the package: a profile names its binary's path, and `profile build --keep` is the one copy, into `kept/`.
 
 ## Harnesses
 
@@ -240,15 +240,15 @@ The body itself is spelled by OpenCode's own request compiler (`@opencode/ai` 2.
 
 GAPS.md records what the builds measured, and each harness's `open` list there holds what stayed open at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
 
-The `version` cell is the version the plug-in is verified at: the one its shapes were measured at, which the end-to-end tier runs (tests/e2e/release/pins.json) and the CLI's refusals and notices name (`the verified version is <name>@<version>`), so a caller never reads GAPS.md for it; the nightly's bump moves it with the pin.
+The `version` cell is the version the plug-in is verified at: the one its shapes were measured at, which the release tier runs (tests/e2e/release/pins.json) and the CLI's refusals and notices name (`the verified version is <name>@<version>`), so a caller never reads GAPS.md for it; the nightly's bump moves it with the pin.
 
-The `request` cell above follows that measurement: the end-to-end tier builds each harness's profiles at its verified version, under the probe name and under each string its `models` cell lists, and fails when the cell says derived is served and any of them is not exact, or the reverse.
+The `request` cell above follows that measurement: the release tier builds each harness's profiles at its verified version, under the probe name and under each string its `models` cell lists, and fails when the cell says derived is served and any of them is not exact, or the reverse.
 
 The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/release/pins.json): for each, the gate requires the derived request's query, headers, and body to equal the live request's on the probe suite, inside the fence, at the verified version.
 
-Any other string builds its own profile on first use where its version is installed (`prefetch --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
+Any other string builds its own profile on first use where its version is installed (`profile build --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
 
-A harness that sends another request shape under one of its own provider identities (Codex under its built-in `openai` provider, which a ChatGPT login runs) gets a profile under that provider too, built on first use for a trajectory whose agent names it (`prefetch --provider` builds it ahead); GAPS names each such provider under its harness.
+A harness that sends another request shape under one of its own provider identities (Codex under its built-in `openai` provider, which a ChatGPT login runs) gets a profile under that provider too, built on first use for a trajectory whose agent names it (`profile build --provider` builds it ahead); GAPS names each such provider under its harness.
 
 A derived request is refused by name too when the trajectory's agent declares a tool the request does not offer (a session whose harness offered more tools than the profile's probe home, a deferred tool it discovered among them): `--live` runs the binary with its own tool list, and each harness's `declared-tools` row in GAPS.md says where its store carries the declaration.
 

@@ -31,7 +31,7 @@ test("the two suite members place different files, so the blocks built from them
 
   const placement = {
     home: "/home/example/.codex",
-    osHome: "/home/example",
+    userHome: "/home/example",
     workspace: "/home/example/project",
     tree: "/home/example/project",
   };

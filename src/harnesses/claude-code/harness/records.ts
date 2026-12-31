@@ -32,7 +32,7 @@ export const INLINE_TOOLS_MEMBER = "inline-tools";
 /** The variable the harness reads its config directory from; sessions live under it. */
 export const CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR";
 
-/** The config directory under the OS home when the variable is not set. */
+/** The config directory under the user home when the variable is not set. */
 export const DEFAULT_CONFIG_DIR = ".claude";
 
 /** The config file whose `userID` is the request's `device_id`. */
@@ -450,18 +450,18 @@ export interface TrajectoryRecord {
   readonly meta?: SubagentMeta;
 }
 
-/** The config directory the binary uses under an OS home when nothing names one. */
-export function homeUnder(osHome: string): string {
-  return join(osHome, DEFAULT_CONFIG_DIR);
+/** The config directory the binary uses under a user home when nothing names one. */
+export function homeUnder(userHome: string): string {
+  return join(userHome, DEFAULT_CONFIG_DIR);
 }
 
 /**
- * Where the config file sits: beside the default config directory, under the OS home, or inside a config directory
+ * Where the config file sits: beside the default config directory, under the user home, or inside a config directory
  * the variable names, as measured with HOME apart.
  */
 export function configFileOf(placement: Placement): HomePath {
   return isDefaultLayout(placement, homeUnder)
-    ? { root: "osHome", path: CONFIG_FILE }
+    ? { root: "userHome", path: CONFIG_FILE }
     : { root: "home", path: CONFIG_FILE };
 }
 

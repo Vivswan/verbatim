@@ -87,9 +87,9 @@ async function fetch(version: string, into: string): Promise<Binary> {
   return { path, version };
 }
 
-// The example keeps its sessions under a home shaped like the OS home, so that is where it lives by default.
-function homeUnder(osHome: string): string {
-  return osHome;
+// The example keeps its sessions under a home shaped like the user home, so that is where it lives by default.
+function homeUnder(userHome: string): string {
+  return userHome;
 }
 
 async function seed(): Promise<void> {}

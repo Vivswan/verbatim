@@ -24,8 +24,8 @@ function registered(main: string, name: string, checkout: string): string {
 test("the lookup keys are the cwd and the trust root: the checkout for a repository, the main repository for a linked worktree, the cwd alone outside any, a .git directory without HEAD passed over", async () => {
   await withPlacement({}, (laid) => {
     const here = (tree: string): Placement => ({ ...laid, tree, workspace: tree });
-    const worktree = join(laid.osHome, "wt");
-    const main = layRepositories(laid.osHome, worktree);
+    const worktree = join(laid.userHome, "wt");
+    const main = layRepositories(laid.userHome, worktree);
     const nested = join(main, "src");
     mkdirSync(nested);
 
@@ -42,7 +42,7 @@ test("the lookup keys are the cwd and the trust root: the checkout for a reposit
     // A worktree whose gitdir names another checkout is nobody's main repository.
     writeFileSync(
       join(main, ".git", "worktrees", "wt", "gitdir"),
-      `${join(laid.osHome, "other", ".git")}\n`,
+      `${join(laid.userHome, "other", ".git")}\n`,
     );
     expect(trustLookup(here(worktree))).toEqual([worktree]);
   });
@@ -55,9 +55,9 @@ test("the lookup keys are the cwd and the trust root: the checkout for a reposit
 test("a .git file without the gitdir: prefix and a gitdir that is a link each resolve to no root where the same layout otherwise does; a .git directory reached through a link is a root", async () => {
   await withPlacement({}, (laid) => {
     const here = (tree: string): Placement => ({ ...laid, tree, workspace: tree });
-    const main = layRepositories(laid.osHome, join(laid.osHome, "wt"));
+    const main = layRepositories(laid.userHome, join(laid.userHome, "wt"));
 
-    const bare = join(laid.osHome, "bare");
+    const bare = join(laid.userHome, "bare");
     const bareDir = registered(main, "bare", bare);
     writeFileSync(join(bare, ".git"), `gitdir: ${bareDir}\n`);
     expect(trustLookup(here(bare))).toEqual([bare, main]);
@@ -68,21 +68,21 @@ test("a .git file without the gitdir: prefix and a gitdir that is a link each re
     const nested = join(main, "src");
     mkdirSync(nested);
     expect(trustLookup(here(nested))).toEqual([nested, main]);
-    const linked = join(laid.osHome, "linked");
+    const linked = join(laid.userHome, "linked");
     const linkedNested = join(linked, "src");
     mkdirSync(linkedNested, { recursive: true });
     symlinkSync(join(main, ".git"), join(linked, ".git"));
     expect(trustLookup(here(linkedNested))).toEqual([linkedNested, linked]);
     // A `.git` file reached through a link is none.
-    const fileLinked = join(laid.osHome, "file-linked");
+    const fileLinked = join(laid.userHome, "file-linked");
     const fileDir = registered(main, "file-linked", fileLinked);
-    writeFileSync(join(laid.osHome, "pointer"), `gitdir: ${fileDir}\n`);
-    symlinkSync(join(laid.osHome, "pointer"), join(fileLinked, ".git"));
+    writeFileSync(join(laid.userHome, "pointer"), `gitdir: ${fileDir}\n`);
+    symlinkSync(join(laid.userHome, "pointer"), join(fileLinked, ".git"));
     expect(trustLookup(here(fileLinked))).toEqual([fileLinked]);
 
-    const via = join(laid.osHome, "via");
+    const via = join(laid.userHome, "via");
     const viaDir = registered(main, "via", via);
-    const viaLink = join(laid.osHome, "via-link");
+    const viaLink = join(laid.userHome, "via-link");
     symlinkSync(viaDir, viaLink);
     writeFileSync(join(via, ".git"), `gitdir: ${viaDir}\n`);
     expect(trustLookup(here(via))).toEqual([via, main]);
@@ -96,8 +96,8 @@ test("a .git file without the gitdir: prefix and a gitdir that is a link each re
 // the harness names them, a relative target walking from the claimed file.
 test("in a laid tree the root is found within the tree and named under the workspace, a worktree's registration and a relative gitdir read in the harness's coordinates", async () => {
   await withPlacement({}, (laid) => {
-    const worktree = join(laid.osHome, "wt");
-    const main = layRepositories(laid.osHome, worktree);
+    const worktree = join(laid.userHome, "wt");
+    const main = layRepositories(laid.userHome, worktree);
     const nested = join(main, "src");
     mkdirSync(nested);
 
@@ -115,7 +115,7 @@ test("in a laid tree the root is found within the tree and named under the works
     expect(trustLookup({ ...laid, tree: worktree, workspace: worktree })).toEqual([worktree]);
     // A relative gitdir target walks from the claimed `.git`: on this host it reaches the main repository beside
     // the worktree; in a laid tree the claimed sibling is not laid, never the tree's host sibling.
-    const relative = join(laid.osHome, "rel");
+    const relative = join(laid.userHome, "rel");
     registered(main, "rel", relative);
     writeFileSync(join(relative, ".git"), "gitdir: ../main/.git/worktrees/rel\n");
     expect(trustLookup({ ...laid, tree: relative, workspace: relative })).toEqual([relative, main]);

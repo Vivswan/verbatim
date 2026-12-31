@@ -1,7 +1,7 @@
 # Runs the nightly CI, as the starter written once by the fleet's repo-platform and never overwritten by a
 # later sync.
 #
-# The checks job runs the end-to-end tier at each harness's newest release with the provider check, the release-gate
+# The checks job runs the release tier at each harness's newest release with the provider check, the release-gate
 # job runs it at the pinned versions (docs/all-green.md, "The release-gate hook"), and the pins job moves the pins, each
 # plug-in's verified version with its own, every harness was green at into one pull request. The report job files one
 # label-deduplicated tracking issue on a
@@ -91,7 +91,7 @@ jobs:
           commit-message: "feat(harnesses): verified at ${{ steps.bump.outputs.moved }}"
           title: "feat(harnesses): verified at ${{ steps.bump.outputs.moved }}"
           body: |
-            The nightly's end-to-end tier was green for each harness below at this version, so its five places move: ${{ steps.bump.outputs.moved }}.
+            The nightly's release tier was green for each harness below at this version, so its five places move: ${{ steps.bump.outputs.moved }}.
 
             - its pin in tests/e2e/release/pins.json
             - the version its plug-in is verified at (verified-version.json)

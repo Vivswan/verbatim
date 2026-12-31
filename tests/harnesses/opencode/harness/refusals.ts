@@ -149,7 +149,7 @@ export function endedDocument(between: readonly Step[]): AtifTrajectory {
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
   return write(document, PROFILE, {
     home,
-    osHome: home,
+    userHome: home,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   }).then(

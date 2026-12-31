@@ -30,8 +30,9 @@ const TESTS = join(REPO_ROOT, "tests");
 // The most names a folder lists before a reader stops taking it in at one look.
 const CAP = 8;
 
-// The folders of tests/ that mirror no source by design: helpers, fixtures, the lint and script tests, the e2e tier,
-// and the record-shape census the plug-ins' store tests share, which sits beside the plug-ins it serves.
+// The folders of tests/ that mirror no source by design: helpers, fixtures, the lint and script tests, the release
+// tier's e2e folder, and the record-shape census the plug-ins' store tests share, which sits beside the plug-ins
+// it serves.
 const OWN_TEST_FOLDERS = ["e2e", "fixtures", "harnesses/census", "helpers", "lint", "scripts"];
 
 // A fixture tree lays out a harness's own home, so its shape is the harness's, not this file's.

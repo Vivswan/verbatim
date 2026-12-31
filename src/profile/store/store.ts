@@ -53,8 +53,8 @@ interface ParsedProfile {
 }
 
 /** The command that creates or rebuilds the profile of a harness version under a model string and a provider. */
-export function prefetchCommand(key: ProfileKey, rebuild = false): string {
-  return `verbatim prefetch ${printProfileKey(key)}${rebuild ? " --rebuild" : ""}`;
+export function buildCommand(key: ProfileKey, rebuild = false): string {
+  return `verbatim profile build ${printProfileKey(key)}${rebuild ? " --rebuild" : ""}`;
 }
 
 /** A key as a refusal names it: the version, the model string, and the provider where the key has one. */
@@ -70,7 +70,7 @@ export class MissingProfileError extends Error {
   readonly path: string;
 
   constructor(key: ProfileKey, path: string) {
-    super(`no profile for ${describeKey(key)} at ${path}; run \`${prefetchCommand(key)}\``);
+    super(`no profile for ${describeKey(key)} at ${path}; run \`${buildCommand(key)}\``);
     this.name = "MissingProfileError";
     this.key = key;
     this.path = path;
@@ -85,7 +85,7 @@ export class StaleProfileError extends Error {
 
   constructor(key: ProfileKey, path: string, changed: ChangedDigests) {
     super(
-      `${changedClause(changed)} since the profile for ${describeKey(key)} at ${path} was built; run \`${prefetchCommand(key, true)}\``,
+      `${changedClause(changed)} since the profile for ${describeKey(key)} at ${path} was built; run \`${buildCommand(key, true)}\``,
     );
     this.name = "StaleProfileError";
     this.key = key;
@@ -95,7 +95,7 @@ export class StaleProfileError extends Error {
 }
 
 function refusal(path: string, key: ProfileKey, why: string): Error {
-  return new Error(`${path} ${why}; run \`${prefetchCommand(key, true)}\``);
+  return new Error(`${path} ${why}; run \`${buildCommand(key, true)}\``);
 }
 
 // Spans lie inside the text, in order, without overlap: what a JSON Schema cannot say of them.
@@ -342,7 +342,7 @@ export async function storedProfiles(root: CacheRoot, name: string): Promise<Pro
   );
 }
 
-/** The keys of one harness `prefetch --keep` left a binary and evidence for, sorted by version and model. */
+/** The keys of one harness `profile build --keep` left a binary and evidence for, sorted by version and model. */
 export async function keptProfiles(root: CacheRoot, name: string): Promise<ProfileKey[]> {
   return keysUnder(dirname(dirname(keptDir(root, ANY_KEY))), name, "", (entry) =>
     entry.isDirectory(),

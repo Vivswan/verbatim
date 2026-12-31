@@ -124,8 +124,8 @@ export const {
 // binary keeps it then, beside the config directory under HOME.
 function homeVariables(placement: Roots): Record<string, string> {
   return isDefaultLayout(placement, homeUnder)
-    ? { HOME: placement.osHome }
-    : { HOME: placement.osHome, [CONFIG_DIR_VARIABLE]: placement.home };
+    ? { HOME: placement.userHome }
+    : { HOME: placement.userHome, [CONFIG_DIR_VARIABLE]: placement.home };
 }
 
 /**

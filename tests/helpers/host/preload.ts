@@ -29,9 +29,9 @@ afterEach(() => {
 });
 
 const tier = process.env.VERBATIM_TEST_TIER;
-if (tier !== "unit" && tier !== "e2e") {
+if (tier !== "unit" && tier !== "release") {
   throw new Error(
-    `the test launcher must name the tier as unit or e2e; it is ${JSON.stringify(tier)}`,
+    `the test launcher must name the tier as unit or release; it is ${JSON.stringify(tier)}`,
   );
 }
 

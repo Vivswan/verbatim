@@ -15,8 +15,8 @@ import { verbatim, verbatimWith } from "./run.ts";
  */
 export function fixture(env: Readonly<Record<string, string>> = {}): Promise<SuiteFixture> {
   return suiteFixture("verbatim-cli-", async () => {
-    const built = await verbatimWith(env, "prefetch", "example");
-    if (built.code !== 0) throw new Error(`prefetch failed: ${built.stderr}`);
+    const built = await verbatimWith(env, "profile", "build", "example");
+    if (built.code !== 0) throw new Error(`profile build failed: ${built.stderr}`);
   });
 }
 

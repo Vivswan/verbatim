@@ -7,7 +7,7 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { prefetch } from "../../../src/api/index.ts";
+import { profileBuild } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
@@ -187,7 +187,7 @@ export async function suiteFixture(
 /** The suite fixture with the example's profile built through the library, a no-op once an earlier file built it. */
 export function builtExample(): Promise<SuiteFixture> {
   return suiteFixture("verbatim-api-", async () => {
-    await prefetch({ harness: { name: "example" } });
+    await profileBuild({ harness: { name: "example" } });
   });
 }
 

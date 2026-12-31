@@ -110,10 +110,10 @@ export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
  * caller fixes. `atif` is the trajectory as an ATIF file's path, or as the document `from` gives, read as a file
  * written from it would be.
  *
- * `home` is the harness's own home, `osHome` the HOME it reads its `~/...` paths by, and `workspace` where the
+ * `home` is the harness's own home, `userHome` the HOME it reads its `~/...` paths by, and `workspace` where the
  * workspace's files come from, the session's cwd being the trajectory's recorded one, else that directory: each
- * as the kernel resolves it when named (resolvedDirectory); absent, `osHome` and `workspace` are empty temp
- * directories and `home` sits where the plug-in lays it under `osHome`.
+ * as the kernel resolves it when named (resolvedDirectory); absent, `userHome` and `workspace` are empty temp
+ * directories and `home` sits where the plug-in lays it under `userHome`.
  *
  * `model` defaults to the trajectory's. `dropUnsupported` drops the fields the harness's store cannot carry, as
  * `to` does; without it such a field is refused by path.
@@ -123,11 +123,11 @@ export interface RequestInputs {
   readonly atif: string | SessionDocument;
   readonly turn: Turn;
   readonly home?: string;
-  readonly osHome?: string;
+  readonly userHome?: string;
   readonly workspace?: string;
   readonly model?: string;
   readonly dropUnsupported?: boolean;
-  readonly isolate?: FenceChoice;
+  readonly fence?: FenceChoice;
   readonly notice?: Notice;
 }
 
@@ -216,7 +216,7 @@ interface Settings {
   readonly model: string;
   readonly date: string;
   readonly home: string | undefined;
-  readonly osHome: string | undefined;
+  readonly userHome: string | undefined;
   readonly workspace: string | undefined;
   readonly drop: boolean;
   readonly keep: string | undefined;
@@ -362,7 +362,7 @@ async function settingsOf(
   // The roots the caller named are settled after the document and before the profile, and held as the kernel
   // resolves them, so what is laid, judged, and copied lands in the directory checked.
   const home = resolvedRoot(options.home, "harness home");
-  const osHome = resolvedRoot(options.osHome, "OS home");
+  const userHome = resolvedRoot(options.userHome, "user home");
   const workspace = resolvedRoot(options.workspace, "workspace");
 
   return {
@@ -371,7 +371,7 @@ async function settingsOf(
     model,
     date: day,
     home,
-    osHome,
+    userHome,
     workspace,
     drop: options.dropUnsupported === true,
     keep,
@@ -425,13 +425,13 @@ async function prepare(
   const notice = options.notice ?? SILENT;
   const resolved = options.harness;
   const plugin = pluginOf(resolved);
-  const fence = options.isolate ?? "auto";
+  const fence = options.fence ?? "auto";
   const given = await settingsOf(options, date, keep);
   await using stack = new AsyncDisposableStack();
   const placement = stack.use(
     await placementOf(
       plugin,
-      { home: given.home, osHome: given.osHome, workspace: given.workspace },
+      { home: given.home, userHome: given.userHome, workspace: given.workspace },
       claimOf(given),
     ),
   );
@@ -681,8 +681,8 @@ async function keepSessionFiles(
 // plug-in reads), the session written into the sandbox's home as `to` writes it, one turn taken, the first scripted
 // call kept, and the session files kept where the caller asked, once the call is in hand and before the sandbox
 // goes. The sandbox goes on the caller's stack, so a comparison that follows reads the placement the turn ran
-// in. A harness home the caller named apart from its default place is laid apart from the OS home, as
-// the caller has it, so a file under the OS home's default tree never lands on one of its files. A cwd the
+// in. A harness home the caller named apart from its default place is laid apart from the user home, as
+// the caller has it, so a file under the user home's default tree never lands on one of its files. A cwd the
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
   const { resolved, plugin, settings, fence, notice, profile, placement: given } = run;

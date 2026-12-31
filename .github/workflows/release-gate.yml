@@ -1,4 +1,4 @@
-# Runs this repository's release acceptance tier: the end-to-end tests, each harness tests/e2e/release/pins.json names
+# Runs this repository's release acceptance tier: the release tier's tests, each harness tests/e2e/release/pins.json names
 # proved against its real binary, each other pinned harness's session converted into it (tests/e2e/release/harness.test.ts).
 # The managed ci.yml calls it on the release PR and on a dispatch, where all-green blocks on it; the nightly calls it on
 # the schedule, at the pinned versions and again at latest (docs/all-green.md, "The release-gate hook").
@@ -36,7 +36,7 @@ jobs:
 
   # One job per harness, the subject the test proves; the other pinned harnesses are the sources of its cross
   # member, their binaries fetched beside the subject's. The fence is the container: GitHub's Ubuntu image blocks
-  # unprivileged bubblewrap, docker is on it, and prefetch pulls node:24 itself. The binaries and the profile
+  # unprivileged bubblewrap, docker is on it, and the profile build pulls node:24 itself. The binaries and the profile
   # cache sit under the runner's temp, where the provider step finds them after the test.
   e2e:
     needs: [matrix]
@@ -49,7 +49,7 @@ jobs:
     env:
       HARNESS: ${{ matrix.harness }}
       VERBATIM_E2E_HARNESS: ${{ matrix.harness }}
-      VERBATIM_E2E_ISOLATE: container
+      VERBATIM_E2E_FENCE: container
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -103,7 +103,7 @@ jobs:
       # failure fails it here and skips it locally, a version the vendor does not serve fails it but for the latest
       # job's source above. The step output the harness test writes is the version it was green at; a harness it
       # failed or skipped writes none.
-      - name: End to end
+      - name: Release tier
         id: e2e
         run: bun run test:e2e
 
@@ -137,7 +137,7 @@ jobs:
           fi
           export PATH="$VERBATIM_E2E_BINARIES/$HARNESS@$PIN:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
           node dist/cli.js request "$HARNESS@$VERSION" --atif tests/fixtures/atif/say-hello.atif.jsonl \
-            --turn "Say hello." --live --as anthropic --model "$MODEL" --isolate container \
+            --turn "Say hello." --live --as anthropic --model "$MODEL" --fence container \
             | jq 'del(.temperature, .top_p, .top_k) | .max_tokens = 1 | .stream = false' > "$RUNNER_TEMP/request.json"
           curl --fail-with-body --silent --show-error https://api.anthropic.com/v1/messages \
             -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2026-10-21" \

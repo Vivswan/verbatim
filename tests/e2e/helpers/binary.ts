@@ -5,7 +5,7 @@
 //
 // A settle or a fetch that fails is one outcome with its cause: the network failed, the vendor does not serve the
 // version, or the plug-in refused; what the plug-in's discovery or the file system throws is thrown. One rule judges
-// the outcome for the gate's subject and its sources alike, and one function registers the test a subject gets.
+// the outcome for the tier's subject and its sources alike, and one function registers the test a subject gets.
 import { test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";

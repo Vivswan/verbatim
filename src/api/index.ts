@@ -1,6 +1,6 @@
 // The library entry, shipped as dist/index.js: the operations the CLI offers and the records they take and give.
 // Each operation takes one options record and returns one result record; the two listings take none, `harnesses`
-// returns the list itself, `prefetch` returns one result per model string (at least one), `serializeAtif` returns
+// returns the list itself, `profileBuild` returns one result per model string (at least one), `serializeAtif` returns
 // a stream of bytes, and `writeAtif` resolves to nothing. The plug-ins, the profile
 // store, the sandbox, and the recorder stay behind this file; a path under those folders is reached from here only
 // through an operation. The values from outside this folder are the operations' own contract: the reference grammar
@@ -96,10 +96,10 @@ export {
 export type { Drift } from "../profile/build/check.ts";
 export type {
   BuiltOutcome,
-  PrefetchOutcome,
-  PrefetchOutcomes,
-  StandingOutcome,
-} from "../profile/build/prefetch.ts";
+  ProfileBuildOutcome,
+  ProfileBuildOutcomes,
+  StoredOutcome,
+} from "../profile/build/profiles.ts";
 export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
@@ -192,11 +192,11 @@ export {
   resolveHarness,
 } from "./harnesses.ts";
 export {
-  type PrefetchOptions,
+  type ProfileBuildOptions,
   type ProfileCheckOptions,
   type ProfileCheckResult,
   type ProfileShowOptions,
-  prefetch,
+  profileBuild,
   profileCheck,
   profileShow,
 } from "./profile.ts";

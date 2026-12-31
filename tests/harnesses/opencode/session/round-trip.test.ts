@@ -82,7 +82,7 @@ test("to(from(s)) writes the fixture rows back byte for byte", async () => {
   const document = await readStore(source);
   const files = await write(document, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -115,7 +115,7 @@ test("a destination holding the recorded project id under another worktree gets 
   });
   const files = await write(document, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -156,7 +156,7 @@ test("a document written to an ATIF file and parsed back, the derived fields the
 
   const files = await write({ trajectory: fromFile, blobs: stored.blobs }, PROFILE, {
     home,
-    osHome: home,
+    userHome: home,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -169,7 +169,7 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
 
   const files = await write(FRESH, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -248,7 +248,7 @@ test("a call no part names takes a part row after the content and reads back wit
     using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-unmarked-"));
     const files = await write(appended(content), PROFILE, {
       home: home.path,
-      osHome: home.path,
+      userHome: home.path,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -277,7 +277,7 @@ test("a failed call keeps the text it produced beside its error", async () => {
   );
   const files = await write(document, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -331,7 +331,7 @@ test("a call with neither output nor error is refused with its marker, and one t
   });
   const files = await write(running, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -384,7 +384,7 @@ test("a call read while its input streamed is written back streaming with that t
 
   const files = await write(streaming(false), PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -429,7 +429,7 @@ test("a row's usage comes back in the shape it had: none for none, a cost withou
 
   const files = await write(document, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -473,7 +473,7 @@ test("a running compaction row is written back running without usage, its keys i
 
   const files = await write(document, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -568,7 +568,7 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
   const document = await readStore(source);
   const files = await write(document, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -806,14 +806,14 @@ test("a session row's and its project row's null columns come back null, and a d
   const document = await readStore(join(root.path, "source"));
   const written = await write(document, profile, {
     home: join(root.path, "target"),
-    osHome: join(root.path, "target"),
+    userHome: join(root.path, "target"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
   expectSameRows(source, written.paths[0] ?? "");
   const files = await write(FRESH, profile, {
     home: join(root.path, "fresh"),
-    osHome: join(root.path, "fresh"),
+    userHome: join(root.path, "fresh"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -932,7 +932,7 @@ test("to(from(s)) of a row whose finish says stop beside its tool parts writes t
 
   const files = await write(document, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -986,7 +986,7 @@ function projectScratch(): ProjectScratch {
 
   return {
     root,
-    at: (directory) => ({ workspace: directory, tree: directory, osHome: root }),
+    at: (directory) => ({ workspace: directory, tree: directory, userHome: root }),
     git,
     repository,
     commit,
@@ -1089,13 +1089,13 @@ test("a document whose id is no ses_ one writes under the same session id in two
   };
   const first = await write(foreign, PROFILE, {
     home: join(root.path, "one"),
-    osHome: join(root.path, "one"),
+    userHome: join(root.path, "one"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
   const second = await write(foreign, PROFILE, {
     home: join(root.path, "two"),
-    osHome: join(root.path, "two"),
+    userHome: join(root.path, "two"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -1128,7 +1128,7 @@ test("a document whose id is no ses_ one writes under the same session id in two
 
   const kept = await write(FRESH, PROFILE, {
     home: join(root.path, "kept"),
-    osHome: join(root.path, "kept"),
+    userHome: join(root.path, "kept"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

@@ -107,13 +107,13 @@ async function resumed(
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-launch-"));
   const dir = scratch.path;
   const home = join(dir, "home");
-  const osHome = join(dir, "os-home");
+  const userHome = join(dir, "user-home");
   const workspace = join(dir, "ws");
   mkdirSync(workspace);
   const binary = { path: fakeOpencode(dir), version: "9.9.9" };
   const env = await launch.env({
     home,
-    osHome,
+    userHome,
     workspace,
     recorderUrl: "http://127.0.0.1:1",
     tempDir: join(dir, "tmp"),
@@ -123,7 +123,7 @@ async function resumed(
   });
   const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as { model: string };
   plant?.(home, config.model);
-  await launch.resume({ home, osHome, workspace, sessionId, text: TEXT, binary });
+  await launch.resume({ home, userHome, workspace, sessionId, text: TEXT, binary });
 
   return {
     args: readFileSync(join(dir, "args.txt"), "utf8").trimEnd().split("\n"),
@@ -233,7 +233,7 @@ function fakeServe(dir: string, origin: string, stopped: string): Binary {
 // binary would bind nothing: by bytes, which a multibyte name crosses while its characters stay under the limit.
 test("env refuses a runtime directory whose socket path would not fit a Unix socket, by its byte count, before it writes the config", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
-  const osHome = join(scratch.path, "os-home");
+  const userHome = join(scratch.path, "user-home");
   const runtimeDir = `/tmp/${"\u00e9".repeat(30)}`;
   const socket = join(runtimeDir, `opencode-pty-${process.geteuid?.() ?? 0}`, "x".repeat(37));
   // The control: under the character count the smaller limit holds, with a ten-digit uid included, so only the bytes
@@ -244,7 +244,7 @@ test("env refuses a runtime directory whose socket path would not fit a Unix soc
   await expect(
     launch.env({
       home: join(scratch.path, "home"),
-      osHome,
+      userHome,
       workspace: join(scratch.path, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
       tempDir: join(scratch.path, "tmp"),
@@ -255,17 +255,17 @@ test("env refuses a runtime directory whose socket path would not fit a Unix soc
   ).rejects.toThrow(
     `leaves the shell daemon's socket path ${Buffer.byteLength(socket)} bytes, past the ${limit} a Unix socket path holds`,
   );
-  expect(existsSync(osHome)).toBe(false);
+  expect(existsSync(userHome)).toBe(false);
 });
 
-test("env writes the config into the OS home's config directory, points the harness at the recorder, names the runtime directory for the daemon's socket, and confines it: the store under the harness home, the rest under the OS home", async () => {
+test("env writes the config into the user home's config directory, points the harness at the recorder, names the runtime directory for the daemon's socket, and confines it: the store under the harness home, the rest under the user home", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
   const root = scratch.path;
   const home = join(root, "home");
-  const osHome = join(root, "os-home");
+  const userHome = join(root, "user-home");
   const env = await launch.env({
     home,
-    osHome,
+    userHome,
     workspace: join(root, "ws"),
     recorderUrl: "http://127.0.0.1:4242",
     tempDir: join(root, "tmp"),
@@ -275,10 +275,10 @@ test("env writes the config into the OS home's config directory, points the harn
   });
   expect(env.XDG_DATA_HOME).toBe(join(home, ".local", "share"));
   for (const key of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG"]) {
-    expect(env[key], key).toStartWith(`${osHome}/`);
+    expect(env[key], key).toStartWith(`${userHome}/`);
   }
 
-  expect(env.HOME).toBe(osHome);
+  expect(env.HOME).toBe(userHome);
   expect(env.OPENCODE_PTY_SOCKET_DIR).toBe("/tmp/vs-example");
   const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
     model: string;
@@ -346,7 +346,7 @@ test("compact starts the server, posts the compaction and then the wait under it
   const workspace = join(dir.path, "ws");
   mkdirSync(workspace);
   const stopped = join(dir.path, "stopped");
-  const input = { home: dir.path, osHome: dir.path, workspace, sessionId: SESSION };
+  const input = { home: dir.path, userHome: dir.path, workspace, sessionId: SESSION };
   const requests: string[] = [];
   const api = Bun.serve({
     hostname: "127.0.0.1",
@@ -399,7 +399,7 @@ test.each([
     const root = scratch.path;
     const env = await launch.env({
       home: join(root, "home"),
-      osHome: join(root, "os-home"),
+      userHome: join(root, "user-home"),
       workspace: join(root, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
       tempDir: join(root, "tmp"),
@@ -426,7 +426,7 @@ test("env refuses a model string the endpoint serves as an embedding, image, or 
     await expect(
       launch.env({
         home: join(root, "home"),
-        osHome: join(root, "os-home"),
+        userHome: join(root, "user-home"),
         workspace: join(root, "ws"),
         recorderUrl: "http://127.0.0.1:4242",
         tempDir: join(root, "tmp"),

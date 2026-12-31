@@ -1,5 +1,5 @@
-// The end-to-end tier: each harness tests/e2e/release/pins.json names, at the version it pins, against its real binary.
-// Under the probe name, prefetch builds the profile inside a fence, and a second build must agree with it (`profile
+// The release tier: each harness tests/e2e/release/pins.json names, at the version it pins, against its real binary.
+// Under the probe name, the profile build runs inside a fence, and a second build must agree with it (`profile
 // check`); `to --drop-unsupported` then `from` round-trips each probe suite trajectory less the fields the store
 // named (the suite is one set for every harness, so a store meets fields it has no home for; suite-fields.test.ts
 // pins which, per harness, each named in GAPS.md), and `to` then `from` a session the harness itself wrote;
@@ -15,27 +15,21 @@
 // source's alike. The reason goes to the summary, and to the log: a source's and a skip's on stderr, a failing
 // subject's through bun's own failure output.
 //
-// Five variables shape a run, each read once below; what a run makes otherwise lives under the launcher's scratch
-// HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts refuses any other HOME):
-//   CI                      "true" on a hosted runner, as GitHub sets it; an offline binary then fails, never skips
-//   VERBATIM_E2E_HARNESS    the one pinned harness this run is the subject of (CI's job per harness); absent, every pin
-//   VERBATIM_E2E_ISOLATE    the fence the build runs under; auto when absent, container on a hosted runner
-//   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
-//   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
+// The five variables that shape a run are read once in tests/e2e/helpers/tier.ts; what a run makes otherwise lives
+// under the launcher's scratch HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts
+// refuses any other HOME).
 
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { createCommand } from "commander";
+import { join } from "node:path";
 import { difference } from "es-toolkit";
 import { sessionOf } from "../../../src/api/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { EXIT_USAGE } from "../../../src/cli/app/records.ts";
-import { isolateOption } from "../../../src/cli/app/util.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
   type Binary,
@@ -64,7 +58,6 @@ import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
-import { verbatimWith } from "../../cli/app/run.ts";
 import { droppedPaths } from "../../helpers/atif/dropped.ts";
 import {
   conversionDefects,
@@ -77,7 +70,7 @@ import { NORMALIZED_ORIGIN, rewrittenRepository } from "../../helpers/host/git.t
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
 import { gapKindVerdicts, settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
 import { gapsPage, ownFieldsOf, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
-import { type Pin, pinsOf } from "../../helpers/repo/pins.ts";
+import type { Pin } from "../../helpers/repo/pins.ts";
 import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, type Unfetched, unfetchedTest } from "../helpers/binary.ts";
 import {
@@ -99,27 +92,18 @@ import {
 } from "../helpers/report.ts";
 import {
   type Built,
+  builtProfile,
   type Command,
   checkVerdict,
   neutralRequest,
-  prefetchedProfile,
   type Run,
   refusal,
   undroppedSuite,
+  verbatimIn,
 } from "../helpers/request.ts";
+import { BINARIES, CACHE, CI, PINS, SCRATCH, SUBJECT, tierFence } from "../helpers/tier.ts";
 
-const PINS_FILE = join(import.meta.dir, "pins.json");
-const CI = process.env.CI === "true";
-const SUBJECT = process.env.VERBATIM_E2E_HARNESS;
-// The fence the build runs under, read as the CLI's own --isolate reads it, so a wrong name is refused here, before
-// any binary is found or fetched, where the CLI's own refusal would come after both.
-const ISOLATE = createCommand()
-  .exitOverride()
-  .addOption(isolateOption("the build").env("VERBATIM_E2E_ISOLATE"))
-  .parse([], { from: "user" })
-  .opts().isolate;
-const HOME = process.env.HOME ?? "";
-const SCRATCH = join(HOME, "e2e");
+const FENCE = await tierFence();
 const HARNESS_TIMEOUT_MS = scaled(30 * 60 * 1000);
 const SESSION_TURN = { type: "user", text: "Say hello." } as const;
 // The header a harness's request carries its repository's origin in, as the digest its own rule makes of the
@@ -179,12 +163,6 @@ interface ProbeOutcome {
   readonly carried: Carried[];
 }
 
-function givenDir(variable: string): string | undefined {
-  const value = process.env[variable];
-
-  return value === undefined || value === "" ? undefined : resolve(value);
-}
-
 async function subjectsOf(pins: readonly Pin[], binaries: string): Promise<Subject[]> {
   const subjects: Subject[] = [];
   for (const pin of pins) {
@@ -217,8 +195,10 @@ async function timed<T>(step: Step, timings: Timing[], run: () => Promise<T>): P
 // `verbatim` in the harness's environment (its binary folder first on PATH, the private cache), each call timed under
 // its own step, or under `step` when one is given (the cross member's calls all under it).
 function timedCli(env: Readonly<Record<string, string>>, timings: Timing[], step?: Step): Run {
+  const run = verbatimIn(env);
+
   return (command, ...flags) =>
-    timed(step ?? stepOf(command, flags), timings, () => verbatimWith(env, command, ...flags));
+    timed(step ?? stepOf(command, flags), timings, () => run(command, ...flags));
 }
 
 /** Runs the commands in order; the first refusal, or nothing when every one exited 0. */
@@ -234,10 +214,10 @@ async function firstRefusal(
   return undefined;
 }
 
-// The profile prefetch builds from the subject's binary under one model string inside the fence ISOLATE names,
+// The profile the build makes from the subject's binary under one model string inside the fence FENCE names,
 // rebuilt even where the cache holds one, since the build is what this tier proves.
 function built(key: ProfileKey, cli: Run, cache: string): Promise<Built> {
-  return prefetchedProfile(cli, key, cache, ISOLATE, true);
+  return builtProfile(cli, key, cache, FENCE, true);
 }
 
 // The profile built once more, under the fence the first build ran in, and compared as `profile check` compares:
@@ -404,7 +384,7 @@ function requestCheck(
   turn: readonly string[],
   fence: Profile["fence"],
 ): Promise<Collected> {
-  return cli("request", ...requestArgs(ref, atif, turn), "--isolate", fence, "--check");
+  return cli("request", ...requestArgs(ref, atif, turn), "--fence", fence, "--check");
 }
 
 // The two GAPS.md checks on a profile: every kind it reports has a row under its harness, and every path it settled
@@ -428,7 +408,7 @@ async function requestModes(
   turn: readonly string[],
 ): Promise<Verdict[]> {
   const flags = requestArgs(ref, file.path, turn);
-  const fenced = [...flags, "--isolate", profile.fence];
+  const fenced = [...flags, "--fence", profile.fence];
   const name = `${file.entry.name} ${turn[0]}`;
   const verdicts: Verdict[] = [];
   if (profile.derived_exact) {
@@ -474,7 +454,7 @@ async function requestRuns(
 }
 
 // The placement rows, on one member's user turn: a workspace inside a repository, which every mode refuses before
-// a profile is acquired or a fence picked; `request --check` with an OS home whose git configuration rewrites the
+// a profile is acquired or a fence picked; `request --check` with an user home whose git configuration rewrites the
 // repository names, exact under the profile's own exactness; and, for a harness whose request carries the origin's
 // digest, `request --live` with that placement, the header pinned to the rewritten origin's digest. A fence binding
 // into an image of its own has no git there (`node:24-slim` ships none), so the two fenced rows are one line saying
@@ -486,16 +466,16 @@ async function placementRuns(
   member: Carried,
   work: string,
 ): Promise<Verdict[]> {
-  const osHome = join(work, "os-home");
+  const userHome = join(work, "user-home");
   const repository = join(work, "repository");
   const inside = join(repository, "packages", "inside");
   mkdirSync(inside, { recursive: true });
   writeFileSync(join(inside, "notes.txt"), "the note\n");
-  rewrittenRepository(osHome, repository, { commit: true });
+  rewrittenRepository(userHome, repository, { commit: true });
   const turn = ["--turn", member.file.entry.turn.text];
   const name = `${member.file.entry.name} ${turn[0]}`;
   const flags = requestArgs(ref, member.file.path, turn);
-  const placed = `${name} with the OS home's insteadOf rewrite and the workspace a repository`;
+  const placed = `${name} with the user home's insteadOf rewrite and the workspace a repository`;
 
   const refused = await cli("request", ...flags, "--workspace", inside);
   const named = `the workspace ${realpathSync(inside)} is inside the repository at ${realpathSync(repository)}`;
@@ -519,11 +499,11 @@ async function placementRuns(
 
   const fenced = [
     ...flags,
-    "--os-home",
-    osHome,
+    "--user-home",
+    userHome,
     "--workspace",
     repository,
-    "--isolate",
+    "--fence",
     profile.fence,
   ];
   const check = await cli("request", ...fenced, "--check");
@@ -700,7 +680,7 @@ async function crossSession(run: CrossRun, source: Ready, work: string): Promise
     SESSION_TURN.text,
     "--model",
     PROBE_MODEL,
-    "--isolate",
+    "--fence",
     profile.fence,
     "--drop-unsupported",
     "--live",
@@ -812,7 +792,10 @@ async function listedModelRun(
   const key = { harness: { name: subject.plugin.name, version: subject.binary.version }, model };
   const build = await built(key, cli, cache);
   const verdicts = [
-    verdict(`prefetch ${printProfileKey(key)} builds the profile inside a fence`, build.failure),
+    verdict(
+      `profile build ${printProfileKey(key)} builds the profile inside a fence`,
+      build.failure,
+    ),
   ];
   const profile = build.profile;
   if (profile === undefined) return { verdicts, profile };
@@ -857,9 +840,6 @@ function hostAdded(before: readonly string[]): string | undefined {
   return added.length === 0 ? undefined : `the host gained ${added.join(", ")}`;
 }
 
-const PINS = pinsOf(readFileSync(PINS_FILE, "utf8"));
-const BINARIES = givenDir("VERBATIM_E2E_BINARIES") ?? join(SCRATCH, "binaries");
-const CACHE = givenDir("VERBATIM_E2E_CACHE") ?? join(HOME, ".cache");
 const SUBJECTS = await subjectsOf(PINS, BINARIES);
 // The subjects this run proves: the one the variable names, else every pin; every other pin is a source of the
 // cross member, its binary resolved all the same.
@@ -881,7 +861,7 @@ for (const subject of RUNS) {
   }
 
   test(
-    `${title}: prefetch under a fence and a second build that agrees, the round trips, request in its three modes on each member, the cross member, its rows in GAPS.md, an exact build with one check under each listed model, the host left as it was`,
+    `${title}: profile build under a fence and a second build that agrees, the round trips, request in its three modes on each member, the cross member, its rows in GAPS.md, an exact build with one check under each listed model, the host left as it was`,
     async () => {
       const timings: Timing[] = [];
       const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
@@ -895,7 +875,9 @@ for (const subject of RUNS) {
         const harness = { name: subject.plugin.name, version: subject.binary.version };
         const build = await built({ harness, model: PROBE_MODEL }, cli, CACHE);
         const ref = printHarnessRef(harness);
-        verdicts.push(verdict(`prefetch ${ref} builds the profile inside a fence`, build.failure));
+        verdicts.push(
+          verdict(`profile build ${ref} builds the profile inside a fence`, build.failure),
+        );
         const profile = build.profile;
         if (profile !== undefined) {
           profiles.push(profile);

@@ -89,7 +89,7 @@ test(
     });
     const thrown = await write(document, PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }).then(
@@ -158,7 +158,7 @@ test(
     await expect(
       write(FRESH, partial, {
         home: home.path,
-        osHome: home.path,
+        userHome: home.path,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -170,7 +170,7 @@ test(
     await expect(
       write(FRESH, partial, {
         home: `${home.path}/`,
-        osHome: `${home.path}/`,
+        userHome: `${home.path}/`,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -183,7 +183,7 @@ test(
     await expect(
       write(FRESH, partial, {
         home: home.path,
-        osHome: home.path,
+        userHome: home.path,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -194,14 +194,14 @@ test(
     // The same document again is refused once the store exists, by the session id it already holds.
     const files = await write(FRESH, PROFILE, {
       home: home.path,
-      osHome: home.path,
+      userHome: home.path,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
     await expect(
       write(FRESH, PROFILE, {
         home: home.path,
-        osHome: home.path,
+        userHome: home.path,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -238,7 +238,7 @@ test("an agent step with no model name anywhere is the writer's own error before
   await expect(
     write(nameless, PROFILE, {
       home: home.path,
-      osHome: home.path,
+      userHome: home.path,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }),
@@ -274,14 +274,14 @@ test(
 
     await write(FRESH, PROFILE, {
       home: home.path,
-      osHome: home.path,
+      userHome: home.path,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
     // A collision is the destination's state: a plain error with its own message, not the document's class.
     const collision = await write(FRESH, PROFILE, {
       home: home.path,
-      osHome: home.path,
+      userHome: home.path,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }).then(
@@ -300,7 +300,7 @@ test(
       PROFILE,
       {
         home: join(home.path, "rootless"),
-        osHome: join(home.path, "rootless"),
+        userHome: join(home.path, "rootless"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -348,7 +348,7 @@ test(
         PROFILE,
         {
           home: join(home.path, `${name}-less`),
-          osHome: join(home.path, `${name}-less`),
+          userHome: join(home.path, `${name}-less`),
           workspace: WORKSPACE,
           tree: WORKSPACE,
         },
@@ -457,7 +457,7 @@ test("a blob that does not hash to its digest is the document's defect, the writ
   await expect(
     write(document, PROFILE, {
       home: home.path,
-      osHome: home.path,
+      userHome: home.path,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }),
@@ -501,7 +501,7 @@ test(
     const dropped = { ...timed, trajectory: withoutFields(timed.trajectory, named) };
     const files = await write(dropped, PROFILE, {
       home: join(root.path, "less"),
-      osHome: join(root.path, "less"),
+      userHome: join(root.path, "less"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -545,7 +545,7 @@ test(
       PROFILE,
       {
         home: join(root.path, "ext"),
-        osHome: join(root.path, "ext"),
+        userHome: join(root.path, "ext"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -562,7 +562,7 @@ test(
     const less = { ...withZero, trajectory: withoutFields(withZero.trajectory, named) };
     const again = await write(less, PROFILE, {
       home: join(root.path, "less"),
-      osHome: join(root.path, "less"),
+      userHome: join(root.path, "less"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -622,7 +622,7 @@ test(
     const less = { ...branded, trajectory: withoutFields(branded.trajectory, named) };
     const files = await write(less, PROFILE, {
       home: join(root.path, "less"),
-      osHome: join(root.path, "less"),
+      userHome: join(root.path, "less"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -666,7 +666,7 @@ test(
       PROFILE,
       {
         home: join(root.path, "inline"),
-        osHome: join(root.path, "inline"),
+        userHome: join(root.path, "inline"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -700,7 +700,7 @@ test(
     }));
     const gone = await write(dropped, PROFILE, {
       home: join(root.path, "gone"),
-      osHome: join(root.path, "gone"),
+      userHome: join(root.path, "gone"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -739,7 +739,7 @@ test(
     const less = { ...broken, trajectory: withoutFields(broken.trajectory, named) };
     await write(less, PROFILE, {
       home: join(root.path, "less"),
-      osHome: join(root.path, "less"),
+      userHome: join(root.path, "less"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -875,7 +875,7 @@ test(
       const less = { ...edited, trajectory: withoutFields(edited.trajectory, named) };
       const files = await write(less, PROFILE, {
         home: join(root.path, `${index}-less`),
-        osHome: join(root.path, `${index}-less`),
+        userHome: join(root.path, `${index}-less`),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -913,7 +913,7 @@ test.each([
     const moved = `${start.slice(0, -2)}${start.at(-2) === "9" ? "0" : "9"}Z`;
     const written = await write(retimed(moved), PROFILE, {
       home: join(root.path, "target"),
-      osHome: join(root.path, "target"),
+      userHome: join(root.path, "target"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -945,7 +945,7 @@ test("a millisecond spelled with ten fraction digits writes the column its digit
   const home = join(root.path, "target");
   const written = await write(edited, PROFILE, {
     home,
-    osHome: home,
+    userHome: home,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -994,7 +994,7 @@ test("a completed response whose only call is refused keeps its stop reason and 
 
   await write({ trajectory: reduced, blobs: new Map() }, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -1039,7 +1039,7 @@ test("an agent-switched entry without its agent takes the record whole, and the 
   const less = join(root.path, "less");
   const files = await write(reduced, PROFILE, {
     home: less,
-    osHome: less,
+    userHome: less,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

@@ -4,15 +4,14 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import manifest from "../../../package.json" with { type: "json" };
-import { labelOf, tree } from "../../../src/cli/app/help.ts";
+import { ancestry, labelOf, tree } from "../../../src/cli/app/help.ts";
 import { program } from "../../../src/cli/app/program.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { nonsenseClaude } from "./nonsense-claude.ts";
 import { verbatim, verbatimWith } from "./run.ts";
 
-const ISOLATE_REFUSED =
-  /option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /;
+const FENCE_REFUSED = /option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /;
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   [
     "a nested leaf command, which parses its own line",
@@ -50,9 +49,9 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
 
 // Three runners, each with a wrong fence beside a harness whose probe would run were the harness looked up first.
 const RUNNERS: readonly [name: string, args: string[]][] = [
-  ["to", ["to", "claude-code", "--atif", "f", "--home", "h", "--isolate", "bad"]],
-  ["request", ["request", "claude-code", "--atif", "f", "--turn", "x", "--isolate", "bad"]],
-  ["profile check", ["profile", "check", "claude-code", "--isolate", "bad"]],
+  ["to", ["to", "claude-code", "--atif", "f", "--home", "h", "--fence", "bad"]],
+  ["request", ["request", "claude-code", "--atif", "f", "--turn", "x", "--fence", "bad"]],
+  ["profile check", ["profile", "check", "claude-code", "--fence", "bad"]],
 ];
 
 test("--version prints `verbatim <package.json version>`, the line the npm-build hook compares", async () => {
@@ -78,7 +77,9 @@ test("a bare branch prints its own help on stderr and exits 2", async () => {
   const [bare, helped] = await Promise.all([verbatim("profile"), verbatim("profile", "--help")]);
 
   expect(helped.code).toBe(0);
-  expect(helped.stdout).toMatch(/^Profile:\n {2}show <harness> .*\n {2}check <harness> /m);
+  expect(helped.stdout).toMatch(
+    /^Profile:\n {2}build \[harness\.\.\.\] (.*\n)+? {2}show <harness> .*\n {2}check <harness> /m,
+  );
   expect(bare).toEqual({ code: 2, stdout: "", stderr: helped.stdout });
 });
 
@@ -89,7 +90,14 @@ test(
     const commands = tree(program()).slice(1);
     const page = await verbatim("--full-help");
     const own = await Promise.all(
-      commands.map((command) => verbatim(...labelOf(command).split(" ").slice(1), "--help")),
+      commands.map((command) =>
+        verbatim(
+          ...ancestry(command)
+            .slice(1)
+            .map((node) => node.name()),
+          "--help",
+        ),
+      ),
     );
     const root = await verbatim("--help");
     let at = 0;
@@ -132,7 +140,7 @@ test("a value starting with a dash that is not a flag of the command is a value"
 // is probed: the planted `claude` leaves no mark. The control runs the same harness with the flags right: the
 // probe runs, leaves its mark, and fails as it should.
 test.each(RUNNERS)(
-  "%s: a wrong --isolate beside a harness whose probe would fail exits 2 naming the flag, and spawns nothing",
+  "%s: a wrong --fence beside a harness whose probe would fail exits 2 naming the flag, and spawns nothing",
   async (_name, args) => {
     using root = tmpdirScope("verbatim-parse-first-");
     const { env: path, marker } = nonsenseClaude(root.path);
@@ -141,16 +149,16 @@ test.each(RUNNERS)(
     const refused = await verbatimWith(env, ...args);
 
     expect(refused.code).toBe(2);
-    expect(refused.stderr).toMatch(ISOLATE_REFUSED);
+    expect(refused.stderr).toMatch(FENCE_REFUSED);
     expect(existsSync(marker)).toBe(false);
 
     const probed = await verbatimWith(
       env,
-      ...args.filter((arg) => arg !== "--isolate" && arg !== "bad"),
+      ...args.filter((arg) => arg !== "--fence" && arg !== "bad"),
     );
 
     expect(probed.code).toBe(2);
-    expect(probed.stderr).not.toMatch(ISOLATE_REFUSED);
+    expect(probed.stderr).not.toMatch(FENCE_REFUSED);
     expect(existsSync(marker)).toBe(true);
   },
   CLI_CAP,

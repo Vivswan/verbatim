@@ -52,7 +52,7 @@ const INPUTS: SlotInputs = {
   workspace: "/tmp/probe/work",
   tree: "/tmp/probe/work",
   home: "/tmp/probe/home",
-  osHome: "/tmp/probe",
+  userHome: "/tmp/probe",
   temp: "/tmp/probe/temp",
   model: "probe-model-7",
   date: "2026-01-02",
@@ -1233,18 +1233,19 @@ test("the shell slot reads SHELL's basename for a plug-in with the shared rule, 
 
 // A review found the git reminder's reading and the slot's apart under an invalid global configuration: both run
 // git with the machine's configuration files at the null device (gitEnvironment), so the home's file cannot fail it.
-test("the git slot answers true under an OS home, or a harness home, whose global configuration is invalid, as the harness's line does", () => {
+test("the git slot answers true under an user home, or a harness home, whose global configuration is invalid, as the harness's line does", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
-  const osHome = join(scratch.path, "home");
-  const home = join(osHome, ".harness");
+  const userHome = join(scratch.path, "home");
+  const home = join(userHome, ".harness");
   const repository = join(scratch.path, "repository");
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(osHome, ".gitconfig"), "[core\n");
+  writeFileSync(join(userHome, ".gitconfig"), "[core\n");
   writeFileSync(join(home, ".gitconfig"), "[core\n");
   execFileSync("git", ["init", "-q", repository], { env: { PATH: process.env.PATH } });
 
   expect(
-    slotValues({ ...INPUTS, tree: repository, home, osHome, env: { PATH: process.env.PATH } }).git,
+    slotValues({ ...INPUTS, tree: repository, home, userHome, env: { PATH: process.env.PATH } })
+      .git,
   ).toBe("true");
 });
 

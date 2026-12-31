@@ -19,17 +19,17 @@ import {
 
 // Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
 // under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
-test("a real placement: the `.agents/skills` root and its skill come from the OS home, not the harness home's decoy; the home's own skills, AGENTS.md, and installation id from the harness home", async () => {
+test("a real placement: the `.agents/skills` root and its skill come from the user home, not the harness home's decoy; the home's own skills, AGENTS.md, and installation id from the harness home", async () => {
   await withPlacement(
     {
-      "os-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
+      "user-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
       "home/.agents/skills/decoy/SKILL.md": "---\nname: decoy\ndescription: Never listed.\n---\n",
       "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
       "home/skills/.system/skill-creator/SKILL.md":
         "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
       "home/AGENTS.md": "# Home\n\nBe brief.\n",
       "home/installation_id": "00000000-0000-4000-8000-0000000000bb",
-      "os-home/AGENTS.md": "# Never read\n",
+      "user-home/AGENTS.md": "# Never read\n",
       "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
     },
     (placement) => {
@@ -43,7 +43,7 @@ test("a real placement: the `.agents/skills` root and its skill come from the OS
           SKILLS_INTRO,
           "### Skill roots",
           `- \`r0\` = \`${placement.home}/skills\``,
-          `- \`r1\` = \`${placement.osHome}/.agents/skills\``,
+          `- \`r1\` = \`${placement.userHome}/.agents/skills\``,
           `- \`r2\` = \`${placement.home}/skills/.system\``,
           `- \`r3\` = \`${placement.workspace}/.agents/skills\``,
           "### Available skills",

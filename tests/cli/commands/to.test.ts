@@ -190,14 +190,14 @@ test(
 // Two faults at once: the line parses whole before the harness settles, and the harness before the profile is read.
 test.each([
   [
-    "a wrong --isolate before an unknown harness",
+    "a wrong --fence before an unknown harness",
     "nope",
-    /^verbatim to: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
+    /^verbatim to: option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
   [
-    "a wrong --isolate before a missing profile",
+    "a wrong --fence before a missing profile",
     "example@9.9.9",
-    /^verbatim to: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
+    /^verbatim to: option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
 ])("two faults at once: %s", async (_name, harness, stderr) => {
   const outcome = await verbatim(
@@ -207,7 +207,7 @@ test.each([
     fx.atif("fresh"),
     "--home",
     join(fx.work, "home-faults"),
-    "--isolate",
+    "--fence",
     "bad",
   );
 

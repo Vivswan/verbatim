@@ -1,6 +1,6 @@
 // An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its
 // GAPS.md row: the word diff hands the build a fragment (the seconds of a clock, the tail of a uuid), a kind with no
-// row fails the end-to-end GAPS check, and a place no grammar holds fails the build naming both runs' slices.
+// row fails the release tier's GAPS check, and a place no grammar holds fails the build naming both runs' slices.
 import { expect, test } from "bun:test";
 import { unstableSpan } from "../../../../src/harnesses/claude-code/harness/unstable.ts";
 import { vary } from "../../../helpers/profile/variation.ts";

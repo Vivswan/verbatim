@@ -17,7 +17,7 @@ import {
 
 const PLACEMENT = {
   home: "/tmp/home/.example",
-  osHome: "/tmp/home",
+  userHome: "/tmp/home",
   workspace: "/tmp/work",
   tree: "/tmp/work",
 };

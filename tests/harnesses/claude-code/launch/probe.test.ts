@@ -22,7 +22,7 @@ import { profile } from "../harness/fixtures.ts";
 
 const PLACEMENT = {
   home: "/tmp/example-home",
-  osHome: "/tmp/example-home",
+  userHome: "/tmp/example-home",
   workspace: "/tmp/example-work",
   tree: "/tmp/example-work",
 };

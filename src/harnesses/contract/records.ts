@@ -90,12 +90,12 @@ export type RecordedProfiles = ReadonlyMap<string, Profile>;
 export type ProfilesUnder = (models: readonly string[]) => Promise<RecordedProfiles>;
 
 /**
- * The three roots a run has: the session's home and workspace, and the OS home the harness reads by `HOME` (its
+ * The three roots a run has: the session's home and workspace, and the user home the harness reads by `HOME` (its
  * `~/...` paths). A harness whose default store hangs from `HOME` has one directory under both names; neither ever
  * stands in for the other.
  */
 export interface Roots extends SessionTarget {
-  readonly osHome: string;
+  readonly userHome: string;
 }
 
 /**
@@ -126,7 +126,7 @@ export function claimedPath(placement: Placement, path: string): string {
   const { tree, workspace } = placement;
   if (!within(tree, path)) return path;
 
-  const homes = [placement.home, placement.osHome];
+  const homes = [placement.home, placement.userHome];
   if (homes.some((home) => home !== tree && within(tree, home) && within(home, path))) return path;
 
   const under = relative(tree, path);
@@ -147,7 +147,7 @@ export function laidPath(placement: Placement, named: string): string {
   const root = trimEnd(workspace, sep) || sep;
   if (!within(root, named)) return named;
 
-  const homes = [placement.home, placement.osHome];
+  const homes = [placement.home, placement.userHome];
   if (homes.some((home) => home !== root && within(root, home) && within(home, named)))
     return named;
 
@@ -157,7 +157,7 @@ export function laidPath(placement: Placement, named: string): string {
 }
 
 /** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which is laid whole. */
-export type HomeRoot = "home" | "osHome";
+export type HomeRoot = "home" | "userHome";
 
 /**
  * A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists.
@@ -221,7 +221,7 @@ export interface SessionFiles {
 }
 
 /**
- * How a harness is started: found or fetched at a version, its home placed under the OS home and seeded, its
+ * How a harness is started: found or fetched at a version, its home placed under the user home and seeded, its
  * environment set, then resumed or compacted. A `latest` reference is settled through `latest` into a version
  * before `fetch` is asked, which takes a version alone. The caller owns `into` and its removal, and `fetch` writes
  * the binary under it. The caller then passes the installed or the fetched binary to `resume` and `compact`.
@@ -236,8 +236,8 @@ export interface Launch {
   /** The binary of `version` fetched under `into`. */
   fetch(version: string, into: string): Promise<Binary>;
 
-  /** The harness home the harness lays out under an OS home when nothing else names one: its own default. */
-  homeUnder(osHome: string): string;
+  /** The harness home the harness lays out under an user home when nothing else names one: its own default. */
+  homeUnder(userHome: string): string;
 
   /** Whatever the harness needs in a home before its first run, fetched before the fence closes. */
   seed(home: string): Promise<void>;
@@ -334,12 +334,12 @@ export interface SessionStore {
   exemplars(files: SessionFiles): Promise<Exemplars>;
 }
 
-/** What a slot rule reads: the workspace the session claims and the tree holding its files, the harness home and the OS home, the model, the day, the budget the harness reports, and the environment the harness starts from. */
+/** What a slot rule reads: the workspace the session claims and the tree holding its files, the harness home and the user home, the model, the day, the budget the harness reports, and the environment the harness starts from. */
 export interface SlotInputs {
   readonly workspace: string;
   readonly tree: string;
   readonly home: string;
-  readonly osHome: string;
+  readonly userHome: string;
 
   /** The temp directory the harness has: the sandbox's own inside the fence, the OS temp directory for a derived request. */
   readonly temp: string;
@@ -486,11 +486,14 @@ export interface Harness {
 }
 
 /**
- * Whether a placement is a default install's: the harness home at the plug-in's own place under the OS home, in any
+ * Whether a placement is a default install's: the harness home at the plug-in's own place under the user home, in any
  * spelling, where the harness runs with nothing naming its home.
  */
-export function isDefaultLayout(placement: Roots, homeUnder: (osHome: string) => string): boolean {
-  return resolve(placement.home) === resolve(homeUnder(placement.osHome));
+export function isDefaultLayout(
+  placement: Roots,
+  homeUnder: (userHome: string) => string,
+): boolean {
+  return resolve(placement.home) === resolve(homeUnder(placement.userHome));
 }
 
 /**

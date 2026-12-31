@@ -1,10 +1,10 @@
 // The writer and the compaction are proven only by the real binary, inside the repository's own sandbox: a
 // conversation verbatim wrote must resume under `agy --conversation <id> -p`, the request agy then sends must carry
 // the written history, the `/compact` turn must send agy's summary instruction, and a fresh id must start a
-// conversation. Without agy on PATH this skips and says so; a fence that cannot be raised fails loudly.
-import { expect, setDefaultTimeout, test } from "bun:test";
+// conversation. The binary is the tier's pinned agy, installed or fetched into the tier's binary folder, and the fence
+// the tier's, settled before the binary runs at all; a binary the tier cannot have skips or fails by its rule.
+import { expect } from "bun:test";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
-import { launch } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import type { Recorded, ScriptedTurn } from "../../../../src/recorder/records.ts";
@@ -17,8 +17,7 @@ import {
   withScratch,
 } from "../../../harnesses/antigravity/harness/shared.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
-
-setDefaultTimeout(scaled(300_000));
+import { tierProof } from "../../helpers/tier.ts";
 
 const MODEL = "example-model";
 const USAGE = {
@@ -40,13 +39,9 @@ function lastRequest(calls: readonly Recorded[]): string[][] {
   );
 }
 
-test("a written conversation resumes and compacts under the installed agy inside the fence, and a fresh id starts", async () => {
-  const binary = await launch.binary();
-  if (binary === undefined) {
-    console.log("skip: agy is not on PATH, so the writer is not proven on this machine");
-    return;
-  }
-
+const NAME =
+  "a written conversation resumes and compacts under the pinned agy inside the fence, and a fresh id starts";
+await tierProof(harness, NAME, scaled(300_000), async ({ fence, binary }) => {
   const profile = profileFixture();
   await using sandbox = await openSandbox({
     harness,
@@ -54,7 +49,7 @@ test("a written conversation resumes and compacts under the installed agy inside
     binary,
     model: MODEL,
     files: () => [],
-    fence: "unshare",
+    fence,
     notice: () => {},
   });
   await withScratch(async (dir) => {

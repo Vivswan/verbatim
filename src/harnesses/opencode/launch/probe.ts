@@ -91,7 +91,7 @@ function sessionSuite(editStep: ModelStep): ProbeSuite {
         text: "# Probe placement\n\nAlways answer in one line.\n",
       },
       {
-        root: "osHome",
+        root: "userHome",
         path: ".config/opencode/AGENTS.md",
         text: "# Probe memory\n\nThe user prefers short answers.\n",
       },
@@ -191,7 +191,7 @@ const OTHER_PLACEMENT: ProbeSuite = {
       text: "# Other placement\n\nPrefer bullet lists.\n",
     },
     {
-      root: "osHome",
+      root: "userHome",
       path: ".config/opencode/AGENTS.md",
       text: "# Other memory\n\nThe user likes detail.\n",
     },

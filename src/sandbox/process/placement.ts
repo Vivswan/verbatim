@@ -1,4 +1,4 @@
-// The placement a request runs in: three roots, the harness home, the OS home the harness reads `~/...` paths by,
+// The placement a request runs in: three roots, the harness home, the user home the harness reads `~/...` paths by,
 // and the workspace, each the caller's when named and a temp directory otherwise, the workspace claiming the path
 // the session claims; what a live run lays from it into the sandbox; and where the sandbox lays the harness home.
 // Under the homes, the plug-in's listed paths alone are read, and what a link under the workspace or a listed path
@@ -21,7 +21,7 @@ import type { HomeLayout, Laid, LaidFile } from "./records.ts";
 
 const ROOT_NAMES: Readonly<Record<PlacementRoot, string>> = {
   home: "harness home",
-  osHome: "OS home",
+  userHome: "user home",
   workspace: "workspace",
 };
 
@@ -211,7 +211,7 @@ function checkRepository(tree: string): void {
 
 /**
  * Where the sandbox lays a caller's harness home: the default layout when it is the plug-in's own place under the
- * caller's OS home, so the binary runs as a default install does, else apart from the OS home's default tree.
+ * caller's user home, so the binary runs as a default install does, else apart from the user home's default tree.
  */
 export function layoutOf(plugin: Plugin, placement: Placement): HomeLayout {
   return isDefaultLayout(placement, plugin.launch.homeUnder) ? "default" : "apart";
@@ -252,10 +252,10 @@ export async function placementLayout(
 
 /**
  * A placement for a request, every root resolved to an absolute path: each root the caller named, read as it is;
- * for the rest, an empty temp OS home or workspace that goes when disposed, and the harness home where the plug-in
- * lays it under the OS home. The tree is the caller's directory or the temp one; the workspace is `claim` as
+ * for the rest, an empty temp user home or workspace that goes when disposed, and the harness home where the plug-in
+ * lays it under the user home. The tree is the caller's directory or the temp one; the workspace is `claim` as
  * spelled when the session claims a path of its own (the trajectory's recorded cwd), else the tree. Only a
- * directory under the temp root is made; the plug-in's default under a caller's OS home is read as it is. The temp
+ * directory under the temp root is made; the plug-in's default under a caller's user home is read as it is. The temp
  * root's removal is registered the moment it exists, so a failure while laying it out leaves nothing.
  *
  * @throws {Error} a directory the caller named is missing or not a directory, or the workspace is inside a repository
@@ -272,7 +272,7 @@ export async function placementOf(
 
   await using stack = new AsyncDisposableStack();
   const scratch =
-    given.osHome === undefined || given.workspace === undefined
+    given.userHome === undefined || given.workspace === undefined
       ? stack.use(tempRoot("verbatim-request-")).path
       : undefined;
   const dirs = await rootsOf(plugin, given, scratch, claim);
@@ -293,13 +293,13 @@ async function rootsOf(
   claim: string | undefined,
 ): Promise<Placement> {
   const under = (name: string): string => join(scratch ?? "", name);
-  const osHome = resolve(given.osHome ?? under("os-home"));
-  const home = resolve(given.home ?? plugin.launch.homeUnder(osHome));
+  const userHome = resolve(given.userHome ?? under("user-home"));
+  const home = resolve(given.home ?? plugin.launch.homeUnder(userHome));
   const workspace = given.workspace ?? under("workspace");
-  for (const dir of [osHome, home, resolve(workspace)]) {
+  for (const dir of [userHome, home, resolve(workspace)]) {
     if (scratch !== undefined && within(scratch, dir)) await mkdir(dir, { recursive: true });
   }
   const tree = await realpath(workspace);
 
-  return { osHome, home, workspace: claim ?? tree, tree };
+  return { userHome, home, workspace: claim ?? tree, tree };
 }

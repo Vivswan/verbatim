@@ -34,9 +34,9 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
   const summary = renderSummary(
     "example@1.0.0",
     [],
-    [{ label: "prefetch example@1.0.0 builds the profile inside a fence", ok: true }],
+    [{ label: "profile build example@1.0.0 builds the profile inside a fence", ok: true }],
     [
-      { step: "prefetch", seconds: 30.94 },
+      { step: "profile build", seconds: 30.94 },
       { step: "to", seconds: 1.04 },
       { step: "to", seconds: 2.5 },
       { step: "cross", seconds: 4.2 },
@@ -46,7 +46,7 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
   expect(summary.markdown.split("\n").filter((line) => line.startsWith("| "))).toEqual([
     "| step | runs | total (s) | slowest (s) |",
     "| --- | ---: | ---: | ---: |",
-    "| prefetch | 1 | 30.9 | 30.9 |",
+    "| profile build | 1 | 30.9 | 30.9 |",
     "| profile check | 0 | 0.0 | - |",
     "| to | 2 | 3.5 | 2.5 |",
     "| from | 0 | 0.0 | - |",
@@ -79,7 +79,7 @@ test("the summary goes whole to the file GitHub names and its measurement lines 
     [],
     [
       {
-        label: "prefetch example@1.0.0 builds the profile",
+        label: "profile build example@1.0.0 builds the profile",
         ok: false,
         detail: "- profile: default",
       },

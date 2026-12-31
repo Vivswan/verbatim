@@ -44,7 +44,7 @@ const TURN = { type: "user", text: "continue" } as const;
 // a request's reasoning params and a message's role; a document's meta and a step; a field of each error type).
 //
 // Typed too: helpers naming every exported result record directly, each arm of a union a consumer narrows (a
-// prefetch outcome on `built`), and the four operations that take a document in memory as `atif` given one.
+// build outcome on `built`), and the four operations that take a document in memory as `atif` given one.
 //
 // Run: one request on the fixture and placement named on its command line, the result printed for the comparison.
 // The run is node's, the one a consumer has, which the unit job installs at the engines floor.
@@ -71,12 +71,12 @@ import {
   type MissingModelError,
   type MissingToolsError,
   type MissingToolsSource,
-  prefetch,
+  profileBuild,
   type BuiltOutcome,
-  type PrefetchOptions,
-  type PrefetchOutcome,
-  type PrefetchOutcomes,
-  type StandingOutcome,
+  type ProfileBuildOptions,
+  type ProfileBuildOutcome,
+  type ProfileBuildOutcomes,
+  type StoredOutcome,
   profileCheck,
   type ProfileCheckOptions,
   profileShow,
@@ -123,7 +123,7 @@ export const wrapped = {
   requestCheck: (options: RequestCheckOptions) => requestCheck(options),
   requestMap: (options: RequestMapOptions) => requestMap(options),
   renderRequest: (options: RenderRequestOptions) => renderRequest(options),
-  prefetch: (options: PrefetchOptions) => prefetch(options),
+  profileBuild: (options: ProfileBuildOptions) => profileBuild(options),
   profileCheck: (options: ProfileCheckOptions) => profileCheck(options),
   profileShow: (options: ProfileShowOptions) => profileShow(options),
   resolveHarness: (options: ResolveHarnessOptions) => resolveHarness(options),
@@ -166,11 +166,11 @@ export const records = {
   mapped: (options: RequestMapOptions): Promise<RequestMapResult> => requestMap(options),
   alignment: async (options: RequestMapOptions): Promise<Alignment> =>
     (await requestMap(options)).alignment,
-  outcome: (options: PrefetchOptions): Promise<PrefetchOutcomes> => prefetch(options),
-  built: (outcome: PrefetchOutcome): BuiltOutcome | undefined => (outcome.built ? outcome : undefined),
-  standing: (outcome: PrefetchOutcome): StandingOutcome | undefined =>
+  outcome: (options: ProfileBuildOptions): Promise<ProfileBuildOutcomes> => profileBuild(options),
+  built: (outcome: ProfileBuildOutcome): BuiltOutcome | undefined => (outcome.built ? outcome : undefined),
+  standing: (outcome: ProfileBuildOutcome): StoredOutcome | undefined =>
     outcome.built ? undefined : outcome,
-  kept: (outcome: PrefetchOutcome): string | undefined => (outcome.built ? outcome.kept : undefined),
+  kept: (outcome: ProfileBuildOutcome): string | undefined => (outcome.built ? outcome.kept : undefined),
   statuses: (): Promise<readonly HarnessStatus[]> => harnesses(),
   state: async (): Promise<BinaryState | undefined> => (await harnesses())[0]?.binary,
   cache: (): Promise<Inventory> => inventory(),

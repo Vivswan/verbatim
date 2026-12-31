@@ -1719,7 +1719,7 @@ async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
 
   const files = await write(document, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

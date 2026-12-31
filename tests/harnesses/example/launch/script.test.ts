@@ -119,7 +119,7 @@ async function takeTurn(
   const { home, workspace, log } = layout(root, files);
   const written = await write(sessionWith([], model), exampleProfile(), {
     home,
-    osHome: home,
+    userHome: home,
     workspace,
     tree: workspace,
   });
@@ -169,7 +169,7 @@ test("a session laid into another home offers that home's tools file, not the on
   const { home, workspace, log } = layout(scratch.path, {});
   const written = await write(sessionWith([]), exampleProfile(), {
     home,
-    osHome: home,
+    userHome: home,
     workspace,
     tree: workspace,
   });
@@ -293,7 +293,7 @@ test.each(REFUSED_TOOLS_FILES)(
     const file = writeToolsFile(home, text);
     const written = await write(sessionWith([]), exampleProfile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace,
       tree: workspace,
     });
@@ -486,7 +486,7 @@ test("a refused post leaves the session file as it was", async () => {
   const { home, workspace } = layout(scratch.path, {});
   const written = await write(sessionWith([]), exampleProfile(), {
     home,
-    osHome: home,
+    userHome: home,
     workspace,
     tree: workspace,
   });
@@ -536,7 +536,7 @@ test("an empty EXAMPLE_MODEL counts as unset, so a session naming no model is re
   const { home, workspace } = layout(scratch.path, {});
   const written = await write(sessionWith([], null), exampleProfile(), {
     home,
-    osHome: home,
+    userHome: home,
     workspace,
     tree: workspace,
   });
@@ -551,7 +551,7 @@ test("a user text opening with a slash is answered by the script itself: no call
   const { home, workspace } = layout(scratch.path, {});
   const written = await write(sessionWith([]), exampleProfile(), {
     home,
-    osHome: home,
+    userHome: home,
     workspace,
     tree: workspace,
   });

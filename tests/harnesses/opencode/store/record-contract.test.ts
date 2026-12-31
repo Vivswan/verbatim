@@ -123,7 +123,7 @@ async function roundTrip(document: SessionDocument, profile = PROFILE): Promise<
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-contract-"));
   const files = await write(document, profile, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

@@ -111,8 +111,8 @@ export interface HomeConfig {
   /** Its table, absent for a home with none. */
   readonly table: Record<string, unknown> | undefined;
 
-  /** The OS home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it). */
-  readonly osHome: string;
+  /** The user home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it). */
+  readonly userHome: string;
 }
 
 /** The compaction thresholds config.toml settles: the automatic limit, and the usable window Codex compacts at regardless. */
@@ -1072,7 +1072,7 @@ export function homeConfig(roots: Roots): HomeConfig {
   return {
     path,
     table: text === undefined ? undefined : parsedConfig(path, text),
-    osHome: roots.osHome,
+    userHome: roots.userHome,
   };
 }
 
@@ -1492,7 +1492,7 @@ interface PromptFile {
 // on the resolved path) accepts `../cfg/compact.md` re-entering under the home's own name, which the laid config.toml
 // resolves elsewhere in the sandbox. A directory refuses as Codex stops on one, before the layout would walk it whole.
 //   /abs/compact.md               -> read where it stands, by the derivation and the binary alike; not laid
-//   ~/x                           -> under the OS home (HOME), laid there
+//   ~/x                           -> under the user home (HOME), laid there
 //   compact.md, ./sub/../x        -> under the config.toml's directory (measured: the binary stopped on that name under the sandbox home), laid there
 //   ../x, ., ./sub/.., ~, ~/..    -> refused by name: the root itself, or above it, which the sandbox lays nothing of
 function promptFileOf(config: HomeConfig, file: string): PromptFile {
@@ -1509,15 +1509,15 @@ function promptFileOf(config: HomeConfig, file: string): PromptFile {
   return prompt;
 }
 
-// A relative prompt file under its root: the OS home for a leading `~` (`maybe_expand_home_directory`: `~` alone or
+// A relative prompt file under its root: the user home for a leading `~` (`maybe_expand_home_directory`: `~` alone or
 // `~/rest` on every platform, `~\rest` on Windows alone, the separators after it stripped), else the config.toml's
 // directory; the text normalized as Codex's `normalize_path` does, trailing separators gone, and refused once a `..`
 // would walk above the root or the text names the root itself. The separator alone is trimmed: a backslash is a
 // name's character on Unix.
 function placedPromptFile(config: HomeConfig, sets: string, file: string): PromptFile {
   const tilde = file === "~" || file.startsWith("~/") || file.startsWith(`~${sep}`);
-  const root: HomeRoot = tilde ? "osHome" : "home";
-  const base = tilde ? config.osHome : dirname(config.path);
+  const root: HomeRoot = tilde ? "userHome" : "home";
+  const base = tilde ? config.userHome : dirname(config.path);
   const text = tilde ? trimStart(file.slice(1), sep) : file;
   const inside = trimEnd(normalize(text), sep);
   if (inside === "." || inside === ".." || inside.startsWith(`..${sep}`)) {
@@ -1531,7 +1531,7 @@ function placedPromptFile(config: HomeConfig, sets: string, file: string): Promp
 
 /**
  * The paths under the two homes config.toml names relative to them, which `placementPaths` lists so the sandbox lays
- * each where the laid config.toml names it: the compaction prompt file under the OS home for a leading `~`, under
+ * each where the laid config.toml names it: the compaction prompt file under the user home for a leading `~`, under
  * the harness home for a relative path; none for an absolute one, read where it stands, or no key.
  *
  * @throws {Error} the path names its root or walks above it, or names a directory

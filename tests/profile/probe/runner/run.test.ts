@@ -247,7 +247,7 @@ test(
 function sandboxLeaving(root: string, requestsLog: string, calls: readonly Answered[]): Sandbox {
   const paths = {
     root,
-    osHome: join(root, "home"),
+    userHome: join(root, "home"),
     home: join(root, "home"),
     configDir: join(root, "config"),
     tempDir: join(root, "tmp"),

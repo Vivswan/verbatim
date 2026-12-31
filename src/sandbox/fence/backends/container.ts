@@ -5,7 +5,7 @@
 // program's input holds inside. Each runtime maps the host user its own way, so the files the run writes stay the
 // host user's under a podman or a rootful docker without user namespace remapping; a rootless or remapping docker
 // maps a numbered user into its subordinate range instead. The image is never pulled by a run: it is fetched
-// before the fence, by the profile's prefetch or the end-to-end job, and a runtime without it is absent.
+// before the fence, by the profile build or the release gate, and a runtime without it is absent.
 // The image is the container's root, so a plan is the tree bound at the claim and the program started there: the
 // runtime makes the mount point in that root, and nothing of the host's tree stands at the claim's ancestors.
 
@@ -129,7 +129,7 @@ function backendOn(runtime: Runtime): FenceBackend {
   };
 }
 
-/** The container backends, docker then podman; `auto` and `--isolate container` try them in this order. */
+/** The container backends, docker then podman; `auto` and `--fence container` try them in this order. */
 export const containers: readonly FenceBackend[] = [backendOn(DOCKER), backendOn(PODMAN)];
 
 /**

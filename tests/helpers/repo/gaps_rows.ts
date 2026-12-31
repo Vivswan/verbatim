@@ -1,7 +1,7 @@
 // The one parser of a gaps page, gaps/<name>.md, one per harness and each linked from GAPS.md, read as the page is
 // written: the rows under the harness's lists, and the bullets nested under a row. Both tiers read the rows (the
-// end-to-end job matches a built profile's kinds against them, a plug-in's unstable rules are held to them); the
-// harness tests and the end-to-end tier read the `atif-fields` row's bullets, by their openings and code-span names
+// release gate matches a built profile's kinds against them, a plug-in's unstable rules are held to them); the
+// harness tests and the release tier read the `atif-fields` row's bullets, by their openings and code-span names
 // and by their text; the cross-harness test reads the `cross-harness` row's bullets as lines and spells them here
 // from its measurement, so the page and the test share one grammar; the registry census reads the `gated-models`
 // row's own code spans as the strings the pins list, and the `verified-version` row's one span as the version the

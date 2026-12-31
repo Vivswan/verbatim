@@ -1,6 +1,6 @@
 // An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its
 // GAPS.md row: the conversation id agy spells in its prompt, and the wall clock it stamps into a turn, whose seconds
-// alone the two runs differ in; a kind with no row fails the end-to-end GAPS check, and a place no grammar holds
+// alone the two runs differ in; a kind with no row fails the release tier's GAPS check, and a place no grammar holds
 // fails the build naming both runs' slices.
 import { expect, test } from "bun:test";
 import { unstableSpan } from "../../../../src/harnesses/antigravity/request/unstable.ts";

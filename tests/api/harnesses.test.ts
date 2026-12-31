@@ -1,7 +1,7 @@
 // `harnesses` lists the registry in its order with the state of each binary here (installed with its version,
-// absent, or a probe that failed), never ending at one broken probe, and reads no cache, so a plain `prefetch` reads
+// absent, or a probe that failed), never ending at one broken probe, and reads no cache, so a plain `profile build` reads
 // none either; `inventory` lists what the cache holds by version; `resolveHarness` settles a reference against this
-// machine, carrying the installed binary when it is of that version, and refuses what only `prefetch` settles; a
+// machine, carrying the installed binary when it is of that version, and refuses what only `profile build` settles; a
 // settled record edited to name another version beside its binary is refused by type before anything runs.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -145,7 +145,7 @@ test("resolveHarness settles no version to the installed binary, a named one wit
     binary: undefined,
   });
   await expect(resolveHarness({ harness: { name: "example", version: "latest" } })).rejects.toThrow(
-    "@latest is settled by prefetch; run `verbatim prefetch example@latest`, then name the version it prints; the verified version is example@1.0.0",
+    "@latest is settled by profile build; run `verbatim profile build example@latest`, then name the version it prints; the verified version is example@1.0.0",
   );
   await expect(resolveHarness({ harness: { name: "nope" } })).rejects.toThrow(
     'unknown harness "nope"',
@@ -219,7 +219,7 @@ test.each(STALE)(
       `${clause} since the profile for example@1.0.0 under the model probe-model at `,
     );
     await expect(refusal).rejects.toThrow(
-      "; run `verbatim prefetch example@1.0.0 --model probe-model --rebuild`",
+      "; run `verbatim profile build example@1.0.0 --model probe-model --rebuild`",
     );
   },
 );

@@ -1,5 +1,5 @@
 // How OpenCode is started: found on PATH or fetched from the npm registry the vendor's installer pulls from
-// (`latest` is its tag for this platform's package), its config written into the OS home's XDG config directory
+// (`latest` is its tag for this platform's package), its config written into the user home's XDG config directory
 // and its store kept under the harness home's XDG data directory, then run headless for one more turn, or asked
 // over its own HTTP API for a compaction.
 //
@@ -88,15 +88,15 @@ interface HomeEnv extends Record<string, string> {
   readonly OPENCODE_CONFIG: string;
 }
 
-// The store is the data directory under the harness home; the config, the cache, and the state are the OS home's.
+// The store is the data directory under the harness home; the config, the cache, and the state are the user home's.
 function homeEnv(placement: Roots): HomeEnv {
   return {
-    HOME: placement.osHome,
-    XDG_CONFIG_HOME: join(placement.osHome, ".config"),
+    HOME: placement.userHome,
+    XDG_CONFIG_HOME: join(placement.userHome, ".config"),
     XDG_DATA_HOME: join(placement.home, ".local", "share"),
-    XDG_CACHE_HOME: join(placement.osHome, ".cache"),
-    XDG_STATE_HOME: join(placement.osHome, ".local", "state"),
-    OPENCODE_CONFIG: join(placement.osHome, ...CONFIG_DIR, CONFIG_FILE),
+    XDG_CACHE_HOME: join(placement.userHome, ".cache"),
+    XDG_STATE_HOME: join(placement.userHome, ".local", "state"),
+    OPENCODE_CONFIG: join(placement.userHome, ...CONFIG_DIR, CONFIG_FILE),
     ANTHROPIC_API_KEY: API_KEY,
   };
 }
@@ -264,9 +264,9 @@ function pinnedModel(placement: Roots): Pin {
 export const launch: Launch = {
   ...npmLaunch({ binary: BINARY_NAME, versionLine: VERSION_LINE, platform: platformPackage }),
 
-  // The store and the config both hang from HOME through the XDG directories, so the harness home is the OS home.
-  homeUnder(osHome: string): string {
-    return osHome;
+  // The store and the config both hang from HOME through the XDG directories, so the harness home is the user home.
+  homeUnder(userHome: string): string {
+    return userHome;
   },
 
   async seed(): Promise<void> {},
@@ -274,7 +274,7 @@ export const launch: Launch = {
   async env(input: EnvInput): Promise<Record<string, string>> {
     const socket = socketDir(input.runtimeDir);
     const env = homeEnv(input);
-    mkdirSync(join(input.osHome, ...CONFIG_DIR), { recursive: true });
+    mkdirSync(join(input.userHome, ...CONFIG_DIR), { recursive: true });
     writeFileSync(
       env.OPENCODE_CONFIG,
       `${JSON.stringify(config(input.recorderUrl, input.model), null, 2)}\n`,

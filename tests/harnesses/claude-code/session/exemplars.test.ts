@@ -152,7 +152,7 @@ test("the extracted exemplars are enough to write a document from another harnes
       const written = await writeChecked(
         document,
         { ...profile(), exemplars: got },
-        { home: under, osHome: under, workspace: WORKSPACE, tree: WORKSPACE },
+        { home: under, userHome: under, workspace: WORKSPACE, tree: WORKSPACE },
       );
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
       expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(

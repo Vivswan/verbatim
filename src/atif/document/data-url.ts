@@ -1,5 +1,5 @@
 // A data URL taken apart once, for every reader and writer that meets one: a harness store may carry an image as
-// one, and the end-to-end walk compares a source by what such a URL is read into.
+// one, and the cross-harness walk compares a source by what such a URL is read into.
 import { attempt } from "es-toolkit";
 import { base64 as base64Codec } from "rfc4648";
 

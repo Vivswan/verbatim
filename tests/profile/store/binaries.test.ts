@@ -2,7 +2,7 @@
 // half-written folder that a later run would take for the binary, a folder of another version handed back, two
 // fetches of one version running at once in one process or in two, a reader of a complete folder held up by a
 // fetch, a cache this process cannot write waited on instead of refused, or a staging sibling left behind would each
-// go unseen by prefetch and the live run, which only ask for the binary.
+// go unseen by the profile build and the live run, which only ask for the binary.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempDisposableSync, realpathSync, symlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";

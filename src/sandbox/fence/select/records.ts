@@ -1,9 +1,9 @@
-// The fence's shapes: what `--isolate` accepts, what a backend is, the program it runs, and what the control
+// The fence's shapes: what `--fence` accepts, what a backend is, the program it runs, and what the control
 // inside it reports. The backend names are the profile's `Fence`, imported, since a profile records which one built it.
 
 import type { Fence } from "../../../profile/store/records.ts";
 
-/** What `--isolate` accepts: one backend by name, or the first that works here. */
+/** What `--fence` accepts: one backend by name, or the first that works here. */
 export type FenceChoice = Fence | "auto";
 
 /** The paths a program must see from inside a backend that mounts, directories or files: read-write, and read-only. */

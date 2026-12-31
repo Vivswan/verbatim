@@ -3,6 +3,7 @@
 // shares that script's import.meta.url, so an entry guard here would fire at the other script's import.
 
 import { connect, createServer, type Server } from "node:net";
+import { once } from "es-toolkit";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { NetworkCheck, OutboundProbe, OutboundReading } from "../select/records.ts";
 
@@ -19,14 +20,11 @@ const ANSWERED: ReadonlySet<string> = new Set([CONNECTED, "ECONNREFUSED", "ECONN
 function attempt(port: number, host: string): Promise<string> {
   return new Promise((settle) => {
     const socket = connect(port, host);
-    let settled = false;
-    const finish = (code: string): void => {
-      if (settled) return;
-
-      settled = true;
+    // The first of the timeout, the connect and the error settles the attempt; the others find the socket gone.
+    const finish = once((code: string): void => {
       socket.destroy();
       settle(code);
-    };
+    });
     socket.setTimeout(DEADLINE_MS, () => finish(TIMEOUT));
     socket.once("connect", () => finish(CONNECTED));
     socket.once("error", (error: NodeJS.ErrnoException) => finish(error.code ?? error.message));

@@ -1651,7 +1651,7 @@ test("a kept lineage edited past the reader's shape goes whole, a leaf name not 
     await expect(
       write(early, PROFILE, {
         home: join(home, "early"),
-        osHome: join(home, "early"),
+        userHome: join(home, "early"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -1691,7 +1691,7 @@ test("a lineage copied under another thread id keeps both threads readable in on
     const target = join(home, "target");
     const original = await write(document, PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1699,7 +1699,7 @@ test("a lineage copied under another thread id keeps both threads readable in on
     const renamed = withThreadId(document, other);
     const copy = await write(renamed, PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1732,7 +1732,7 @@ test("a lineage copied under another thread id keeps both threads readable in on
     await expect(
       write(attempt, PROFILE, {
         home: target,
-        osHome: target,
+        userHome: target,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -1751,7 +1751,7 @@ test("a write into a home holding a later rollout of the thread is refused by th
     const target = join(home, "target");
     await write(await read(laid.leaf), PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1760,7 +1760,12 @@ test("a write into a home holding a later rollout of the thread is refused by th
     const third = [...bytesBefore.keys()].find((path) => path.includes("T12-20-00")) ?? "";
 
     await expect(
-      write(pair, PROFILE, { home: target, osHome: target, workspace: WORKSPACE, tree: WORKSPACE }),
+      write(pair, PROFILE, {
+        home: target,
+        userHome: target,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
     ).rejects.toThrow(basename(third));
     expect(snapshot(target)).toEqual(bytesBefore);
     const back = await harness.session.read(target, REVERTED.thread);
@@ -1777,7 +1782,7 @@ test("a later rollout of the thread under archived_sessions does not block a wri
     const target = join(home, "target");
     const written = await write(await read(laid.leaf), PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1789,7 +1794,7 @@ test("a later rollout of the thread under archived_sessions does not block a wri
 
     const files = await write(pair, PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1801,7 +1806,7 @@ test("a later rollout of the thread under archived_sessions does not block a wri
     await expect(
       write(await read(laid.leaf), PROFILE, {
         home: target,
-        osHome: target,
+        userHome: target,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -1818,7 +1823,7 @@ test("a lineage write refused at its child leaves the base as it was", async () 
     const target = join(home, "target");
     const first = await write(document, PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1835,7 +1840,7 @@ test("a lineage write refused at its child leaves the base as it was", async () 
       await expect(
         write(edited, PROFILE, {
           home: target,
-          osHome: target,
+          userHome: target,
           workspace: WORKSPACE,
           tree: WORKSPACE,
         }),
@@ -1864,7 +1869,7 @@ test("a lineage whose two files share one second copies under another thread id 
 
     const copy = await write(withThreadId(document, other), PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });

@@ -106,7 +106,7 @@ test("an edited step wins over the identity record it still carries: its times, 
   };
   const files = await write(edited, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -159,7 +159,7 @@ test("edited action times set the part row's times, the embedded ones included",
   };
   const files = await write(edited, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -205,7 +205,7 @@ test("an edited call's input drops the record's metadata, and an unchanged call 
   };
   const files = await write(edited, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -249,7 +249,7 @@ test("a call renamed to another tool drops the record's metadata, its state keys
   };
   const files = await write(renamed, PROFILE, {
     home: target,
-    osHome: target,
+    userHome: target,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -296,7 +296,7 @@ test("a call recorded running that now carries an output is stored completed", a
   };
   const files = await write(document, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -330,7 +330,7 @@ test("a step without a start time takes the session's creation for the row and t
   };
   const files = await write(document, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -383,7 +383,7 @@ test("a completed compaction edited into a failed one keeps the row's metadata a
       PROFILE,
       {
         home: join(root.path, name),
-        osHome: join(root.path, name),
+        userHome: join(root.path, name),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -463,7 +463,7 @@ test("a step moved to another model drops the record's variant, and one still on
       trajectory: { ...document.trajectory, trajectories: [{ ...entry, steps }] },
     },
     PROFILE,
-    { home: target, osHome: target, workspace: WORKSPACE, tree: WORKSPACE },
+    { home: target, userHome: target, workspace: WORKSPACE, tree: WORKSPACE },
   );
   const rows = tableRows(files.paths[0] ?? "", "session_message", "seq");
   const modelOf = (id: string): unknown =>
@@ -766,7 +766,7 @@ async function writtenLessNamed(
     PROFILE,
     {
       home: join(root, "target"),
-      osHome: join(root, "target"),
+      userHome: join(root, "target"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     },
@@ -924,7 +924,7 @@ test("a call with no start and no record is created with its part row, at the me
   }));
   const files = await write(timeless, PROFILE, {
     home: join(root.path, "target"),
-    osHome: join(root.path, "target"),
+    userHome: join(root.path, "target"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -996,7 +996,7 @@ test("a reasoning row's native replay data is refused beside an edited text, and
   const less = { ...edited, trajectory: withoutFields(edited.trajectory, named) };
   const files = await write(less, PROFILE, {
     home: join(root.path, "less"),
-    osHome: join(root.path, "less"),
+    userHome: join(root.path, "less"),
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -1233,7 +1233,7 @@ test("an attachment's record is matched by its bytes once its media reference is
     PROFILE,
     {
       home: join(root.path, "swapped"),
-      osHome: join(root.path, "swapped"),
+      userHome: join(root.path, "swapped"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     },

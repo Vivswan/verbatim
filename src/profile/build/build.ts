@@ -124,7 +124,7 @@ import {
 // The placement a suite's files are read at for the digest: any fixed one, so a changed file changes the digest.
 const DIGEST_PLACEMENT: Placement = {
   home: "/home",
-  osHome: "/os-home",
+  userHome: "/user-home",
   workspace: "/workspace",
   tree: "/workspace",
 };

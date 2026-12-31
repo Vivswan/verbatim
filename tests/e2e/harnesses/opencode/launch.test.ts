@@ -1,22 +1,29 @@
-// The installed OpenCode against a store the writer filled: the harness bootstraps its own schema, the writer
-// adds the fixture session, `resume` continues it with the history in the request, and `compact` summarizes it
-// through the harness's own API. Skipped with the binary's name where it is not on PATH. A row the harness
-// rejects, a flag it renamed, or a route it moved shows here and nowhere in the unit tier.
-import { expect, onTestFinished, test, vi } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+// The installed OpenCode against a store the writer filled, inside the tier's fence: a first turn has the harness
+// bootstrap its own schema, the writer adds the fixture session, `resume` continues it with the history in the
+// request, and `compact` summarizes it through the harness's own API. The binary is the tier's pinned opencode,
+// installed or fetched into the tier's binary folder, and the fence the tier's, settled before the binary runs at
+// all; a binary the tier cannot have skips or fails by its rule. A row the harness rejects, a flag it renamed, or a
+// route it moved shows here and nowhere in the unit tier.
+import { expect } from "bun:test";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import which from "which";
-import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
+import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { readLog } from "../../../../src/recorder/log.ts";
-import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
-import { startRecorder } from "../../../../src/recorder/server.ts";
-import { runtimeRoot } from "../../../../src/sandbox/process/home.ts";
-import { tempVariables } from "../../../../src/shared/temp.ts";
-import { fixtureDocument, PROFILE, tableRows } from "../../../harnesses/opencode/harness/store.ts";
+import type { Recorded, ScriptedTurn } from "../../../../src/recorder/records.ts";
+import { sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
+import { openSandbox } from "../../../../src/sandbox/process/run.ts";
+import {
+  buildStore,
+  fixture,
+  PROFILE,
+  type RowsFixture,
+  readStore,
+  type SchemaFixture,
+  tableRows,
+} from "../../../harnesses/opencode/harness/store.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
+import { tierProof } from "../../helpers/tier.ts";
 
 const BINARY = "opencode";
 const SUMMARY = [
@@ -49,10 +56,7 @@ const SUMMARY = [
   "- (none)",
 ].join("\n");
 const EXPECTED_ROLES = ["user", "assistant", "user", "assistant", "user", "assistant", "user"];
-
-function installed(): string | undefined {
-  return which.sync(BINARY, { nothrow: true }) ?? undefined;
-}
+const NAME = `a store the writer filled resumes and compacts under the pinned ${BINARY} inside the fence`;
 
 function turn(text: string): ScriptedTurn {
   return {
@@ -69,89 +73,69 @@ function turn(text: string): ScriptedTurn {
   };
 }
 
-/** The harness creates its store on any command; listing sessions is the one that makes no model call. */
-function bootstrap(binaryPath: string, workspace: string, env: Record<string, string>): void {
-  execFileSync(binaryPath, ["session", "list", "--standalone"], {
-    cwd: workspace,
-    env: { ...process.env, ...env },
-    stdio: "ignore",
-  });
+// The roles on the wire, as the harness sent them, off the one call a turn made.
+function wireRoles(calls: readonly Recorded[]): string[] {
+  expect(calls).toHaveLength(1);
+  const body = JSON.parse(calls[0]?.body ?? "{}") as { messages?: { role: string }[] };
+
+  return (body.messages ?? []).map((message) => message.role);
 }
 
-test.skipIf(installed() === undefined)(
-  `a store the writer filled resumes and compacts under the installed ${BINARY} (skipped where ${BINARY} is not on PATH)`,
-  async () => {
-    const binary = await launch.binary();
-    if (binary === undefined) throw new Error(`${BINARY} is not on PATH`);
-    const binaryPath = binary.path;
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-e2e-"));
-    const root = scratch.path;
-    const home = join(root, "home");
-    const workspace = join(root, "workspace");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "notes.txt"), "the note\n");
-    const document = await fixtureDocument();
-    const [first] = document.trajectory.trajectories;
-    if (first === undefined) throw new Error("the fixture has no trajectory");
+await tierProof(harness, NAME, scaled(300_000), async ({ fence, binary }) => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-e2e-"));
+  const source = join(scratch.path, "source");
+  buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+  const document = await readStore(source);
+  const [first] = document.trajectory.trajectories;
+  if (first === undefined) throw new Error("the fixture has no trajectory");
 
-    const trimmed = {
-      blobs: document.blobs,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: [{ ...first, steps: first.steps.slice(0, 4) }],
-      },
-    };
-    await using recorder = await startRecorder({
-      directory: join(root, "log"),
-      harness: { name: BINARY, version: binary.version },
-      turns: [turn("Noted."), turn(SUMMARY)],
-      callsBefore: 0,
-    });
-    using runtime = runtimeRoot();
-    const env = await launch.env({
-      home,
-      osHome: home,
-      workspace,
-      recorderUrl: recorder.url,
-      tempDir: join(root, "tmp"),
-      runtimeDir: runtime.path,
-      model: "example-model",
-      sessionId: first.trajectory_id,
-    });
-    // The launchers spawn with process.env, which the inner program replaces inside the fence; here the launch's
-    // environment and the test's own temp directory are stubbed over the test's for the commands.
-    mkdirSync(join(root, "tmp"));
-    for (const [name, value] of Object.entries({ ...env, ...tempVariables(join(root, "tmp")) })) {
-      vi.stubEnv(name, value);
-    }
-    onTestFinished(() => vi.unstubAllEnvs());
-    bootstrap(binaryPath, workspace, env);
-    const files = await write(trimmed, PROFILE, {
-      home,
-      osHome: home,
-      workspace,
-      tree: workspace,
-    });
-    await launch.resume({
-      binary,
-      home,
-      osHome: home,
-      workspace,
-      sessionId: files.sessionId,
-      text: "One more.",
-    });
-    await launch.compact({ binary, home, osHome: home, workspace, sessionId: files.sessionId });
-    const calls = (await readLog(recorder.log)).map(
-      (call) => JSON.parse(call.body) as { messages: { role: string }[] },
-    );
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.messages.map((message) => message.role)).toEqual(EXPECTED_ROLES);
-    const compaction = tableRows(files.paths[0] ?? "", "session_message", "seq").find(
-      (row) => row.type === "compaction",
-    );
-    const data = JSON.parse(String(compaction?.data)) as { status: string; summary?: string };
-    expect(data.status).toBe("completed");
-    expect(data.summary).toBe(SUMMARY);
-  },
-  scaled(300_000),
-);
+  const trimmed = {
+    blobs: document.blobs,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...first, steps: first.steps.slice(0, 4) }],
+    },
+  };
+  await using sandbox = await openSandbox({
+    harness,
+    homeLayout: "default",
+    binary,
+    model: "example-model",
+    files: () => [],
+    fence,
+    notice: () => {},
+  });
+  writeFileSync(join(sandbox.workspace, "notes.txt"), "the note\n");
+
+  // The harness creates its store on its first turn, so a fresh session's turn makes it before the writer adds
+  // the fixture session to it.
+  const started = await sandbox.run({
+    turn: { type: "user", text: "Make the store." },
+    sessionId: harness.session.mint(),
+    turns: [turn("Made.")],
+  });
+  expect(started.exitCode, started.stderr).toBe(0);
+
+  const files = await write(trimmed, PROFILE, sandboxPlacement(sandbox));
+  const resumed = await sandbox.run({
+    turn: { type: "user", text: "One more." },
+    sessionId: files.sessionId,
+    turns: [turn("Noted.")],
+  });
+  expect(resumed.exitCode, resumed.stderr).toBe(0);
+  expect(wireRoles(resumed.calls)).toEqual(EXPECTED_ROLES);
+
+  const compacted = await sandbox.run({
+    turn: { type: "compact" },
+    sessionId: files.sessionId,
+    turns: [turn(SUMMARY)],
+  });
+  expect(compacted.exitCode, compacted.stderr).toBe(0);
+  expect(compacted.calls).toHaveLength(1);
+  const compaction = tableRows(files.paths[0] ?? "", "session_message", "seq").find(
+    (row) => row.type === "compaction",
+  );
+  const data = JSON.parse(String(compaction?.data)) as { status: string; summary?: string };
+  expect(data.status).toBe("completed");
+  expect(data.summary).toBe(SUMMARY);
+});

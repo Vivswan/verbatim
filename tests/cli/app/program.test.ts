@@ -78,7 +78,7 @@ function longFlags(command: CommandUnknownOpts): string[] {
 
 // A code span or a code-block line `verbatim <words> ...` names a command by its command words, with the flags on
 // the line, an attached value dropped; a code span that starts with command words (`request --live`, `profile
-// check --isolate`) adds its flags to that command when a line invoked it; a flag alone in a span is not read.
+// check --fence`) adds its flags to that command when a line invoked it; a flag alone in a span is not read.
 function documentedCommands(readme: string, root: CommandUnknownOpts): Map<string, Documented> {
   const { spans, lines } = codeOf(readme);
   const commands = new Map<string, Documented>();
@@ -168,9 +168,9 @@ test("the README check fires on a command, a leaf under a branch, a sibling's fl
     'verbatim request claude-code --atif run.atif.jsonl --missing "x"',
     "verbatim profile erase example",
     "verbatim profile show example --help",
-    "verbatim profile check example --isolate=auto --issolate=auto",
+    "verbatim profile check example --fence=auto --fense=auto",
     "```",
-    "A span after the block: `profile show --isolate auto` names a sibling's flag.",
+    "A span after the block: `profile show --fence auto` names a sibling's flag.",
     "~~~sh",
     "verbatim tilde --fenced",
     "~~~",
@@ -178,9 +178,9 @@ test("the README check fires on a command, a leaf under a branch, a sibling's fl
 
   expect(missingFromTree(readme, ROOT).sort()).toEqual([
     "nope",
-    "profile check --issolate",
+    "profile check --fense",
     "profile erase",
-    "profile show --isolate",
+    "profile show --fence",
     "request --missing",
     "request --unknown",
     "tilde",
@@ -213,7 +213,7 @@ test("no two siblings read alike: no two flags of a command, and no two commands
     return [...nearNames(flags), ...nearNames(names)].map((pair) => `${labelOf(command)}: ${pair}`);
   });
 
-  expect(nearNames(["--login", "--log-in", "--home", "--os-home"])).toEqual(["--log-in --login"]);
+  expect(nearNames(["--login", "--log-in", "--home", "--user-home"])).toEqual(["--log-in --login"]);
   expect(alike).toEqual([]);
 });
 

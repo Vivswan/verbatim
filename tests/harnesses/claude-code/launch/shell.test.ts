@@ -10,7 +10,7 @@ import { settingsPlacement, withScratch } from "../harness/fixtures.ts";
 
 const INPUTS = {
   workspace: "/tmp/probe/work",
-  osHome: "/tmp/probe",
+  userHome: "/tmp/probe",
   temp: "/tmp/example-temp",
   model: "probe-model",
   date: "2026-12-30",

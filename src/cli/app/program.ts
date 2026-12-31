@@ -5,7 +5,7 @@ import { Command, type CommandUnknownOpts } from "commander";
 import { VERSION } from "../../shared/version.ts";
 import { fromCommand } from "../commands/from.ts";
 import { harnessesCommand } from "../commands/harnesses.ts";
-import { prefetchCommand } from "../commands/prefetch.ts";
+import { profileBuildCommand } from "../commands/profile-build.ts";
 import { profileCheckCommand } from "../commands/profile-check.ts";
 import { profileShowCommand } from "../commands/profile-show.ts";
 import { requestCommand } from "../commands/request.ts";
@@ -28,8 +28,9 @@ function profileBranch(): CommandUnknownOpts {
   return new Command("profile")
     .usage("<command> [options]")
     .description(
-      "The profile the conversions read, one per harness version and model string, built by `prefetch` or on first use: show it as a person reads it, or rebuild it and diff the two.",
+      "The profile the conversions read, one per harness version and model string: build it ahead of its first use, show it as a person reads it, or build it again and diff the two.",
     )
+    .addCommand(profileBuildCommand())
     .addCommand(profileShowCommand())
     .addCommand(profileCheckCommand());
 }
@@ -54,7 +55,6 @@ export function program(): CommandUnknownOpts {
     .commandsGroup("Request:")
     .addCommand(requestCommand())
     .commandsGroup("Profile:")
-    .addCommand(prefetchCommand())
     .addCommand(profileBranch())
     .addCommand(harnessesCommand());
 

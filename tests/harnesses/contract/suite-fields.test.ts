@@ -1,6 +1,6 @@
 // The fidelity suite is one set of trajectories for every harness, so each store meets fields it has no home for.
 // What each plug-in the registry ships refuses per member is pinned here through the store's walk slot, as the
-// file `to` reads it (hydrated); the end-to-end tier drops these paths and round-trips the rest, and the member
+// file `to` reads it (hydrated); the release tier drops these paths and round-trips the rest, and the member
 // less them must write. The table is a snapshot against the writers' tables: a change to either moves it.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
@@ -25,7 +25,7 @@ const WORKSPACE = "/home/example/project";
 /** The placement a walk is given where nothing is written: the walks read the workspace alone. */
 const PLACEMENT = {
   home: "/home/example/.harness",
-  osHome: "/home/example/.harness",
+  userHome: "/home/example/.harness",
   workspace: WORKSPACE,
   tree: WORKSPACE,
 };
@@ -33,7 +33,7 @@ const PLACEMENT = {
 /** Every plug-in the registry ships, by name, so one added there is measured here or fails here. */
 const SHIPPED = HARNESSES.map((harness) => [harness.name, harness] as const);
 
-/** What each store cannot carry of each member, by the paths `to` names and the end-to-end tier drops. */
+/** What each store cannot carry of each member, by the paths `to` names and the release tier drops. */
 const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
   // The example's file holds the document whole but a compaction's count, and every namespace with it.
   example: {
@@ -152,7 +152,7 @@ test.each(SHIPPED)(
     for (const [member, pass] of passes) {
       const target = {
         home: join(dir.path, member),
-        osHome: join(dir.path, member),
+        userHome: join(dir.path, member),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       };

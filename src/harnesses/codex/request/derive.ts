@@ -1184,7 +1184,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
 
 /**
  * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
- * installation id, and its config.toml under the harness home, the `.agents/skills` host root under the OS home,
+ * installation id, and its config.toml under the harness home, the `.agents/skills` host root under the user home,
  * and the files that config.toml names under either home (`configuredHomePaths`).
  *
  * @throws {Error} the home's config.toml is not TOML, or names a relative path that walks out of its home or a directory
@@ -1195,7 +1195,7 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
     ...AGENTS_FILES.map((path) => ({ root: "home", path }) as const),
     { root: "home", path: INSTALLATION_FILE },
     { root: "home", path: CONFIG_FILE },
-    { root: "osHome", path: AGENTS_SKILLS },
+    { root: "userHome", path: AGENTS_SKILLS },
     ...configuredHomePaths(homeConfig(placement)),
   ];
 }

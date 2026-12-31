@@ -53,17 +53,17 @@ test(
 // Two faults at once: the line parses whole before the harness settles, and the harness before the profile is read.
 test.each([
   [
-    "a wrong --isolate before an unknown harness",
+    "a wrong --fence before an unknown harness",
     "nope",
-    /^verbatim profile check: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
+    /^verbatim profile check: option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
   [
-    "a wrong --isolate before a missing profile",
+    "a wrong --fence before a missing profile",
     "example@9.9.9",
-    /^verbatim profile check: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
+    /^verbatim profile check: option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
 ])("two faults at once: %s", async (_name, harness, stderr) => {
-  const outcome = await verbatim("profile", "check", harness, "--isolate", "bad");
+  const outcome = await verbatim("profile", "check", harness, "--fence", "bad");
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(stderr);
@@ -79,12 +79,12 @@ test("--concurrency on profile check refuses a value that is no whole number, be
   );
 });
 
-test("a version with no profile is refused naming the prefetch command", async () => {
+test("a version with no profile is refused naming the build command", async () => {
   const outcome = await verbatim("profile", "check", "example@4.4.4");
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(
-    /^verbatim profile check: no profile for example@4\.4\.4 under the model probe-model at .*; run `verbatim prefetch example@4\.4\.4 --model probe-model`\n$/,
+    /^verbatim profile check: no profile for example@4\.4\.4 under the model probe-model at .*; run `verbatim profile build example@4\.4\.4 --model probe-model`\n$/,
   );
 });
 

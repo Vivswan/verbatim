@@ -10,7 +10,7 @@ import { kinds, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 
 // The timing table's rows, in its order, every one shown even at 0 runs.
 const STEPS = [
-  "prefetch",
+  "profile build",
   "profile check",
   "to",
   "from",

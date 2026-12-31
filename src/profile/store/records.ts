@@ -397,7 +397,7 @@ export function printKeyModel(key: ProfileKey): string {
     : `${printModel(key.model)} under ${key.provider}`;
 }
 
-/** The reference, the model string and the provider as `prefetch` takes them on a command line, each quoted for a shell. */
+/** The reference, the model string and the provider as `profile build` takes them on a command line, each quoted for a shell. */
 export function printProfileKey(key: ProfileKey): string {
   const provider = key.provider === undefined ? "" : ` --provider ${quote(key.provider)}`;
 
@@ -409,7 +409,7 @@ export function profilePath(root: CacheRoot, key: ProfileKey): string {
   return join(root, PROFILES_DIR, printHarnessRef(key.harness), `${keyFileName(key)}.json`);
 }
 
-/** Where `prefetch --keep` leaves the fetched binary and the probe's session files and requests. */
+/** Where `profile build --keep` leaves the fetched binary and the probe's session files and requests. */
 export function keptDir(root: CacheRoot, key: ProfileKey): string {
   return join(root, KEPT_DIR, printHarnessRef(key.harness), keyFileName(key));
 }

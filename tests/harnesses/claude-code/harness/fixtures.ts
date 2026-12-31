@@ -715,7 +715,7 @@ export function settingsPlacement(scratch: string): SettingsPlacement {
   mkdirSync(workspace, { recursive: true });
 
   return {
-    placement: { home, osHome: scratch, workspace, tree: workspace },
+    placement: { home, userHome: scratch, workspace, tree: workspace },
     files: {
       user: join(home, "settings.json"),
       project: join(workspace, ".claude", "settings.json"),
@@ -937,8 +937,8 @@ export function placementsUnder(scratch: string): {
   readonly fixturePlacement: Placement;
 } {
   return {
-    placement: { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
-    fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
+    placement: { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
+    fixturePlacement: { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
   };
 }
 

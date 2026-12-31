@@ -77,9 +77,9 @@ import {
 } from "../harness/fixtures.ts";
 import { withAction, withStep, withTrajectory } from "../harness/refusal-cases.ts";
 
-/** The placement a session is written under here: `home` as the harness home and the OS home, WORKSPACE as the claimed workspace and the tree. */
+/** The placement a session is written under here: `home` as the harness home and the user home, WORKSPACE as the claimed workspace and the tree. */
 function placed(home: string): Placement {
-  return { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+  return { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
 }
 
 const OTHER_ID = "33333333-3333-4333-8333-333333333333";

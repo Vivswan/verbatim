@@ -169,7 +169,7 @@ test("to(from(s)) writes the session, its sidechain, and the sidechain's meta by
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -190,7 +190,7 @@ test("to(from(s)) writes a session with a teammate and a forked-skill sidechain 
   await withScratch(async (home) => {
     const written = await writeChecked(await readSession(UNLINKED_SESSION), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -252,7 +252,7 @@ test("to(from(s)) on a session the harness compacted passes the derivation check
       expect(unsupportedFields(written, WORKSPACE, blobs), name).toEqual([]);
       const files = await writeChecked({ trajectory: written, blobs }, profile(), {
         home: join(scratch, name, "home"),
-        osHome: join(scratch, name, "home"),
+        userHome: join(scratch, name, "home"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -271,7 +271,7 @@ test("to(from(s)) under a profile without an assistant exemplar still writes a s
       { ...profile(), exemplars },
       {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -303,7 +303,7 @@ test("to(from(s)) of a session holding several-block rows writes a response's bl
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -329,7 +329,7 @@ test("to(from(s)) of a session whose boundary preserves a result row with a text
 
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -356,7 +356,7 @@ test("a result whose content the harness left out writes back without one, byte 
 
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -404,7 +404,7 @@ test("to(from(s)) of a response answered by two result rows each with a text aft
 
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -424,7 +424,7 @@ test("to(from(s)) of the own-rows session writes it byte for byte, and a synthet
   await withScratch(async (home) => {
     const same = await writeChecked(read, profile(), {
       home: join(home, "same"),
-      osHome: join(home, "same"),
+      userHome: join(home, "same"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -435,7 +435,7 @@ test("to(from(s)) of the own-rows session writes it byte for byte, and a synthet
     const edited = withStep(read, 3, (step) => withPart(step, 0, (part) => ({ ...part, text })));
     const written = await writeChecked(edited, profile(), {
       home: join(home, "edited"),
-      osHome: join(home, "edited"),
+      userHome: join(home, "edited"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -469,7 +469,7 @@ test("a response row flagged isApiErrorMessage false is the model's response: re
     expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -485,7 +485,7 @@ test("from(to(x)) for a document from another harness refuses a session title pl
     await expect(
       writeChecked(titled, profile(), {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -494,7 +494,7 @@ test("from(to(x)) for a document from another harness refuses a session title pl
     );
     const written = await writeChecked(foreign, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -550,7 +550,7 @@ test("a call no part names is laid after the content and reads back with its mar
       const document = appended(content);
       const written = await writeChecked(document, profile(), {
         home: join(home, String(index)),
-        osHome: join(home, String(index)),
+        userHome: join(home, String(index)),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -565,7 +565,7 @@ test("a call no part names is laid after the content and reads back with its mar
     await expect(
       writeChecked(appended([]), profile(), {
         home: join(home, "empty"),
-        osHome: join(home, "empty"),
+        userHome: join(home, "empty"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -575,7 +575,7 @@ test("a call no part names is laid after the content and reads back with its mar
     await expect(
       writeChecked(appended([text, marker("call_b")]), profile(), {
         home: join(home, "reversed"),
-        osHome: join(home, "reversed"),
+        userHome: join(home, "reversed"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -627,7 +627,7 @@ test("a part appended after a read, a call added to a read response, and edited 
   await withScratch(async (home) => {
     const written = await writeChecked(document, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -673,7 +673,7 @@ test("a foreign system step with text and no compaction is written as the harnes
   await withScratch(async (home) => {
     const written = await writeChecked(document, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -709,7 +709,7 @@ test("a parallel call's result rows read the same hung from their call's rows or
 
     const written = await writeChecked(read, profile(), {
       home: join(home, "out"),
-      osHome: join(home, "out"),
+      userHome: join(home, "out"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -726,7 +726,7 @@ test("a synthesized session links every chain row to the one before it, a result
   await withScratch(async (home) => {
     const written = await writeChecked(foreign, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -776,7 +776,7 @@ test("a step with no rows of its own needs the profile's exemplar of its kind, n
   const bare = { ...profile(), exemplars: {} };
   await withScratch(async (home) => {
     await expect(
-      writeChecked(foreign, bare, { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE }),
+      writeChecked(foreign, bare, { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE }),
     ).rejects.toThrow(/no user exemplar/);
   });
 });
@@ -819,7 +819,7 @@ test("two sidechains with one file name in different folders each write to their
   await withScratch(async (home) => {
     const written = await writeChecked(document, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -859,7 +859,7 @@ test("a response with no rows of its own sits ahead of the results that kept the
   await withScratch(async (home) => {
     const written = await writeChecked(fresh, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -917,7 +917,7 @@ test("a recorded sidechain path that leaves the session folder, names the folder
         await refusedFields(() =>
           writeUnder(withFile(file), profile(), {
             home,
-            osHome: home,
+            userHome: home,
             workspace: WORKSPACE,
             tree: WORKSPACE,
           }),
@@ -936,7 +936,7 @@ test("a recorded sidechain path that leaves the session folder, names the folder
       profile(),
       {
         home: relativeHome,
-        osHome: relativeHome,
+        userHome: relativeHome,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -973,7 +973,7 @@ test("a part removed from a read response and an answered call added to it are w
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -999,7 +999,7 @@ test("an edited text of a read attachment step is written back into its rendered
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1024,7 +1024,7 @@ test("a foreign response without a model takes the trajectory's; one with no con
   await withScratch(async (home) => {
     const written = await writeChecked(unnamed, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1046,7 +1046,12 @@ test("a foreign response without a model takes the trajectory's; one with no con
   ]);
   await withScratch(async (home) => {
     await expect(
-      writeChecked(empty, profile(), { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE }),
+      writeChecked(empty, profile(), {
+        home,
+        userHome: home,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
     ).rejects.toThrow(/steps\[1\]: a response row holds at least one block/);
   });
 });
@@ -1056,7 +1061,7 @@ test("a read session written for another workspace claims it on every row and fi
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: "/home/example/other",
       tree: "/home/example/other",
     });
@@ -1087,7 +1092,7 @@ test("a sidechain naming a call the session does not make is refused by its link
         await refusedFields(() =>
           writeUnder(elsewhere, profile(), {
             home,
-            osHome: home,
+            userHome: home,
             workspace: WORKSPACE,
             tree: WORKSPACE,
           }),
@@ -1117,7 +1122,7 @@ test("a sidechain naming a call the session does not make is refused by its link
   await withScratch(async (home) => {
     const written = await writeChecked(reduced, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1155,7 +1160,12 @@ test("a response left with no model, its own or its trajectory's, is the unwrita
   };
   await withScratch(async (home) => {
     const write = () =>
-      writeUnder(unnamed, profile(), { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE });
+      writeUnder(unnamed, profile(), {
+        home,
+        userHome: home,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      });
     await expect(write()).rejects.toThrow(UnwritableDocumentError);
     await expect(write()).rejects.toThrow(
       /^claude-code cannot write steps\[1\]: an agent step names no model and the trajectory names none; name one on agent.model$/,
@@ -1308,7 +1318,7 @@ test.each(PARENTED_CASES)(
         await refusedFields(() =>
           writeUnder(given, profile(), {
             home: join(home, "given"),
-            osHome: join(home, "given"),
+            userHome: join(home, "given"),
             workspace: WORKSPACE,
             tree: WORKSPACE,
           }),
@@ -1321,7 +1331,7 @@ test.each(PARENTED_CASES)(
       const { reduced } = expectOnePass(walk, given.trajectory, name);
       const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
         home: join(home, "reduced"),
-        osHome: join(home, "reduced"),
+        userHome: join(home, "reduced"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -1352,7 +1362,7 @@ test("a subagent alone is the session, its parent links and its retained meta re
       await refusedFields(() =>
         writeUnder(alone, profile(), {
           home: join(home, "given"),
-          osHome: join(home, "given"),
+          userHome: join(home, "given"),
           workspace: WORKSPACE,
           tree: WORKSPACE,
         }),
@@ -1371,7 +1381,7 @@ test("a subagent alone is the session, its parent links and its retained meta re
     const { reduced } = expectOnePass(walk, alone.trajectory, "a subagent alone");
     const written = await writeChecked({ ...alone, trajectory: reduced }, profile(), {
       home: join(home, "reduced"),
-      osHome: join(home, "reduced"),
+      userHome: join(home, "reduced"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1389,7 +1399,7 @@ test("a document with no trajectory is the unwritable-document error", async () 
   const empty = withTrajectoryList(read, []);
   await withScratch(async (home) => {
     const write = () =>
-      writeUnder(empty, profile(), { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE });
+      writeUnder(empty, profile(), { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE });
     await expect(write()).rejects.toThrow(UnwritableDocumentError);
     await expect(write()).rejects.toThrow(
       /^verbatim cannot write the document: the document holds no trajectory$/,
@@ -1413,7 +1423,7 @@ test("a session left with no step is the unwritable-document error with the home
     const write = () =>
       writeUnder(stepless, profile(), {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -1462,7 +1472,12 @@ test("cache counts an input count does not cover are refused by their paths on a
   const agents = theirs.steps.flatMap((step, index) => (step.source === "agent" ? [index] : []));
   await withScratch(async (home) => {
     const read = await refusedFields(() =>
-      writeUnder(lowered, profile(), { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE }),
+      writeUnder(lowered, profile(), {
+        home,
+        userHome: home,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      }),
     );
     expect(read.map((field) => field.path)).toEqual([
       "steps[7].metrics.cache_read_tokens",
@@ -1473,7 +1488,7 @@ test("cache counts an input count does not cover are refused by their paths on a
         await refusedFields(() =>
           writeUnder(foreignLowered, profile(), {
             home,
-            osHome: home,
+            userHome: home,
             workspace: WORKSPACE,
             tree: WORKSPACE,
           }),
@@ -1491,7 +1506,7 @@ test("cache counts an input count does not cover are refused by their paths on a
     };
     const written = await writeChecked(reduced, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1530,7 +1545,7 @@ test.each([
       const refused = await refusedFields(() =>
         writeUnder(partial, profile(), {
           home,
-          osHome: home,
+          userHome: home,
           workspace: WORKSPACE,
           tree: WORKSPACE,
         }),
@@ -1543,7 +1558,7 @@ test.each([
       );
       const written = await writeChecked({ ...partial, trajectory: reduced }, profile(), {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -1579,7 +1594,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
         writeUnder(
           edit(5, (step) => ({ ...step, content: [image] })),
           profile(),
-          { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+          { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE },
         ),
       ),
     ).toEqual([
@@ -1594,7 +1609,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
         writeUnder(
           edit(4, (step) => ({ ...step, content: [] })),
           profile(),
-          { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+          { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE },
         ),
       ),
     ).toEqual([
@@ -1613,13 +1628,18 @@ test("content added to an unrendered attachment is refused by its path, as is an
     const layoutPath = `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
     expect(
       await refusedFields(() =>
-        writeUnder(bare, profile(), { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE }),
+        writeUnder(bare, profile(), {
+          home,
+          userHome: home,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
       ),
     ).toEqual([{ path: layoutPath, why: RENDERED_UNFILLED }]);
     const emptied = await writeChecked(
       { ...bare, trajectory: withoutFields(bare.trajectory, [layoutPath]) },
       profile(),
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE },
     );
     const date = (
       await rowsOf<{ type: string; uuid: string; attachment?: { type: string } }>(
@@ -1635,7 +1655,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
     const renamed = await writeChecked(
       edit(6, (step) => ({ ...step, model: { name: "other-model" } })),
       profile(),
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE },
     );
     const response = (
       await rowsOf<{
@@ -1684,7 +1704,7 @@ test("a result's own structured copy stands while its content is unchanged, and 
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1714,7 +1734,7 @@ test("the request index survives an edit the composition still answers for and g
   await withScratch(async (home) => {
     const whole = await writeChecked(read, profile(), {
       home: join(home, "whole"),
-      osHome: join(home, "whole"),
+      userHome: join(home, "whole"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1722,7 +1742,7 @@ test("the request index survives an edit the composition still answers for and g
     expect(baseline).toBeGreaterThan(0);
     const kept = await writeChecked(withSteps(retitled(13, "A final line, edited.")), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1732,7 +1752,7 @@ test("the request index survives an edit the composition still answers for and g
       profile(),
       {
         home: join(home, "a"),
-        osHome: join(home, "a"),
+        userHome: join(home, "a"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -1740,7 +1760,7 @@ test("the request index survives an edit the composition still answers for and g
     expect(await requestsIn(edited.paths[0] ?? "")).toBe(0);
     const deleted = await writeChecked(withSteps(main.steps.slice(1)), profile(), {
       home: join(home, "b"),
-      osHome: join(home, "b"),
+      userHome: join(home, "b"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1769,7 +1789,7 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
     expect((instructions?.content ?? []).map((part) => part.type)).toEqual(["text", "image"]);
     const kept = await writeChecked(derived, profile(), {
       home: join(home, "kept"),
-      osHome: join(home, "kept"),
+      userHome: join(home, "kept"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1799,7 +1819,7 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
       await refusedFields(() =>
         writeUnder(gained, profile(), {
           home: join(home, "gained"),
-          osHome: join(home, "gained"),
+          userHome: join(home, "gained"),
           workspace: WORKSPACE,
           tree: WORKSPACE,
         }),
@@ -1864,7 +1884,7 @@ test("a two-call response rendered anew keeps each recorded row's own fields wit
       profile(),
       {
         home: join(home, "reversed"),
-        osHome: join(home, "reversed"),
+        userHome: join(home, "reversed"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -1882,7 +1902,7 @@ test("a two-call response rendered anew keeps each recorded row's own fields wit
       profile(),
       {
         home: join(home, "appended"),
-        osHome: join(home, "appended"),
+        userHome: join(home, "appended"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -1907,7 +1927,7 @@ test("a two-call response rendered anew keeps each recorded row's own fields wit
       profile(),
       {
         home: join(home, "exchanged"),
-        osHome: join(home, "exchanged"),
+        userHome: join(home, "exchanged"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       },
@@ -1945,7 +1965,7 @@ test("a new block of a recorded response takes the response's fields only: a fie
     };
     const written = await writeChecked(appended, profile(), {
       home: join(home, "out"),
-      osHome: join(home, "out"),
+      userHome: join(home, "out"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2034,7 +2054,7 @@ test("a response's rows restore byte for byte, each with its own time, in every 
       const read = await readSession(main);
       const written = await writeChecked(read, profile(), {
         home: join(home, `out-${index}`),
-        osHome: join(home, `out-${index}`),
+        userHome: join(home, `out-${index}`),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -2069,7 +2089,7 @@ test("a response's rows restore byte for byte, each with its own time, in every 
         profile(),
         {
           home: join(home, `renamed-${index}`),
-          osHome: join(home, `renamed-${index}`),
+          userHome: join(home, `renamed-${index}`),
           workspace: WORKSPACE,
           tree: WORKSPACE,
         },
@@ -2097,7 +2117,7 @@ test("a time finer than a millisecond reads back as the text written", async () 
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2131,7 +2151,7 @@ test("a synthetic row opening with a tool_result block reads as the harness's st
     expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2148,7 +2168,7 @@ test("to(from(s)) of the forked home writes every row back in place, the paralle
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2182,7 +2202,7 @@ test("to(from(s)) of the forked home writes every row back in place, the paralle
     };
     const elsewhere = await writeChecked(claiming, profile(), {
       home: join(home, "elsewhere"),
-      osHome: join(home, "elsewhere"),
+      userHome: join(home, "elsewhere"),
       workspace: "/home/example/other",
       tree: "/home/example/other",
     });
@@ -2202,7 +2222,7 @@ test("to(from(s)) of the trailing-text home writes the response's rows back in b
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2226,7 +2246,7 @@ test("to(from(s)) of the per-turn-control home writes the file byte for byte und
   await withScratch(async (home) => {
     const written = await writeChecked(read, profileWithControl({ effort: "medium" }), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2238,7 +2258,7 @@ test("to(from(s)) of the per-turn-control home writes the file byte for byte und
 
     const plain = await writeChecked(read, profile(), {
       home: join(home, "plain"),
-      osHome: join(home, "plain"),
+      userHome: join(home, "plain"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2268,7 +2288,7 @@ test("to(from(s)) of the mixed-strings home writes the file byte for byte with i
     const written = await writeChecked(
       read,
       controlled,
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE },
       own,
     );
     expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(
@@ -2278,7 +2298,7 @@ test("to(from(s)) of the mixed-strings home writes the file byte for byte with i
     const kept = async (profileForAll: Profile, under: string) => {
       const files = await writeChecked(read, profileForAll, {
         home: join(home, under),
-        osHome: join(home, under),
+        userHome: join(home, under),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
@@ -2321,7 +2341,7 @@ test("a call added to the forked home's rerun response keeps the rerun as the ca
   await withScratch(async (home) => {
     const written = await writeChecked(added, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2424,7 +2444,7 @@ test("a response row holding end_turn beside a tool_use block reads as tools, an
     expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2458,7 +2478,7 @@ test("the derive reads a turn's effort off the harness's own response row as the
     const read = await readSession(given);
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
-      osHome: join(home, "written"),
+      userHome: join(home, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -2476,7 +2496,7 @@ test("the derive reads a turn's effort off the harness's own response row as the
 // the message's control and the body's own key each, and the written file the launcher reads records none.
 test("a turn's effort is the response rows' perTurnEffort where the key is there, else their effort: the derive's control and body and the written file's last agree on every shape", async () => {
   await withScratch(async (home) => {
-    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const turn = { type: "user", text: "Thanks." } as const;
     const controlled = profileWithControl(CONTROL);
     const bodyControl = controlled.request.turn.body.output_config;
@@ -2505,7 +2525,7 @@ test("a turn's effort is the response rows' perTurnEffort where the key is there
       const target = join(home, `written-${at}`);
       const written = await writeChecked(read, controlled, {
         home: target,
-        osHome: target,
+        userHome: target,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });

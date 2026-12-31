@@ -224,7 +224,7 @@ export async function pickFence(
   if (choice === "none") {
     if (placing !== undefined) {
       throw new Error(
-        onOneLine(`--isolate none: ${NONE_UNPLACED}, so it shows no tree at ${placing.at}`),
+        onOneLine(`--fence none: ${NONE_UNPLACED}, so it shows no tree at ${placing.at}`),
       );
     }
 
@@ -237,12 +237,12 @@ export async function pickFence(
   if (found.working !== undefined) {
     const { working, probes } = found;
     const at = placing === undefined ? "" : `, the workspace at ${placing.at}`;
-    notice(onOneLine(`isolate: ${working.name} (${working.tool})${at}`));
+    notice(onOneLine(`fence: ${working.name} (${working.tool})${at}`));
     return { backend: working, probes };
   }
 
   const { probes } = found;
-  if (choice !== "auto") throw new Error(onOneLine(`--isolate ${choice}: ${reasons(probes)}`));
+  if (choice !== "auto") throw new Error(onOneLine(`--fence ${choice}: ${reasons(probes)}`));
   if (placing !== undefined) {
     const message = onOneLine(`no fence shows the workspace at ${placing.at}: ${reasons(probes)}`);
     throw new NoFenceError(message, placing.at, probes);

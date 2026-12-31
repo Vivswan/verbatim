@@ -11,6 +11,8 @@ test("a build whose cache root is a regular file fails the fixture, and the work
   const file = join(root.path, "not-a-directory");
   writeFileSync(file, "");
 
-  await expect(fixture({ XDG_CACHE_HOME: file })).rejects.toThrow(/prefetch failed: .*ENOTDIR/);
+  await expect(fixture({ XDG_CACHE_HOME: file })).rejects.toThrow(
+    /profile build failed: .*ENOTDIR/,
+  );
   expect(root.leftovers()).toEqual(["not-a-directory"]);
 });

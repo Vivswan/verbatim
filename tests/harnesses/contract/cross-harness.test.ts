@@ -1,6 +1,6 @@
 // Cross-harness conversion through ATIF, no binary run: each shipped plug-in's hand-authored session fixture, read by
 // its own reader, is written by every other plug-in's writer under the one drop `to --drop-unsupported` runs
-// (writeLessRefused) and read back by that writer's reader. The reading is held to the law the end-to-end tier holds
+// (writeLessRefused) and read back by that writer's reader. The reading is held to the law the release tier holds
 // its round trips to: the given less the paths the writer named, plus only the store's own fields, its links in
 // place, no payload of the source's namespace taken as the receiver's own, its blobs byte-equal. What each pair
 // drops, summarized by kind and count, is the `cross-harness` row under the receiving harness in GAPS.md, whose
@@ -137,7 +137,7 @@ async function convert(given: SessionDocument, to: Store, home: string): Promise
       to.plugin,
       given,
       to.profile,
-      { home, osHome: home, workspace, tree: workspace },
+      { home, userHome: home, workspace, tree: workspace },
       underProfile(to.profile),
     );
   } catch (error) {
@@ -500,7 +500,7 @@ test.each(STORES.map((store) => [store.plugin.name, store] as const))(
     const seen = new Set<string>();
     for (const [index, { label, document, workspace, drop }] of agreementsFor(to).entries()) {
       const under = join(scratch.path, String(index));
-      const target = { home: under, osHome: under, workspace, tree: workspace };
+      const target = { home: under, userHome: under, workspace, tree: workspace };
 
       const reduced = await outcomeOf(() =>
         reduceSession(to.plugin, document, to.profile, target, drop),

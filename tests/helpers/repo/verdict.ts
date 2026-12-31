@@ -1,4 +1,4 @@
-// One check's outcome, as the end-to-end tier's summary lists it and the page verdicts (gaps.ts, readme.ts) make
+// One check's outcome, as the release tier's summary lists it and the page verdicts (gaps.ts, readme.ts) make
 // it: a label, whether it passed, and the failure, or what a passing check still has to show, as its detail.
 import { type Gap, gapKinds } from "../../../src/profile/store/records.ts";
 

@@ -8,7 +8,7 @@
 //
 // The table is the first under `## Harnesses`, read as the page's syntax tree has it (mdast with GFM tables), so a
 // cell's children say what it holds (a code span against text, a link against a bracket the page spells as text)
-// and each node carries its offsets in the page; the census, the end-to-end tier, and the pins bump read it here
+// and each node carries its offsets in the page; the census, the release tier, and the pins bump read it here
 // alone, and a failure quotes the cell as the page spells it.
 import type { Node, PhrasingContent, Table, TableCell } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";

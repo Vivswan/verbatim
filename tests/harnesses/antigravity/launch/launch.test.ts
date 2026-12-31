@@ -1,6 +1,6 @@
 // `binary` must report an absent agy as absent; `fetch` must install only the one version the manifest names,
 // and only bytes the manifest's digest vouches for; and a turn whose output is not one JSON result must refuse
-// without echoing it. The installed binary itself, env, resume, and compaction included, is the end-to-end
+// without echoing it. The installed binary itself, env, resume, and compaction included, is the release
 // tier's, where the fence proves the gateway variables point agy at the recorder.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -107,7 +107,7 @@ test("fetch refuses a download whose sha512 is not the manifest's", async () => 
 test("env names HOME as the one home beside the gateway variables, asks for the id under a measured label and for any other string as given, and refuses a placement with two homes", async () => {
   const input = {
     home: "/tmp/example-home",
-    osHome: "/tmp/example-home/",
+    userHome: "/tmp/example-home/",
     workspace: "/tmp/example-work",
     recorderUrl: "http://127.0.0.1:4242",
     tempDir: "/tmp/example-temp",
@@ -130,8 +130,8 @@ test("env names HOME as the one home beside the gateway variables, asks for the 
   // Two ids share the label, the placeholder, and the body's model; the first listed is the one asked for.
   expect(await asked("Gemini 3.1 Pro")).toBe("gemini-3.1-pro-preview");
   expect(await asked("gemini-4-neon")).toBe("gemini-4-neon");
-  await expect(launch.env({ ...input, osHome: "/tmp/example-other" })).rejects.toThrow(
-    "the harness home must be the OS home",
+  await expect(launch.env({ ...input, userHome: "/tmp/example-other" })).rejects.toThrow(
+    "the harness home must be the user home",
   );
 });
 
@@ -142,20 +142,20 @@ test("the labeled models the launcher reads are the ones GAPS.md's model-labels 
   expect(modelLabels("antigravity")).toEqual([...LABELED_MODELS]);
 });
 
-test("a resume whose harness home is not its OS home is refused by name before the store is written or the binary runs", async () => {
+test("a resume whose harness home is not its user home is refused by name before the store is written or the binary runs", async () => {
   await withScratch(async (dir) => {
     const home = join(dir, "home");
 
     await expect(
       launch.resume({
         home,
-        osHome: join(dir, "other"),
+        userHome: join(dir, "other"),
         workspace: dir,
         sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
         text: "Hi.",
         binary: { path: join(dir, "no-such-agy"), version: "0.0.0" },
       }),
-    ).rejects.toThrow("the harness home must be the OS home");
+    ).rejects.toThrow("the harness home must be the user home");
     expect(existsSync(home)).toBe(false);
   });
 });
@@ -170,7 +170,7 @@ test("agy output that is not one JSON result refuses by name without echoing it,
 
     const run = launch.resume({
       home,
-      osHome: home,
+      userHome: home,
       workspace,
       sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
       text: "Hi.",
@@ -189,7 +189,7 @@ test("agy output that is not one JSON result refuses by name without echoing it,
     await expect(
       launch.resume({
         home,
-        osHome: home,
+        userHome: home,
         workspace,
         sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
         text: "Hi.",

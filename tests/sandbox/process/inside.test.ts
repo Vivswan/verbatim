@@ -28,7 +28,7 @@ test("an unknown harness comes back as a failure result with its reason, never a
     zone: ZONE,
     paths: {
       root: scratch.path,
-      osHome: home,
+      userHome: home,
       home,
       configDir: join(home, ".config"),
       tempDir: join(scratch.path, "tmp"),
@@ -75,7 +75,7 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
       zone: ZONE,
       paths: {
         root: scratch.path,
-        osHome: home,
+        userHome: home,
         home: example.launch.homeUnder(home),
         configDir: join(home, ".config"),
         tempDir: temp,

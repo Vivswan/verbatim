@@ -184,7 +184,7 @@ test("the fixture's calls replay to the list 2.1.353's reminder showed and the s
 
     const written = await writeChecked(document, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -249,7 +249,7 @@ test("the replay applies the update rules 2.1.353 showed: defaults, repaired spe
 
     const written = await writeChecked(document, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -268,7 +268,7 @@ test("a rewrite of the session into the same home replaces its task folder, gone
   await withScratch(async (home) => {
     await writeChecked(await sessionOf(TASKS_ATIF), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -277,7 +277,7 @@ test("a rewrite of the session into the same home replaces its task folder, gone
 
     const written = await writeChecked(noTaskDocument(TASKS_SESSION_ID), profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -358,7 +358,7 @@ test("a document with no task calls writes no tasks folder, lists no task file, 
     const document = noTaskDocument("no-tasks");
     const written = await writeChecked(document, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });

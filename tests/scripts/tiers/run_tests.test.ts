@@ -117,7 +117,7 @@ const JUDGED_HOMES = [
 
 const TIERS = [
   ["unit", [`./${UNIT_REPORT}`], UNIT_REPORT],
-  ["e2e", ["--e2e", "report"], E2E_REPORT],
+  ["release", ["--e2e", "report"], E2E_REPORT],
 ] as const;
 // Each group's files in the scratch checkout, and the run's exit: core holds the failing file, so it exits 1.
 const GROUP_RUNS = [
@@ -234,7 +234,7 @@ test("report", () => {
 
 // A checkout holding what the launcher loads (the cap module it reads the scale from included) and the tests it
 // will run, so the repository's own tests never run under a test: reporting files in core under two of bun's test
-// names, in the example's folder, in a harness's folder, deep in a folder FOLDER_GROUPS names, and in the end-to-end
+// names, in the example's folder, in a harness's folder, deep in a folder FOLDER_GROUPS names, and in the release
 // tier, and in core a failing file and a slow one, and an env file naming a scale. Returns the PATH to give the
 // launcher: hostbin/, holding a harness, ahead of the caller's own.
 function scratchCheckout(root: string): string {
@@ -473,7 +473,7 @@ test("a failing test command fails the run, and the launcher's home still goes w
 });
 
 test.each(GROUP_RUNS)(
-  "%s runs exactly its files under the unit tier's marks: a folder FOLDER_GROUPS names, a harness's folder, or for core every other file bun would discover, the example's included, and never the end-to-end tier's",
+  "%s runs exactly its files under the unit tier's marks: a folder FOLDER_GROUPS names, a harness's folder, or for core every other file bun would discover, the example's included, and never the release tier's",
   (_form, args, files, code) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
     const run = launch(scratch.path, args);

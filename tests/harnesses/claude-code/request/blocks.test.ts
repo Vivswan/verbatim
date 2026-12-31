@@ -219,7 +219,7 @@ function placed(home: string, workspace: string, files: Files): Placement {
     writeFileSync(join(tree, path), text);
   }
 
-  return { home, osHome: home, workspace, tree };
+  return { home, userHome: home, workspace, tree };
 }
 
 function layUnderHome(home: string, path: string, text: string): void {
@@ -293,7 +293,7 @@ test("an OS version other than the snapshot's draws the whole environment piece 
   await withScratch(async (home) => {
     const document = await written(home, asIs);
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const marked = JSON.parse(
       JSON.stringify(profile()).replaceAll("Linux 6.6.0-example", "{os-version}"),
     ) as Profile;
@@ -436,7 +436,7 @@ test("the environment piece lists the launch's directories after its git line, a
     ]);
 
     const document = await written(home, asIs);
-    const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     expect(tail(derivedAt(document, here)).system).toEqual([
       [UPDATE_HEADING, ADDED, entry(dirs.beta), entry(dirs.alpha)].join("\n"),
     ]);
@@ -560,7 +560,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] | undefined }>([
 test("a day other than the date row's adds the date line last in the system turn, after a model switch's pieces; the row's day adds none", async () => {
   await withScratch(async (home) => {
     const document = await written(home, asIs);
-    const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
 
     expect(tail(derivedAt(document, here, { date: "2026-03-05" }))).toEqual({
       user: ["And now?"],
@@ -738,7 +738,7 @@ test("the turn message goes out as a list of three text blocks with the notice a
     const document = await written(home, withFiles([STORED_PROJECT, STORED_MEMORY]));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
     layUnderHome(home, memoryPath(ELSEWHERE), MEMORY_CONTENT);
-    const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const turnOf = (request: Request): JsonValue | undefined =>
       (anthropic.render(request).messages as JsonObject[]).at(-2)?.content;
 
@@ -912,7 +912,7 @@ test("a stored .claude/CLAUDE.md is held to the recorded cwd with the config dir
     const home = join(tree, "cfg");
     mkdirSync(home, { recursive: true });
     const document = await written(scratch, withFiles([STORED_DOT]));
-    const placement: Placement = { home, osHome: scratch, workspace: ELSEWHERE, tree };
+    const placement: Placement = { home, userHome: scratch, workspace: ELSEWHERE, tree };
     mkdirSync(join(tree, ".claude"), { recursive: true });
     writeFileSync(join(tree, ".claude", "CLAUDE.md"), "# Dot project\n\nAnswer softly.\n");
 
@@ -1085,7 +1085,7 @@ test("the turn after the harness's compaction refuses an environment change and 
   await withScratch(async (home) => {
     const document = await written(home, asIs, true);
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
 
     expect(() => derivedAt(document, moved)).toThrow(/turn after the harness's own compaction/);
     const { user, system } = tail(derivedAt(document, here, { date: "2026-03-05" }));
@@ -1102,7 +1102,7 @@ test("a compaction turn announces nothing: the request elsewhere on a later day 
   await withScratch(async (home) => {
     const document = await written(home, asIs);
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    const here: Placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const compact: Turn = { type: "compact" };
 
     const elsewhere = derivedAt(document, moved, { date: "2026-03-05" }, compact);
@@ -1146,7 +1146,7 @@ test("the memory reminder quotes the first 200 lines of the memory file, frontma
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
     );
     const memory = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Auto-memory is shown below."),
@@ -1190,7 +1190,7 @@ test("a block-level HTML comment leaves the instruction reminder with the blank 
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace, tree: workspace },
+      { home, userHome: home, workspace, tree: workspace },
     );
     const instructions = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Codebase and user instructions"),
@@ -1224,7 +1224,7 @@ test("a code fence closes only on its own character, at least its length, with n
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace, tree: workspace },
+      { home, userHome: home, workspace, tree: workspace },
     );
     const instructions = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Codebase and user instructions"),
@@ -1254,7 +1254,7 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
+      { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
     );
     const memory = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Auto-memory is shown below."),
@@ -1280,7 +1280,7 @@ test("the instruction reminder reads CLAUDE.md under the tree and names it under
 
     const text = instructionsText({
       home: scratch,
-      osHome: scratch,
+      userHome: scratch,
       workspace: "/home/example/project",
       tree,
     });

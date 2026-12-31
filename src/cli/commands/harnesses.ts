@@ -1,5 +1,5 @@
 // `harnesses`: one line per plug-in with the version it is verified at, the version installed, the versions a
-// profile exists for with the model strings it is stored under, the same for the builds `prefetch --keep` left, and
+// profile exists for with the model strings it is stored under, the same for the builds `profile build --keep` left, and
 // the versions a fetched binary is cached for. A binary that fails its probe is that line's state, every line still
 // prints, and the command then refuses naming the failure.
 import { Command, type CommandUnknownOpts } from "commander";
@@ -77,7 +77,7 @@ export function harnessesCommand(): CommandUnknownOpts {
     )
     .description(
       "One line per plug-in: the version its record is verified at, the version installed on this machine, the versions a profile is stored for with the model strings, and the providers, it is stored under, " +
-        "the same for the builds `prefetch --keep` kept, and the versions a fetched binary is cached for. " +
+        "the same for the builds `profile build --keep` kept, and the versions a fetched binary is cached for. " +
         "A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
     );
 

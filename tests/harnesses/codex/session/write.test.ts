@@ -465,7 +465,7 @@ test("a thread's provider is its newest file's last decodable settings event's, 
     const target = join(home, "target");
     const written = await write(document, PROFILE, {
       home: target,
-      osHome: target,
+      userHome: target,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -939,7 +939,7 @@ test("a trajectory naming no model anywhere is refused before anything is writte
     for (const unwritable of [document, modelless]) {
       const error = await write(unwritable, PROFILE, {
         home,
-        osHome: home,
+        userHome: home,
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }).then(
@@ -1155,7 +1155,7 @@ test("to(from(a reverted pair)) keeps the lineage: the child byte for byte under
   await withHome(async (home) => {
     const files = await write(document, PROFILE, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1190,7 +1190,7 @@ test("a step appended to a reverted pair lands in the child and leaves the base'
   await withHome(async (home) => {
     const files = await write(appended, PROFILE, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -1214,7 +1214,7 @@ test("a step appended to a reverted pair lands in the child and leaves the base'
   await withHome(async (home) => {
     const files = await write(renamed, PROFILE, {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });

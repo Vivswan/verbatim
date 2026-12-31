@@ -102,7 +102,7 @@ const GIT_CAP = scaled(60_000);
 function placementOf(place: Roots): Placement {
   return {
     home: place.home,
-    osHome: place.osHome,
+    userHome: place.userHome,
     workspace: place.workspace,
     tree: place.tree ?? place.workspace,
   };
@@ -225,7 +225,7 @@ test("a fork with a boundary names itself in x-opencode-session-id and its sourc
 });
 
 // The project header names the project as the harness resolves it (session/project.ts): git looks at the host
-// tree holding the workspace's files, a digest spells the claimed workspace, and git runs under the OS home. A
+// tree holding the workspace's files, a digest spells the claimed workspace, and git runs under the user home. A
 // repository at the tree with an origin names the remote's digest whatever the claim, in the header and in the
 // written row alike; a plain tree under a claimed cwd absent on this host names the claim's digest.
 test(
@@ -243,7 +243,7 @@ test(
     const plain = derive(place.document, turn, roots).headers["x-opencode-project"];
     expect(plain).toBe(createHash("sha1").update(`directory:${claimed}`).digest("hex"));
 
-    const env = { PATH: process.env.PATH ?? "", HOME: place.osHome, GIT_CONFIG_NOSYSTEM: "1" };
+    const env = { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" };
     execFileSync("git", ["init", "-q", place.workspace], { env });
     execFileSync("git", ["remote", "add", "origin", "https://Example.com/octocat/Example.git"], {
       cwd: place.workspace,
@@ -261,14 +261,14 @@ test(
   GIT_CAP,
 );
 
-// git runs under the OS home on both sides, as the harness's launch has it: a `url.<base>.insteadOf` in the OS
+// git runs under the user home on both sides, as the harness's launch has it: a `url.<base>.insteadOf` in the OS
 // home's .gitconfig rewrites the origin before the harness reads it, where the harness's own home, apart from the
-// OS home, holds no such configuration.
+// user home, holds no such configuration.
 test(
-  "the OS home's git configuration shapes the project id in the derived header and the written row alike, the harness home apart",
+  "the user home's git configuration shapes the project id in the derived header and the written row alike, the harness home apart",
   async () => {
     using place = await scratch();
-    rewrittenRepository(place.osHome, place.workspace);
+    rewrittenRepository(place.userHome, place.workspace);
     const rewritten = createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex");
     const files = await write(FRESH, PROFILE, placementOf(place));
     const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
@@ -281,15 +281,15 @@ test(
   GIT_CAP,
 );
 
-// What the derive's git read under the OS home must reach the fenced harness's git: the live placement lays the
+// What the derive's git read under the user home must reach the fenced harness's git: the live placement lays the
 // two files git reads its user-level configuration from, so git under the sandbox's HOME, as the launch sets it,
 // rewrites the origin as git under the caller's did, and the derive at the sandbox's placement names the same id.
 // The control lists neither file, and its sandbox's git reads the origin as spelled.
 test.each([".gitconfig", join(".config", "git", "config")])(
-  "the OS home's %s is laid into the sandbox's OS home, where git rewrites the origin as the derive's git did; unlisted, the sandbox's git reads the origin as spelled",
+  "the user home's %s is laid into the sandbox's user home, where git rewrites the origin as the derive's git did; unlisted, the sandbox's git reads the origin as spelled",
   async (file) => {
     using place = await scratch();
-    rewrittenRepository(place.osHome, place.workspace, { file });
+    rewrittenRepository(place.userHome, place.workspace, { file });
     const placement = placementOf(place);
     const layout = layoutOf(harness, placement);
     const unlisted = { ...harness, placementPaths: () => [] };
@@ -305,9 +305,9 @@ test.each([".gitconfig", join(".config", "git", "config")])(
       await placementLayout(unlisted, placement),
     );
 
-    expect(originUnder(place.osHome, place.workspace)).toBe(REWRITTEN_ORIGIN);
-    expect(originUnder(laid.paths.osHome, laid.paths.tree)).toBe(REWRITTEN_ORIGIN);
-    expect(originUnder(bare.paths.osHome, bare.paths.tree)).toBe(SPELLED_ORIGIN);
+    expect(originUnder(place.userHome, place.workspace)).toBe(REWRITTEN_ORIGIN);
+    expect(originUnder(laid.paths.userHome, laid.paths.tree)).toBe(REWRITTEN_ORIGIN);
+    expect(originUnder(bare.paths.userHome, bare.paths.tree)).toBe(SPELLED_ORIGIN);
     expect(
       derive(
         place.document,
@@ -323,41 +323,43 @@ test.each([".gitconfig", join(".config", "git", "config")])(
 );
 
 // The fence lays the tree alone, so what the harness reads above it is refused by its path: an instruction file
-// between a workspace under the OS home and that home, through a linked home too (both roots are read real), the
-// global file met at an ancestor's position, and a project folder's skill root under an ancestor. The OS home's
+// between a workspace under the user home and that home, through a linked home too (both roots are read real), the
+// global file met at an ancestor's position, and a project folder's skill root under an ancestor. The user home's
 // laid compatibility root above the workspace is the control.
-test("an instruction file or a skill root above the workspace is refused by its path, a linked home and the global file as an ancestor's included, where the OS home's laid roots above it are not", async () => {
+test("an instruction file or a skill root above the workspace is refused by its path, a linked home and the global file as an ancestor's included, where the user home's laid roots above it are not", async () => {
   using place = await scratch();
-  const workspace = join(place.osHome, "code", "app");
+  const workspace = join(place.userHome, "code", "app");
   const under = { ...place, workspace, tree: workspace };
   const turn = { type: "user", text: "x" } as const;
   const refused = (path: string, tree: string = workspace): string =>
     `the harness reads ${path} above the workspace ${tree}, which the fence does not carry: name a workspace with no instruction file or skill root above it`;
   mkdirSync(workspace, { recursive: true });
-  mkdirSync(join(place.osHome, ".agents", "skills", "tide"), { recursive: true });
-  writeFileSync(join(place.osHome, ".agents", "skills", "tide", "SKILL.md"), SKILL);
+  mkdirSync(join(place.userHome, ".agents", "skills", "tide"), { recursive: true });
+  writeFileSync(join(place.userHome, ".agents", "skills", "tide", "SKILL.md"), SKILL);
 
   expect(() => derive(place.document, turn, under)).not.toThrow();
 
-  const between = join(place.osHome, "code", "AGENTS.md");
+  const between = join(place.userHome, "code", "AGENTS.md");
   writeFileSync(between, "above\n");
   expect(() => derive(place.document, turn, under)).toThrow(refused(between));
-  const link = join(dirname(place.osHome), "home-link");
-  symlinkSync(place.osHome, link);
-  expect(() => derive(place.document, turn, { ...under, osHome: link })).toThrow(refused(between));
+  const link = join(dirname(place.userHome), "home-link");
+  symlinkSync(place.userHome, link);
+  expect(() => derive(place.document, turn, { ...under, userHome: link })).toThrow(
+    refused(between),
+  );
   rmSync(between);
 
-  const project = join(place.osHome, ".claude", "project");
+  const project = join(place.userHome, ".claude", "project");
   mkdirSync(project, { recursive: true });
-  writeFileSync(join(place.osHome, ".claude", "CLAUDE.md"), "# Home\n");
+  writeFileSync(join(place.userHome, ".claude", "CLAUDE.md"), "# Home\n");
   expect(() =>
     derive(place.document, turn, { ...under, workspace: project, tree: project }),
-  ).toThrow(refused(join(place.osHome, ".claude", "CLAUDE.md"), project));
+  ).toThrow(refused(join(place.userHome, ".claude", "CLAUDE.md"), project));
 
-  mkdirSync(join(place.osHome, ".opencode", "skill", "far"), { recursive: true });
-  writeFileSync(join(place.osHome, ".opencode", "skill", "far", "SKILL.md"), SKILL);
+  mkdirSync(join(place.userHome, ".opencode", "skill", "far"), { recursive: true });
+  writeFileSync(join(place.userHome, ".opencode", "skill", "far", "SKILL.md"), SKILL);
   expect(() => derive(place.document, turn, under)).toThrow(
-    refused(join(place.osHome, ".opencode", "skill")),
+    refused(join(place.userHome, ".opencode", "skill")),
   );
 });
 
@@ -365,7 +367,7 @@ test("an instruction file or a skill root above the workspace is refused by its 
 // earlier root's skill of the same id; the same later file with content, the control, replaces it.
 test("an empty skill file under a later root leaves the earlier root's skill of the same id listed; one with content replaces it", async () => {
   using place = await scratch();
-  const earlier = join(place.osHome, ".config", "opencode", "skill", "example-skill", "SKILL.md");
+  const earlier = join(place.userHome, ".config", "opencode", "skill", "example-skill", "SKILL.md");
   mkdirSync(dirname(earlier), { recursive: true });
   writeFileSync(
     earlier,
@@ -522,16 +524,16 @@ test("the skill listing and the instruction sections come from the placement, th
   expect(listing).toContain(
     "<name>Example Skill</name>\n    <description>Marks the example session</description>",
   );
-  const expected = `</available_skills>\n\nInstructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `;
+  const expected = `</available_skills>\n\nInstructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `;
   expect(long).toContain(expected);
 });
 
-// The config directory is the OS home's XDG one; the one-home placement read it under the harness home, where this
+// The config directory is the user home's XDG one; the one-home placement read it under the harness home, where this
 // harness keeps only its store.
-test("a real placement, the harness home outside the OS home: the instruction file and the skill come from the OS home's config directory, and the ones under the harness home's are not read", async () => {
+test("a real placement, the harness home outside the user home: the instruction file and the skill come from the user home's config directory, and the ones under the harness home's are not read", async () => {
   using place = await scratch();
   const decoys = join(place.home, ".config", "opencode");
-  const global = join(place.osHome, ".config", "opencode", "skill", "global-skill");
+  const global = join(place.userHome, ".config", "opencode", "skill", "global-skill");
   mkdirSync(join(decoys, "skill", "decoy-skill"), { recursive: true });
   mkdirSync(global, { recursive: true });
   writeFileSync(join(decoys, "AGENTS.md"), "# Decoy memory\n\nNever quoted.\n");
@@ -541,13 +543,13 @@ test("a real placement, the harness home outside the OS home: the instruction fi
   );
   writeFileSync(
     join(global, "SKILL.md"),
-    "---\nname: Global Skill\ndescription: From the OS home\n---\n",
+    "---\nname: Global Skill\ndescription: From the user home\n---\n",
   );
 
   const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
 
   expect(long).toContain(
-    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}`,
+    `Instructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}`,
   );
   expect(long).toContain("<id>global-skill</id>");
   expect(long).not.toContain("decoy");
@@ -556,7 +558,7 @@ test("a real placement, the harness home outside the OS home: the instruction fi
 
 test("a placement without instruction files or skills yields no sections and only the built-in skills", async () => {
   using place = await scratch();
-  rmSync(join(place.osHome, ".config", "opencode", "AGENTS.md"));
+  rmSync(join(place.userHome, ".config", "opencode", "AGENTS.md"));
   rmSync(join(place.workspace, "AGENTS.md"));
   rmSync(join(place.workspace, ".opencode"), { recursive: true });
   const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
@@ -1014,7 +1016,7 @@ test("a compaction whose keepID names no step before it renders no recent contex
 
 test("a later skill source replaces an earlier one of the same id before the listing filter, and the autoinvoke flag decides over the opt-out", async () => {
   using place = await scratch();
-  const global = join(place.osHome, ".config", "opencode", "skills");
+  const global = join(place.userHome, ".config", "opencode", "skills");
   const project = join(place.workspace, ".opencode", "skills");
   mkdirSync(join(global, "shadowed"), { recursive: true });
   mkdirSync(join(project, "shadowed"), { recursive: true });
@@ -1063,11 +1065,11 @@ test("skills come from every root the harness scans, the home's and the workspac
   using place = await scratch();
   const plural = join(place.workspace, ".opencode", "skills");
   skillFile(
-    join(place.osHome, ".claude", "skills", "home-claude"),
+    join(place.userHome, ".claude", "skills", "home-claude"),
     "---\ndescription: home\n---\n",
   );
   skillFile(
-    join(place.osHome, ".agents", "skills", "home-agents"),
+    join(place.userHome, ".agents", "skills", "home-agents"),
     "---\ndescription: home\n---\n",
   );
   skillFile(join(place.workspace, ".claude", "skills", "ws-claude"), "---\ndescription: ws\n---\n");
@@ -1248,7 +1250,7 @@ test.each<RulesCase>([
     expect(long).not.toContain(SKILL_GUIDANCE_HEAD);
     expect(long).not.toContain("<available_skills>");
     expect(long).toContain(
-      `  }> // List a repository's worktrees.\n\nInstructions from: ${place.osHome}/.config/opencode/AGENTS.md\n`,
+      `  }> // List a repository's worktrees.\n\nInstructions from: ${place.userHome}/.config/opencode/AGENTS.md\n`,
     );
   } else {
     expect(long).toContain(SKILL_GUIDANCE_HEAD);
@@ -1323,16 +1325,16 @@ test("the instruction files: the config directory's AGENTS.md, else the home's .
 
   const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
   expect(long).toContain(
-    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
+    `Instructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
   );
 
-  rmSync(join(place.osHome, ".config", "opencode", "AGENTS.md"));
-  mkdirSync(join(place.osHome, ".claude"), { recursive: true });
-  writeFileSync(join(place.osHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
+  rmSync(join(place.userHome, ".config", "opencode", "AGENTS.md"));
+  mkdirSync(join(place.userHome, ".claude"), { recursive: true });
+  writeFileSync(join(place.userHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
   writeFileSync(join(place.workspace, "AGENTS.md"), "x".repeat(512 * 1024 + 1));
   const fallen = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
   expect(fallen).toContain(
-    `Instructions from: ${place.osHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/CLAUDE.md\n# Claude\n\nSecond.\n\n\nToday's date: `,
+    `Instructions from: ${place.userHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/CLAUDE.md\n# Claude\n\nSecond.\n\n\nToday's date: `,
   );
   expect(fallen).not.toContain(`${place.workspace}/AGENTS.md`);
 
@@ -1442,7 +1444,7 @@ test("a document naming no model anywhere, with no model slot, is refused by the
   };
   const placement = {
     home: place.home,
-    osHome: place.osHome,
+    userHome: place.userHome,
     workspace: place.workspace,
     tree: place.workspace,
   };
@@ -1530,7 +1532,7 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
 
 // An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its
 // GAPS.md row: the word diff hands the build a fragment (the seconds of a clock, the tail of an id), a kind with no
-// row fails the end-to-end GAPS check, and a place no grammar holds fails the build naming both runs' slices; a
+// row fails the release tier's GAPS check, and a place no grammar holds fails the build naming both runs' slices; a
 // longer digit run is no epoch, whichever part of it varied.
 test.each([
   {
@@ -1570,7 +1572,7 @@ test.each([
 });
 
 // The instruction files are read under the tree and named where the harness has them, at the claim a live run shows
-// the tree at; the OS home's file keeps its own path, since the homes are laid apart.
+// the tree at; the user home's file keeps its own path, since the homes are laid apart.
 // The Responses and Chat fixtures are the Messages fixture's bodies in the other two dialects' shapes, hand-written
 // from one fenced build per family: the prompt as one developer item or one system message, the dialect's text
 // types, and the items' own keys. Under each the derive renders what 2.7.0 sends, and never the Messages blocks.
@@ -1820,7 +1822,7 @@ test("the instruction files are read under the tree and named under the workspac
 
   expect(long).toContain(`Instructions from: /home/example/project/AGENTS.md\n${PLACEMENT}`);
   expect(long).toContain(
-    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}`,
+    `Instructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}`,
   );
   expect(long).not.toContain(`Instructions from: ${place.workspace}/AGENTS.md`);
 });
@@ -1851,7 +1853,7 @@ test("a response moved to another model leaves the record's variant behind, so i
 
   const files = await write(document, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace: place.workspace,
     tree: place.workspace,
   });

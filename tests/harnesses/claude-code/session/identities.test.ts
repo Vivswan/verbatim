@@ -642,7 +642,7 @@ test("a record whose rows carry another session id is written under the session'
   await withScratch(async (home) => {
     const written = await writeChecked(given, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -661,7 +661,7 @@ test("a sidechain whose retained rows lack its id is written with it on every ro
   await withScratch(async (home) => {
     const written = await writeChecked(given, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -704,7 +704,7 @@ test("a lone surrogate in the root's id is refused before anything is written, i
   await withScratch(async (home) => {
     const thrown = await writeUnder(rootLone, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     }).then(
@@ -717,7 +717,7 @@ test("a lone surrogate in the root's id is refused before anything is written, i
     const paired = renamedRoot("\u{1F600}");
     const written = await writeChecked(paired, profile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -734,7 +734,7 @@ test("a lone surrogate in the root's id is refused before anything is written, i
     ]);
     const kept = await writeChecked(recorded, profile(), {
       home: join(home, "recorded"),
-      osHome: join(home, "recorded"),
+      userHome: join(home, "recorded"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });

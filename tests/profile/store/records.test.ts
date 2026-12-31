@@ -2,7 +2,7 @@
 // which is the one thing the tool promises not to do. The two profile types make that pair unrepresentable and
 // `profileOf` is the one place the shape is chosen. The two refused pairings are exported constants typed as the
 // whole union, so a widened discriminant is caught too: the typecheck is their test. The cache layout is user-facing
-// (the README names it, and `prefetch --keep` leaves files in it), so the paths are pinned where they leave the
+// (the README names it, and `profile build --keep` leaves files in it), so the paths are pinned where they leave the
 // program, under a root only `cacheRoot` can make.
 import { expect, test } from "bun:test";
 import {

@@ -611,7 +611,7 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
 // stopped on it before any turn (measured in the fence). A home with no config.toml, or one naming an absolute
 // file, which both sides read where it stands, lists the fixed paths alone; a name that walks above its root by its
 // text, or a directory (which the layout would otherwise copy whole), refuses before any layout.
-test("placementPaths lists the fixed home paths, then the compaction prompt file config.toml names under the harness home or, after a ~, the OS home; no key or an absolute one adds nothing; one above its root or a directory refuses", async () => {
+test("placementPaths lists the fixed home paths, then the compaction prompt file config.toml names under the harness home or, after a ~, the user home; no key or an absolute one adds nothing; one above its root or a directory refuses", async () => {
   const listed = (config: string | undefined, files: Record<string, string> = {}) =>
     withPlacement(config === undefined ? files : { ...files, "home/config.toml": config }, (laid) =>
       placementPaths(laid),
@@ -628,7 +628,7 @@ test("placementPaths lists the fixed home paths, then the compaction prompt file
   ]);
   expect(await listed('experimental_compact_prompt_file = "~/prompts/compact.md"\n')).toEqual([
     ...control,
-    { root: "osHome", path: "prompts/compact.md" },
+    { root: "userHome", path: "prompts/compact.md" },
   ]);
   expect(await listed('experimental_compact_prompt_file = "compact.md\\\\"\n')).toEqual([
     ...control,

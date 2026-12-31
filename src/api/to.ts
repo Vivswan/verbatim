@@ -35,7 +35,7 @@ export interface ToOptions {
   readonly home: string;
   readonly workspace?: string;
   readonly dropUnsupported?: boolean;
-  readonly isolate?: FenceChoice;
+  readonly fence?: FenceChoice;
   readonly notice?: Notice;
 }
 
@@ -82,7 +82,7 @@ async function written(
   home: string,
   notice: Notice,
 ): Promise<ToResult> {
-  const fence = options.isolate ?? "auto";
+  const fence = options.fence ?? "auto";
   const model = modelOf(session.trajectory) ?? PROBE_MODEL;
   const profile = await profileFor(plugin, options.harness, model, fence, notice);
   const under = profilesUnder(plugin, options.harness, profile, fence, notice);
@@ -94,7 +94,7 @@ async function written(
           path: claimedDirectory(chosen.path, "name a workspace whose resolved path is UTF-8"),
         }
       : chosen;
-  const placement = { home, osHome: home, workspace: workspace.path, tree: workspace.path };
+  const placement = { home, userHome: home, workspace: workspace.path, tree: workspace.path };
   const { written: files, dropped } = await writeSession(
     plugin,
     session,

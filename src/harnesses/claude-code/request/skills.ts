@@ -181,7 +181,7 @@ function nameOfEntry(line: string): string {
 
 function probeSkillNames(): Set<string> {
   const names = new Set<string>();
-  const placement: Placement = { home: "", osHome: "", workspace: "", tree: "" };
+  const placement: Placement = { home: "", userHome: "", workspace: "", tree: "" };
   for (const suite of PROBE) {
     for (const file of suite.files(placement)) {
       if (!file.path.endsWith(SKILL_FILE)) continue;

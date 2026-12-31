@@ -2,9 +2,9 @@
 
 Per harness, what verbatim fills by rule, what the harness itself varies, what still differs between the derived request and the live one, and what no probe has measured. A harness serves a derived `request` only while the `open` list of its built profile is empty; until then `request` refuses, names the kinds, and points at `--live`. The rows here record what the builds measured.
 
-Until the first `verbatim prefetch` of a harness, its rows are rules written from documented behavior or from a plug-in's own fenced probe, as each section says; the build's own measurement replaces them.
+Until the first `verbatim profile build` of a harness, its rows are rules written from documented behavior or from a plug-in's own fenced probe, as each section says; the build's own measurement replaces them.
 
-Every row starts with its kind in backticks. The end-to-end job matches these kinds against the `gaps` field of the profile it builds, and a kind the profile reports with no row here fails that job.
+Every row starts with its kind in backticks. The release tier matches these kinds against the `gaps` field of the profile it builds, and a kind the profile reports with no row here fails that job.
 
 Across harnesses, a request rendered in another dialect (`request --as`) maps a tool choice faithfully (Anthropic's `any` to OpenAI's `required` and back, a named tool to a named function); whether a model takes `any` or a named tool is the provider's to say at call time, and no table here decides it.
 

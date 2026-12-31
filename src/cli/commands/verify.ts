@@ -206,7 +206,7 @@ async function runVerify(
         flags.outDir === undefined
           ? undefined
           : format({ dir: flags.outDir, base: basename(file) }),
-      isolate: flags.fence,
+      fence: flags.fence,
       notice,
     });
     results.push(result);

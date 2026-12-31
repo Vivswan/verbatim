@@ -1,6 +1,6 @@
 // How the binary is pointed and driven, without running it: the environment that reaches the recorder and keeps
 // the binary quiet, and the headless arguments that resume an existing session or start one under its id. A
-// missing quiet switch would let a probe reach the network; the real binary is the end-to-end tier's business.
+// missing quiet switch would let a probe reach the network; the real binary is the release tier's business.
 //
 // The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its
 // tarball at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
@@ -44,12 +44,12 @@ test("the binary's environment drops an inherited CLAUDE_CONFIG_DIR in the defau
   const workspace = "/tmp/example-work";
   const byDefault = binaryEnvironment({
     home: "/tmp/example-os/.claude",
-    osHome: "/tmp/example-os",
+    userHome: "/tmp/example-os",
     workspace,
   });
   const apart = binaryEnvironment({
     home: "/tmp/example-cfg",
-    osHome: "/tmp/example-os",
+    userHome: "/tmp/example-os",
     workspace,
   });
 
@@ -65,21 +65,21 @@ test("the binary's environment drops an inherited CLAUDE_CONFIG_DIR in the defau
 });
 
 // The homes are scratch directories, since env reads the user settings file under the harness home.
-test("env sets CLAUDE_CONFIG_DIR only off the default layout: a config directory at its place under the OS home runs as a default install, with the variable unset", async () => {
+test("env sets CLAUDE_CONFIG_DIR only off the default layout: a config directory at its place under the user home runs as a default install, with the variable unset", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
-  const osHome = join(scratch.path, "os-home");
+  const userHome = join(scratch.path, "user-home");
   const variables = await env({
     recorderUrl: "http://127.0.0.1:4242",
     tempDir: join(scratch.path, "tmp"),
     runtimeDir: "/tmp/example-runtime",
-    home: join(osHome, ".claude"),
-    osHome,
+    home: join(userHome, ".claude"),
+    userHome,
     workspace: join(scratch.path, "work"),
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   });
 
-  expect(variables.HOME).toBe(osHome);
+  expect(variables.HOME).toBe(userHome);
   expect(variables).not.toHaveProperty("CLAUDE_CONFIG_DIR");
 });
 
@@ -111,7 +111,7 @@ test("a managed settings file, or one under managed-settings.d, setting CLAUDE_C
     tempDir: join(scratch.path, "tmp"),
     runtimeDir: "/tmp/example-runtime",
     home: placement.home,
-    osHome: placement.osHome,
+    userHome: placement.userHome,
     workspace: placement.workspace,
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
@@ -119,17 +119,17 @@ test("a managed settings file, or one under managed-settings.d, setting CLAUDE_C
   expect(variables.CLAUDE_CODE_TMPDIR).toBe(join(scratch.path, "tmp"));
 });
 
-test("env points every model variable at the probe model, the endpoint at the recorder, HOME at the OS home, the config dir at the harness home, and the binary's temp directory at the sandbox's", async () => {
+test("env points every model variable at the probe model, the endpoint at the recorder, HOME at the user home, the config dir at the harness home, and the binary's temp directory at the sandbox's", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
   const home = join(scratch.path, "home");
-  const osHome = join(scratch.path, "os-home");
+  const userHome = join(scratch.path, "user-home");
   const temp = join(scratch.path, "tmp");
   const variables = await env({
     recorderUrl: "http://127.0.0.1:4242",
     tempDir: temp,
     runtimeDir: "/tmp/example-runtime",
     home,
-    osHome,
+    userHome,
     workspace: join(scratch.path, "work"),
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
@@ -138,7 +138,7 @@ test("env points every model variable at the probe model, the endpoint at the re
     ANTHROPIC_BASE_URL: "http://127.0.0.1:4242",
     CLAUDE_CONFIG_DIR: home,
     CLAUDE_CODE_TMPDIR: temp,
-    HOME: osHome,
+    HOME: userHome,
     ANTHROPIC_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_OPUS_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_SONNET_MODEL: "probe-model",
@@ -198,7 +198,7 @@ test("every turn, fresh or resumed, pins the recorder's URL and token, the quiet
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
       home,
-      osHome: "/tmp/example-os-home",
+      userHome: "/tmp/example-user-home",
       workspace,
       model: "probe-model",
       sessionId,

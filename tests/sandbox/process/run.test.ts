@@ -502,7 +502,7 @@ test("under none, a claimed workspace is refused by name before any tree is made
   const notices: string[] = [];
 
   await expect(openSandbox({ ...options("none", notices), workspaceAt: CLAIM })).rejects.toThrow(
-    `--isolate none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`,
+    `--fence none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`,
   );
   expect(notices).toEqual([]);
   expect(tmp.leftovers()).toEqual([]);
@@ -534,7 +534,7 @@ test(CLAIMED, async () => {
   expect(sandbox.workspace).toBe(CLAIM);
   expect(sandbox.tree).toBe(join(sandbox.root, "workspace"));
   expect(notices).toEqual([
-    `isolate: ${sandbox.fence} (${CLAIMING.tool}), the workspace at ${CLAIM}`,
+    `fence: ${sandbox.fence} (${CLAIMING.tool}), the workspace at ${CLAIM}`,
   ]);
   const sessionId = await seeded(sandbox);
   // The file is asked for by the claim's own path: the script answers it only from a cwd at the claim, since it

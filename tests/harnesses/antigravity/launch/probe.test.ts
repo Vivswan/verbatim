@@ -11,7 +11,7 @@ import { profileFixture } from "../harness/shared.ts";
 
 const PLACEMENT = {
   home: "/tmp/example-home",
-  osHome: "/tmp/example-home",
+  userHome: "/tmp/example-home",
   workspace: "/tmp/example-workspace",
   tree: "/tmp/example-workspace",
 };

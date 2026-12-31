@@ -1,5 +1,5 @@
-// The temp tree a run lives in: a temp root holding the OS home, the harness home the plug-in lays under it, the
-// OS home's config dir, the workspace's tree, with the placement files laid in, and the harness's own temp
+// The temp tree a run lives in: a temp root holding the user home, the harness home the plug-in lays under it, the
+// user home's config dir, the workspace's tree, with the placement files laid in, and the harness's own temp
 // directory; and a runtime directory beside the root, short because a Unix socket path under it has 108 bytes on
 // Linux. The workspace the plug-in is told is the path the run claims, which the fence shows the tree at, so a
 // path derived from it (a memory file under its slug) is laid for that path. Disposed whole, and removed too when
@@ -22,7 +22,7 @@ const TEMP_DIR = "tmp";
 const RUNTIME_PARENT_VARIABLE = "XDG_RUNTIME_DIR";
 const RUNTIME_PARENT_FALLBACK = "/tmp";
 
-/** The prefix of a sandbox's runtime directory, short so a socket path under it fits; the end-to-end tier watches its parent for one left behind. */
+/** The prefix of a sandbox's runtime directory, short so a socket path under it fits; the release tier watches its parent for one left behind. */
 export const RUNTIME_PREFIX = "vs-";
 
 /** An open temp tree: its paths, and a dispose that removes it whole, the runtime directory with it. */
@@ -47,33 +47,33 @@ export function runtimeRoot(): TempRoot {
 
 /** The placement a sandbox's paths make: its three roots and the tree, and nothing of the sandbox's own. */
 export function sandboxPlacement(paths: SandboxPaths): Placement {
-  const { home, osHome, workspace, tree } = paths;
+  const { home, userHome, workspace, tree } = paths;
 
-  return { home, osHome, workspace, tree };
+  return { home, userHome, workspace, tree };
 }
 
-// The default harness home is the plug-in's own under the OS home; one placed anywhere else would be written outside
-// the tree the sandbox removes. A home apart sits beside the OS home, where nothing laid under it can land.
+// The default harness home is the plug-in's own under the user home; one placed anywhere else would be written outside
+// the tree the sandbox removes. A home apart sits beside the user home, where nothing laid under it can land.
 function pathsUnder(
   root: string,
   runtimeDir: string,
   layout: HomeLayout,
-  homeUnder: (osHome: string) => string,
+  homeUnder: (userHome: string) => string,
   claim: string | undefined,
 ): SandboxPaths {
-  const osHome = join(root, OS_HOME_DIR);
-  const home = layout === "apart" ? join(root, APART_HOME_DIR) : resolve(homeUnder(osHome));
-  if (!within(osHome, home) && layout === "default") {
-    throw new Error(`the harness home ${home} is not under the sandbox's OS home ${osHome}`);
+  const userHome = join(root, OS_HOME_DIR);
+  const home = layout === "apart" ? join(root, APART_HOME_DIR) : resolve(homeUnder(userHome));
+  if (!within(userHome, home) && layout === "default") {
+    throw new Error(`the harness home ${home} is not under the sandbox's user home ${userHome}`);
   }
 
   const tree = join(root, WORKSPACE_DIR);
 
   return {
     root,
-    osHome,
+    userHome,
     home,
-    configDir: join(osHome, CONFIG_DIR),
+    configDir: join(userHome, CONFIG_DIR),
     tempDir: join(root, TEMP_DIR),
     runtimeDir,
     workspace: claim ?? tree,
@@ -118,16 +118,16 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
 /**
  * Make the temp tree with the placement files in place.
  *
- * @param layout - whether the harness home is the plug-in's default under the OS home or a directory apart
- * @param homeUnder - the plug-in's rule for the harness home under an OS home
+ * @param layout - whether the harness home is the plug-in's default under the user home or a directory apart
+ * @param homeUnder - the plug-in's rule for the harness home under an user home
  * @param files - the entries to lay, given the placement as the run has it
  * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
- * @throws {Error} a default harness home is not under the OS home, a placement file's path escapes its root, or the
+ * @throws {Error} a default harness home is not under the user home, a placement file's path escapes its root, or the
  *   tree or the runtime directory could not be made; nothing is left behind
  */
 export async function makeHome(
   layout: HomeLayout,
-  homeUnder: (osHome: string) => string,
+  homeUnder: (userHome: string) => string,
   files: (placement: Placement) => readonly Laid[],
   claim?: string,
 ): Promise<SandboxHome> {

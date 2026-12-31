@@ -20,7 +20,7 @@ const TURN: Origin = { from: "turn" };
 // A placement whose workspace holds nothing: the prompt stays the base.
 const BARE: Placement = {
   home: "/nonexistent/home",
-  osHome: "/nonexistent/home",
+  userHome: "/nonexistent/home",
   workspace: "/nonexistent/workspace",
   tree: "/nonexistent/workspace",
 };
@@ -259,7 +259,7 @@ test("the caller's model slot stands over the trajectory's", () => {
 test("a user text opening with a slash is a command the script answers itself: the derive refuses it by name, as the live turn draws no call", () => {
   const placement: Placement = {
     home: "/home/user",
-    osHome: "/home/user",
+    userHome: "/home/user",
     workspace: "/home/user/project",
     tree: "/home/user/project",
   };

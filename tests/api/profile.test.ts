@@ -1,11 +1,11 @@
-// The profile operations through the library: prefetch's outcome names the version and the path under the cache
+// The profile operations through the library: profileBuild's outcome names the version and the path under the cache
 // root it wrote, and reports the profile present the second time; profileShow hands back the stored profile of the
 // settled version and refuses a version with none by type; profileCheck names the version beside the drift.
 import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import {
   MissingProfileError,
   type Notice,
-  prefetch,
+  profileBuild,
   profileCheck,
   profileShow,
   type ResolvedHarness,
@@ -36,14 +36,14 @@ afterAll(async () => {
 // A case that plants or builds takes a private cache through `cacheScope`, the one the operations read until the
 // scope ends; the cases that read the shared fixture's profile take none.
 test(
-  "prefetch builds once under the cache root, the probe name when no model is named, and reports the profile present after; a named model builds its own profile beside it",
+  "profileBuild builds once under the cache root, the probe name when no model is named, and reports the profile present after; a named model builds its own profile beside it",
   async () => {
     using cache = cacheScope();
     const harness = { name: "example", version: "1.0.0" };
 
-    const built = await prefetch({ harness: EXAMPLE });
-    const present = await prefetch({ harness: EXAMPLE });
-    const named = await prefetch({ harness: EXAMPLE, models: ["a-model"] });
+    const built = await profileBuild({ harness: EXAMPLE });
+    const present = await profileBuild({ harness: EXAMPLE });
+    const named = await profileBuild({ harness: EXAMPLE, models: ["a-model"] });
 
     const probeProfile = await readProfile(cache.root, { harness, model: "probe-model" });
     const namedProfile = await readProfile(cache.root, { harness, model: "a-model" });
@@ -85,10 +85,10 @@ test(
 );
 
 // A provider the plug-in does not declare is refused at the boundary, before any build, under the id as given.
-test("prefetch refuses a provider the plug-in does not declare, by its name and the declared list", async () => {
+test("profileBuild refuses a provider the plug-in does not declare, by its name and the declared list", async () => {
   using cache = cacheScope();
 
-  await expect(prefetch({ harness: EXAMPLE, provider: "nobody" })).rejects.toThrow(
+  await expect(profileBuild({ harness: EXAMPLE, provider: "nobody" })).rejects.toThrow(
     "example declares no provider nobody to build a profile under; it declares example-provider",
   );
   void cache;
@@ -107,17 +107,17 @@ test("profileShow returns the stored profile of the settled version and refuses 
   expect(missing).toBeInstanceOf(MissingProfileError);
 });
 
-// Both public operations fetch a version not installed before they build (prefetch at the first build that needs
+// Both public operations fetch a version not installed before they build (profileBuild at the first build that needs
 // it, here a rebuild asked for; the check when it holds the binary, which it says in a notice); a concurrency the
 // rule refuses is refused ahead of both, so the plug-in's fetch is never called and nothing is written.
-test("prefetch and profileCheck refuse a concurrency below 1 by name before any binary is fetched", async () => {
+test("profileBuild and profileCheck refuse a concurrency below 1 by name before any binary is fetched", async () => {
   using cache = cacheScope();
   const harness = { name: "example", version: "9.9.3" };
   await writeProfile(cache.root, exampleProfile({ harness }));
   using fetch = spyOn(harnessNamed("example").launch, "fetch");
   const notice = mock<Notice>();
 
-  await expect(prefetch({ harness, rebuild: true, concurrency: 0, notice })).rejects.toThrow(
+  await expect(profileBuild({ harness, rebuild: true, concurrency: 0, notice })).rejects.toThrow(
     "concurrency must be a whole number of 1 or more, not 0",
   );
   await expect(
@@ -131,17 +131,17 @@ test("prefetch and profileCheck refuse a concurrency below 1 by name before any 
 // pool at nine, past the cap's ceiling, so no host's default gives it; a check asking two for the same fence is
 // then refused naming both.
 test(
-  "prefetch and profileCheck share the fence's pool: a check asking another size than the prefetch sized it at is refused naming both",
+  "profileBuild and profileCheck share the fence's pool: a check asking another size than the build sized it at is refused naming both",
   async () => {
     using cache = cacheScope();
     using pool = freshPool("none");
 
-    const [built] = await prefetch({ harness: EXAMPLE, isolate: "none", concurrency: 9 });
+    const [built] = await profileBuild({ harness: EXAMPLE, fence: "none", concurrency: 9 });
 
     expect(built.built).toBe(true);
-    await expect(
-      profileCheck({ harness: example, isolate: "none", concurrency: 2 }),
-    ).rejects.toThrow("concurrency 2 asked, the none fence's pool holds 9 permits in this process");
+    await expect(profileCheck({ harness: example, fence: "none", concurrency: 2 })).rejects.toThrow(
+      "concurrency 2 asked, the none fence's pool holds 9 permits in this process",
+    );
     void cache;
     void pool;
   },

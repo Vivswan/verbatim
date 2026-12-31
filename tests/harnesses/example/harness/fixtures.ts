@@ -1,6 +1,6 @@
 // What the example harness's tests share, all hand-authored: a profile that captures the script's framing, with
 // the live bodies a probe of it would have kept; a document with one trajectory; the scripted turns the recorder
-// answers with; and the requests a requests.jsonl holds.
+// answers with.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

@@ -85,7 +85,7 @@ test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => 
 
 // One plug-in's reference, the example's: the command resolves every plug-in's reference the same way.
 test(
-  "<name>@<version> prints the stored profile, and a version with none names the prefetch command",
+  "<name>@<version> prints the stored profile, and a version with none names the build command",
   async () => {
     const root = cacheRoot({ XDG_CACHE_HOME: cache.path });
     await writeProfile(root, exampleProfile({ harness: { name: "example", version: "9.9.9" } }));
@@ -122,7 +122,7 @@ test(
     expect(named.stdout).toStartWith("example@9.9.9\n  model                     a-model\n");
     expect(missing.code).toBe(2);
     expect(missing.stderr).toMatch(
-      /^verbatim profile show: no profile for example@9\.9\.7 under the model probe-model at .*; run `verbatim prefetch example@9\.9\.7 --model probe-model`\n$/,
+      /^verbatim profile show: no profile for example@9\.9\.7 under the model probe-model at .*; run `verbatim profile build example@9\.9\.7 --model probe-model`\n$/,
     );
   },
   scaled(20_000),

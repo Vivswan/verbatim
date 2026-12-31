@@ -34,7 +34,7 @@ const MODELS = [PROBE_MODEL, "gpt-6.3-astra"] as const;
 const PATH_KEYS = new Set(["path"]);
 const PLACEMENT = {
   home: "/home/example",
-  osHome: "/home/example",
+  userHome: "/home/example",
   workspace: "/home/example/project",
   tree: "/home/example/project",
 };

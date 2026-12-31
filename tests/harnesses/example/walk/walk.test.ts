@@ -13,7 +13,7 @@ import { COUNT_PATH, HELLO_STEPS, withSessionRecords } from "../harness/fixtures
 const WORKSPACE = "/home/example/project";
 const PLACEMENT = {
   home: "/home/example/.harness",
-  osHome: "/home/example/.harness",
+  userHome: "/home/example/.harness",
   workspace: WORKSPACE,
   tree: WORKSPACE,
 };

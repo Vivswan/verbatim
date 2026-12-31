@@ -237,24 +237,24 @@ test("keysBefore maps a reduced path through nested removals in one step", () =>
   expect(keysBefore(new Map(), ["steps", 2])).toEqual(["steps", 2]);
 });
 
-const CONFIG_UNDER = (osHome: string): string => join(osHome, ".cfg");
+const CONFIG_UNDER = (userHome: string): string => join(userHome, ".cfg");
 
 // A layout read as default when it is not starts the binary with nothing naming its home.
 const LAYOUTS: readonly [layout: string, isDefault: boolean, home: string][] = [
-  ["the plug-in's place under the OS home", true, "/run/os-home/.cfg"],
-  ["that place with a dot segment and a trailing slash", true, "/run/os-home/./.cfg/"],
-  ["a harness home beside the OS home", false, "/run/harness-home"],
-  ["a sibling of the OS home sharing its name as a prefix", false, "/run/os-home-2/.cfg"],
+  ["the plug-in's place under the user home", true, "/run/user-home/.cfg"],
+  ["that place with a dot segment and a trailing slash", true, "/run/user-home/./.cfg/"],
+  ["a harness home beside the user home", false, "/run/harness-home"],
+  ["a sibling of the user home sharing its name as a prefix", false, "/run/user-home-2/.cfg"],
   [
     "a sibling of the plug-in's place sharing its name as a prefix",
     false,
-    "/run/os-home/.cfg-work",
+    "/run/user-home/.cfg-work",
   ],
-  ["a home nested under the plug-in's place", false, "/run/os-home/.cfg/sub"],
+  ["a home nested under the plug-in's place", false, "/run/user-home/.cfg/sub"],
 ];
 
 test.each(LAYOUTS)("%s is the default layout: %j", (_layout, isDefault, home) => {
-  const placement = { home, osHome: "/run/os-home", workspace: "/run/work" };
+  const placement = { home, userHome: "/run/user-home", workspace: "/run/work" };
 
   expect(isDefaultLayout(placement, CONFIG_UNDER)).toBe(isDefault);
 });
@@ -405,7 +405,7 @@ test("withoutFields takes an emptied extensions map by its position, and leaves 
 // second attempt; otherwise a false drop would be listed and the document written, or derived on, unchanged.
 const TARGET = {
   home: "/home/user/h",
-  osHome: "/home/user/h",
+  userHome: "/home/user/h",
   workspace: "/home/user/w",
   tree: "/home/user/w",
 };
@@ -523,7 +523,7 @@ test("withDropped puts the dropped fields on an error once and leaves one carryi
 test("claimedPath names a tree file under the workspace, a home's file inside the tree and any path outside it as they are, and the tree's files when the tree sits inside a home", () => {
   const homeInside = {
     home: "/t/home/.h",
-    osHome: "/t/home",
+    userHome: "/t/home",
     workspace: "/home/example/project",
     tree: "/t",
   };
@@ -536,7 +536,7 @@ test("claimedPath names a tree file under the workspace, a home's file inside th
 
   const treeInside = {
     home: "/o/.h",
-    osHome: "/o",
+    userHome: "/o",
     workspace: "/home/example/project",
     tree: "/o/proj",
   };
@@ -545,7 +545,7 @@ test("claimedPath names a tree file under the workspace, a home's file inside th
 
   // The claim is named as spelled: a recorded cwd of `/bin/..` denotes `/usr` on a host whose `/bin` is a link,
   // and the harness prints it as recorded, so no normalization touches it; the tree itself is the workspace.
-  const spelled = { home: "/h", osHome: "/h", workspace: "/bin/..", tree: "/usr" };
+  const spelled = { home: "/h", userHome: "/h", workspace: "/bin/..", tree: "/usr" };
   expect(claimedPath(spelled, "/usr/CLAUDE.md")).toBe("/bin/../CLAUDE.md");
   expect(claimedPath(spelled, "/usr")).toBe("/bin/..");
   const slashed = { ...spelled, workspace: "/from/atif/" };
@@ -556,7 +556,7 @@ test("claimedPath names a tree file under the workspace, a home's file inside th
 // whatever separator the workspace ends in and with a `..` kept as spelled, since two harnesses map settings
 // entries and git metadata through it.
 test("laidPath reads a workspace path under the tree by its components, the workspace itself as the tree, and any other path as it is", () => {
-  const placement = { home: "/h", osHome: "/h", workspace: "/home/example/project", tree: "/t" };
+  const placement = { home: "/h", userHome: "/h", workspace: "/home/example/project", tree: "/t" };
 
   expect(laidPath(placement, "/home/example/project/docs")).toBe("/t/docs");
   expect(laidPath(placement, "/home/example/project")).toBe("/t");
@@ -569,10 +569,10 @@ test("laidPath reads a workspace path under the tree by its components, the work
   expect(laidPath(spelled, "/repo/link/../docs")).toBe("/t/docs");
   expect(laidPath(spelled, "/repo/docs")).toBe("/repo/docs");
   expect(laidPath({ ...placement, workspace: "/" }, "/docs")).toBe("/t/docs");
-  // A session whose cwd is the OS home: the harness home's files are the home's, the rest of the home the tree's.
+  // A session whose cwd is the user home: the harness home's files are the home's, the rest of the home the tree's.
   const atHome = {
     home: "/home/example/.claude",
-    osHome: "/home/example",
+    userHome: "/home/example",
     workspace: "/home/example",
     tree: "/t",
   };

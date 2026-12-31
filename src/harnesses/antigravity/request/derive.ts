@@ -515,7 +515,7 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
  *
  * @throws {UnwritableDocumentError} the document holds more than one trajectory, or a kept user step's record
  *   holds a scope item that is no slash command, named by the item's path
- * @throws {Error} the placement's harness home is not its OS home, the trajectory names no model and the slots give
+ * @throws {Error} the placement's harness home is not its user home, the trajectory names no model and the slots give
  *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, either renders a year
  *   outside 0000 to 9999 in local or UTC time, the profile holds no compaction request for a compaction turn, the
  *   last reply reported more input tokens than the build measured under a model whose context bound is unmeasured,

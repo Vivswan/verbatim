@@ -1,6 +1,6 @@
 // What every command shares: the action that turns a body's failure into a stderr line and an exit code, the lines
 // a command lists what its write dropped by, the notice line an operation reports while it runs, the `<harness>`
-// argument and the `--isolate` and `--drop-unsupported` options as every command spells them, and the spelling of
+// argument and the `--fence` and `--drop-unsupported` options as every command spells them, and the spelling of
 // a failed probe.
 import {
   Argument,
@@ -31,7 +31,7 @@ const CONCURRENCY_RULE = "a whole number of sandboxes, 1 or more";
 
 const DROP_FLAG = "--drop-unsupported";
 
-// What `--isolate` accepts: a fence by name, or the first that works here.
+// What `--fence` accepts: a fence by name, or the first that works here.
 const FENCES: readonly FenceChoice[] = ["auto", "bwrap", "unshare", "container", "none"];
 
 /** The flags a command's line declares, as its action receives them. */
@@ -123,14 +123,14 @@ export function notice(line: string): void {
   process.stderr.write(`verbatim: ${line}\n`);
 }
 
-/** Every probe that failed, as `<harness>: <message>`, the spelling the listing and `prefetch` refuse with. */
+/** Every probe that failed, as `<harness>: <message>`, the spelling the listing and `profile build` refuse with. */
 export function probeFailures(statuses: readonly HarnessStatus[]): string[] {
   return statuses.flatMap((status) =>
     status.binary.state === "failed" ? [`${status.name}: ${status.binary.message}`] : [],
   );
 }
 
-/** The `<harness>` argument of a command that settles a version: `prefetch` alone settles `@latest`. */
+/** The `<harness>` argument of a command that settles a version: `profile build` alone settles `@latest`. */
 export function harnessArgument(): Argument<"<harness>"> {
   return new Argument("<harness>", "<name>[@<version>]; the installed version when none is named");
 }
@@ -165,12 +165,7 @@ function fenceChoice<Flag extends string>(flags: Flag, around: string): FenceOpt
   return new Option(flags, `the fence around ${around}`).choices(FENCES).default("auto");
 }
 
-/** The `--isolate <fence>` option the runners take today; `verify` already takes it as `--fence`, the name every runner moves to. */
-export function isolateOption(around: string): FenceOption<"--isolate <fence>"> {
-  return fenceChoice("--isolate <fence>", around);
-}
-
-/** The `--fence <fence>` option a runner takes: commander admits the fence names alone and defaults to auto. */
+/** The `--fence <fence>` option every runner takes: commander admits the fence names alone and defaults to auto. */
 export function fenceOption(around: string): FenceOption<"--fence <fence>"> {
   return fenceChoice("--fence <fence>", around);
 }

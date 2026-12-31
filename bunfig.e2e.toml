@@ -1,5 +1,6 @@
-# The end-to-end tier: `bun run test:e2e` runs `bun --config=bunfig.e2e.toml test`, so discovery is rooted here and a
-# path outside it matches nothing. The unit tier is bunfig.toml.
+# The release tier's files: `bun run test:e2e` runs `bun --config=bunfig.e2e.toml test`, so discovery and a name
+# filter are rooted here; a filter naming a file outside matches nothing, while an explicit `./path` runs the file it
+# names. The unit tier is bunfig.toml.
 [install]
 auto = "disable"
 

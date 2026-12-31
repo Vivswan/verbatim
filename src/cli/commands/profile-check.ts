@@ -7,8 +7,8 @@ import {
   action,
   concurrencyOption,
   type FlagsOf,
+  fenceOption,
   harnessArgument,
-  isolateOption,
   modelOption,
   notice,
   providerOption,
@@ -23,7 +23,7 @@ function line() {
     .addArgument(harnessArgument())
     .addOption(modelOption("rebuilt"))
     .addOption(providerOption("rebuilt"))
-    .addOption(isolateOption("the rebuild"))
+    .addOption(fenceOption("the rebuild"))
     .addOption(concurrencyOption("the rebuild"));
 }
 
@@ -34,7 +34,7 @@ async function runProfileCheck(text: string, flags: FlagsOf<typeof line>): Promi
     harness,
     model: flags.model,
     provider: flags.provider,
-    isolate: flags.isolate,
+    fence: flags.fence,
     concurrency: flags.concurrency,
     notice,
   });

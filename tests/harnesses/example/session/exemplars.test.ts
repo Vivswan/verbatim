@@ -28,7 +28,7 @@ test("one record per kind, the first of each, with every id and timestamp blanke
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-exemplars-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };

@@ -42,7 +42,7 @@ describe("the fetched launcher", () => {
     mkdirSync(workspace, { recursive: true });
     const written = await write(sessionWith([], null), exampleProfile(), {
       home,
-      osHome: home,
+      userHome: home,
       workspace,
       tree: workspace,
     });

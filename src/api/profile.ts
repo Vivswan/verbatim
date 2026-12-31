@@ -1,15 +1,15 @@
 // The profiles of one harness version, one per model string, the only thing the conversions read: made to exist by
-// `prefetch`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
+// `profileBuild`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
 import { uniq } from "es-toolkit";
 import type { Harness, HarnessRef } from "../harnesses/contract/records.ts";
 import { harnessNamed } from "../harnesses/contract/registry.ts";
 import { concurrencyOf } from "../profile/build/build.ts";
 import { checkProfile, type Drift } from "../profile/build/check.ts";
 import {
-  type PrefetchOutcome,
-  type PrefetchOutcomes,
-  prefetch as prefetchProfile,
-} from "../profile/build/prefetch.ts";
+  buildProfiles,
+  type ProfileBuildOutcome,
+  type ProfileBuildOutcomes,
+} from "../profile/build/profiles.ts";
 import { cacheRoot, PROBE_MODEL, type Profile, type ProfileKey } from "../profile/store/records.ts";
 import { readProfile } from "../profile/store/store.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
@@ -24,22 +24,23 @@ import {
 } from "./harnesses.ts";
 
 /**
- * What a prefetch runs with: a reference, since prefetch settles it itself (`latest` means the newest release, and
+ * What a build runs with: a reference, since the build settles it itself (`latest` means the newest release, and
  * a version that is not installed is fetched), and the model strings to build under, the probe name when none is
- * given. `keep` builds even when a profile is present and leaves the fetched binary and the probe's evidence under
- * the cache; `rebuild` builds even when a profile is present.
+ * given. `keep` keeps the probe's evidence of each build that runs under the cache's kept folder, a fetched binary
+ * staying in the cache's binaries folder either way, and keeps nothing of a profile that stands; `rebuild` builds
+ * even when a profile is present.
  */
-export interface PrefetchOptions {
+export interface ProfileBuildOptions {
   readonly harness: HarnessRef;
   readonly models?: readonly string[];
   readonly provider?: string;
   readonly keep?: boolean;
   readonly rebuild?: boolean;
-  readonly isolate?: FenceChoice;
+  readonly fence?: FenceChoice;
   readonly notice?: Notice;
 
   /** Hears each model's outcome in the models' order, each once it and the ones before it have settled, a later model that built reported after an earlier one failed, before the whole list returns. */
-  readonly each?: (outcome: PrefetchOutcome) => void;
+  readonly each?: (outcome: ProfileBuildOutcome) => void;
 
   /**
    * How many sandboxes each build runs at once, a whole number of 1 or more: the fence's pool, one per fence for the
@@ -54,10 +55,10 @@ export interface ProfileCheckOptions {
   readonly harness: ResolvedHarness;
   readonly model?: string;
   readonly provider?: string;
-  readonly isolate?: FenceChoice;
+  readonly fence?: FenceChoice;
   readonly notice?: Notice;
 
-  /** How many sandboxes the rebuild runs at once, under `PrefetchOptions.concurrency`'s rule. */
+  /** How many sandboxes the rebuild runs at once, under `ProfileBuildOptions.concurrency`'s rule. */
   readonly concurrency?: number;
 }
 
@@ -105,17 +106,17 @@ export function modelsOf(models: readonly string[] | undefined): readonly [strin
  * build failed, the latter naming its model string; a build fails when another in this process sized the fence's
  * pool to a count other than `concurrency`
  */
-export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcomes> {
+export async function profileBuild(options: ProfileBuildOptions): Promise<ProfileBuildOutcomes> {
   const plugin = harnessNamed(options.harness.name);
 
-  return prefetchProfile(plugin, options.harness, {
+  return buildProfiles(plugin, options.harness, {
     root: cacheRoot(process.env),
     models: modelsOf(options.models),
     ...keyProvider(plugin, options.provider),
     ...(options.each === undefined ? {} : { each: options.each }),
     keep: options.keep === true,
     rebuild: options.rebuild === true,
-    fence: options.isolate ?? "auto",
+    fence: options.fence ?? "auto",
     notice: options.notice ?? SILENT,
     concurrency: options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency),
   });
@@ -147,7 +148,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     plugin,
     binary,
     stored,
-    fence: options.isolate ?? "auto",
+    fence: options.fence ?? "auto",
     notice,
     concurrency,
   });

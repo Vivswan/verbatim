@@ -94,7 +94,7 @@ function refusedOf(lines: readonly string[]): string[] {
   );
 }
 
-// The bullets of a row that say what a store refuses, as the end-to-end tier hands them over: keys in code spans,
+// The bullets of a row that say what a store refuses, as the release tier hands them over: keys in code spans,
 // a scoped key, refusals said in prose, a possessive opening that is no record's, records dropped whole, a step's
 // possessive beside "whole", a bullet about the model's step that names an action's field, clauses saying what is
 // carried, an output part's bullet beside the part's, bullets about no record in particular, and a key between

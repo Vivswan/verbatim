@@ -54,7 +54,7 @@ async function attempt(document: SessionDocument, home: string): Promise<Outcome
       paths: (
         await writeChecked(document, profile(), {
           home,
-          osHome: home,
+          userHome: home,
           workspace: WORKSPACE,
           tree: WORKSPACE,
         })

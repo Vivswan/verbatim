@@ -6,7 +6,7 @@ import type { FenceBackend, FencedProgram } from "../select/records.ts";
 import { hostCommand } from "../select/util.ts";
 
 /** What the user sees when a run goes unfenced. */
-export const NONE_NOTICE = "isolate: no fence; the run can reach the real network";
+export const NONE_NOTICE = "fence: none; the run can reach the real network";
 
 /** Why none shows no tree at a claim. */
 export const NONE_UNPLACED = "the none fence runs in the host's tree as it is";

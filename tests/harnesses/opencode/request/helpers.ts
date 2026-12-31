@@ -64,7 +64,7 @@ export const SKILL =
 
 interface Scratch {
   readonly home: string;
-  readonly osHome: string;
+  readonly userHome: string;
   readonly workspace: string;
   /** The temp directory the slot takes, under the scratch as the kernel spells it and not made, so a case may make it. */
   readonly temp: string;
@@ -77,12 +77,12 @@ export async function scratch(): Promise<Scratch> {
   const dispose = (): void => root[Symbol.dispose]();
   try {
     const home = join(root.path, "home");
-    const osHome = join(root.path, "os-home");
+    const userHome = join(root.path, "user-home");
     const workspace = join(root.path, "workspace");
     mkdirSync(home, { recursive: true });
-    mkdirSync(join(osHome, ".config", "opencode"), { recursive: true });
+    mkdirSync(join(userHome, ".config", "opencode"), { recursive: true });
     mkdirSync(join(workspace, ".opencode", "skill", "example-skill"), { recursive: true });
-    writeFileSync(join(osHome, ".config", "opencode", "AGENTS.md"), MEMORY);
+    writeFileSync(join(userHome, ".config", "opencode", "AGENTS.md"), MEMORY);
     writeFileSync(join(workspace, "AGENTS.md"), PLACEMENT);
     writeFileSync(join(workspace, ".opencode", "skill", "example-skill", "SKILL.md"), SKILL);
     const store = join(root.path, "store");
@@ -91,7 +91,7 @@ export async function scratch(): Promise<Scratch> {
 
     return {
       home,
-      osHome,
+      userHome,
       workspace,
       temp: join(realpathSync.native(root.path), "temp"),
       document,
@@ -104,7 +104,7 @@ export async function scratch(): Promise<Scratch> {
 }
 
 /** The roots a derivation is placed in, and the temp directory its slot takes. */
-export type Roots = Pick<Scratch, "home" | "osHome" | "workspace" | "temp"> & {
+export type Roots = Pick<Scratch, "home" | "userHome" | "workspace" | "temp"> & {
   readonly tree?: string;
 };
 
@@ -118,7 +118,7 @@ export function derive(
 ): ReturnType<typeof deriveRequest> {
   const placement = {
     home: place.home,
-    osHome: place.osHome,
+    userHome: place.userHome,
     workspace: place.workspace,
     tree: place.tree ?? place.workspace,
   };
@@ -397,7 +397,7 @@ async function oracleRows(
 
   const files = await write(document, PROFILE, {
     home: home.path,
-    osHome: home.path,
+    userHome: home.path,
     workspace,
     tree: workspace,
   });

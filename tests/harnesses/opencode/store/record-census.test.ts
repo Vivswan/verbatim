@@ -200,7 +200,7 @@ async function stored(document: SessionDocument): Promise<SessionDocument> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-record-census-"));
   const files = await write(document, PROFILE, {
     home: scratch.path,
-    osHome: scratch.path,
+    userHome: scratch.path,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

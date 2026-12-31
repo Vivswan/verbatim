@@ -1332,12 +1332,12 @@ test("developer_instructions opens the developer bundle of a window opened anew 
 // source (`compact_prompt` in `config/mod.rs`, `try_read_non_empty_file`): the file is read first whatever the key
 // says, an unreadable or empty one stopping Codex before any turn, then the key's text wins where a trim leaves
 // any; a relative path Codex resolves against the config.toml's directory (measured: it stopped on that name under
-// the sandbox home) and a leading `~` against the OS home, where the placement lays the file; one that walks above
+// the sandbox home) and a leading `~` against the user home, where the placement lays the file; one that walks above
 // its root by its text refuses by name (`../home/compact.md` re-enters the home's own name on this host and resolves
 // elsewhere in the sandbox), and a directory refuses as Codex stops on one. The trim is Rust's `str::trim`,
 // Unicode's White_Space: U+0085 goes where JavaScript's trim keeps it, and U+FEFF stays where JavaScript's trim
 // takes it.
-test("compact_prompt and its file set the compaction prompt, the key over the file and a blank key yielding to it; the file is read beside config.toml or, after a ~, under the OS home, else refused; the trim is Rust's", async () => {
+test("compact_prompt and its file set the compaction prompt, the key over the file and a blank key yielding to it; the file is read beside config.toml or, after a ~, under the user home, else refused; the trim is Rust's", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const lastText = (
     config: (home: string) => string,
@@ -1353,7 +1353,7 @@ test("compact_prompt and its file set the compaction prompt, the key over the fi
             document,
             PROFILE,
             { type: "user", text: "Go on." },
-            { ...PLACEMENT, home: laid.home, osHome: laid.osHome },
+            { ...PLACEMENT, home: laid.home, userHome: laid.userHome },
             RECORDED,
           ),
         ).at(-1),
@@ -1411,10 +1411,10 @@ test("compact_prompt and its file set the compaction prompt, the key over the fi
   expect(
     await lastText(
       () => `${past}experimental_compact_prompt_file = "~/prompts/compact.md/"\n`,
-      "From the OS home.\n",
-      "os-home/prompts/compact.md",
+      "From the user home.\n",
+      "user-home/prompts/compact.md",
     ),
-  ).toBe("From the OS home.");
+  ).toBe("From the user home.");
   // A backslash is a name's character on Unix, which Codex keeps: the file named with one is read, not its plain
   // neighbour.
   expect(
@@ -1424,7 +1424,7 @@ test("compact_prompt and its file set the compaction prompt, the key over the fi
       "home/compact.md\\",
     ),
   ).toBe("With a backslash.");
-  for (const escaping of ["../home/compact.md", "~/../os-home/compact.md", ".", "~"]) {
+  for (const escaping of ["../home/compact.md", "~/../user-home/compact.md", ".", "~"]) {
     await expect(
       lastText(
         () => `${past}experimental_compact_prompt_file = ${JSON.stringify(escaping)}\n`,
@@ -1655,7 +1655,7 @@ test("config.toml's project_doc_max_bytes bounds the AGENTS.md block, and a proj
   const untrusted = (path: string) =>
     `[projects.${JSON.stringify(path)}]\ntrust_level = "untrusted"\n`;
   // A linked worktree of a main repository beside the workspace, as git lays one out; the tree is the workspace.
-  const linked = (laid: Placement): string => layRepositories(laid.osHome, laid.tree);
+  const linked = (laid: Placement): string => layRepositories(laid.userHome, laid.tree);
 
   expect(await agentsBlock(() => "")).toContain(
     "<INSTRUCTIONS>\n# Example project\n\nAnswer in one line.\n\n</INSTRUCTIONS>",
@@ -1681,7 +1681,9 @@ test("config.toml's project_doc_max_bytes bounds the AGENTS.md block, and a proj
     "Answer in one line.",
   );
   // A linked worktree's trust root is its main repository's; the worktree's own path stays a key as the cwd.
-  expect(await agentsBlock((laid) => untrusted(join(laid.osHome, "main")), linked)).toBeUndefined();
+  expect(
+    await agentsBlock((laid) => untrusted(join(laid.userHome, "main")), linked),
+  ).toBeUndefined();
   expect(await agentsBlock((laid) => untrusted(laid.workspace), linked)).toBeUndefined();
   expect(await agentsBlock(() => untrusted("/home/example/elsewhere"), linked)).toContain(
     "Answer in one line.",

@@ -290,7 +290,7 @@ export async function expectRefused({
     const fields = await refusedFields(() =>
       writeUnder(given, profile(), {
         home: join(home, "given"),
-        osHome: join(home, "given"),
+        userHome: join(home, "given"),
         workspace: WORKSPACE,
         tree: WORKSPACE,
       }),
@@ -300,7 +300,7 @@ export async function expectRefused({
     const { reduced } = expectOnePass(walk, given.trajectory, name);
     const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
       home: join(home, "reduced"),
-      osHome: join(home, "reduced"),
+      userHome: join(home, "reduced"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });

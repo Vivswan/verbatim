@@ -204,7 +204,7 @@ const DATE_PREFIX = "Today's date: ";
 const INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
 const INSTRUCTIONS_PREFIX = "Instructions from: ";
 const INSTRUCTION_MAX_BYTES = 512 * 1024;
-// Where 2.7.0 looks under the OS home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
+// Where 2.7.0 looks under the user home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
 // config/plugin/instruction.ts): the XDG config directory, the two compatibility trees, and the project folder; the
 // harness home holds the store alone.
 const CONFIG_DIR = join(".config", "opencode");
@@ -214,7 +214,7 @@ const OPENCODE_DIR = ".opencode";
 const COMPATIBILITY_SKILLS = "skills";
 const SKILL_FOLDERS = ["skill", "skills"] as const;
 const GLOBAL_INSTRUCTIONS = [join(CONFIG_DIR, "AGENTS.md"), join(CLAUDE_DIR, "CLAUDE.md")] as const;
-// What the derive reads under the OS home, which the live placement lays there: the global instruction files, the
+// What the derive reads under the user home, which the live placement lays there: the global instruction files, the
 // compatibility trees' skills, the config directory's skill folders.
 const HOME_PATHS: readonly string[] = [
   ...GLOBAL_INSTRUCTIONS,
@@ -653,7 +653,7 @@ function skillOf(root: string, file: string): Skill | undefined {
  * directory's and each project folder's `skill` and `skills` (config/discovery.ts, config/plugin/skill.ts).
  */
 function skillRoots(placement: Placement): string[] {
-  const home = placement.osHome;
+  const home = placement.userHome;
   const far = ancestorDirectories(placement.tree).reverse();
   const compatibility = [CLAUDE_DIR, AGENTS_DIR].flatMap((tree) =>
     [join(home, tree), ...far.map((dir) => join(dir, tree))].map((dir) =>
@@ -787,17 +787,17 @@ function realPlacement(placement: Placement): Placement {
   return {
     ...placement,
     home: FSUtil.resolve(placement.home),
-    osHome: FSUtil.resolve(placement.osHome),
+    userHome: FSUtil.resolve(placement.userHome),
     tree: FSUtil.resolve(placement.tree),
   };
 }
 
 // The instruction candidates in the harness's order (config/plugin/instruction.ts), over a placement whose roots
 // are real: the global group first, the config directory's AGENTS.md else the home's .claude/CLAUDE.md; then one
-// group per directory from the workspace up, nearest first, AGENTS.md before CLAUDE.md, through the OS home when
+// group per directory from the workspace up, nearest first, AGENTS.md before CLAUDE.md, through the user home when
 // the workspace sits under it and through the project root otherwise.
 function instructionCandidates(placement: Placement): string[][] {
-  const { osHome: home, tree: workspace } = placement;
+  const { userHome: home, tree: workspace } = placement;
   const stop = within(home, workspace) ? home : projectRootOf(workspace);
 
   return [
@@ -830,7 +830,7 @@ function instructionFiles(placement: Placement): InstructionFile[] {
  * per-directory groups are judged, by the tree alone. A skill root is exempt only as one of the laid home roots.
  */
 function readAboveTree(placement: Placement): string | undefined {
-  const { tree, osHome: home } = placement;
+  const { tree, userHome: home } = placement;
   const [, ...perDirectory] = instructionCandidates(placement);
   const instruction = perDirectory
     .flat()
@@ -1767,10 +1767,10 @@ function fitOutput(current: number | undefined, size: Estimate): number | undefi
   );
 }
 
-/** What OpenCode reads under the homes for a request: the OS home's global instruction files, its skill roots, and the git configuration the project id runs git under. */
+/** What OpenCode reads under the homes for a request: the user home's global instruction files, its skill roots, and the git configuration the project id runs git under. */
 export function placementPaths(): readonly HomePath[] {
   return [
-    ...HOME_PATHS.map((path): HomePath => ({ root: "osHome", path })),
+    ...HOME_PATHS.map((path): HomePath => ({ root: "userHome", path })),
     ...GIT_CONFIGURATION_PATHS,
   ];
 }

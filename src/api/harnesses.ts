@@ -57,7 +57,7 @@ export interface HarnessStatus {
   readonly binary: BinaryState;
 }
 
-/** What the cache holds: the keys a profile is stored under, the keys `prefetch` with `keep` left a binary and evidence under, and the versions a fetched binary is cached for. */
+/** What the cache holds: the keys a profile is stored under, the keys `profile build` with `keep` left evidence under, and the versions a fetched binary is cached for. */
 export interface Inventory {
   readonly profiles: readonly ProfileKey[];
   readonly kept: readonly ProfileKey[];
@@ -116,7 +116,7 @@ export function pluginOf(resolved: ResolvedHarness): Plugin {
  * Settle a reference against this machine: no version means the installed binary's.
  *
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or names `latest`,
- * which only `prefetch` settles; either refusal names the verified version
+ * which only `profile build` settles; either refusal names the verified version
  */
 export async function resolveHarness(options: ResolveHarnessOptions): Promise<ResolvedHarness> {
   const ref = options.harness;
@@ -129,7 +129,7 @@ export async function resolveHarness(options: ResolveHarnessOptions): Promise<Re
 
   if (ref.version === "latest") {
     throw new Error(
-      `@latest is settled by prefetch; run \`verbatim prefetch ${ref.name}@latest\`, then name the version it prints; ${verifiedClause(plugin)}`,
+      `@latest is settled by profile build; run \`verbatim profile build ${ref.name}@latest\`, then name the version it prints; ${verifiedClause(plugin)}`,
     );
   }
 

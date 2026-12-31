@@ -68,7 +68,7 @@ test("the placement's agents come workspace first, then config directory, a name
       "notes.txt",
       "name: skipped\ndescription: Not an agent file",
     );
-    const placement = { home, osHome: home, workspace, tree: workspace };
+    const placement = { home, userHome: home, workspace, tree: workspace };
 
     expect(placementAgents(placement).map((entry) => entry.name)).toEqual(["both", "homeagent"]);
     expect(agentListingOf(CLONED, placement)).toEqual({
@@ -98,7 +98,7 @@ test("an agent whose description holds a blank line keeps every type after it in
       "alpha.md",
       "name: alpha\ndescription: |\n  First line.\n\n  Second line.",
     );
-    const placement = { home, osHome: home, workspace: home, tree: home };
+    const placement = { home, userHome: home, workspace: home, tree: home };
 
     const listing = agentListingOf(CLONED, placement);
     expect(listing.types).toEqual(["alpha", "claude", "Explore", "general-purpose"]);
@@ -115,6 +115,6 @@ test("a regular file at an agents folder's path lists no agents", async () => {
     writeFileSync(join(workspace, ".claude", "agents"), "not a folder\n");
     writeFileSync(join(home, "agents"), "not a folder\n");
 
-    expect(placementAgents({ home, osHome: home, workspace, tree: workspace })).toEqual([]);
+    expect(placementAgents({ home, userHome: home, workspace, tree: workspace })).toEqual([]);
   });
 });

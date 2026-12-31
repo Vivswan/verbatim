@@ -1,5 +1,5 @@
 // The request's placement through the library: the three roots a caller names are read as given and the rest are
-// made under a temp root that goes when disposed, the harness home where the plug-in lays it under the OS home; a
+// made under a temp root that goes when disposed, the harness home where the plug-in lays it under the user home; a
 // live run lays the workspace whole and, under the homes, only the paths the plug-in reads, each at the sandbox
 // placement's entry; the sandbox's layout is default exactly for a harness home at the plug-in's place. A setup that
 // fails after the temp root exists and leaves it behind is the leak the house rule names, and a stray unreadable
@@ -72,7 +72,7 @@ function workspaceWith(
 
 // What the walk lays of a caller's workspace alone; the example lists no path under either home.
 async function workspaceLayout(workspace: string): Promise<Laid[]> {
-  const placement = { home: workspace, osHome: workspace, workspace, tree: workspace };
+  const placement = { home: workspace, userHome: workspace, workspace, tree: workspace };
   const lay = await placementLayout(example, placement);
 
   return lay(placement);
@@ -83,7 +83,7 @@ async function workspaceLayout(workspace: string): Promise<Laid[]> {
 async function promptLaidFrom(workspace: string): Promise<string> {
   const lay = await placementLayout(example, {
     home: workspace,
-    osHome: workspace,
+    userHome: workspace,
     workspace,
     tree: workspace,
   });
@@ -101,17 +101,17 @@ function canRead(path: string): boolean {
   }
 }
 
-test("a scratch placement makes its directories, the harness home where the plug-in lays it under the OS home, and removes the root when disposed", async () => {
+test("a scratch placement makes its directories, the harness home where the plug-in lays it under the user home, and removes the root when disposed", async () => {
   using root = tmpdirScope("verbatim-placement-");
   const configDir = {
     ...example,
-    launch: { ...example.launch, homeUnder: (osHome: string) => join(osHome, ".cfg") },
+    launch: { ...example.launch, homeUnder: (userHome: string) => join(userHome, ".cfg") },
   };
 
   const placement = await placementOf(configDir, {});
 
-  expect(placement.home).toBe(join(placement.osHome, ".cfg"));
-  expect(readdirSync(placement.osHome)).toEqual([".cfg"]);
+  expect(placement.home).toBe(join(placement.userHome, ".cfg"));
+  expect(readdirSync(placement.userHome)).toEqual([".cfg"]);
   expect(readdirSync(placement.home)).toEqual([]);
   expect(readdirSync(placement.workspace)).toEqual([]);
   expect(root.leftovers().length).toBe(1);
@@ -119,20 +119,20 @@ test("a scratch placement makes its directories, the harness home where the plug
   expect(root.leftovers()).toEqual([]);
 });
 
-// A real OS home holds far more than a harness reads; the live run lays only the paths the plug-in names, so a
+// A real user home holds far more than a harness reads; the live run lays only the paths the plug-in names, so a
 // stray file beside them, unreadable here, is never opened. The control walks a root whole and hits it.
 test("the live placement lays the workspace whole and, under a home, only the paths the plug-in reads; a stray unreadable file beside them is never opened, where a whole-root walk fails on it", async () => {
   using root = tmpdirScope("verbatim-placement-");
   const placement = {
     home: join(root.path, "home"),
-    osHome: join(root.path, "os-home"),
+    userHome: join(root.path, "user-home"),
     workspace: join(root.path, "work"),
     tree: join(root.path, "work"),
   };
-  plant(join(placement.osHome, ".agents", "skills", "tide", "SKILL.md"), "tide");
-  plant(join(placement.osHome, "stray.txt"), "never read");
-  plant(join(placement.osHome, "unreadable.txt"), "never read");
-  chmodSync(join(placement.osHome, "unreadable.txt"), 0o000);
+  plant(join(placement.userHome, ".agents", "skills", "tide", "SKILL.md"), "tide");
+  plant(join(placement.userHome, "stray.txt"), "never read");
+  plant(join(placement.userHome, "unreadable.txt"), "never read");
+  chmodSync(join(placement.userHome, "unreadable.txt"), 0o000);
   plant(join(placement.home, "AGENTS.md"), "home rules");
   plant(join(placement.home, "sessions", "old.jsonl"), "never read");
   plant(join(placement.workspace, "src", "a.ts"), "a");
@@ -140,7 +140,7 @@ test("the live placement lays the workspace whole and, under a home, only the pa
 
   const lay = await placementLayout(
     reads([
-      { root: "osHome", path: ".agents/skills" },
+      { root: "userHome", path: ".agents/skills" },
       { root: "home", path: "AGENTS.md" },
       { root: "home", path: "missing" },
     ]),
@@ -149,12 +149,12 @@ test("the live placement lays the workspace whole and, under a home, only the pa
 
   expect(lay(placement)).toEqual([
     file("workspace", "src/a.ts", "a"),
-    file("osHome", ".agents/skills/tide/SKILL.md", "tide"),
+    file("userHome", ".agents/skills/tide/SKILL.md", "tide"),
     file("home", "AGENTS.md", "home rules"),
   ]);
   // A process that may read a mode-000 file (root) sees the whole-root walk reach the stray instead.
-  const wholeRoot = placementLayout(reads([{ root: "osHome", path: "." }]), placement);
-  if (canRead(join(placement.osHome, "unreadable.txt"))) {
+  const wholeRoot = placementLayout(reads([{ root: "userHome", path: "." }]), placement);
+  if (canRead(join(placement.userHome, "unreadable.txt"))) {
     expect((await wholeRoot)(placement).map((file) => file.path)).toContain("stray.txt");
   } else {
     await expect(wholeRoot).rejects.toThrow(/EACCES/);
@@ -174,7 +174,7 @@ test("every root of a placement comes back resolved: a relative caller's root ag
 
   expect(placement.workspace).toBe(realpathSync(given));
   expect(placement.home).toBe(home);
-  expect(placement.osHome).toBe(resolve(placement.osHome));
+  expect(placement.userHome).toBe(resolve(placement.userHome));
   await placement[Symbol.asyncDispose]();
 });
 
@@ -187,13 +187,13 @@ test("a placement path moves by its at() for the sandbox placement, a directory'
   using root = tmpdirScope("verbatim-placement-");
   const source: Placement = {
     home: join(root.path, "home"),
-    osHome: join(root.path, "os-home"),
+    userHome: join(root.path, "user-home"),
     workspace: join(root.path, "work-a"),
     tree: join(root.path, "work-a"),
   };
   const destination: Placement = {
     home: join(root.path, "sandbox", "home"),
-    osHome: join(root.path, "sandbox", "os-home"),
+    userHome: join(root.path, "sandbox", "user-home"),
     workspace: join(root.path, "sandbox", "workspace"),
     tree: join(root.path, "sandbox", "workspace"),
   };
@@ -231,18 +231,18 @@ test("a placement path moves by its at() for the sandbox placement, a directory'
 });
 
 // The sandbox's default layout runs the binary as a default install, which is right exactly when the caller's
-// harness home is the plug-in's own place under the caller's OS home, in any spelling; a home elsewhere sits apart.
-test("the live layout is default for a harness home at the plug-in's place under the OS home, apart for one elsewhere", () => {
+// harness home is the plug-in's own place under the caller's user home, in any spelling; a home elsewhere sits apart.
+test("the live layout is default for a harness home at the plug-in's place under the user home, apart for one elsewhere", () => {
   const configDir = {
     ...example,
-    launch: { ...example.launch, homeUnder: (osHome: string) => join(osHome, ".cfg") },
+    launch: { ...example.launch, homeUnder: (userHome: string) => join(userHome, ".cfg") },
   };
   const workspace = "/tmp/example-work";
 
   expect(
     layoutOf(configDir, {
       home: "/tmp/example-os/.cfg/",
-      osHome: "/tmp/example-os",
+      userHome: "/tmp/example-os",
       workspace,
       tree: workspace,
     }),
@@ -250,7 +250,7 @@ test("the live layout is default for a harness home at the plug-in's place under
   expect(
     layoutOf(configDir, {
       home: "/tmp/example-custom",
-      osHome: "/tmp/example-os",
+      userHome: "/tmp/example-os",
       workspace,
       tree: workspace,
     }),
@@ -258,7 +258,7 @@ test("the live layout is default for a harness home at the plug-in's place under
   expect(
     layoutOf(example, {
       home: "/tmp/example-os",
-      osHome: "/tmp/example-os",
+      userHome: "/tmp/example-os",
       workspace,
       tree: workspace,
     }),
@@ -266,7 +266,7 @@ test("the live layout is default for a harness home at the plug-in's place under
   expect(
     layoutOf(example, {
       home: "/tmp/example-custom",
-      osHome: "/tmp/example-os",
+      userHome: "/tmp/example-os",
       workspace,
       tree: workspace,
     }),
@@ -277,19 +277,19 @@ test("a caller's root is read as given and never made, the plug-in's default und
   using root = tmpdirScope("verbatim-placement-");
   const configDir = {
     ...example,
-    launch: { ...example.launch, homeUnder: (osHome: string) => join(osHome, ".cfg") },
+    launch: { ...example.launch, homeUnder: (userHome: string) => join(userHome, ".cfg") },
   };
-  const given = join(root.path, "given-os-home");
+  const given = join(root.path, "given-user-home");
   mkdirSync(given);
 
-  const placement = await placementOf(configDir, { osHome: given });
+  const placement = await placementOf(configDir, { userHome: given });
 
   expect(placement.home).toBe(join(given, ".cfg"));
   expect(readdirSync(given)).toEqual([]);
   expect(placement.workspace.startsWith(root.path)).toBe(true);
   expect(root.leftovers().length).toBe(2);
   await placement[Symbol.asyncDispose]();
-  expect(root.leftovers()).toEqual(["given-os-home"]);
+  expect(root.leftovers()).toEqual(["given-user-home"]);
 });
 
 test("a caller's root that is missing or a file is refused by its name before any scratch root is made", async () => {
@@ -300,8 +300,8 @@ test("a caller's root that is missing or a file is refused by its name before an
   await expect(placementOf(example, { home: file })).rejects.toThrow(
     `the harness home ${file} is not a directory`,
   );
-  await expect(placementOf(example, { osHome: join(root.path, "missing") })).rejects.toThrow(
-    `the OS home ${join(root.path, "missing")} does not exist`,
+  await expect(placementOf(example, { userHome: join(root.path, "missing") })).rejects.toThrow(
+    `the user home ${join(root.path, "missing")} does not exist`,
   );
   expect(root.leftovers()).toEqual(["not-a-directory"]);
 });
@@ -336,7 +336,7 @@ test("a file's bytes reach the layout and the laid tree unchanged", async () => 
 
   const lay = await placementLayout(example, {
     home: workspace,
-    osHome: workspace,
+    userHome: workspace,
     workspace,
     tree: workspace,
   });
@@ -595,7 +595,7 @@ async function observe(kind: Kind, reach: Reach): Promise<Outcome> {
     ...example,
     placementPaths: (): HomePath[] => (reach === "listed" ? [{ root: "home", path: name }] : []),
   };
-  const placement = { home, osHome: home, workspace: work, tree: work };
+  const placement = { home, userHome: home, workspace: work, tree: work };
 
   let lay: (destination: Placement) => Laid[];
   try {

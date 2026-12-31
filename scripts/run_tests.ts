@@ -105,7 +105,7 @@ export const GROUPS: readonly string[] = [CORE_GROUP, ...GROUP_PATH_PREFIXES.key
 interface Run {
   readonly command: readonly string[];
   readonly args: readonly string[];
-  readonly tier: "unit" | "e2e";
+  readonly tier: "unit" | "release";
   readonly group: string | undefined;
 }
 
@@ -153,7 +153,7 @@ function unitRun(argv: readonly string[]): Run {
 }
 
 function e2eRun(args: readonly string[]): Run {
-  return { command: E2E_COMMAND, args, tier: "e2e", group: undefined };
+  return { command: E2E_COMMAND, args, tier: "release", group: undefined };
 }
 
 // A group's files reach `bun test` as a list in the scratch home, so bun itself refuses an empty group and a filter
@@ -265,7 +265,7 @@ function unitPath(home: string): string {
   return bin;
 }
 
-function launcherEnv(home: string, tier: "unit" | "e2e"): Record<string, string> {
+function launcherEnv(home: string, tier: "unit" | "release"): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value;

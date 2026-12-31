@@ -129,7 +129,7 @@ function workspaceOf(document: SessionDocument): string {
 async function refusedBy(store: Store, document: SessionDocument, home: string): Promise<string[]> {
   const target = {
     home,
-    osHome: home,
+    userHome: home,
     workspace: workspaceOf(document),
     tree: workspaceOf(document),
   };
@@ -150,7 +150,7 @@ async function roundTrip(
   home: string,
 ): Promise<{ readonly dropped: string[]; readonly back: SessionDocument }> {
   const workspace = workspaceOf(document);
-  const target = { home, osHome: home, workspace, tree: workspace };
+  const target = { home, userHome: home, workspace, tree: workspace };
   const outcome = await writeLessRefused(
     store.plugin,
     document,

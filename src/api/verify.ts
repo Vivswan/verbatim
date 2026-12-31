@@ -29,7 +29,7 @@ import { tempRoot } from "../shared/temp.ts";
 import { writeAtif } from "./atif.ts";
 import { from } from "./from.ts";
 import { harnessId, type Notice, pluginOf, type ResolvedHarness, SILENT } from "./harnesses.ts";
-import { prefetch } from "./profile.ts";
+import { profileBuild } from "./profile.ts";
 import { request, requestCheck } from "./request.ts";
 import { type ToResult, to } from "./to.ts";
 
@@ -151,7 +151,7 @@ export interface VerifyOptions {
   readonly workspace?: string;
   readonly dropUnsupported?: boolean;
   readonly outDir?: string;
-  readonly isolate?: FenceChoice;
+  readonly fence?: FenceChoice;
   readonly notice?: Notice;
 }
 
@@ -257,10 +257,10 @@ async function layInto(
 // The profile a step reads, made to exist first, the binary fetched when the version is not installed, so no step
 // refuses for want of one; a model naming none reads the probe profile. A built one is a no-op.
 function ensureProfile(options: VerifyOptions, notice: Notice, name: string | undefined) {
-  return prefetch({
+  return profileBuild({
     harness: harnessId(options.harness),
     models: [name ?? ""],
-    isolate: options.isolate,
+    fence: options.fence,
     notice,
   });
 }
@@ -401,7 +401,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     atif: layout.atif,
     workspace: options.workspace,
     dropUnsupported: options.dropUnsupported,
-    isolate: options.isolate,
+    fence: options.fence,
     notice,
   };
   let wrote: ToVerdict;

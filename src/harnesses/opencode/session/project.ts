@@ -20,20 +20,20 @@ const SCP_FORM = /^([^@/:]+@)?([^/:]+):(.+)$/;
 const LINE = /\r?\n/;
 const WORKTREE_LINE = "worktree ";
 
-/** The files git reads its user-level configuration from under the OS home, `.gitconfig` and `.config/git/config` (`GitEnv`); a live placement lays them, so the fenced harness's git reads what the derive's did. */
+/** The files git reads its user-level configuration from under the user home, `.gitconfig` and `.config/git/config` (`GitEnv`); a live placement lays them, so the fenced harness's git reads what the derive's did. */
 export const GIT_CONFIGURATION_PATHS: readonly HomePath[] = [
-  { root: "osHome", path: ".gitconfig" },
-  { root: "osHome", path: join(".config", "git", "config") },
+  { root: "userHome", path: ".gitconfig" },
+  { root: "userHome", path: join(".config", "git", "config") },
 ];
 
 /**
  * Where a project id is resolved: the files under `tree` (the host directory holding the workspace's files, where
  * git looks), named under `workspace` (the directory the session claims, which a digest spells), git run under
- * `osHome`, the home the harness has.
+ * `userHome`, the home the harness has.
  */
-export type ProjectRoots = Pick<Placement, "workspace" | "tree" | "osHome">;
+export type ProjectRoots = Pick<Placement, "workspace" | "tree" | "userHome">;
 
-// What git runs with, as the `git` slot runs it: the caller's PATH, the OS home a `~` in the repository's
+// What git runs with, as the `git` slot runs it: the caller's PATH, the user home a `~` in the repository's
 // configuration needs, and none of the caller's git variables (a GIT_DIR would answer for another repository).
 // With no XDG_CONFIG_HOME, git reads `.config/git/config` under that home, where the launch points the variable.
 type GitEnv = {
@@ -170,7 +170,7 @@ function canonical(repository: Repository, tree: string, workspace: string, env:
  * where it exists.
  */
 export function projectIdOf(roots: ProjectRoots): string {
-  const env: GitEnv = { PATH: process.env.PATH ?? "", HOME: roots.osHome };
+  const env: GitEnv = { PATH: process.env.PATH ?? "", HOME: roots.userHome };
   const tree = FSUtil.resolve(roots.tree);
   const root = repositoryRoot(tree);
   const repository = root === undefined ? undefined : discover(root, env);

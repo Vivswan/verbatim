@@ -74,19 +74,19 @@ export const SLOT_RULES: SlotRules = {
   },
   git: {
     kind: "word",
-    note: "whether git sees a work tree at the workspace's files, as true or false, read under the OS home with the machine's git configuration out, from the git on PATH",
+    note: "whether git sees a work tree at the workspace's files, as true or false, read under the user home with the machine's git configuration out, from the git on PATH",
     // What git answers is what the harness prints: git.ts repo.discover runs `git rev-parse` beside the nearest
     // `.git`. The caller's git variables stay out, as under the fence; a GIT_DIR would answer for another
-    // repository. HOME is the OS home, where a `~` in the repository's configuration expands, never the harness
+    // repository. HOME is the user home, where a `~` in the repository's configuration expands, never the harness
     // home; the machine's configuration files stay out (gitEnvironment), as every git reading of a tree keeps them.
-    // Measured on the harness whose line this fills: a broken .gitconfig under the OS home, under the harness home,
+    // Measured on the harness whose line this fills: a broken .gitconfig under the user home, under the harness home,
     // or under $XDG_CONFIG_HOME/git leaves its line `true` (its GAPS git row). A host that cannot run git has no
     // value: the fenced harness asks the image's own git, so a guessed `false` would be a wrong request.
     value: (inputs) => {
       try {
         const result = runCollectedSync(["git", "rev-parse", "--is-inside-work-tree"], {
           cwd: inputs.tree,
-          env: gitEnvironment(inputs.env.PATH, inputs.osHome),
+          env: gitEnvironment(inputs.env.PATH, inputs.userHome),
         });
 
         return String(result.code === 0 && result.stdout.trim() === "true");
@@ -476,7 +476,7 @@ function gitDirectories(inputs: SlotInputs): GitDirectories | undefined {
     tree = realpathSync.native(inputs.tree);
     result = runCollectedSync(["git", "rev-parse", "--git-dir", "--git-common-dir"], {
       cwd: tree,
-      env: gitEnvironment(inputs.env.PATH, inputs.osHome),
+      env: gitEnvironment(inputs.env.PATH, inputs.userHome),
     });
   } catch {
     return undefined;

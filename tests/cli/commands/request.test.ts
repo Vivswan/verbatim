@@ -212,9 +212,9 @@ const FIRST_ERRORS: readonly [name: string, args: string[], stderr: RegExp][] = 
     /^verbatim request: required option '--atif <file>' not specified/,
   ],
   [
-    "a wrong --isolate before a missing file",
-    ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--isolate", "bad"],
-    /^verbatim request: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
+    "a wrong --fence before a missing file",
+    ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--fence", "bad"],
+    /^verbatim request: option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
   [
     "a missing turn before a missing file",
@@ -390,23 +390,23 @@ test(AT_THE_RECORDED_CWD, async () => {
 
   expect(check).toMatchObject({ code: 0, stdout: "" });
   expect(check.stderr).toContain(
-    `isolate: ${claiming.fence} (${claiming.tool}), the workspace at ${CLAIM}`,
+    `fence: ${claiming.fence} (${claiming.tool}), the workspace at ${CLAIM}`,
   );
 });
 
-// The home slot fills with the harness home the placement settled on, named or laid under --os-home. Spelled
+// The home slot fills with the harness home the placement settled on, named or laid under --user-home. Spelled
 // through a linked directory and `..`, a lexical join named a home that was not there, so the slot is compared
 // against the kernel's directory; the plain spelling is the control. The built profile gets a home slot, which the
 // example's own build never prints.
 test.each(["plain", "linked and `..`"] as const)(
-  "--home and --os-home spelled %s fill the home slot with the directory the kernel reaches, the harness home named or laid under --os-home",
+  "--home and --user-home spelled %s fill the home slot with the directory the kernel reaches, the harness home named or laid under --user-home",
   async (spelling) => {
     using cache = cacheScope();
     using harnessScratch = mkdtempDisposableSync(join(fx.work, "harness-home-"));
-    using osScratch = mkdtempDisposableSync(join(fx.work, "os-home-"));
+    using osScratch = mkdtempDisposableSync(join(fx.work, "user-home-"));
     const harnessHome = spelledDirectory(harnessScratch.path, spelling);
-    const osHome = spelledDirectory(osScratch.path, spelling);
-    if (typeof harnessHome.physical !== "string" || typeof osHome.physical !== "string")
+    const userHome = spelledDirectory(osScratch.path, spelling);
+    if (typeof harnessHome.physical !== "string" || typeof userHome.physical !== "string")
       throw new Error(`${spelling} names a directory outside UTF-8`);
     const { derived_exact: _derived, gaps, ...fields } = exact;
     await writeProfile(
@@ -429,10 +429,10 @@ test.each(["plain", "linked and `..`"] as const)(
       ...turn,
       "--home",
       harnessHome.spelled,
-      "--os-home",
-      osHome.spelled,
+      "--user-home",
+      userHome.spelled,
     );
-    const defaulted = await verbatim(...turn, "--os-home", osHome.spelled);
+    const defaulted = await verbatim(...turn, "--user-home", userHome.spelled);
 
     expect(named.code).toBe(0);
     expect(JSON.parse(named.stdout).system[0].text).toContain(
@@ -440,7 +440,7 @@ test.each(["plain", "linked and `..`"] as const)(
     );
     expect(defaulted.code).toBe(0);
     expect(JSON.parse(defaulted.stdout).system[0].text).toContain(
-      `The home is ${await realpath(osHome.physical)}.`,
+      `The home is ${await realpath(userHome.physical)}.`,
     );
   },
 );

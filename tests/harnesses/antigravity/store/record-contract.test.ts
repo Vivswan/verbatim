@@ -103,7 +103,7 @@ async function roundTrip(
 ): Promise<SessionDocument> {
   const written = await writeTrajectory(document, profile, {
     home: dir,
-    osHome: dir,
+    userHome: dir,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -172,7 +172,7 @@ test("a step's record rides whole while the step is unchanged since read, its fo
 
 // The check compares one live run with the derived request and passes no message spans, so the clock agy stamps
 // into a turn is a remainder there; the spans the build names between two runs settle the same pair. The closure
-// is the check's wiring, which the end-to-end tier measures; the mechanism it reuses is held here.
+// is the check's wiring, which the release tier measures; the mechanism it reuses is held here.
 test("a live turn that differs from the derived one inside its clock stamp alone remains under the check's empty spans, and compares clean under the spans the plug-in's grammar names for the pair", async () => {
   const fixture = profileFixture();
   const dialect = DIALECTS["openai-chat"];
@@ -181,7 +181,7 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const workspace = join(dir, "workspace");
     mkdirSync(home, { recursive: true });
     mkdirSync(workspace, { recursive: true });
-    const placement = { home, osHome: home, workspace, tree: workspace };
+    const placement = { home, userHome: home, workspace, tree: workspace };
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(fixture, document, placement);
     const derived = deriveRequest(

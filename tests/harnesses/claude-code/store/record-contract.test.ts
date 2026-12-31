@@ -177,7 +177,7 @@ async function roundTrip(
 ): Promise<{ readonly back: SessionDocument; readonly rows: StoreRow[]; readonly path: string }> {
   const written = await writeChecked(document, profile(), {
     home,
-    osHome: home,
+    userHome: home,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
@@ -356,7 +356,7 @@ test("an agent under the workspace's .claude/agents is listed in the derived sys
       join(workspace, ".claude", "agents", "example-agent.md"),
       "---\nname: example-agent\ndescription: Counts the notes.\n---\n\nCount them.\n",
     );
-    const placement = { home, osHome: home, workspace, tree: workspace };
+    const placement = { home, userHome: home, workspace, tree: workspace };
     const request = deriveRequest(
       foreign,
       filledProfile(placement),
@@ -541,7 +541,7 @@ test("pruned-requests: a request naming the system turn as sent once, the batchi
     await writeRows(source, edited);
     const written = await writeChecked(await readSession(source), profile(), {
       home: join(scratch, "written"),
-      osHome: join(scratch, "written"),
+      userHome: join(scratch, "written"),
       workspace: WORKSPACE,
       tree: WORKSPACE,
     });
@@ -633,7 +633,7 @@ test("compaction-tail: the derived compaction request leaves out the last respon
     steps.slice(0, LAST_RESPONSE + 1),
   );
   await withScratch((home) => {
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const request = deriveRequest(
       before,
       filledProfile(placement),

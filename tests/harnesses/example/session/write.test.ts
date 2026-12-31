@@ -40,7 +40,7 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -68,7 +68,7 @@ test("a session record carrying every field, and a second record, are written wh
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -85,7 +85,7 @@ test("a document with no session record is stored under its trajectory id, where
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -107,7 +107,7 @@ test("a session-only document is unwritable on every path, nothing created", asy
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -166,7 +166,7 @@ test.each(NESTED)(
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
     const target = {
       home: join(scratch.path, "home"),
-      osHome: join(scratch.path, "home"),
+      userHome: join(scratch.path, "home"),
       workspace: join(scratch.path, "workspace"),
       tree: join(scratch.path, "workspace"),
     };
@@ -189,7 +189,7 @@ test("a root trajectory id that is not one path segment still writes when a sess
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -218,7 +218,7 @@ test("the stored text keeps the writer's number spelling, so a session with 1e+2
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -236,7 +236,7 @@ test("a blob whose key is not the digest of its bytes is refused by name on writ
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
@@ -255,7 +255,7 @@ test("the file has no place for a compaction's count: a member carrying one is r
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
     home: join(scratch.path, "home"),
-    osHome: join(scratch.path, "home"),
+    userHome: join(scratch.path, "home"),
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };

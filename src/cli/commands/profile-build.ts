@@ -1,14 +1,14 @@
-// `prefetch`: warm the caches for each reference, or for every installed harness when none is named, under each
-// model string given, or the probe name alone.
+// `profile build`: the profiles of each reference made to exist, or of every installed harness when none is named,
+// under each model string given, or the probe name alone.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   gapKinds,
   type HarnessRef,
   harnesses,
-  type PrefetchOutcome,
+  type ProfileBuildOutcome,
   parseHarnessRef,
-  prefetch,
   printProfileKey,
+  profileBuild,
   verifiedClauseFor,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
@@ -16,13 +16,13 @@ import {
   action,
   concurrencyOption,
   type FlagsOf,
-  isolateOption,
+  fenceOption,
   notice,
   probeFailures,
 } from "../app/util.ts";
 
 function line() {
-  return new Command("prefetch")
+  return new Command("build")
     .summary("build the profiles of a harness version ahead of their first use")
     .description(
       "Make the profiles of a harness version exist ahead of their first `to` or `request`: the binary is the installed one or is fetched once into the cache's binaries folder, where every later build and live run finds it, " +
@@ -44,14 +44,14 @@ function line() {
     )
     .option(
       "--keep",
-      "build even when a profile is present, and keep the probe's evidence under the cache's kept folder, a copy of a fetched binary beside it",
+      "keep the probe's evidence of each build that runs under the cache's kept folder; a fetched binary stays in the cache's binaries folder either way, and a profile that stands builds nothing (--rebuild builds again)",
     )
-    .option("--rebuild", "build a profile again when one is stored")
-    .addOption(isolateOption("the profile build"))
+    .option("--rebuild", "build again when a profile is stored")
+    .addOption(fenceOption("the profile build"))
     .addOption(concurrencyOption("a profile build"));
 }
 
-// A probe that failed is refused before anything is prefetched, since that harness may well be installed.
+// A probe that failed is refused before anything is built, since that harness may well be installed.
 async function installedRefs(): Promise<HarnessRef[]> {
   const statuses = await harnesses();
   const failed = probeFailures(statuses);
@@ -65,7 +65,7 @@ async function installedRefs(): Promise<HarnessRef[]> {
 // Whether the profile serves the derived request, as README's harness table says it: served, or off with the open
 // kinds; then, where the profile's version is not the verified one, the verified version, so the caller learns the
 // version the derive is measured at from this line and no page.
-function derivedWords(outcome: PrefetchOutcome): string {
+function derivedWords(outcome: ProfileBuildOutcome): string {
   const { name, version } = outcome.key.harness;
   const derived = outcome.profile.derived_exact
     ? "derived served"
@@ -75,32 +75,32 @@ function derivedWords(outcome: PrefetchOutcome): string {
   return verified === undefined ? derived : `${derived}; ${verified}`;
 }
 
-// What a build ran from and left behind: the cache folder a fetched binary went into, and the kept folder.
-function builtWords(outcome: PrefetchOutcome): string {
-  if (!outcome.built) return "";
+// What a build ran from and left behind: the cache folder a fetched binary went into, and the kept evidence; with
+// --keep on a profile that stands, that nothing ran, so nothing was kept.
+function builtWords(outcome: ProfileBuildOutcome, keep: boolean): string {
+  if (!outcome.built)
+    return keep ? "; nothing kept, since no build ran (--rebuild builds again)" : "";
 
   const fetched =
     outcome.fetched === undefined ? "" : `; from the fetched binary under ${outcome.fetched}`;
-  const installed =
-    outcome.fetched === undefined ? " (the installed binary stays where it is)" : "";
-  const kept = outcome.kept === undefined ? "" : `; kept under ${outcome.kept}${installed}`;
+  const kept = outcome.kept === undefined ? "" : `; evidence kept under ${outcome.kept}`;
 
   return `${fetched}${kept}`;
 }
 
 // One line per model; a line for the probe name says whose profile it is, since nothing named the model.
-function describe(outcome: PrefetchOutcome, named: boolean): string {
+function describe(outcome: ProfileBuildOutcome, named: boolean, keep: boolean): string {
   const ref = printProfileKey(outcome.key);
   const what = outcome.built
     ? `profile built at ${outcome.path}`
     : `profile present at ${outcome.path}`;
   const scope = named ? "" : "; for the probe name alone (name a model string with --model)";
 
-  return `${ref}: ${what}; ${derivedWords(outcome)}${builtWords(outcome)}${scope}\n`;
+  return `${ref}: ${what}; ${derivedWords(outcome)}${builtWords(outcome, keep)}${scope}\n`;
 }
 
-// Every reference's grammar is checked before the probe a plain prefetch runs.
-async function runPrefetch(texts: string[], flags: FlagsOf<typeof line>): Promise<number> {
+// Every reference's grammar is checked before the probe a plain profile build runs.
+async function runProfileBuild(texts: string[], flags: FlagsOf<typeof line>): Promise<number> {
   const named = texts.map(parseHarnessRef);
   const refs = named.length === 0 ? await installedRefs() : named;
   if (refs.length === 0) {
@@ -110,25 +110,25 @@ async function runPrefetch(texts: string[], flags: FlagsOf<typeof line>): Promis
 
   const explicit = flags.model.some((model) => model !== "");
   for (const harness of refs) {
-    await prefetch({
+    await profileBuild({
       harness,
       models: flags.model,
       ...(flags.provider === undefined ? {} : { provider: flags.provider }),
       keep: flags.keep === true,
       rebuild: flags.rebuild === true,
-      isolate: flags.isolate,
+      fence: flags.fence,
       concurrency: flags.concurrency,
       notice,
-      each: (outcome) => process.stdout.write(describe(outcome, explicit)),
+      each: (outcome) => process.stdout.write(describe(outcome, explicit, flags.keep === true)),
     });
   }
 
   return EXIT_OK;
 }
 
-/** The `prefetch` command: build the profiles of each reference under each model string, the binary fetched into the cache when it is not installed. */
-export function prefetchCommand(): CommandUnknownOpts {
+/** The `profile build` command: build the profiles of each reference under each model string, the binary fetched into the cache when it is not installed. */
+export function profileBuildCommand(): CommandUnknownOpts {
   const command = line();
 
-  return command.action(action(command, runPrefetch));
+  return command.action(action(command, runProfileBuild));
 }

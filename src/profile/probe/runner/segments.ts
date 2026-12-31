@@ -1,5 +1,5 @@
 // A probe suite's steps as the runner takes them: segments, each a user or compact turn with the model replies
-// scripted for it until the next turn. Apart from the runner so the end-to-end tier's cross member, which picks one
+// scripted for it until the next turn. Apart from the runner so the release tier's cross member, which picks one
 // segment of a suite to run, reads a suite the one way.
 import { takeWhile } from "es-toolkit";
 import type { Turn } from "../../../harnesses/contract/records.ts";

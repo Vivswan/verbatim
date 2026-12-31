@@ -701,7 +701,7 @@ async function realVerdicts(
       home: flags.home,
       workspace: flags.workspace,
       dropUnsupported: flags.dropUnsupported === true,
-      isolate: flags.fence,
+      fence: flags.fence,
       live: false,
     });
     shape = await shapeVerdict(endpoint, plugin, derived.request);
@@ -735,7 +735,7 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
       workspace: flags.workspace,
       dropUnsupported: flags.dropUnsupported === true,
       outDir: join(scratch.path, `${index + 1}-${basename(file)}`),
-      isolate: flags.fence,
+      fence: flags.fence,
     });
     for (const line of reportLines(LABEL, "dropped", droppedOf(result)))
       write("stderr", `${line}\n`);

@@ -236,7 +236,7 @@ async function expectNamedOrCarried(given: Case): Promise<void> {
   expect(named, label).toEqual([]);
   const out = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
     home,
-    osHome: home,
+    userHome: home,
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });

@@ -25,7 +25,7 @@ import {
   MissingModelError,
   MissingToolsError,
   NoFenceError,
-  prefetch,
+  profileBuild,
   type ResolvedHarness,
   renderRequest,
   request,
@@ -214,7 +214,7 @@ test(
     const work = join(fx.work, "day-check");
     const roots = {
       home: join(work, "home"),
-      osHome: join(work, "os-home"),
+      userHome: join(work, "user-home"),
       workspace: join(work, "workspace"),
     };
     await Promise.all(Object.values(roots).map((dir) => mkdir(dir, { recursive: true })));
@@ -362,11 +362,11 @@ test("a trajectory naming a declared provider reads the profile built under it; 
 });
 
 // A live run of a version that is not installed once fetched the binary into a temp directory per run; the cache's
-// fetched binary, which prefetch placed, serves every run after, so the plug-in's fetch runs once across the three
-// and the folder is the same inode. The cached launcher is made to name its own model once prefetch has built from
+// fetched binary, which the profile build placed, serves every run after, so the plug-in's fetch runs once across the three
+// and the folder is the same inode. The cached launcher is made to name its own model once the profile build has built from
 // it, so the live request shows which executable ran: the installed example would send the trajectory's model.
 test(
-  "a live run of a version that is not installed runs the launcher prefetch fetched into the cache, twice, fetching nothing more",
+  "a live run of a version that is not installed runs the launcher the profile build fetched into the cache, twice, fetching nothing more",
   async () => {
     using cache = cacheScope();
     using fetches = spyOn(exampleHarness.launch, "fetch");
@@ -375,7 +375,7 @@ test(
     const settled = await resolveHarness({ harness: { name: "example", version } });
     expect(settled.binary).toBeUndefined();
 
-    const [built] = await prefetch({ harness: { name: "example", version } });
+    const [built] = await profileBuild({ harness: { name: "example", version } });
     const launcher = (await readProfile(cache.root, built.key)).binary;
     await writeFile(
       launcher,
@@ -514,7 +514,7 @@ test("a derived request writes no session: with every root given it opens no tem
   await writeProfile(cache.root, exact);
   const roots = {
     home: join(fx.work, "derived-home"),
-    osHome: join(fx.work, "derived-os-home"),
+    userHome: join(fx.work, "derived-user-home"),
     workspace: join(fx.work, "derived-workspace"),
   };
   for (const dir of Object.values(roots)) await mkdir(dir, { recursive: true });
@@ -917,7 +917,7 @@ test(
       atif,
       turn: TURN,
       live: true as const,
-      isolate: "none" as const,
+      fence: "none" as const,
       notice: (line: string) => notices.push(line),
     };
     // The claim ended where no path continues, so a tree under it does not pass for it.
@@ -972,7 +972,7 @@ test(
         probes: failedAs(CLAIMING.probes),
       });
       expect(write).not.toHaveBeenCalled();
-      expect(notices.some((line) => line.startsWith("isolate: "))).toBe(false);
+      expect(notices.some((line) => line.startsWith("fence: "))).toBe(false);
       return;
     }
 
@@ -983,7 +983,7 @@ test(
     expect(write.mock.calls.map(([, , target]) => target.workspace)).toEqual(
       write.mock.calls.map(() => CLAIM),
     );
-    const placed = notices.find((line) => line.startsWith("isolate: "));
+    const placed = notices.find((line) => line.startsWith("fence: "));
     expect(placed).toContain(CLAIMING.fence);
     expect(placed).toContain(CLAIMING.tool);
     expect(placed).toMatch(new RegExp(`${RegExp.escape(CLAIM)}(?![\\w./-])`));
