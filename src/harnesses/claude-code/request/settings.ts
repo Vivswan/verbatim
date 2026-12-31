@@ -170,11 +170,14 @@ function listOf(items: SchemaObject): SchemaObject {
   return { type: "array", items };
 }
 
-// The variables a capture showed moving nothing in a user file, each at the words measured: the switches at `1`
-// and `0`, or at `1` alone, the two limits at two numbers, the headers at one line, the two alias targets at two
-// strings under a request naming a full model id. One name the env-vars page does not document is among them (the
-// advisor switch).
+// The variables a capture showed moving nothing in a user file. The base URL and the auth token pass at any string:
+// the launcher's `--settings` pin outranks the three files (launch/launch.ts), and a managed file, which it does
+// not outrank, the launcher refuses. Every other one passes at the words measured: the switches at `1` and `0`, or
+// at `1` alone, the two limits at two numbers, the headers at one line, the two alias targets at two strings under
+// a request naming a full model id. One name the env-vars page does not document is among them (the advisor switch).
 const PASSED_VARIABLES: Readonly<Record<string, SchemaObject>> = {
+  ANTHROPIC_AUTH_TOKEN: STRING,
+  ANTHROPIC_BASE_URL: STRING,
   ANTHROPIC_CUSTOM_HEADERS: HEADER_LINE,
   ANTHROPIC_DEFAULT_HAIKU_MODEL: STRING,
   ANTHROPIC_DEFAULT_SONNET_MODEL: STRING,
