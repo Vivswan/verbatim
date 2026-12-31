@@ -778,7 +778,7 @@ test("a step with no rows of its own needs the profile's exemplar of its kind, n
   await withScratch(async (home) => {
     await expect(
       writeChecked(foreign, bare, { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE }),
-    ).rejects.toThrow(/no user exemplar/);
+    ).rejects.toMatchObject({ name: "MissingExemplarError", kind: "user" });
   });
 });
 
@@ -2360,7 +2360,7 @@ test("a call added to the forked home's rerun response keeps the rerun as the ca
 // word would read back as the table's, and `completed` on a response with calls as `tools` (a response with calls
 // stopped to call tools, whatever word the row holds), so each goes by its path naming that word; the table's word
 // stands, `tools` on a response without calls included (its row says tool_use, which reads as tools).
-test("an API stop word given as the ATIF word, or completed on a response with calls, is refused naming what it would read back as, and the table's word stands", () => {
+test("an API stop word given as the ATIF word, or completed on a response with calls, is refused at its path, and the table's word stands", () => {
   const document = fixture();
   const root = document.trajectory.trajectories[0];
   const steps = root?.steps ?? [];
@@ -2372,26 +2372,18 @@ test("an API stop word given as the ATIF word, or completed on a response with c
 
   const respelled = (at: number, stop: string): SessionDocument =>
     planted(document, ["trajectories", 0, "steps", at, "stop_reason"], stop);
-  const fields = (at: number, stop: string) =>
+  const refused = (at: number, stop: string) =>
     unsupportedFields(respelled(at, stop).trajectory, WORKSPACE, respelled(at, stop).blobs)
-      .filter((field) => field.path.endsWith("stop_reason"))
-      .map((field) => [field.path, field.why]);
-  const readsBack = (word: string) =>
-    `would read back as ${JSON.stringify(word)}: the row spells it with the API's word, which reads as that (the end-state table)`;
+      .map((field) => field.path)
+      .filter((path) => path.endsWith("stop_reason"));
 
-  expect(fields(answer, "end_turn")).toEqual([
-    [`steps[${answer}].stop_reason`, readsBack("completed")],
-  ]);
-  expect(fields(calling, "end_turn")).toEqual([
-    [`steps[${calling}].stop_reason`, readsBack("tools")],
-  ]);
-  expect(fields(calling, "completed")).toEqual([
-    [`steps[${calling}].stop_reason`, readsBack("tools")],
-  ]);
-  expect(fields(answer, "completed")).toEqual([]);
-  expect(fields(calling, "tools")).toEqual([]);
-  expect(fields(answer, "tools")).toEqual([]);
-  expect(fields(answer, "pause_turn")).toEqual([]);
+  expect(refused(answer, "end_turn")).toEqual([`steps[${answer}].stop_reason`]);
+  expect(refused(calling, "end_turn")).toEqual([`steps[${calling}].stop_reason`]);
+  expect(refused(calling, "completed")).toEqual([`steps[${calling}].stop_reason`]);
+  expect(refused(answer, "completed")).toEqual([]);
+  expect(refused(calling, "tools")).toEqual([]);
+  expect(refused(answer, "tools")).toEqual([]);
+  expect(refused(answer, "pause_turn")).toEqual([]);
 });
 
 // The rule every harness shares: a response with calls stopped to call tools, whatever word its row holds, so a

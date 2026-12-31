@@ -5,11 +5,9 @@
 // rides along because it carries the version's own system prompt, the request shape for its tool list; nothing
 // else of the probe's is kept.
 
-import { readFileSync } from "node:fs";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { mapValues, omit } from "es-toolkit";
 import type { Exemplars } from "../../../profile/store/records.ts";
-import { messageOf } from "../../../shared/error.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { SessionFiles } from "../../contract/records.ts";
@@ -28,7 +26,7 @@ import {
   SYNTHETIC_KIND,
   type UserRow,
 } from "../harness/records.ts";
-import { readRows, StoreError } from "../store/rows.ts";
+import { readJson, readRows } from "../store/rows.ts";
 
 const ATTACHMENT_PREFIX = "attachment:";
 const USER_KIND = "user";
@@ -185,12 +183,7 @@ function metaExemplar(files: SessionFiles): JsonObject | undefined {
   const path = files.paths.find((candidate) => candidate.endsWith(SUBAGENT_META_SUFFIX));
   if (path === undefined) return undefined;
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new StoreError({ file: path, line: 1 }, `not JSON: ${messageOf(error)}`);
-  }
+  const parsed = readJson({ file: path, line: 1 });
 
   return isJsonObject(parsed) ? (blanked(parsed) as JsonObject) : undefined;
 }

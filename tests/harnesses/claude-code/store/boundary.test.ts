@@ -168,14 +168,15 @@ test("a session resumed by another version carries its first row's version and i
 
 test("a row whose type is no string still names the version it says it was written by", async () => {
   await withSession([row({}), JSON.stringify({ type: 42, version: "2.1.300" })], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      new RegExp(
-        `a line is not an object with a string type; written by ${RegExp.escape("2.1.300")}; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
-      ),
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { file: path, line: 2, version: "2.1.300" },
+      refusal: { rule: "no-row" },
+    });
   });
 });
 
+// The one read of the rendered message, as the CLI prints it: the words, then the version clause.
 test("a row of another version out of shape refuses naming the field, that version, and the verified one", async () => {
   await withSession([row({ version: "2.1.300", message: "hello" })], async (path) => {
     await expect(readSession(path)).rejects.toThrow(
@@ -186,15 +187,15 @@ test("a row of another version out of shape refuses naming the field, that versi
   });
 });
 
-test("an unknown row kind is refused by name, the verified version beside it", async () => {
+test("an unknown row kind is refused by name at its line", async () => {
   await withSession(
     [row({}), JSON.stringify({ type: "mystery", sessionId: OTHER_ID })],
     async (path) => {
-      await expect(readSession(path)).rejects.toThrow(
-        new RegExp(
-          `unknown row type mystery; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
-        ),
-      );
+      await expect(readSession(path)).rejects.toMatchObject({
+        name: "StoreError",
+        where: { file: path, line: 2 },
+        refusal: { rule: "unknown-row", row: "mystery" },
+      });
     },
   );
 });
@@ -203,10 +204,10 @@ test("an unknown row kind is refused by name, the verified version beside it", a
 // shape as no output would drop the result from the retained row with nothing named, and a block that is no
 // block would throw past the row.
 test.each([
-  [{ text: "kept" }, "message.content[0].content: must be string"],
-  [[null], "message.content[0].content[0]: must be object"],
-  [[{}], "message.content[0].content[0].type: a required property"],
-])("a tool result whose content is %j is refused at its row", async (content, fault) => {
+  [{ text: "kept" }, "message.content[0].content"],
+  [[null], "message.content[0].content[0]"],
+  [[{}], "message.content[0].content[0].type"],
+])("a tool result whose content is %j is refused at its row", async (content, field) => {
   const result = row({
     uuid: "00000000-0000-4000-8000-000000000003",
     parentUuid: "00000000-0000-4000-8000-000000000002",
@@ -229,7 +230,11 @@ test.each([
     apiBlockIndex: 0,
   });
   await withSession([row({}), call, result], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(`:3: row type user lacks a valid ${fault}`);
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 3 },
+      refusal: { rule: "row-shape", row: "user", field },
+    });
   });
 });
 
@@ -243,7 +248,11 @@ test("a tool result that answers no call is refused with the call id", async () 
     },
   });
   await withSession([row({}), result], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(/unknown call toolu_404/);
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 2 },
+      refusal: { rule: "unknown-call", call: "toolu_404" },
+    });
   });
 });
 
@@ -257,7 +266,10 @@ test("an attachment whose rendered field is not a fragment list is refused", asy
     renderedRole: "system",
   });
   await withSession([row({}), attachment], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(/row type attachment lacks a valid rendered/);
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      refusal: { rule: "row-shape", row: "attachment", field: "rendered" },
+    });
   });
 });
 
@@ -271,9 +283,10 @@ test("an attachment fragment with a key beside its content is refused", async ()
     renderedRole: "system",
   });
   await withSession([row({}), attachment], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /row type attachment lacks a valid rendered\[0\]\.extra: not a field of the record/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      refusal: { rule: "row-shape", row: "attachment", field: "rendered[0].extra" },
+    });
   });
 });
 
@@ -391,9 +404,11 @@ test("an assistant row with no block is refused at its row", async () => {
     message: { ...responseMessage({ type: "text", text: "none" }), content: [] },
   });
   await withSession([row({}), empty], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /:2: row type assistant lacks a valid message\.content: must NOT have fewer than 1 items/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 2 },
+      refusal: { rule: "row-shape", row: "assistant", field: "message.content" },
+    });
   });
 });
 
@@ -402,9 +417,11 @@ test("an assistant row with no block is refused at its row", async () => {
 test("an assistant row whose isApiErrorMessage is no boolean is refused at its row", async () => {
   const flagged = response({ isApiErrorMessage: "true" });
   await withSession([row({}), flagged], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /:2: row type assistant lacks a valid isApiErrorMessage: must be boolean/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 2 },
+      refusal: { rule: "row-shape", row: "assistant", field: "isApiErrorMessage" },
+    });
   });
 });
 
@@ -415,7 +432,10 @@ test("two rows of one response for the same block are refused with the response 
     apiBlockIndex: 0,
   });
   await withSession([row({}), response({ apiBlockIndex: 0 }), second], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(/response msg_s1 has two rows for block 0/);
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      refusal: { rule: "block-twice", response: "msg_s1", block: 0 },
+    });
   });
 });
 
@@ -578,9 +598,11 @@ test("two result rows answering one call under one row read as the last row's ch
     ...written,
   });
   await withSession([chain.prompt, chain.call, twice], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /:3: a second result for call toolu_dup in one row; written by 2\.1\.299;/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 3, version: "2.1.299" },
+      refusal: { rule: "second-result-in-row", call: "toolu_dup" },
+    });
   });
 
   await withSession([chain.prompt, chain.call, chain.rerun, chain.after], async (path) => {
@@ -2417,9 +2439,11 @@ test("a tool result row with a result after its other blocks is refused at that 
   await withSession(
     [row({}), calls, results([result("toolu_a"), text, result("toolu_b")])],
     async (path) => {
-      await expect(readSession(path)).rejects.toThrow(
-        /:3: a tool result row with a tool_result block after its other blocks/,
-      );
+      await expect(readSession(path)).rejects.toMatchObject({
+        name: "StoreError",
+        where: { line: 3 },
+        refusal: { rule: "result-after-blocks" },
+      });
     },
   );
   await withSession(
@@ -2490,9 +2514,11 @@ test("a tool result row answering two responses is refused at that row; the same
     ["toolu_b", "toolu_a"],
   );
   await withSession([row({}), first, firstResult, second, spanning], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /:5: two result rows of the chain answer call toolu_a;/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 5 },
+      refusal: { rule: "second-result-row", call: "toolu_a" },
+    });
   });
 
   const both = responseRow(
@@ -2513,9 +2539,11 @@ test("a tool result row answering two responses is refused at that row; the same
     ["toolu_a", "toolu_c"],
   );
   await withSession([row({}), both, twoResponses, across], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /:4: a tool result row answering two responses/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 4 },
+      refusal: { rule: "result-two-responses" },
+    });
   });
   await withSession(
     [
@@ -2554,7 +2582,29 @@ test("a sidechain meta file that is not JSON is refused with its path", async ()
       `${row({ isSidechain: true, agentId: "x" })}\n`,
     );
     writeFileSync(join(subagents, "agent-x.meta.json"), "{not json");
-    await expect(readSession(path)).rejects.toThrow(/agent-x\.meta\.json:1: not JSON/);
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { file: join(subagents, "agent-x.meta.json"), line: 1 },
+      refusal: { rule: "not-json" },
+    });
+  });
+});
+
+// A read that fails and a parse that fails are two rules; one catch around both once reported an unreadable file
+// as non-JSON.
+test("a sidechain meta path that is a directory is refused as unreadable, not as non-JSON", async () => {
+  await withSession([row({})], async (path) => {
+    const subagents = join(path.replace(".jsonl", ""), "subagents");
+    mkdirSync(join(subagents, "agent-x.meta.json"), { recursive: true });
+    writeFileSync(
+      join(subagents, "agent-x.jsonl"),
+      `${row({ isSidechain: true, agentId: "x" })}\n`,
+    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { file: join(subagents, "agent-x.meta.json"), line: 1 },
+      refusal: { rule: "unreadable" },
+    });
   });
 });
 
@@ -3001,9 +3051,11 @@ test("a notice between a call and its result keeps its place and its links on wr
 test("a notice of a subtype that carries a text is refused without it", async () => {
   const bare = notice("local_command", UUIDS[1], UUIDS[0], { level: "info", isMeta: false });
   await withSession([row({}), bare], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /:2: row type system lacks a valid content: a required property/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 2 },
+      refusal: { rule: "row-shape", row: "system", field: "content" },
+    });
   });
 });
 
@@ -3016,9 +3068,11 @@ test.each([
 ])("a %s notice, whose subtype carries no text, is refused with one", async (subtype, own) => {
   const texted = notice(subtype, UUIDS[1], UUIDS[0], { ...own, content: "example text" });
   await withSession([row({}), texted], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(
-      /:2: row type system lacks a valid content: not a field of the record here/,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 2 },
+      refusal: { rule: "row-shape", row: "system", field: "content" },
+    });
   });
 });
 

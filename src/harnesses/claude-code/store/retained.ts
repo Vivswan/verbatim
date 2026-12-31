@@ -17,7 +17,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import type { FieldKey } from "../../contract/paths.ts";
+import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk.ts";
 import {
   type Block,
@@ -39,7 +39,7 @@ import {
   type TrajectoryRecord,
 } from "../harness/records.ts";
 import { blockIdentities, headResultsOf, identityBlocksOf } from "./parts.ts";
-import { faultOf } from "./schema.ts";
+import { type Fault, faultOf } from "./schema.ts";
 
 /** The record kinds a step or an action carries, by the rows the writer restores from them. */
 export type RecordKind = "response" | "compaction" | "person" | "harness" | "result";
@@ -576,9 +576,6 @@ export function turnRowOf(
   return { kind: META_KIND };
 }
 
-/** The deepest reported field of a record out of shape, as `entries[0].row.uuid: must be string`, or nothing when it fits. */
-export type Fault = string | undefined;
-
 /** The rows a step was read from, as its extension record holds them. */
 export function recordOf(step: Step): RowRecord | undefined {
   return inLineOrder(verbatimExtension("step", step)?.record as RowRecord | undefined);
@@ -626,19 +623,29 @@ export function recordKeys(at: readonly FieldKey[]): FieldKey[] {
 
 // The rows of a sidechain carry its id where they carry one: the reader names the trajectory by the first that
 // does. A response's rows each stand for one block index. A compaction's summary row follows its boundary row.
-function acrossRows(record: RowRecord, kind: RecordKind, agentId: string | undefined): Fault {
+function acrossRows(
+  record: RowRecord,
+  kind: RecordKind,
+  agentId: string | undefined,
+): Fault | undefined {
   const foreign = record.entries.findIndex(
     ({ row }) => agentId !== undefined && row.agentId !== undefined && row.agentId !== agentId,
   );
-  if (foreign !== -1)
-    return `entries[${foreign}].row.agentId: ${agentId}, the sidechain's id, or absent`;
+  if (foreign !== -1) {
+    return {
+      field: fieldPath("entries", foreign, "row", "agentId"),
+      said: `${agentId}, the sidechain's id, or absent`,
+    };
+  }
   if (kind === "response") {
     const indices = record.entries.map(({ row }) => Number(row.apiBlockIndex ?? 0));
-    if (new Set(indices).size !== indices.length) return "entries: one row per block index";
+    if (new Set(indices).size !== indices.length) {
+      return { field: "entries", said: "one row per block index" };
+    }
   }
   const [boundary, summary] = record.entries;
   if (kind === "compaction" && summary !== undefined && summary.line <= (boundary?.line ?? 0)) {
-    return "entries[1].line: past the boundary row's line";
+    return { field: fieldPath("entries", 1, "line"), said: "past the boundary row's line" };
   }
 
   return undefined;
@@ -649,12 +656,16 @@ function acrossRows(record: RowRecord, kind: RecordKind, agentId: string | undef
  * `kind`, or nothing when the writer may restore it; `agentId` is the sidechain's id its rows carry, none on the
  * main trajectory.
  */
-export function recordFault(kind: RecordKind, record: unknown, agentId: string | undefined): Fault {
+export function recordFault(
+  kind: RecordKind,
+  record: unknown,
+  agentId: string | undefined,
+): Fault | undefined {
   return faultOf(RECORD_SHAPES[kind], record) ?? acrossRows(record as RowRecord, kind, agentId);
 }
 
 /** The deepest reported field of a part's retained payload (its block's extras, its injected kind) out of shape, or nothing. */
-export function partRecordFault(payload: unknown): Fault {
+export function partRecordFault(payload: unknown): Fault | undefined {
   return faultOf(PART_RECORD, payload);
 }
 
@@ -707,13 +718,16 @@ export function sidechainDestination(
  * The deepest reported field of a trajectory's retained record out of shape, or nothing: the file it came from (a transcript
  * under the session folder, for a sidechain), the rows that trailed it, and its meta where it has one.
  */
-export function trajectoryRecordFault(record: unknown, sidechain: boolean): Fault {
+export function trajectoryRecordFault(record: unknown, sidechain: boolean): Fault | undefined {
   const fault = faultOf(TRAJECTORY_RECORD, record);
   if (fault !== undefined) return fault;
 
   const { file } = record as TrajectoryRecord;
   if (sidechain && transcriptUnder(file.split("/").slice(1).join("/")) === undefined) {
-    return `file: a transcript under the session folder's ${SUBAGENTS_DIR}/, with a transcript suffix and a well-formed name`;
+    return {
+      field: "file",
+      said: `a transcript under the session folder's ${SUBAGENTS_DIR}/, with a transcript suffix and a well-formed name`,
+    };
   }
 
   return undefined;

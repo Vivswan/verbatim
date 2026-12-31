@@ -461,13 +461,9 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
 // nothing to compose under and is refused at its row; the harness writes the body's `model` into every request
 // row's params.
 test.each([
-  ["no model string", (params: JsonObject) => omit(params, ["model"]), "a required property"],
-  [
-    "an empty model string",
-    (params: JsonObject) => ({ ...params, model: "" }),
-    "must NOT have fewer than 1 characters",
-  ],
-])("a request row whose params name %s is refused at its row", async (_case, edit, fault) => {
+  ["no model string", (params: JsonObject) => omit(params, ["model"])],
+  ["an empty model string", (params: JsonObject) => ({ ...params, model: "" })],
+])("a request row whose params name %s is refused at its row", async (_case, edit) => {
   const rows = await rowsOf<StoreRow>(PER_TURN_CONTROL_SESSION);
   const at = rows.findIndex((row) => row.type === "api-request");
   const params = edit((rows[at] as ApiRequestRow).params);
@@ -475,9 +471,11 @@ test.each([
   await withScratch(async (home) => {
     const path = sessionPath(home, WORKSPACE, PER_TURN_CONTROL_SESSION_ID);
     await writeRows(path, edited);
-    await expect(readSession(path)).rejects.toThrow(
-      `:7: row type api-request lacks a valid params.model: ${fault}`,
-    );
+    await expect(readSession(path)).rejects.toMatchObject({
+      name: "StoreError",
+      where: { line: 7 },
+      refusal: { rule: "row-shape", row: "api-request", field: "params.model" },
+    });
   });
 });
 

@@ -21,11 +21,13 @@ import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
 import { admitByWalk, type ProfilesUnder, type RecordedProfiles } from "../../contract/harness.ts";
-import type {
-  Placement,
-  SessionDocument,
-  SessionFiles,
-  SessionTarget,
+import {
+  type HarnessRef,
+  type Placement,
+  printHarnessRef,
+  type SessionDocument,
+  type SessionFiles,
+  type SessionTarget,
 } from "../../contract/records.ts";
 import { rowStopReasonOf, stopReasonOf } from "../harness/end-state.ts";
 import {
@@ -113,7 +115,19 @@ const OWN_PASSES: ReadonlySet<string> = new Set([
 ]);
 
 /** The exemplar kinds the writer clones for a step that brought no rows of its own. */
-type ExemplarKind = "user" | "assistant" | "tool_result" | "system" | "compact_summary" | "meta";
+export type ExemplarKind =
+  "user" | "assistant" | "tool_result" | "system" | "compact_summary" | "meta";
+
+/** The profile holds no exemplar of a row kind a fresh step needs; `kind` is that row kind. */
+export class MissingExemplarError extends Error {
+  readonly kind: ExemplarKind;
+
+  constructor(harness: HarnessRef, kind: ExemplarKind) {
+    super(`profile ${printHarnessRef(harness)} has no ${kind} exemplar`);
+    this.name = "MissingExemplarError";
+    this.kind = kind;
+  }
+}
 
 /** Rows to emit, with the file line they held when they came from this store. */
 interface Emitted {
@@ -157,9 +171,7 @@ interface Chain {
 function exemplarOf(context: Context, kind: ExemplarKind): StoreRow {
   const exemplar = context.profile.exemplars[kind];
   if (exemplar === undefined || typeof exemplar.type !== "string") {
-    throw new Error(
-      `profile ${context.profile.harness.name}@${context.profile.harness.version} has no ${kind} exemplar`,
-    );
+    throw new MissingExemplarError(context.profile.harness, kind);
   }
 
   return exemplar as StoreRow;
@@ -1546,8 +1558,9 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
  *
  * @returns the session id the harness resumes by and every file written
  * @throws as `admit`, before anything is built
- * @throws {Error} a recorded sidechain names a file outside the session folder, a step needs an exemplar the
- *   profile lacks, or a request row's string has no profile in `recorded`
+ * @throws {MissingExemplarError} a step needs an exemplar the profile lacks
+ * @throws {Error} a recorded sidechain names a file outside the session folder, or a request row's string has no
+ *   profile in `recorded`
  */
 export async function writeSession(
   document: SessionDocument,

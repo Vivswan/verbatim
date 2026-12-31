@@ -23,7 +23,7 @@ import { isMissing, walkedPath, within } from "../../../shared/fs.ts";
 import { childrenOf, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { laidPath, type Placement } from "../../contract/records.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
-import { faultText, spelledField } from "../store/schema.ts";
+import { errorFault, faultText, spelledField } from "../store/schema.ts";
 
 const WORKSPACE_SETTINGS_DIR = ".claude";
 const LOCAL_SETTINGS_FILE = "settings.local.json";
@@ -600,7 +600,8 @@ function checkShape(file: string, settings: unknown): Settings {
     );
   }
 
-  const fault = error === undefined ? "is not of the shape read" : faultText(error, settings);
+  const fault =
+    error === undefined ? "is not of the shape read" : faultText(errorFault(error, settings));
   throw new Error(
     `${file}: ${fault}, a value outside the measured settings (GAPS settings-files); run with --live`,
   );

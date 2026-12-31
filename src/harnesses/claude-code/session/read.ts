@@ -7,7 +7,7 @@
 // (store/chain.ts) and reads the file's identities, the second builds the steps. What stays in memory is the
 // document: the steps with their parts, each step's record (its rows less their content), and the side rows whole.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { omit } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
@@ -30,7 +30,6 @@ import {
 } from "../../../atif/document/records.ts";
 import { deriveEnd } from "../../../atif/v2/hydrate.ts";
 import { anthropic } from "../../../request/anthropic.ts";
-import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { stopReasonOf } from "../harness/end-state.ts";
@@ -71,7 +70,7 @@ import {
   partsOfContent,
   type ReadPart,
 } from "../store/parts.ts";
-import { type Line, readRows, StoreError, type Where, whereOf } from "../store/rows.ts";
+import { type Line, readJson, readRows, StoreError, type Where, whereOf } from "../store/rows.ts";
 import { faultOf } from "../store/schema.ts";
 import { locate } from "./locate.ts";
 
@@ -434,10 +433,7 @@ class Builder {
     const results = headResultsOf(blocks);
     const rest = blocks.slice(results.length);
     if (rest.some((block) => block.type === "tool_result")) {
-      throw new StoreError(
-        where,
-        "a tool result row with a tool_result block after its other blocks",
-      );
+      throw new StoreError(where, { rule: "result-after-blocks" });
     }
 
     const entry = {
@@ -449,7 +445,7 @@ class Builder {
       const { draft, id } = this.#answered(where, block);
       // One row is one record on one call of one response, so its results answer one response.
       if (response !== undefined && draft !== response) {
-        throw new StoreError(where, "a tool result row answering two responses");
+        throw new StoreError(where, { rule: "result-two-responses" });
       }
 
       response = draft;
@@ -474,19 +470,19 @@ class Builder {
   // (a second result row off the chain never reaches here: it rides as a dead row, GAPS forked-chain).
   #answered(where: Where, block: Block): { readonly draft: AgentDraft; readonly id: string } {
     const id = block.tool_use_id;
-    if (typeof id !== "string") throw new StoreError(where, "tool result names no tool_use_id");
+    if (typeof id !== "string") throw new StoreError(where, { rule: "result-no-id" });
 
     const draft = this.#byCall.get(id);
-    if (draft === undefined) throw new StoreError(where, `tool result for unknown call ${id}`);
+    if (draft === undefined) throw new StoreError(where, { rule: "unknown-call", call: id });
 
     const earlier = draft.results.get(id);
     if (earlier === undefined) return { draft, id };
 
     if (earlier.line === where.line) {
-      throw new StoreError(where, `a second result for call ${id} in one row`);
+      throw new StoreError(where, { rule: "second-result-in-row", call: id });
     }
 
-    throw new StoreError(where, `two result rows of the chain answer call ${id}`);
+    throw new StoreError(where, { rule: "second-result-row", call: id });
   }
 
   // The last draft making a call, as the drafts stand in the file, whatever order its rows came in.
@@ -517,10 +513,11 @@ class Builder {
     const seen = responseRowOf(row);
     const { index } = seen;
     if (draft?.runs.has(index)) {
-      throw new StoreError(
-        whereOf(this.#file, line, row),
-        `response ${row.message.id} has two rows for block ${index}`,
-      );
+      throw new StoreError(whereOf(this.#file, line, row), {
+        rule: "block-twice",
+        response: row.message.id,
+        block: index,
+      });
     }
 
     if (draft !== undefined) {
@@ -784,15 +781,9 @@ function metaOf(file: string, version: string): SubagentMeta | undefined {
   if (!existsSync(metaPath)) return undefined;
 
   const where = { file: metaPath, line: 1, version };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(metaPath, "utf8"));
-  } catch (error) {
-    throw new StoreError(where, `not JSON: ${messageOf(error)}`);
-  }
-
+  const parsed = readJson(where);
   const fault = faultOf("subagentMeta", parsed);
-  if (fault !== undefined) throw new StoreError(where, `subagent meta ${fault}`);
+  if (fault !== undefined) throw new StoreError(where, { rule: "meta-shape", ...fault });
 
   return parsed as SubagentMeta;
 }
@@ -845,7 +836,7 @@ export async function readSession(path: string): Promise<SessionDocument> {
   const scan = await scanRows(path);
   const { first } = scan;
   if (first === undefined) {
-    throw new StoreError({ file: path, line: 1 }, "session file has no chain rows");
+    throw new StoreError({ file: path, line: 1 }, { rule: "no-chain-rows" });
   }
 
   const sessionId = first.sessionId;

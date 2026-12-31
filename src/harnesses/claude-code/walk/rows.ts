@@ -48,7 +48,7 @@ import {
   trajectoryRecordFault,
   turnRowOf,
 } from "../store/retained.ts";
-import { faultOf } from "../store/schema.ts";
+import { type Fault, faultOf, faultText } from "../store/schema.ts";
 import type { Faults, Walk } from "./identities.ts";
 import { DUPLICATE_ROWS, type ResultStanding } from "./identities.ts";
 import { injectedLeft } from "./parts.ts";
@@ -108,12 +108,13 @@ export const NAMESPACE_WORDS = { key: NAMESPACE_KEY };
 // Why a retained record at `recordAt` goes whole: a fault in its shape, else a leaf of its own the encoding would
 // change, named here so the leaf check never names one under a record that stands.
 function recordRefusal(
-  fault: string | undefined,
+  fault: Fault | undefined,
   recordAt: readonly FieldKey[],
   faults: Faults,
 ): string | undefined {
-  if (fault !== undefined)
-    return `the retained record is not the shape the reader wrote (${fault})`;
+  if (fault !== undefined) {
+    return `the retained record is not the shape the reader wrote (${faultText(fault)})`;
+  }
 
   const prefix = fieldPath(...recordAt);
   for (const [path, why] of faults) {
@@ -436,7 +437,7 @@ function tailJudged(
   if (record !== undefined) return TAIL_WITH_RECORD;
 
   const fault = faultOf(TAIL_RECORD, tail);
-  if (fault !== undefined) return `${TAIL_OFF_SHAPE} (${fault})`;
+  if (fault !== undefined) return `${TAIL_OFF_SHAPE} (${faultText(fault)})`;
 
   const { row } = tail as RowTail;
   const held = walk.uuids.resultStanding(row);

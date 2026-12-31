@@ -27,7 +27,7 @@ import {
   partKindOf,
 } from "../store/parts.ts";
 import { partRecordFault } from "../store/retained.ts";
-import { faultOf } from "../store/schema.ts";
+import { type Fault, faultOf, faultText } from "../store/schema.ts";
 import type { Walk } from "./identities.ts";
 import {
   BARE_BLOCK,
@@ -193,7 +193,7 @@ function ownPayloadOf(part: ContentPart): JsonObject | undefined {
 
 // A field of a part's retained payload out of the reader's shape, among the keys its kind carries back,
 // or nothing where it fits or there is none.
-function payloadFaultOf(part: ContentPart): string | undefined {
+function payloadFaultOf(part: ContentPart): Fault | undefined {
   const payload = part.extensions?.[NAMESPACE];
   if (payload === undefined) return undefined;
 
@@ -234,7 +234,7 @@ function partStanding(
     refuseField(
       own,
       [...at, "extensions", NAMESPACE],
-      `the retained part payload is not the shape the reader wrote (${fault})`,
+      `the retained part payload is not the shape the reader wrote (${faultText(fault)})`,
     );
 
     return { own, stands: true, payload: false };

@@ -649,24 +649,16 @@ test("a sidechain whose meta names no call is a sibling trajectory with its pare
 // The meta file's one typed key, held at the boundary by the schema's rule: the key absent is an unlinked meta,
 // which reads; a file that is no object, or names the key as anything but a string, refuses by name.
 test.each([
-  ["an array", "[]", "subagent meta must be object"],
-  [
-    "a number for its toolUseId",
-    '{"agentType":"general-purpose","toolUseId":7}',
-    "subagent meta toolUseId: must be string",
-  ],
-  [
-    "a null toolUseId",
-    '{"agentType":"general-purpose","toolUseId":null}',
-    "subagent meta toolUseId: must be string",
-  ],
-])("a meta file holding %s refuses by name", async (_name, text, reason) => {
+  ["an array", "[]", ""],
+  ["a number for its toolUseId", '{"agentType":"general-purpose","toolUseId":7}', "toolUseId"],
+  ["a null toolUseId", '{"agentType":"general-purpose","toolUseId":null}', "toolUseId"],
+])("a meta file holding %s refuses by name", async (_name, text, field) => {
   await withScratch(async (home) => {
     cpSync(UNLINKED_HOME, home, { recursive: true });
     const sidechain = join(home, relative(UNLINKED_HOME, UNLINKED_SIDECHAINS[1] ?? ""));
     writeFileSync(metaPathOf(sidechain), text);
     await expect(
       readSession(join(home, relative(UNLINKED_HOME, UNLINKED_SESSION))),
-    ).rejects.toThrow(reason);
+    ).rejects.toMatchObject({ name: "StoreError", refusal: { rule: "meta-shape", field } });
   });
 });

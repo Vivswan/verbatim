@@ -21,6 +21,12 @@ const NAMED_KEYWORDS: Readonly<Record<string, string>> = {
 // The schema is compiled on the first fault asked for, definition by definition, so the CLI starts without it.
 let ajv: Ajv2020 | undefined;
 
+/** A field of a value out of the shape the reader wrote, in the field grammar (empty at the root), and what is said of it. */
+export interface Fault {
+  readonly field: string;
+  readonly said: string;
+}
+
 // strictRequired is off as in the ATIF validator: the allOf branches require properties their siblings declare;
 // strictTuples is off because a compaction's entries are a boundary row and then, at most, its summary row.
 function validatorOf(definition: string): ValidateFunction {
@@ -69,22 +75,27 @@ function saidOf(error: ErrorObject): string {
   return error.message ?? error.keyword;
 }
 
-/** The fault `error` reports on `value`: its field and what is said of it, or the saying alone at the root. */
-export function faultText(error: ErrorObject, value: unknown): string {
-  const field = spelledField(error, value);
+/** The fault `error` reports on `value`: the field it names and what is said of it. */
+export function errorFault(error: ErrorObject, value: unknown): Fault {
+  return { field: spelledField(error, value), said: saidOf(error) };
+}
 
-  return field === "" ? saidOf(error) : `${field}: ${saidOf(error)}`;
+/** The words of a fault: `entries[0].row.uuid: must be string`, or the saying alone at the root. */
+export function faultText(fault: Fault): string {
+  return fault.field === "" ? fault.said : `${fault.field}: ${fault.said}`;
 }
 
 /**
- * The deepest reported field of `value` out of the shape of `definition`, by its name under the schema's `$defs`, as
- * `entries[0].row.uuid: must be string`, or `must be object` of the value itself; nothing when it fits.
+ * The deepest reported field of `value` out of the shape of `definition`, by its name under the schema's `$defs`
+ * (`entries[0].row.uuid`, with `must be string` said of it), or the saying alone of the value itself; nothing when it
+ * fits.
  */
-export function faultOf(definition: string, value: unknown): string | undefined {
+export function faultOf(definition: string, value: unknown): Fault | undefined {
   const validate = validatorOf(definition);
   if (validate(value)) return undefined;
 
   const error = deepestError(validate.errors);
+  if (error === undefined) return { field: "", said: "does not fit the record" };
 
-  return error === undefined ? "does not fit the record" : faultText(error, value);
+  return errorFault(error, value);
 }
