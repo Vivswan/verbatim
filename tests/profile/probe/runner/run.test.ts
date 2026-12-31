@@ -270,6 +270,14 @@ function sandboxLeaving(root: string, requestsLog: string, calls: readonly Answe
     ...paths,
     fence: "none",
     probes: [],
+    command: async () => ({
+      fence: "none",
+      os: "linux 6.0",
+      check: undefined,
+      code: 0,
+      stdout: "",
+      stderr: "",
+    }),
     run: async () => ({
       paths,
       fence: "none",

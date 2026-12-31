@@ -53,6 +53,7 @@ import { type FenceChoice, NoFenceError } from "../../../src/sandbox/fence/selec
 import { sandboxPlacement } from "../../../src/sandbox/process/home.ts";
 import type { SandboxOptions } from "../../../src/sandbox/process/records.ts";
 import {
+  commandResultOf,
   insideResultOf,
   mountsFor,
   openSandbox,
@@ -356,6 +357,67 @@ const MISFITS: readonly [name: string, record: unknown, fence: Fence, message: s
 
 test.each(MISFITS)("%s is refused by the outer process", (_name, record, fence, message) => {
   expect(() => insideResultOf(record, fence)).toThrow(message);
+});
+
+const COMMAND_RAN = {
+  outcome: "ran",
+  os: "linux 6.0",
+  check: PASSED,
+  code: 3,
+  stdout: "out",
+  stderr: "",
+};
+
+test("a command result fits its fence as a run's does: a passing control under a fence, none under none, a refusal as it is, and anything else is no result", () => {
+  expect(commandResultOf(COMMAND_RAN, "unshare")).toMatchObject({ outcome: "ran", code: 3 });
+  expect(commandResultOf({ ...COMMAND_RAN, check: undefined }, "none").outcome).toBe("ran");
+  expect(
+    commandResultOf({ outcome: "refused", os: "linux 6.0", failure: "no" }, "unshare"),
+  ).toMatchObject({ failure: "no" });
+  expect(() => commandResultOf({ ...COMMAND_RAN, check: undefined }, "unshare")).toThrow(
+    "without the control it needs",
+  );
+  expect(() => commandResultOf({ ...COMMAND_RAN, check: FAILED }, "unshare")).toThrow(
+    "without the control it needs",
+  );
+  expect(() => commandResultOf(COMMAND_RAN, "none")).toThrow("carrying a control");
+  expect(() => commandResultOf({ ...COMMAND_RAN, code: "3" }, "unshare")).toThrow(
+    "not a result the fenced command writes",
+  );
+});
+
+test("a command of the sandbox's binary runs inside the fence after the control, the binary by its canonical path behind the link it was given, the plug-in's variables over the sandbox's environment, its exit and output on record", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-test-command-"));
+  const real = join(scratch.path, "real");
+  const linked = join(scratch.path, "linked");
+  mkdirSync(real);
+  mkdirSync(linked);
+  // A hand-authored stand-in for a harness binary: it prints the path it was started by and one plug-in variable.
+  const tool = join(real, "tool");
+  writeFileSync(tool, '#!/bin/sh\nprintf "%s %s" "$0" "$VERBATIM_OWN"\nexit 3\n', { mode: 0o755 });
+  symlinkSync(tool, join(linked, "tool"));
+  const notices: string[] = [];
+  await using sandbox = await openSandbox({
+    ...options("auto", notices),
+    binary: { path: join(linked, "tool"), version: "1" },
+  });
+
+  const run = await sandbox.command({
+    args: [],
+    own: { VERBATIM_OWN: "own" },
+    timeout: 20000,
+  });
+
+  expect(run).toMatchObject({
+    fence: sandbox.fence,
+    code: 3,
+    stdout: `${realpathSync(tool)} own`,
+    stderr: "",
+  });
+  expect(run.os).not.toBe("");
+  if (sandbox.fence !== "none") {
+    expect(run.check).toMatchObject({ loopback: true, outbound: { reading: "unreachable" } });
+  }
 });
 
 test("a result that fits its fence is accepted: a passing control under a fence, none under none, the reading as values or as a refusal", () => {

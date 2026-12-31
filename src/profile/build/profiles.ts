@@ -229,6 +229,30 @@ async function reportedAfter(
   return settled;
 }
 
+/** The binary a reference resolves to: the version it means, and the installed binary when it reports that version. */
+export interface ResolvedBinary {
+  readonly version: string;
+  readonly installed: Binary | undefined;
+}
+
+/**
+ * The version a reference means and the installed binary at it, as a build reads them: `latest` settled through the
+ * plug-in (one notice line), a named version as given, none the installed binary's; an installed binary reporting
+ * another version is none, since the version is fetched then.
+ *
+ * @throws {Error} the reference names no version and no installed binary reports one
+ */
+export async function resolvedBinary(
+  plugin: Plugin,
+  ref: HarnessRef,
+  notice: BuildProfilesOptions["notice"],
+): Promise<ResolvedBinary> {
+  const installed = await installedBinary(plugin, ref);
+  const version = await wantedVersion(plugin, ref, installed, notice);
+
+  return { version, installed: installed?.version === version ? installed : undefined };
+}
+
 /**
  * Make the profiles of a reference exist, one per model string. `keep` means keep: the probe's evidence of each
  * build that runs goes under the cache's kept folder, and a profile that stands is kept as it is, nothing built for
@@ -244,9 +268,7 @@ export async function buildProfiles(
   ref: HarnessRef,
   options: BuildProfilesOptions,
 ): Promise<ProfileBuildOutcomes> {
-  const installed = await installedBinary(plugin, ref);
-  const wanted = await wantedVersion(plugin, ref, installed, options.notice);
-  const own = installed !== undefined && installed.version === wanted ? installed : undefined;
+  const { version: wanted, installed: own } = await resolvedBinary(plugin, ref, options.notice);
   const harness = { name: plugin.name, version: wanted };
   // `once` has the first build that needs the fetched binary ask the cache for it, and every build asking after
   // share that one promise, its rejection included.

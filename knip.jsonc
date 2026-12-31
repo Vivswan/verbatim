@@ -4,6 +4,7 @@
     "src/cli/app/main.ts",
     "src/api/entry/index.ts",
     "src/sandbox/process/inside.ts",
+    "src/sandbox/process/command.ts",
     "src/sandbox/fence/control/check.ts",
     "src/sandbox/fence/control/place.ts",
     "src/harnesses/example/launch/script.ts",

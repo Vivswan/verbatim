@@ -180,6 +180,43 @@ export interface ProcessRun extends SandboxRun {
 }
 
 /**
+ * One command of the sandbox's binary run inside an open sandbox, from its workspace: the binary's arguments (the
+ * sandbox spawns the binary by its canonical path, the one the fence mounts); the plug-in's own variables, laid over
+ * the sandbox's environment inside the fence; and the milliseconds it may take.
+ */
+export interface CommandRunInput {
+  readonly args: readonly string[];
+  readonly own: Readonly<Record<string, string>>;
+  readonly timeout: number;
+}
+
+/** What one command run left: the fence it ran through, the control it passed first, and the command's exit and output. */
+export interface CommandRun {
+  readonly fence: Fence;
+  readonly os: string;
+  readonly check: NetworkCheck | undefined;
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** What the outer process hands the command program, as a JSON file: the whole argv (the canonical binary first), the rest of the command, and the sandbox it runs in. */
+export interface CommandInput extends Omit<CommandRunInput, "args"> {
+  readonly argv: readonly string[];
+  readonly fence: Fence;
+  readonly paths: SandboxPaths;
+  readonly zone: string;
+}
+
+/** The command ran after a passing control; its exit code is its own, whatever it was. */
+export interface CommandRan extends Omit<CommandRun, "fence"> {
+  readonly outcome: "ran";
+}
+
+/** What the command program writes back, as a JSON file, on every exit path of its own. */
+export type CommandResult = CommandRan | InsideRefused;
+
+/**
  * What the outer process hands the inner one, as a JSON file. The zone is the IANA one the outer process resolved,
  * handed to the harness as TZ so both print one day.
  */

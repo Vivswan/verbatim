@@ -32,10 +32,25 @@ const TSC = join(REPO_ROOT, "node_modules", ".bin", "tsc");
 const SHEBANG = "#!/usr/bin/env node\n";
 const VERSION = "0.0.0-built";
 const EXECUTABLE = 0o111;
+// What each program answers: its exit and stdout, and the text its stderr must carry; the two sandbox programs
+// each name themselves in their usage line, so a bundle that inlined the other's main would answer wrongly.
 const ANSWERS = [
-  ["cli.js", ["--version"], 0, `verbatim ${VERSION}\n`],
-  [`${EXAMPLE_SCRIPT}.js`, ["--version"], 0, `${EXAMPLE_VERSION}\n`],
-  [`${SANDBOX_SCRIPTS.inside}.js`, [], 1, ""],
+  ["cli.js", ["--version"], 0, `verbatim ${VERSION}\n`, ""],
+  [`${EXAMPLE_SCRIPT}.js`, ["--version"], 0, `${EXAMPLE_VERSION}\n`, ""],
+  [
+    `${SANDBOX_SCRIPTS.inside}.js`,
+    [],
+    1,
+    "",
+    `usage: ${SANDBOX_SCRIPTS.inside} <input.json> <result.json>`,
+  ],
+  [
+    `${SANDBOX_SCRIPTS.command}.js`,
+    [],
+    1,
+    "",
+    `usage: ${SANDBOX_SCRIPTS.command} <input.json> <result.json>`,
+  ],
 ] as const;
 // A consumer of the published declarations through the exports map's types path, on the ES2025 lib with Node's
 // types alone and every declaration checked.
@@ -82,14 +97,18 @@ function run(
   dist: string,
   script: string,
   args: readonly string[],
-): { code: number; stdout: string } {
+): { code: number; stdout: string; stderr: string } {
   const child = Bun.spawnSync([process.execPath, join(dist, script), ...args], {
     cwd: dist,
     stdout: "pipe",
     stderr: "pipe",
   });
 
-  return { code: child.exitCode ?? -1, stdout: child.stdout.toString() };
+  return {
+    code: child.exitCode ?? -1,
+    stdout: child.stdout.toString(),
+    stderr: child.stderr.toString(),
+  };
 }
 
 test(
@@ -146,8 +165,10 @@ test(
     expect(tsc.exitCode).toBe(0);
 
     // An entry guard inlined into another program fires at that program's import, as the driver's once did.
-    for (const [script, args, code, stdout] of ANSWERS) {
-      expect(run(dist, script, args)).toEqual({ code, stdout });
+    for (const [script, args, code, stdout, stderr] of ANSWERS) {
+      const answer = run(dist, script, args);
+      expect({ code: answer.code, stdout: answer.stdout }).toEqual({ code, stdout });
+      expect(answer.stderr).toContain(stderr);
     }
 
     const check = run(dist, `${SANDBOX_SCRIPTS.check}.js`, []);

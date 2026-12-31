@@ -22,6 +22,7 @@ import { EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { within } from "../../../src/shared/fs.ts";
 import { npmRegistry } from "../../../src/shared/npm.ts";
+import { scaled } from "../../helpers/host/constants.ts";
 import { withRegistry } from "../../helpers/host/npm.ts";
 import { type Cause, disposition, type Resolution, resolveBinary } from "./binary.ts";
 
@@ -139,51 +140,61 @@ test("a file system failure during the fetch is thrown, not an outcome", async (
   ).rejects.toThrow("no space left on device");
 });
 
-test("a version antigravity's manifest does not name is the unserved outcome, through the real fetch; a manifest with an empty field is the plug-in's own refusal, whatever version it names", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
-  const served = { version: "1.6.6", url: "unused", sha512: "unused" };
-  const blank = ["version", "url", "sha512"];
-  const routes = {
-    "/moved.json": JSON.stringify(served),
-    ...Object.fromEntries(
-      blank.map((field) => [`/blank-${field}.json`, JSON.stringify({ ...served, [field]: "" })]),
-    ),
-  };
-  // The loopback host the registry helper serves is the manifest's host here, read back as the helper names it.
-  const resolved = (manifest: string): Promise<Resolution> =>
-    resolveBinary(
-      fetching((version, into) => fetchRelease(`${npmRegistry()}/${manifest}.json`, version, into)),
-      "1.6.5",
-      join(scratch.path, manifest),
-    );
+// Five binary probes and four fetches of in-memory manifests from the loopback registry, over bun's default five
+// seconds on a slow runner: the repository's scaled cap.
+const FETCH_CAP = scaled(60_000);
 
-  // One at a time: each resolution puts its own folder first on PATH for the span of its look.
-  const outcomes = await withRegistry(routes, async () => {
-    const each: Resolution[] = [];
-    for (const manifest of ["moved", ...blank.map((field) => `blank-${field}`)]) {
-      each.push(await resolved(manifest));
-    }
-
-    return each;
-  });
-  const [moved, ...malformed] = outcomes;
-
-  expect(moved).toEqual({ cause: "unserved", reason: expect.stringContaining("1.6.6") });
-  // The control: the same words through a plain Error are the plug-in's own refusal, since the class decides.
-  if (moved === undefined || !("cause" in moved))
-    throw new Error("the moved manifest gave a binary");
-  expect(
-    await resolveBinary(failing(new Error(moved.reason)), "1.6.5", join(scratch.path, "control")),
-  ).toEqual({ cause: "refused", reason: moved.reason });
-  expect(malformed).toEqual(
-    blank.map((field) => ({
-      cause: "refused",
-      reason: expect.stringMatching(
-        new RegExp(`/blank-${field}\\.json: no version, url, and sha512$`),
+test(
+  "a version antigravity's manifest does not name is the unserved outcome, through the real fetch; a manifest with an empty field is the plug-in's own refusal, whatever version it names",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+    const served = { version: "1.6.6", url: "unused", sha512: "unused" };
+    const blank = ["version", "url", "sha512"];
+    const routes = {
+      "/moved.json": JSON.stringify(served),
+      ...Object.fromEntries(
+        blank.map((field) => [`/blank-${field}.json`, JSON.stringify({ ...served, [field]: "" })]),
       ),
-    })),
-  );
-});
+    };
+    // The loopback host the registry helper serves is the manifest's host here, read back as the helper names it.
+    const resolved = (manifest: string): Promise<Resolution> =>
+      resolveBinary(
+        fetching((version, into) =>
+          fetchRelease(`${npmRegistry()}/${manifest}.json`, version, into),
+        ),
+        "1.6.5",
+        join(scratch.path, manifest),
+      );
+
+    // One at a time: each resolution puts its own folder first on PATH for the span of its look.
+    const outcomes = await withRegistry(routes, async () => {
+      const each: Resolution[] = [];
+      for (const manifest of ["moved", ...blank.map((field) => `blank-${field}`)]) {
+        each.push(await resolved(manifest));
+      }
+
+      return each;
+    });
+    const [moved, ...malformed] = outcomes;
+
+    expect(moved).toEqual({ cause: "unserved", reason: expect.stringContaining("1.6.6") });
+    // The control: the same words through a plain Error are the plug-in's own refusal, since the class decides.
+    if (moved === undefined || !("cause" in moved))
+      throw new Error("the moved manifest gave a binary");
+    expect(
+      await resolveBinary(failing(new Error(moved.reason)), "1.6.5", join(scratch.path, "control")),
+    ).toEqual({ cause: "refused", reason: moved.reason });
+    expect(malformed).toEqual(
+      blank.map((field) => ({
+        cause: "refused",
+        reason: expect.stringMatching(
+          new RegExp(`/blank-${field}\\.json: no version, url, and sha512$`),
+        ),
+      })),
+    );
+  },
+  FETCH_CAP,
+);
 
 test("an archive tar cannot read is the refused outcome, the fetch having got no tarball, not a thrown file system failure", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));

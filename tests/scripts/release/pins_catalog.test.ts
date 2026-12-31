@@ -34,6 +34,29 @@ const HELD = {
     },
   },
 };
+// A family pinned against the union's order, and one straddling two of the plug-in's entries: red too.
+const MISORDERED = {
+  ...SOURCES,
+  opencode: {
+    version: "2.7.0",
+    models: {
+      anthropic: ["claude-opus-8-5", "claude-opus-9"],
+      "openai-chat": ["gemini-9-argon"],
+      "openai-responses": ["gpt-9-astra"],
+    },
+  },
+};
+const STRADDLING = {
+  ...SOURCES,
+  opencode: {
+    version: "2.7.0",
+    models: {
+      mixed: ["claude-opus-9", "gpt-9-astra"],
+      "openai-chat": ["gemini-9-argon"],
+      anthropic: ["claude-opus-8-5"],
+    },
+  },
+};
 // One string of the union missing and one the union lacks: the gate's red verdict.
 const DRIFTED = {
   ...SOURCES,
@@ -65,48 +88,86 @@ test("opencode's list prints as the source pins' union under the wire rule, a pi
   expect(checked).toEqual({
     code: 0,
     stdout: "",
-    stderr: "pins_catalog: the catalog of opencode lists the pins' 4 strings\n",
+    stderr:
+      "pins_catalog: the catalog of opencode lists the pins' 4 strings in each family's order\n",
   });
 });
 
-test("a drifted opencode list fails the check naming what the pins hold and the union lacks, and the other way round", async () => {
+test("a drifted opencode list fails the check naming what the pins hold and the union lacks and the other way round, a family out of the union's order, and a family straddling two entries", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-catalog-"));
   const file = join(scratch.path, "pins.json");
   writeFileSync(file, JSON.stringify(DRIFTED));
+  const misordered = join(scratch.path, "misordered.json");
+  writeFileSync(misordered, JSON.stringify(MISORDERED));
+  const straddling = join(scratch.path, "straddling.json");
+  writeFileSync(straddling, JSON.stringify(STRADDLING));
 
   expect(await catalog("opencode", "--check", "--pins", file)).toEqual({
     code: 1,
     stdout: "",
     stderr:
-      "pins_catalog: the catalog of opencode differs from the pins' strings: pinned and not in the catalog: claude-opus-7; in the catalog and not pinned: gpt-9-astra, claude-opus-8-5\n",
+      "pins_catalog: the catalog of opencode differs from the pins' families: pinned and not in the catalog: claude-opus-7; in the catalog and not pinned: gpt-9-astra, claude-opus-8-5\n",
   });
-});
-
-test("a pinned harness that gates no string beyond the probe name needs no reader and passes the check, one gating a string without a reader is refused, opencode's check is refused where a source pin is missing, and a call off the usage is refused", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-catalog-"));
-  const file = join(scratch.path, "pins.json");
-  writeFileSync(file, JSON.stringify(DRIFTED));
-  const listed = join(scratch.path, "listed.json");
-  writeFileSync(listed, JSON.stringify(HELD));
-  const partial = join(scratch.path, "partial.json");
-  writeFileSync(partial, JSON.stringify({ ...HELD, codex: undefined }));
-
-  expect(await catalog("example", "--check", "--pins", file)).toEqual({
-    code: 0,
+  expect(await catalog("opencode", "--check", "--pins", misordered)).toEqual({
+    code: 1,
     stdout: "",
     stderr:
-      "pins_catalog: example gates no string beyond the probe name and has no catalog reader\n",
+      "pins_catalog: the catalog of opencode differs from the pins' families: anthropic is pinned as claude-opus-8-5, claude-opus-9 where the catalog orders claude-opus-9, claude-opus-8-5\n",
   });
-  expect((await catalog("example", "--check", "--pins", listed)).stderr).toContain(
-    "no catalog reader for example",
-  );
-  expect(await catalog("opencode", "--check", "--pins", partial)).toMatchObject({
+  expect(await catalog("opencode", "--check", "--pins", straddling)).toEqual({
     code: 1,
-    stderr: expect.stringContaining("the pins name no codex"),
+    stdout: "",
+    stderr:
+      "pins_catalog: the catalog of opencode differs from the pins' families: mixed straddles the routes anthropic, openai-responses\n",
   });
-  expect((await catalog()).code).toBe(1);
-  expect((await catalog("opencode", "--bogus", "--pins", file)).code).toBe(1);
-  expect((await catalog("opencode", "--pins", "--check")).stderr).toContain(
-    "usage: bun run pins:catalog",
-  );
 });
+
+test(
+  [
+    "a pinned harness that gates no string beyond the probe name needs no reader and passes the check, one",
+    "gating a string without a reader is refused, opencode's check is refused where a source pin is missing,",
+    "and a call off the usage is refused",
+  ].join(" "),
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-catalog-"));
+    const file = join(scratch.path, "pins.json");
+    writeFileSync(file, JSON.stringify(DRIFTED));
+    const listed = join(scratch.path, "listed.json");
+    writeFileSync(listed, JSON.stringify(HELD));
+    const partial = join(scratch.path, "partial.json");
+    writeFileSync(partial, JSON.stringify({ ...HELD, codex: undefined }));
+
+    expect(await catalog("example", "--check", "--pins", file)).toEqual({
+      code: 0,
+      stdout: "",
+      stderr:
+        "pins_catalog: example gates no string beyond the probe name and has no catalog reader\n",
+    });
+    expect((await catalog("example", "--check", "--pins", listed)).stderr).toContain(
+      "no catalog reader for example",
+    );
+    expect(await catalog("opencode", "--check", "--pins", partial)).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("the pins name no codex"),
+    });
+    expect((await catalog()).stderr).toContain("missing required argument 'harness'");
+    expect((await catalog("opencode", "--bogus", "--pins", file)).stderr).toContain(
+      "unknown option '--bogus'",
+    );
+    expect(await catalog("opencode", "--pins")).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("Usage: bun run pins:catalog"),
+    });
+    expect(await catalog("opencode", "--pins", "--check")).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("argument '--check' is invalid"),
+    });
+    expect(await catalog("--help")).toMatchObject({
+      code: 0,
+      stdout: expect.stringContaining("--fence"),
+    });
+    expect((await catalog("opencode", "--pins", file, "--fence", "bogus")).stderr).toContain(
+      "argument 'bogus' is invalid",
+    );
+  },
+);

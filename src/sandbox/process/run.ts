@@ -10,6 +10,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
+import { Option, Schema } from "effect";
 import type { Binary } from "../../harnesses/contract/records/records.ts";
 import { processZone } from "../../profile/measure/slots.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
@@ -25,12 +26,17 @@ import type {
   FenceBackend,
   FenceMounts,
   FenceProbe,
+  NetworkCheck,
   PickedFence,
   Rebind,
   RootPlan,
 } from "../fence/select/records.ts";
 import { makeHome, runtimeRoot } from "./home.ts";
 import type {
+  CommandInput,
+  CommandResult,
+  CommandRun,
+  CommandRunInput,
   InsideInput,
   InsideRecorder,
   InsideResult,
@@ -81,6 +87,25 @@ const BIN_LINKS = ".bin";
 const PACKAGE_MANIFEST = "package.json";
 const SCOPE_PREFIX = "@";
 
+// The command program's result as its file spells it; the control inside is the repository's own reading.
+const decodeCommandResult = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({
+      outcome: Schema.Literal("refused"),
+      os: Schema.String,
+      failure: Schema.String,
+    }),
+    Schema.Struct({
+      outcome: Schema.Literal("ran"),
+      os: Schema.String,
+      check: Schema.optionalKey(Schema.Unknown),
+      code: Schema.Int,
+      stdout: Schema.String,
+      stderr: Schema.String,
+    }),
+  ]),
+);
+
 /** An open sandbox: its paths, the fence it runs through, and the runs it takes until disposed. */
 export interface Sandbox extends SandboxPaths, AsyncDisposable {
   /** The fence every run goes through. */
@@ -94,6 +119,9 @@ export interface Sandbox extends SandboxPaths, AsyncDisposable {
 
   /** Drive one process of the plug-in's continuous run through every segment inside the fence, on a session that holds nothing yet. */
   drive(input: ProcessRunInput): Promise<ProcessRun>;
+
+  /** Run the sandbox's binary once inside the fence with `args`, from the workspace, after the control, under the plug-in's variables over the sandbox's environment; no recorder listens. */
+  command(input: CommandRunInput): Promise<CommandRun>;
 }
 
 // The npm package `dir` sits in, by path alone: the innermost node_modules entry above it, scoped or not. Nothing
@@ -254,6 +282,15 @@ function parseResult(value: unknown): InsideResult | undefined {
   return undefined;
 }
 
+// A control fits its fence when a fenced run carries a passing one and an unfenced run carries none.
+function fittingCheck(check: NetworkCheck | undefined, fence: Fence): void {
+  if (fence === "none" && check !== undefined)
+    throw new Error(`a run under ${fence} carrying a control`);
+  if (fence !== "none" && (check === undefined || !fenceHolds(check))) {
+    throw new Error(`a run under ${fence} without the control it needs`);
+  }
+}
+
 /**
  * The inner program's result as its file gives it back, checked against the fence the run went through: under a
  * fence the plug-in ran only after a passing control, under none it makes no claim.
@@ -264,18 +301,46 @@ export function insideResultOf(value: unknown, fence: Fence): InsideResult {
   const result = parseResult(value);
   if (result === undefined) throw new Error("not a result the fenced run writes");
   if (result.outcome === "refused") return result;
-
-  const { check } = result.recorder;
-  if (fence === "none" && check !== undefined)
-    throw new Error(`a run under ${fence} carrying a control`);
-  if (fence !== "none" && (check === undefined || !fenceHolds(check))) {
-    throw new Error(`a run under ${fence} without the control it needs`);
-  }
+  fittingCheck(result.recorder.check, fence);
 
   return result;
 }
 
-async function readResult(path: string, collected: Collected, fence: Fence): Promise<InsideResult> {
+function parseCommandResult(value: unknown): CommandResult | undefined {
+  const decoded = decodeCommandResult(value);
+  if (Option.isNone(decoded)) return undefined;
+  const result = decoded.value;
+  if (result.outcome === "refused") return result;
+
+  const check = result.check === undefined ? undefined : parseNetworkCheck(result.check);
+  if (result.check !== undefined && check === undefined) return undefined;
+  const { check: _raw, ...ran } = result;
+
+  return { ...ran, check };
+}
+
+/**
+ * The command program's result as its file gives it back, checked against the fence the command went through, as
+ * the inner program's is.
+ *
+ * @throws {Error} the value is not a result, or its control does not fit the fence
+ */
+export function commandResultOf(value: unknown, fence: Fence): CommandResult {
+  const result = parseCommandResult(value);
+  if (result === undefined) throw new Error("not a result the fenced command writes");
+  if (result.outcome === "refused") return result;
+  fittingCheck(result.check, fence);
+
+  return result;
+}
+
+// The result file a fenced program wrote, read through `parse`; a program that wrote none ended before its own
+// exit paths, so the outer spawn's exit and stderr are the evidence.
+async function readResult<Result>(
+  path: string,
+  collected: Collected,
+  parse: (value: unknown) => Result,
+): Promise<Result> {
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -288,7 +353,7 @@ async function readResult(path: string, collected: Collected, fence: Fence): Pro
   }
 
   try {
-    return insideResultOf(JSON.parse(text), fence);
+    return parse(JSON.parse(text));
   } catch (error) {
     const reason = messageOf(error);
     throw new Error(`${path} (exit ${collected.code}): ${reason}: ${text}`);
@@ -317,6 +382,50 @@ function planOf(
   return planned;
 }
 
+// One shipped program to spawn through the fence: the script, its input, the run directory the input and the result
+// go to, and how the result is read.
+interface FencedSpawn<Result> {
+  readonly script: string;
+  readonly input: unknown;
+  readonly runDir: string;
+  readonly parse: (value: unknown) => Result;
+}
+
+// One shipped program spawned through the fence over the sandbox's mounts, its input written to the run directory
+// and its result read back from there through `parse`.
+async function spawnInside<Result>(
+  options: PickedSandboxOptions,
+  backend: FenceBackend,
+  paths: SandboxPaths,
+  spawn: FencedSpawn<Result>,
+): Promise<{ readonly collected: Collected; readonly result: Result }> {
+  const { script, input, runDir, parse } = spawn;
+  const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary, options.configured);
+  await mkdir(runDir, { recursive: true });
+  // The bundle's mount point is made here, under the temp root, so no fence makes one on this host.
+  await mkdir(mounts.bundle.at, { recursive: true });
+  const inputPath = join(runDir, INPUT_FILE);
+  const resultPath = join(runDir, RESULT_FILE);
+  await writeFile(inputPath, JSON.stringify(input));
+
+  // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim.
+  const plan = planOf(paths, backend, mounts);
+  const argv = backend.wrap({
+    script: shippedScript(script),
+    args: [inputPath, resultPath],
+    cwd: paths.workspace,
+    ...(plan === undefined ? {} : { plan }),
+    mounts,
+  });
+  const collected = await runCollected(argv, {
+    cwd: paths.tree,
+    env: process.env,
+    ownGroup: true,
+  });
+
+  return { collected, result: await readResult(resultPath, collected, parse) };
+}
+
 async function runOnce(
   options: PickedSandboxOptions,
   backend: FenceBackend,
@@ -325,7 +434,6 @@ async function runOnce(
   input: RunInput | ProcessRunInput,
   callsBefore: number,
 ): Promise<SandboxRun & { readonly turns?: readonly ProcessTurn[] }> {
-  const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary, options.configured);
   const inside: InsideInput = {
     harness: options.harness.name,
     binary: options.binary,
@@ -338,28 +446,12 @@ async function runOnce(
     callsBefore,
     zone: processZone(),
   };
-  await mkdir(runDir, { recursive: true });
-  // The bundle's mount point is made here, under the temp root, so no fence makes one on this host.
-  await mkdir(mounts.bundle.at, { recursive: true });
-  const inputPath = join(runDir, INPUT_FILE);
-  const resultPath = join(runDir, RESULT_FILE);
-  await writeFile(inputPath, JSON.stringify(inside));
-
-  // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim.
-  const plan = planOf(paths, backend, mounts);
-  const argv = backend.wrap({
-    script: shippedScript(SANDBOX_SCRIPTS.inside),
-    args: [inputPath, resultPath],
-    cwd: paths.workspace,
-    ...(plan === undefined ? {} : { plan }),
-    mounts,
+  const { collected, result } = await spawnInside(options, backend, paths, {
+    script: SANDBOX_SCRIPTS.inside,
+    input: inside,
+    runDir,
+    parse: (value) => insideResultOf(value, backend.name),
   });
-  const collected = await runCollected(argv, {
-    cwd: paths.tree,
-    env: process.env,
-    ownGroup: true,
-  });
-  const result = await readResult(resultPath, collected, backend.name);
   if (result.outcome === "refused") throw new Error(result.failure);
 
   return {
@@ -437,6 +529,32 @@ async function openCanonicalSandbox(
     return run;
   };
 
+  // A command takes a run directory of its own too; it logs no call, so the count stands. The binary is spawned by
+  // its canonical path, the one the mounts bind: an installed launcher may be a link the fence never shows.
+  const command = async (input: CommandRunInput): Promise<CommandRun> => {
+    runs += 1;
+    const { backend } = picked;
+    const { args, ...rest } = input;
+    const handed: CommandInput = {
+      ...rest,
+      argv: [canonical.binary.path, ...args],
+      fence: backend.name,
+      paths,
+      zone: processZone(),
+    };
+    const { result } = await spawnInside(canonical, backend, paths, {
+      script: SANDBOX_SCRIPTS.command,
+      input: handed,
+      runDir: join(paths.root, RUNS_DIR, String(runs)),
+      parse: (value) => commandResultOf(value, backend.name),
+    });
+    if (result.outcome === "refused") throw new Error(result.failure);
+
+    const { outcome: _outcome, ...ran } = result;
+
+    return { fence: backend.name, ...ran };
+  };
+
   return {
     ...paths,
     fence: picked.backend.name,
@@ -447,6 +565,7 @@ async function openCanonicalSandbox(
 
       return { ...run, turns: turns ?? [] };
     },
+    command,
     [Symbol.asyncDispose]: () => kept.disposeAsync(),
   };
 }

@@ -5,8 +5,8 @@
 // A differing string leaf at a path the two runs varied in is the harness's own where the plug-in's grammar owns
 // every difference: the one set-aside the build, `request --check`, and `profile check` share. A leaf a rule
 // declares is the harness's own with no measured disagreement, since the two runs of one build can stamp the same
-// second at every turn (measured on one harness's pinned version in the fence), and the declaring rule's grammar
-// alone owns it.
+// second at every turn (measured on one harness's pinned version in the fence); the declaring rule's grammar owns
+// it, a stamped path through the stamps its derived part carries (compare.ts's stampedOwnership).
 import { diffWordsWithSpace } from "diff";
 import { uniq, uniqBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";

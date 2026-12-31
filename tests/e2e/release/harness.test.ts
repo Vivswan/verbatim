@@ -26,7 +26,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { difference } from "es-toolkit";
 import { sessionOf } from "../../../src/api/session/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
@@ -834,7 +834,14 @@ async function harnessRun(
   }
 
   expect(failed(verdicts).map((entry) => entry.label)).toEqual([]);
+  publishGreen(subject);
+}
+
+// The job's outputs once the subject is green: the version it was green at, and the directory of the binary the tier
+// resolved, which the catalog step puts on its PATH so it reads that binary and fetches none.
+function publishGreen(subject: Ready): void {
   publishOutput(subject.plugin.name, subject.binary.version);
+  publishOutput(`${subject.plugin.name}-binary`, dirname(subject.binary.path));
 }
 
 // One string the pin lists under one route, its run alone, under a work directory and a summary of its own, the host
@@ -863,7 +870,7 @@ async function modelRun(subject: Ready, title: string, key: ProfileKey): Promise
   }
 
   expect(failed(verdicts).map((entry) => entry.label)).toEqual([]);
-  publishOutput(subject.plugin.name, subject.binary.version);
+  publishGreen(subject);
 }
 
 for (const subject of RUNS) {

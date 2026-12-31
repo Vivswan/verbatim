@@ -5,7 +5,7 @@
 
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import type { Endpoint } from "../../../src/harnesses/contract/records/records.ts";
-import { recorderEndpoint } from "../../../src/sandbox/process/inside.ts";
+import { recorderEndpoint } from "../../../src/sandbox/process/environment.ts";
 
 const RECORDER_ORIGIN = "http://127.0.0.1:4242";
 

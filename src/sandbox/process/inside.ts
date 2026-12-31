@@ -3,74 +3,32 @@
 // compact, whose spawn inherits that environment. Its result goes to a file on every exit path of its own, so
 // the outer process tells a run that stopped short from a fence that never launched it.
 
-import { readFileSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir } from "node:fs/promises";
 import { platform, release } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Harness } from "../../harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../harnesses/contract/harness/registry.ts";
-import type { Endpoint, SlotInputs } from "../../harnesses/contract/records/records.ts";
+import type { SlotInputs } from "../../harnesses/contract/records/records.ts";
 import { localDate, rulesOf, slotValues } from "../../profile/measure/slots.ts";
 import { readLog } from "../../recorder/log.ts";
 import { startRecorder } from "../../recorder/server.ts";
-import { DIALECTS } from "../../request/dialects.ts";
-import type { DialectName, KeyHeader } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
-import { tempVariables } from "../../shared/temp.ts";
-import { checkNetwork, describeCheck, fenceHolds } from "../fence/control/network.ts";
+import { provedFence } from "../fence/control/network.ts";
 import type { NetworkCheck } from "../fence/select/records.ts";
+import { harnessEnvironment, recorderEndpoint } from "./environment.ts";
 import type {
   InsideInput,
   InsideRecorder,
   InsideResult,
   ProcessRunInput,
   ProcessTurn,
-  SandboxPaths,
   SlotReading,
 } from "./records.ts";
-import { SANDBOX_SCRIPTS } from "./util.ts";
+import { answerFiles, SANDBOX_SCRIPTS } from "./util.ts";
 
-// The harness starts from the sandbox's environment, never the caller's, so a profile reads the same whoever built it:
-// a variable of the caller's once reached a request's billing header. PATH and SHELL alone are the machine's; the
-// temp directory is the sandbox's own, since under the caller's the harness's scratch directories outlived the
-// sandbox on the host, and the temp slot names what a harness prints of it.
-const LOCALE = "C.UTF-8";
-const TERMINAL = "dumb";
-// SHELL stays, so the harness reads the shell the caller's own run would, and the shell slot marks what it prints; a
-// harness that finds none names its own default, which a build would freeze.
-const MACHINE_VARIABLES = ["SHELL"] as const;
 // Where a process run copies the session's files after each turn, under the log directory, one folder per turn.
 const TURN_DIR = "turn";
-// The key the harness sends the recorder, which reads none of it: a value, so every harness's own knob is filled,
-// as a bearer token, the one form every harness has a knob for and the one the profiles were built under.
-const RECORDER_KEY = "verbatim";
-const RECORDER_KEY_HEADER: KeyHeader = "authorization";
-
-/** The environment the harness process starts from: the machine's PATH and SHELL, the sandbox's paths and temp directory with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
-export function harnessEnvironment(
-  machine: Readonly<Record<string, string | undefined>>,
-  paths: SandboxPaths,
-  own: Readonly<Record<string, string>>,
-  zone: string,
-): Record<string, string> {
-  const kept = MACHINE_VARIABLES.flatMap((name) =>
-    machine[name] === undefined ? [] : [[name, machine[name]]],
-  );
-
-  return {
-    PATH: machine.PATH ?? "",
-    ...Object.fromEntries(kept),
-    HOME: paths.userHome,
-    XDG_CONFIG_HOME: paths.configDir,
-    ...tempVariables(paths.tempDir),
-    LANG: LOCALE,
-    TERM: TERMINAL,
-    TZ: zone,
-    ...own,
-  };
-}
-
 // What the slot rules read where the harness runs: its environment, its view of the files (the tree at the path
 // the fence shows it), and the day of `instant` in the zone it was handed.
 function inputsOf(
@@ -127,16 +85,6 @@ function datedSlots(
   } catch (error) {
     return { refusal: messageOf(error) };
   }
-}
-
-/** The recorder at `origin` as a harness of `dialect` is pointed at it: the base URL in the dialect's convention, the one key as a bearer token, no headers. */
-export function recorderEndpoint(origin: string, dialect: DialectName): Endpoint {
-  return {
-    url: `${origin}${DIALECTS[dialect].base}`,
-    key: RECORDER_KEY,
-    keyHeader: RECORDER_KEY_HEADER,
-    headers: [],
-  };
 }
 
 // The launchers spawn with process.env, so it is replaced whole rather than handed to each.
@@ -272,30 +220,16 @@ async function drive(
  */
 export async function runInside(input: InsideInput): Promise<InsideResult> {
   const os = `${platform()} ${release()}`;
-  const check = input.fence === "none" ? undefined : await checkNetwork();
-  if (check !== undefined && !fenceHolds(check)) {
-    const failure = `the ${input.fence} fence did not hold: ${describeCheck(check)}`;
-
-    return { outcome: "refused", os, failure };
-  }
+  const proof = await provedFence(input.fence);
+  if ("failure" in proof) return { outcome: "refused", os, failure: proof.failure };
 
   try {
-    return await drive(input, os, check);
+    return await drive(input, os, proof.check);
   } catch (error) {
     return { outcome: "refused", os, failure: messageOf(error) };
   }
 }
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
-  const [inputPath, resultPath] = process.argv.slice(2);
-  if (inputPath === undefined || resultPath === undefined) {
-    throw new Error(`usage: ${SANDBOX_SCRIPTS.inside} <input.json> <result.json>`);
-  }
-
-  const result = await runInside(JSON.parse(readFileSync(inputPath, "utf8")));
-  writeFileSync(resultPath, `${JSON.stringify(result)}\n`);
-  if (result.outcome !== "ran") {
-    process.stderr.write(`${result.failure}\n`);
-    process.exitCode = 1;
-  }
+  await answerFiles(SANDBOX_SCRIPTS.inside, process.argv.slice(2), runInside);
 }

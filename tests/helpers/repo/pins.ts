@@ -99,8 +99,8 @@ export function pinOf(name: string, version: string, families: readonly Family[]
   return { plugin: harnessNamed(name), version, families };
 }
 
-// Every string the families carry, family by family in the file's order, each family's members in theirs.
-function modelsOf(families: readonly Family[]): string[] {
+/** Every string the families carry, family by family in the file's order, each family's members in theirs. */
+export function modelsOf(families: readonly Family[]): string[] {
   return families.flatMap((family) => family.members);
 }
 

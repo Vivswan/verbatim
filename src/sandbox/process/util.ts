@@ -3,7 +3,7 @@
 // shipped copy of any script, which is dist/ in the published package and src/ on a checkout, and the first line
 // of a stream for a diagnostic.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,9 +33,35 @@ const COLLECT_OPTIONS = {
   reject: false,
 } as const;
 
+/**
+ * A shipped program's main, the file protocol both fenced programs speak: the input file read as JSON, `run` applied,
+ * the result written to the result file, and exit 1 with the failure on stderr where the outcome is not `ran`.
+ *
+ * @throws {Error} the two paths are not both given
+ */
+export async function answerFiles<
+  Input,
+  Result extends
+    | { readonly outcome: "ran" }
+    | { readonly outcome: string; readonly failure: string },
+>(script: string, argv: readonly string[], run: (input: Input) => Promise<Result>): Promise<void> {
+  const [inputPath, resultPath] = argv;
+  if (inputPath === undefined || resultPath === undefined) {
+    throw new Error(`usage: ${script} <input.json> <result.json>`);
+  }
+
+  const result = await run(JSON.parse(readFileSync(inputPath, "utf8")) as Input);
+  writeFileSync(resultPath, `${JSON.stringify(result)}\n`);
+  if ("failure" in result) {
+    process.stderr.write(`${result.failure}\n`);
+    process.exitCode = 1;
+  }
+}
+
 /** The sandbox's own shipped scripts, each named by its path under src/ without the extension. */
 export const SANDBOX_SCRIPTS = {
   inside: "sandbox/process/inside",
+  command: "sandbox/process/command",
   check: "sandbox/fence/control/check",
   place: "sandbox/fence/control/place",
 } as const;

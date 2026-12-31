@@ -8,14 +8,18 @@ import {
   agyLabelCandidates,
   agyListing,
   agyStrings,
+  catalogDifference,
   claudeCandidates,
   claudeStrings,
   codexCatalogOf,
   codexStrings,
+  firstSpelling,
+  labelDrift,
   newestFirst,
   opencodeStrings,
   versionOf,
 } from "../../helpers/repo/catalog.ts";
+import type { Family } from "./pins.ts";
 
 const CODEX_CATALOG = {
   models: [
@@ -54,8 +58,9 @@ const CLAUDE_RUNS = [
 ];
 const AGY_LISTING = "Fetching available models...\n";
 
-test("the version an id carries is its first number run, major and minor, and the order is newest first with the versionless last and ties by name", () => {
+test("the version an id carries is its first number run, major and minor, a date after it no minor, and the order is newest first with the versionless last and ties by name", () => {
   expect(versionOf("claude-haiku-4-5-20251001")).toEqual([4, 5]);
+  expect(versionOf("claude-opus-5-20260101")).toEqual([5, 0]);
   expect(versionOf("gpt-6.3-astra")).toEqual([6, 3]);
   expect(versionOf("gemini-4-neon")).toEqual([4, 0]);
   expect(versionOf("gemini-helium")).toBeUndefined();
@@ -64,18 +69,64 @@ test("the version an id carries is its first number run, major and minor, and th
       [
         "gemini-helium",
         "gemini-3.8-flash",
+        "claude-opus-5-20260101",
         "gemini-4-neon",
         "gemini-4-argon",
+        "claude-opus-5",
         "gemini-3.1-pro",
+        "claude-opus-5-6",
       ].map((model) => ({ model, mark: "" })),
     ).map((entry) => entry.model),
   ).toEqual([
+    "claude-opus-5-6",
+    "claude-opus-5",
+    "claude-opus-5-20260101",
     "gemini-4-argon",
     "gemini-4-neon",
     "gemini-3.8-flash",
     "gemini-3.1-pro",
     "gemini-helium",
   ]);
+});
+
+test("the pins' families against a catalog: a string each side lacks, a family out of the catalog's order (its listed members judged where one is missing), and, where the marks are routes, a family straddling two", () => {
+  const reading = {
+    listed: [
+      { model: "gpt-9-astra", mark: "lite" },
+      { model: "gpt-9-sol", mark: "lite" },
+      { model: "gpt-8", mark: "plain" },
+      { model: "gpt-6", mark: "plain" },
+      { model: "gpt-5", mark: "lite" },
+    ],
+    leftOut: [],
+  };
+  const held: Family[] = [
+    { name: "gpt-lite", members: ["gpt-9-astra", "gpt-9-sol", "gpt-5"] },
+    { name: "gpt-plain", members: ["gpt-8", "gpt-6"] },
+  ];
+  expect(catalogDifference(held, reading, true)).toEqual({
+    missing: [],
+    extra: [],
+    misordered: [],
+    straddling: [],
+  });
+  const drifted: Family[] = [
+    { name: "gpt-lite", members: ["gpt-9-sol", "gpt-7", "gpt-9-astra"] },
+    { name: "gpt-mixed", members: ["gpt-8", "gpt-5"] },
+  ];
+  expect(catalogDifference(drifted, reading, true)).toEqual({
+    missing: ["gpt-7"],
+    extra: ["gpt-6"],
+    misordered: [
+      {
+        family: "gpt-lite",
+        pinned: ["gpt-9-sol", "gpt-7", "gpt-9-astra"],
+        catalog: ["gpt-9-astra", "gpt-9-sol"],
+      },
+    ],
+    straddling: [{ family: "gpt-mixed", routes: ["plain", "lite"] }],
+  });
+  expect(catalogDifference(drifted, reading, false).straddling).toEqual([]);
 });
 
 test("codex's printed catalog is read at the boundary, an entry short of a field or an empty list refused, and the slugs its picker offers are listed by priority, each by its route, the hidden ones left out", () => {
@@ -109,60 +160,118 @@ test("opencode lists the source harnesses' strings once each, newest first, unde
   });
 });
 
-test("claude-code's candidates are the ids the binary's text spells, once each; a run's line sorts the id, accepted or retiring listed, unrecognized, retired and remapped left out, either refusal spelling the evidence, and a silent run or one cut at its bound before any line is no reading", () => {
-  expect(
-    claudeCandidates("xclaude-opus-9-1AWS_IDclaude-opus-9-1claude-haiku-2-20300101zclaude-code-2"),
-  ).toEqual(["claude-code-2", "claude-haiku-2-20300101", "claude-opus-9-1"]);
-  expect(claudeStrings(CLAUDE_RUNS)).toEqual({
-    listed: [
-      { model: "claude-opus-9-1", mark: "accepted" },
-      { model: "claude-opus-9", mark: "accepted" },
-      { model: "claude-opus-8-5", mark: "retiring" },
-    ],
-    leftOut: [
-      { model: "claude-opus-8", mark: "retired" },
-      { model: "claude-opus-7-1", mark: "remapped" },
-      { model: "claude-haiku-2", mark: "unrecognized" },
-    ],
+test("the candidates come from the first source that spells any, a launcher script spelling none read past to the package behind it, a later source left unread, and none anywhere a refusal naming them all", async () => {
+  const launcher = { name: "launcher", read: async () => "#!/usr/bin/env node\nrequire('claude')" };
+  const binary = { name: "package", read: async () => "claude-opus-9\u0000claude-opus-8" };
+  let reads = 0;
+  const counted = {
+    name: "counted",
+    read: async () => {
+      reads += 1;
+      return "";
+    },
+  };
+  expect(await firstSpelling(claudeCandidates, [launcher, binary])).toEqual({
+    source: binary,
+    candidates: ["claude-opus-8", "claude-opus-9"],
   });
-  expect(() => claudeStrings([{ model: "claude-opus-9", code: 1, output: "" }])).toThrow(
-    "no reading under claude-opus-9",
-  );
-  expect(() => claudeStrings([{ model: "claude-opus-9", code: -1, output: REFUSED }])).toThrow(
-    "no reading under claude-opus-9",
+  expect((await firstSpelling(claudeCandidates, [binary, counted])).source).toBe(binary);
+  expect(reads).toBe(0);
+  await expect(firstSpelling(claudeCandidates, [launcher, counted])).rejects.toThrow(
+    "launcher, counted spell no model id",
   );
 });
 
-test("agy's labels name its candidates, its listing is read line by line, and the strings are the defaults newest first then the labeled candidates newest first, each id once, a bare default listed, its own entries beside either listing, a default no headless turn starts under, and a bare candidate listed nowhere left out", () => {
-  expect(
-    agyLabelCandidates("Gemini 9 Argon (High)\u0000Gemini 9 Argon (Low)Claude Opus 9.5 (Medium)"),
-  ).toEqual(["claude-opus-9-5", "claude-opus-9.5", "gemini-9-argon"]);
-  const named = agyListing(
-    `${AGY_LISTING}gemini-9-argon\tGemini 9 Argon (High)\nclaude-opus-9.5\tclaude-opus-9.5\nclaude-opus-9-5\tclaude-opus-9-5\ngemini-3-flash-preview\tGemini 3 Flash\ngemini-orchestrator\tOrchestrator\ngemini-planner\tPlanner\n`,
-  );
-  const defaults = agyListing(
-    `${AGY_LISTING}gemini-8-preview\tGemini 8\nclaude-opus-9.5\tclaude-opus-9.5\ngemini-7-preview\tgemini-7-preview\ngemini-orchestrator\tOrchestrator\n`,
-  );
+test(
+  [
+    "claude-code's candidates are the ids the binary's text spells, once each; a run's line sorts the id,",
+    "accepted or retiring listed, unrecognized, retired and remapped left out, either refusal spelling the",
+    "evidence, and a silent run or one cut at its bound before any line is no reading",
+  ].join(" "),
+  () => {
+    expect(
+      claudeCandidates(
+        "xclaude-opus-9-1AWS_IDclaude-opus-9-1claude-haiku-2-20300101zclaude-code-2",
+      ),
+    ).toEqual(["claude-code-2", "claude-haiku-2-20300101", "claude-opus-9-1"]);
+    expect(claudeStrings(CLAUDE_RUNS)).toEqual({
+      listed: [
+        { model: "claude-opus-9-1", mark: "accepted" },
+        { model: "claude-opus-9", mark: "accepted" },
+        { model: "claude-opus-8-5", mark: "retiring" },
+      ],
+      leftOut: [
+        { model: "claude-opus-8", mark: "retired" },
+        { model: "claude-opus-7-1", mark: "remapped" },
+        { model: "claude-haiku-2", mark: "unrecognized" },
+      ],
+    });
+    expect(() => claudeStrings([{ model: "claude-opus-9", code: 1, output: "" }])).toThrow(
+      "no reading under claude-opus-9",
+    );
+    expect(() => claudeStrings([{ model: "claude-opus-9", code: -1, output: REFUSED }])).toThrow(
+      "no reading under claude-opus-9",
+    );
+  },
+);
 
-  expect(named.slice(0, 2)).toEqual([
-    { id: "gemini-9-argon", label: "Gemini 9 Argon (High)" },
-    { id: "claude-opus-9.5", label: "claude-opus-9.5" },
-  ]);
-  const read = agyStrings({
-    candidates: ["claude-opus-9-5", "claude-opus-9.5", "gemini-9-argon", "gemini-3-flash-preview"],
-    named,
-    defaults,
-  });
-  expect(read.listed).toEqual([
-    { model: "claude-opus-9.5", mark: "default" },
-    { model: "gemini-8-preview", mark: "Gemini 8" },
-    { model: "gemini-7-preview", mark: "default" },
-    { model: "gemini-9-argon", mark: "Gemini 9 Argon (High)" },
-  ]);
-  expect(read.leftOut).toEqual([
-    { model: "gemini-orchestrator", mark: "agy's own entry" },
-    { model: "claude-opus-9-5", mark: "unlabeled" },
-    { model: "gemini-3-flash-preview", mark: expect.stringContaining("exits 3") },
-    { model: "gemini-planner", mark: "agy's own entry" },
-  ]);
-});
+test(
+  [
+    "agy's labels name its candidates, its listing is read line by line, and the strings are the defaults",
+    "newest first then the labeled candidates newest first, each id once, a bare default listed, its own",
+    "entries beside either listing, a default no headless turn starts under, and a bare candidate listed",
+    "nowhere left out",
+  ].join(" "),
+  () => {
+    expect(
+      agyLabelCandidates("Gemini 9 Argon (High)\u0000Gemini 9 Argon (Low)Claude Opus 9.5 (Medium)"),
+    ).toEqual(["claude-opus-9-5", "claude-opus-9.5", "gemini-9-argon"]);
+    const named = agyListing(
+      `${AGY_LISTING}gemini-9-argon\tGemini 9 Argon (High)\nclaude-opus-9.5\tclaude-opus-9.5\nclaude-opus-9-5\tclaude-opus-9-5\ngemini-3-flash-preview\tGemini 3 Flash\ngemini-orchestrator\tOrchestrator\ngemini-planner\tPlanner\n`,
+    );
+    const defaults = agyListing(
+      `${AGY_LISTING}gemini-8-preview\tGemini 8\nclaude-opus-9.5\tclaude-opus-9.5\ngemini-7-preview\tgemini-7-preview\ngemini-orchestrator\tOrchestrator\n`,
+    );
+
+    expect(named.slice(0, 2)).toEqual([
+      { id: "gemini-9-argon", label: "Gemini 9 Argon (High)" },
+      { id: "claude-opus-9.5", label: "claude-opus-9.5" },
+    ]);
+    const read = agyStrings({
+      candidates: [
+        "claude-opus-9-5",
+        "claude-opus-9.5",
+        "gemini-9-argon",
+        "gemini-3-flash-preview",
+      ],
+      named,
+      defaults,
+    });
+    expect(read.listed).toEqual([
+      { model: "claude-opus-9.5", mark: "default" },
+      { model: "gemini-8-preview", mark: "Gemini 8" },
+      { model: "gemini-7-preview", mark: "default" },
+      { model: "gemini-9-argon", mark: "Gemini 9 Argon (High)" },
+    ]);
+    expect(read.leftOut).toEqual([
+      { model: "gemini-orchestrator", mark: "agy's own entry" },
+      { model: "claude-opus-9-5", mark: "unlabeled" },
+      { model: "gemini-3-flash-preview", mark: expect.stringContaining("exits 3") },
+      { model: "gemini-planner", mark: "agy's own entry" },
+    ]);
+    expect(
+      labelDrift(
+        [
+          { id: "gemini-9-argon", label: "Gemini 9 Argon (High)" },
+          { id: "gemini-8-preview", label: "Gemini 8 (Low)" },
+          { id: "gemini-7-preview", label: "Gemini 7" },
+          { id: "gemini-9-argon-low", label: "Gemini 9 Argon" },
+        ],
+        read.listed,
+      ),
+    ).toEqual([
+      { id: "gemini-8-preview", table: "Gemini 8 (Low)", catalog: "Gemini 8" },
+      { id: "gemini-7-preview", table: "Gemini 7", catalog: "default" },
+    ]);
+  },
+);

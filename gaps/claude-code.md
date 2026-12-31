@@ -54,6 +54,7 @@ A profile is built under the exact model string a request names (`request --mode
 
 ### unverified
 
+- `model-catalog` the start lines the catalog reader sorts an id by (`was retired on`, `will be retired on`, `is automatically remapped to`) are measured on 2.1.358 and documented nowhere; a wording change there lists a retired or remapped id as accepted once its run shows the documented refusal, and a changed refusal spelling ends as no reading the runs that show no such warning
 - `compaction` the fresh-session and with-memory suites have no compact step, so the build measures one compaction, the after-compaction suite's manual one, which the profile's compaction body comes from; an automatic compaction (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) was measured by hand once (`auto-compaction` under settled), never by a build
 - `mcp-tools` the deferred-tool listing of the system turn is cloned from the probe: a home whose plugins or MCP servers add tools lists them after a live handshake no derivation performs; the skill and agent listings are computed (`skills`, `agents` under settled)
   - measured with a stdio server named in the config file (fable and sonnet-5-5): a continuing turn lists the server's tools the latest snapshot row and the deferred listing lack under the deferred heading, after the environment update and before the budget; the derive composes none of them and refuses a named server with no tool in either (`mcp-row-tool`); a plugin's servers unmeasured

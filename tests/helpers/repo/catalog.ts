@@ -7,8 +7,10 @@
 // the id's version number, ties by name.
 
 import Ajv2020 from "ajv/dist/2020.js";
-import { orderBy, partition, unionBy, uniq } from "es-toolkit";
+import { Effect, Option, Result } from "effect";
+import { intersection, isEqual, orderBy, partition, unionBy, uniq } from "es-toolkit";
 import { messageOf } from "../../../src/shared/error.ts";
+import { type Family, modelsOf } from "./pins.ts";
 
 // Codex's catalog: the visibility of an entry the picker offers, and the two routes a string's family is.
 const CODEX_LISTED = "list";
@@ -59,7 +61,8 @@ const TIMED_OUT = -1;
 // name lowercased, hyphens for spaces), the mark of a default agy gives no label, and the default whose headless
 // turn does not start at 1.6.6 (the first user turn of a fresh conversation exits 3), which no build can place.
 const AGY_LABEL = /(?:Gemini|Claude|GPT)[A-Za-z0-9 .]+?(?= \((?:High|Medium|Low|XHigh)\))/g;
-const AGY_DEFAULT = "default";
+/** The mark of a default agy lists with no label of its own. */
+export const AGY_DEFAULT = "default";
 const AGY_UNSTARTABLE: ReadonlyMap<string, string> = new Map([
   [
     "gemini-3-flash-preview",
@@ -67,8 +70,9 @@ const AGY_UNSTARTABLE: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
-// An id's version: its first run of digits, with one more after a dot or a hyphen as the minor.
-const VERSION = /(\d+)(?:[.-](\d+))?/;
+// An id's version: its first run of digits, with one or two more after a dot or a hyphen as the minor; a date
+// after the version (eight digits) is no minor, so a dated id sorts with its undated one, after it by name.
+const VERSION = /(\d+)(?:[.-](\d{1,2})(?!\d))?/;
 
 /** The harnesses whose lists opencode's is the union of, and nothing else: the repository owner's rule. */
 export const OPENCODE_SOURCES: readonly string[] = ["claude-code", "codex", "antigravity"];
@@ -83,12 +87,6 @@ export interface CatalogString {
 export interface CatalogReading {
   readonly listed: readonly CatalogString[];
   readonly leftOut: readonly CatalogString[];
-}
-
-/** What the pins list and the catalog lacks, and what the catalog names and the pins lack. */
-export interface CatalogDifference {
-  readonly missing: readonly string[];
-  readonly extra: readonly string[];
 }
 
 /** The fields of a codex catalog entry the rule reads (`models.json` in the codex source, embedded in the binary). */
@@ -154,15 +152,63 @@ export function newestFirst(strings: readonly CatalogString[]): CatalogString[] 
   );
 }
 
-/** The pins' strings against a catalog's, each side less the other. */
-export function catalogDifference(
-  pinned: Iterable<string>,
-  derived: Iterable<string>,
-): CatalogDifference {
-  const pins = new Set(pinned);
-  const catalog = new Set(derived);
+/** A family of the pins whose members the catalog orders otherwise: the family's order and the catalog's. */
+export interface OrderDrift {
+  readonly family: string;
+  readonly pinned: readonly string[];
+  readonly catalog: readonly string[];
+}
 
-  return { missing: [...pins.difference(catalog)], extra: [...catalog.difference(pins)] };
+/** A family of the pins whose members the catalog marks with more than one route. */
+export interface RouteDrift {
+  readonly family: string;
+  readonly routes: readonly string[];
+}
+
+/** The pins' families against a catalog: each side's strings less the other's, the families whose members the catalog orders otherwise, and, where the marks are routes, the families holding more than one. */
+export interface CatalogDifference {
+  readonly missing: readonly string[];
+  readonly extra: readonly string[];
+  readonly misordered: readonly OrderDrift[];
+  readonly straddling: readonly RouteDrift[];
+}
+
+/**
+ * The pins' families against a catalog's strings. Membership: each side less the other. Order: a family's members
+ * the catalog lists must stand in the catalog's order (a missing member is membership drift, not order), since the
+ * first member is the string the release tier builds. Route:
+ * where the catalog's marks are routes (`routed`), one family holds one route, since a route is a request shape of
+ * its own; the drift names the marks the family's members carry.
+ */
+export function catalogDifference(
+  families: readonly Family[],
+  reading: CatalogReading,
+  routed: boolean,
+): CatalogDifference {
+  const catalog = reading.listed.map((entry) => entry.model);
+  const markOf = new Map(reading.listed.map((entry) => [entry.model, entry.mark]));
+  const pins = new Set(modelsOf(families));
+  const listed = new Set(catalog);
+  const misordered: OrderDrift[] = [];
+  const straddling: RouteDrift[] = [];
+  for (const family of families) {
+    const ordered = intersection(catalog, family.members);
+    const present = intersection(family.members, catalog);
+    if (!isEqual(ordered, present)) {
+      misordered.push({ family: family.name, pinned: family.members, catalog: ordered });
+    }
+    const marks = uniq(family.members.flatMap((model) => markOf.get(model) ?? []));
+    if (routed && marks.length > 1) {
+      straddling.push({ family: family.name, routes: marks });
+    }
+  }
+
+  return {
+    missing: [...pins.difference(listed)],
+    extra: [...listed.difference(pins)],
+    misordered,
+    straddling,
+  };
 }
 
 /**
@@ -202,7 +248,11 @@ export function codexStrings(catalog: CodexCatalog): CatalogReading {
   };
 }
 
-/** The strings the source harnesses (`OPENCODE_SOURCES`) pin, each once, newest first (the union has no catalog order of its own) and marked by the provider entry `wire` places it under: opencode's list is their union and nothing else, `wire` the plug-in's own rule for a string. */
+/**
+ * The strings the source harnesses (`OPENCODE_SOURCES`) pin, each once, newest first (the union has no catalog
+ * order of its own) and marked by the provider entry `wire` places it under: opencode's list is their union and
+ * nothing else, `wire` the plug-in's own rule for a string.
+ */
 export function opencodeStrings(
   union: readonly string[],
   wire: (model: string) => string,
@@ -211,6 +261,46 @@ export function opencodeStrings(
     listed: newestFirst(uniq(union).map((model) => ({ model, mark: wire(model) }))),
     leftOut: [],
   };
+}
+
+/** A text a spelling rule may read: the binary it is, read when its turn comes. */
+export interface SpellingSource {
+  readonly name: string;
+  read(): Promise<string>;
+}
+
+/**
+ * The candidates of the first source that spells any, the sources read in order and lazily: an installed launcher
+ * script reports the version and spells no id, so the fetched platform package behind it is read next; a binary
+ * spelling none anywhere is a refusal, never an empty catalog.
+ *
+ * @throws {Error} no source spells a candidate
+ */
+export async function firstSpelling<Source extends SpellingSource>(
+  spell: (text: string) => string[],
+  sources: readonly Source[],
+): Promise<{ readonly source: Source; readonly candidates: string[] }> {
+  const spelled = await Effect.runPromise(
+    Effect.findFirstFilter(sources, (source) =>
+      Effect.map(
+        Effect.promise(() => source.read()),
+        (text) => {
+          const candidates = spell(text);
+          return candidates.length > 0
+            ? Result.succeed({ source, candidates })
+            : Result.fail(source.name);
+        },
+      ),
+    ),
+  );
+
+  return Option.getOrThrowWith(
+    spelled,
+    () =>
+      new Error(
+        `${sources.map((source) => source.name).join(", ")} spell no model id; none is the harness's native binary`,
+      ),
+  );
 }
 
 /** The ids a Claude Code binary's text spells, each once, sorted: the candidates the binary is then asked about. */
@@ -281,6 +371,33 @@ function placeAgy(entry: AgyListed, bare: string, reading: OpenReading): void {
   else if (entry.label !== entry.id) reading.listed.push({ model: entry.id, mark: entry.label });
   else if (bare === AGY_DEFAULT) reading.listed.push({ model: entry.id, mark: bare });
   else reading.leftOut.push({ model: entry.id, mark: bare });
+}
+
+/** A label the plug-in's table gives an id against the one the catalog printed for it. */
+export interface LabelDrift {
+  readonly id: string;
+  readonly table: string;
+  readonly catalog: string;
+}
+
+/**
+ * The plug-in's label table against the catalog: every table row whose id the catalog lists must carry the label
+ * the catalog printed (the table is the derive's input, the catalog its oracle); an id the catalog does not list
+ * (an alias `agy models` never prints) is not judged.
+ */
+export function labelDrift(
+  table: readonly { readonly id: string; readonly label: string }[],
+  listed: readonly CatalogString[],
+): LabelDrift[] {
+  const catalog = new Map(listed.map((entry) => [entry.model, entry.mark]));
+
+  return table.flatMap((row) => {
+    const printed = catalog.get(row.id);
+
+    return printed === undefined || printed === row.label
+      ? []
+      : [{ id: row.id, table: row.label, catalog: printed }];
+  });
 }
 
 /**

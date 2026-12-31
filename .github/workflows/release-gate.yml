@@ -148,16 +148,17 @@ jobs:
         run: bun run test:e2e
 
       # At latest the newest binary is here, in the probe name's job, so the catalog it carries is read against the
-      # pins' strings (scripts/pins_catalog.ts): a list that differs fails the job, which empties the verdict below,
+      # pins' families (scripts/pins_catalog.ts), through the job's fence and from the binary the tier resolved (its
+      # directory is the tier's second output): a list that differs fails the job, which empties the verdict below,
       # and the pin bump holds the harness until its families follow the catalog.
       - name: The catalog at this version lists the pins' strings
         if: inputs.latest && matrix.model == 'probe-model' && steps.e2e.outputs[matrix.harness] != ''
         env:
           VERSION: ${{ steps.e2e.outputs[matrix.harness] }}
-          PIN: ${{ steps.pin.outputs.version }}
+          BINARY_DIR: ${{ steps.e2e.outputs[format('{0}-binary', matrix.harness)] }}
         run: |
-          export PATH="$VERBATIM_E2E_BINARIES/$HARNESS@$PIN:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
-          bun run --silent pins:catalog "$HARNESS@$VERSION" --check
+          export PATH="$BINARY_DIR:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
+          bun run --silent pins:catalog "$HARNESS@$VERSION" --check --fence "$VERBATIM_E2E_FENCE"
 
       # The live request of the harness, rendered by verbatim's Anthropic dialect, at one output token, through the
       # shipped bundle under the node the package requires, as a user runs it. The fixture carries no extension

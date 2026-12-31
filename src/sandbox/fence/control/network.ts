@@ -4,6 +4,7 @@
 
 import { connect, createServer, type Server } from "node:net";
 import { once } from "es-toolkit";
+import type { Fence } from "../../../profile/store/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { NetworkCheck, OutboundProbe, OutboundReading } from "../select/records.ts";
 
@@ -72,6 +73,19 @@ async function outboundProbe(): Promise<OutboundProbe> {
 /** Run both halves of the control where this process is. */
 export async function checkNetwork(): Promise<NetworkCheck> {
   return { loopback: await loopbackAnswers(), outbound: await outboundProbe() };
+}
+
+/** The proof a fenced program runs before anything else: under a fence, the control, which must hold, else the failure that stops the run; under none, no control and no claim. */
+export async function provedFence(
+  fence: Fence,
+): Promise<{ readonly check: NetworkCheck | undefined } | { readonly failure: string }> {
+  if (fence === "none") return { check: undefined };
+
+  const check = await checkNetwork();
+
+  return fenceHolds(check)
+    ? { check }
+    : { failure: `the ${fence} fence did not hold: ${describeCheck(check)}` };
 }
 
 /**
