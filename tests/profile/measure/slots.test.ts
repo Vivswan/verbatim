@@ -35,6 +35,8 @@ import {
   slotValues,
   undeclaredSiteGap,
   undeclaredSites,
+  unmarkedPrintedSlots,
+  unvaluedPrintedSlots,
 } from "../../../src/profile/measure/slots.ts";
 import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
@@ -159,8 +161,10 @@ test.each(FOUND)("finds %s", (_name, text, marked, slots) => {
 test("the rules name the values from the inputs, and a slot with no value is absent", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
 
-  expect(slotValues(INPUTS)).toEqual({
+  // An absent tree: git cannot run there, so the slot has no value.
+  expect(slotValues({ ...INPUTS, tree: join(scratch.path, "absent") })).toEqual({
     ...VALUES,
+    git: undefined,
     os: platform(),
     "os-version": `${type()} ${release()}`,
     timezone: expect.any(String),
@@ -245,7 +249,7 @@ test("the worktree slot is true under a linked worktree, its subdirectory includ
   );
 });
 
-test("the git slot answers as the harnesses' own git call does: true in a repository, a ~ in its configuration, and in a subdirectory of one; false for an empty .git directory, no .git, no git on PATH, and a GIT_DIR of the caller's alone", () => {
+test("the git slot answers as the harness's git does: true in a repository, with a ~ in its config, and in a subdirectory; false for an empty .git, no .git, and a caller's GIT_DIR; no value without git on PATH, which a fill refuses", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
   const repository = join(scratch.path, "repository");
   const emptyGit = join(scratch.path, "empty-git");
@@ -269,7 +273,14 @@ test("the git slot answers as the harnesses' own git call does: true in a reposi
   expect(git(join(repository, "sub"))).toBe("true");
   expect(git(emptyGit)).toBe("false");
   expect(git(plain)).toBe("false");
-  expect(git(repository, { PATH: withoutGit })).toBe("false");
+  // The fenced harness answers with the image's own git, so a host without one guesses nothing.
+  expect(git(repository, { PATH: withoutGit })).toBeUndefined();
+  expect(() =>
+    fillSlots(
+      { text: "repo {git}", slots: ["git"] },
+      slotValues({ ...INPUTS, tree: repository, env: { PATH: withoutGit } }),
+    ),
+  ).toThrow("no value for the git slot");
   expect(git(plain, { ...env, GIT_DIR: join(repository, ".git") })).toBe("false");
 
   // The caller's own environment, not the inputs', which the rule never passes on: a GIT_DIR there must not reach git.
@@ -314,6 +325,10 @@ function sitesWith(before: string): SlotRenderer {
     return [{ before, text: value === "true" ? "yes" : "no" }];
   };
 }
+
+// A harness that prints neither git nor the shell, every other slot as the value wherever it stands.
+const printsNeither: SlotRenderer = (name, value) =>
+  name === "git" || name === "shell" ? [] : [{ before: "", text: value }];
 
 // A harness that prints the workspace twice: as the path, and as the folder name it derives from the path.
 const twoSpellings: SlotRenderer = (name, value) =>
@@ -1163,4 +1178,41 @@ test("the git slot answers true under an OS home, or a harness home, whose globa
   expect(
     slotValues({ ...INPUTS, tree: repository, home, osHome, env: { PATH: process.env.PATH } }).git,
   ).toBe("true");
+});
+
+// A build marks the probe's prompt with the values the rules found; a slot the harness prints whose rule found
+// none (no git, no SHELL on the build host) would leave the harness's own spelling unmarked and frozen into the
+// profile, so the build asks which first. The specimen: a build without git kept opencode's `no` literal.
+test("the printed slots without a value are named for a build to refuse: git under a harness that prints it, none under one that prints neither or declares no sites", () => {
+  const { git: _git, shell: _shell, ...unvalued } = VALUES;
+  const printsGit = sitesWith("repo: ");
+
+  expect(unvaluedPrintedSlots(unvalued, printsGit)).toEqual(["git"]);
+  expect(unvaluedPrintedSlots(unvalued, printsNeither)).toEqual([]);
+  expect(unvaluedPrintedSlots(VALUES, printsGit)).toEqual([]);
+  // A harness with no sites matches its values wherever they stand and declares nothing to refuse on.
+  expect(unvaluedPrintedSlots(unvalued)).toEqual([]);
+});
+
+// The probe placement with a repository is the positive control for the git slot: a fence whose image lacks git
+// prints `no` there while this host's git says true, which marks nothing and keeps `no` frozen in the profile, so
+// the build asks whether every printed slot with a value got its marker. The specimen: the container image
+// before it carried git.
+test("a printed slot with a value that the marked profile carries no marker for is named for a build to refuse", () => {
+  const printsGit = sitesWith("repo: ");
+  const values = { ...VALUES, git: "true" };
+  const marked = {
+    ...MEASURED,
+    prompt: { text: "repo: no", slots: [] as SlotName[], unstable: [] },
+  };
+  const markedWell = {
+    ...MEASURED,
+    prompt: { text: "repo: {git}", slots: ["git"] as SlotName[], unstable: [] },
+  };
+
+  expect(unmarkedPrintedSlots(marked, values, printsGit)).toEqual(["git"]);
+  expect(unmarkedPrintedSlots(markedWell, values, printsGit)).toEqual([]);
+  // A harness that prints neither state, and a host whose rule found no value, ask for no marker.
+  expect(unmarkedPrintedSlots(marked, values, printsNeither)).toEqual([]);
+  expect(unmarkedPrintedSlots(marked, { ...VALUES, git: undefined }, printsGit)).toEqual([]);
 });

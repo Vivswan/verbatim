@@ -3,10 +3,19 @@
 // placement file, a skill the listing names, and the note the tools read and edit; under the user home's XDG config
 // directory the memory file the prompt quotes.
 
-import type { ModelStep, ProbeSuite } from "../../../profile/probe/runner/records.ts";
+import type { ModelStep, ProbeFile, ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import { type EditTool, wireOf } from "../harness/records.ts";
 
 const NOTE = "probe note\n";
+// What git needs to see a repository at the workspace (setup.c, is_git_directory): a HEAD naming a ref, and the
+// objects and refs directories, each held by one file since the laying makes no empty directory. The session
+// member's workspace is one, so its git line reads `yes` live and derived alike, and a fence whose image lacks
+// git shows in the gate.
+const GIT_PLACEHOLDER: readonly ProbeFile[] = [
+  { root: "workspace", path: ".git/HEAD", text: "ref: refs/heads/main\n" },
+  { root: "workspace", path: ".git/objects/.keep", text: "" },
+  { root: "workspace", path: ".git/refs/.keep", text: "" },
+];
 const SUMMARY = [
   "## Objective",
   "- Read notes.txt and report what it says.",
@@ -92,6 +101,7 @@ function sessionSuite(editStep: ModelStep): ProbeSuite {
         text: "---\nname: probe-skill\ndescription: A probe skill that marks the session\n---\n\nSay probe-skill when asked.\n",
       },
       { root: "workspace", path: "notes.txt", text: NOTE },
+      ...GIT_PLACEHOLDER,
     ],
     steps: [
       { type: "user", text: "Read notes.txt and tell me what it says." },

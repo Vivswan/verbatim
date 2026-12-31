@@ -73,13 +73,14 @@ export const SLOT_RULES: SlotRules = {
   },
   git: {
     kind: "word",
-    note: "whether git sees a work tree at the workspace's files, as true or false, read under the OS home with the machine's git configuration out",
+    note: "whether git sees a work tree at the workspace's files, as true or false, read under the OS home with the machine's git configuration out, from the git on PATH",
     // What git answers is what the harness prints: git.ts repo.discover runs `git rev-parse` beside the nearest
     // `.git`. The caller's git variables stay out, as under the fence; a GIT_DIR would answer for another
     // repository. HOME is the OS home, where a `~` in the repository's configuration expands, never the harness
     // home; the machine's configuration files stay out (gitEnvironment), as every git reading of a tree keeps them.
     // Measured on the harness whose line this fills: a broken .gitconfig under the OS home, under the harness home,
-    // or under $XDG_CONFIG_HOME/git leaves its line `true` (its GAPS git row).
+    // or under $XDG_CONFIG_HOME/git leaves its line `true` (its GAPS git row). A host that cannot run git has no
+    // value: the fenced harness asks the image's own git, so a guessed `false` would be a wrong request.
     value: (inputs) => {
       try {
         const result = runCollectedSync(["git", "rev-parse", "--is-inside-work-tree"], {
@@ -89,7 +90,7 @@ export const SLOT_RULES: SlotRules = {
 
         return String(result.code === 0 && result.stdout.trim() === "true");
       } catch {
-        return "false";
+        return undefined;
       }
     },
   },
@@ -119,6 +120,12 @@ export const SLOT_RULES: SlotRules = {
 
 // The slot names in rule order, from the one record that cannot miss one.
 const SLOT_NAMES = Object.keys(SLOT_RULES) as readonly SlotName[];
+// A sample value for git and the shell, the two slots a host can leave without a value where a harness prints
+// them, to ask a harness's sites whether it prints the slot at all; the token budget's absence is the harness's own.
+const SAMPLE_VALUES: readonly (readonly [SlotName, string])[] = [
+  ["git", "false"],
+  ["shell", "sh"],
+];
 const WORD = /[A-Za-z0-9_]/;
 // Every profile field is one of two kinds: measured off the live harness, so the probe marks it and a request
 // fills it, or identity, carried as it is. A field added to the contract fails to compile until it is classified.
@@ -764,6 +771,46 @@ function sentText(profile: MeasuredFields): JsonObject {
  */
 export function profileSlots(profile: MeasuredFields): SlotName[] {
   return slotsMarkedIn(stringLeaves(measuredText(profile)).join("\n"));
+}
+
+/**
+ * The slots this harness prints whose rule found no value here (git with no git on the host, the shell with no
+ * SHELL), told by rendering a sample value at the harness's sites: a prompt marked without them would carry the
+ * harness's own spelling unmarked and frozen into the profile, so a build refuses first. A harness with no sites
+ * declares nothing: its values are matched wherever they stand, and nothing is asked of its prompt.
+ */
+export function unvaluedPrintedSlots(
+  values: SlotValues,
+  render: SlotRenderer = sameText,
+): SlotName[] {
+  if (render === sameText) return [];
+
+  return SAMPLE_VALUES.filter(
+    ([name, sample]) => values[name] === undefined && render(name, sample).length > 0,
+  ).map(([name]) => name);
+}
+
+/**
+ * The slots this harness prints whose value the marked profile carries no marker for: the live prompt spelled
+ * something else where the value should stand (a fence whose image lacks git prints `no` where this host's git
+ * said true), so a build refuses rather than keep the harness's spelling frozen in the profile. A harness with no
+ * sites declares nothing and is asked nothing.
+ */
+export function unmarkedPrintedSlots(
+  marked: MeasuredFields,
+  values: SlotValues,
+  render: SlotRenderer = sameText,
+): SlotName[] {
+  if (render === sameText) return [];
+
+  const found = new Set(profileSlots(marked));
+
+  return SAMPLE_VALUES.flatMap(([name]) => {
+    const value = values[name];
+    const printed = value !== undefined && render(name, value).length > 0;
+
+    return printed && !found.has(name) ? [name] : [];
+  });
 }
 
 /**

@@ -36,7 +36,7 @@ jobs:
 
   # One job per harness, the subject the test proves; the other pinned harnesses are the sources of its cross
   # member, their binaries fetched beside the subject's. The fence is the container: GitHub's Ubuntu image blocks
-  # unprivileged bubblewrap, docker is on it, and prefetch pulls node:24-slim itself. The binaries and the profile
+  # unprivileged bubblewrap, docker is on it, and prefetch pulls node:24 itself. The binaries and the profile
   # cache sit under the runner's temp, where the provider step finds them after the test.
   e2e:
     needs: [matrix]

@@ -20,8 +20,8 @@ import type {
 } from "../select/records.ts";
 import { toolAbsent } from "../select/util.ts";
 
-/** The image the container backends run; it must already be present, since the fence pulls nothing. */
-export const CONTAINER_IMAGE = "node:24-slim";
+/** The image the container backends run, the full variant rather than slim: git must be inside for a harness's repository state to read as the host-side git slot does, and slim carries none; it must already be present, since the fence pulls nothing. */
+export const CONTAINER_IMAGE = "node:24";
 
 /** The directories the image's own programs sit in, its PATH; a host directory mounted over one would hide them, node among them. */
 export const IMAGE_BIN_DIRS: ReadonlySet<string> = new Set([

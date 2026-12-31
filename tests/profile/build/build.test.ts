@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { asyncNoop, countBy, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
+import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import type {
@@ -36,6 +37,7 @@ import {
   framingVariation,
   inDocumentOrder,
   leafLists,
+  markedDraft,
   measureProfile,
   namePlaces,
   probeDigest,
@@ -46,7 +48,16 @@ import {
   variedLeaves,
   withinReordered,
 } from "../../../src/profile/build/build.ts";
-import { UNDECLARED_SITE_KIND } from "../../../src/profile/measure/slots.ts";
+import {
+  fillProfile,
+  markMeasured,
+  profileSlots,
+  rendererOf,
+  rulesOf,
+  type SlotValues,
+  UNDECLARED_SITE_KIND,
+  unmarkedPrintedSlots,
+} from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
 import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
@@ -73,6 +84,7 @@ import {
 
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { freshPool } from "../../helpers/profile/pool.ts";
 import { settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
 import { gapRows, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
@@ -1328,4 +1340,54 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
       PROBE_MODEL,
     ),
   ).not.toBe(digest);
+});
+
+// The claude-code harness prints its environment, git and the shell among it, in the turn's body alone, so the
+// check that every printed slot got its marker reads the draft once the live bodies are marked; read before them,
+// as a build once did, it refused every claude-code build. The specimen is the image without git: the live body
+// spells false where this host's git says true. The example declares neither slot, so its build proves nothing here.
+test("a draft is held to the printed slots once its live bodies are marked: the claude-code fixture's git and shell are found in the turn, a body disagreeing with the host's git is refused, a host without git is refused", () => {
+  const render = rendererOf(claudeCode);
+  const rules = rulesOf(claudeCode);
+  const stored = fixtureProfile(claudeCode);
+  const values: SlotValues = {
+    cwd: "/home/user/project",
+    home: "/home/user/.claude",
+    model: PROBE_MODEL,
+    date: "2026-01-02",
+    os: "linux",
+    shell: "zsh",
+    git: "true",
+  };
+  const marking = { prompt: values, turn: values, compact: values };
+  // The draft as the build holds it before the live bodies are marked: the live texts, an empty request.
+  const unmarked = (live: Profile): Profile => ({
+    ...live,
+    request: { turn: { query: "", headers: {}, body: {} }, compact: null },
+  });
+  const live = fillProfile(stored, values, render);
+  const marked = markedDraft("claude-code", unmarked(live), live.request, marking, render, rules);
+  const disagreeing = fillProfile(stored, { ...values, git: "false" }, render);
+  const { git: _git, ...withoutGit } = values;
+
+  // The control, the check where a build once ran it: after the prompt's side is marked and before the live
+  // bodies are, git and the shell have no marker.
+  expect(
+    unmarkedPrintedSlots(markMeasured(unmarked(live), values, render), values, render),
+  ).toEqual(["git", "shell"]);
+  expect(profileSlots(marked)).toEqual(expect.arrayContaining(["git", "shell"]));
+  expect(marked.prompt.text).toBe(stored.prompt.text);
+  expect(() =>
+    markedDraft("claude-code", unmarked(disagreeing), disagreeing.request, marking, render, rules),
+  ).toThrow("claude-code printed none of git true where it prints the slot");
+  expect(() =>
+    markedDraft(
+      "claude-code",
+      unmarked(live),
+      live.request,
+      { prompt: withoutGit, turn: withoutGit, compact: withoutGit },
+      render,
+      rules,
+    ),
+  ).toThrow("claude-code prints the git slot, which has no value on this host");
 });

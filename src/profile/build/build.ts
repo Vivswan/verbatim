@@ -49,6 +49,7 @@ import {
   fillPrompt,
   findSlots,
   type MarkingValues,
+  type MeasuredFields,
   markLive,
   markMeasured,
   markStrings,
@@ -56,12 +57,15 @@ import {
   rendererOf,
   rulesOf,
   type SlotRenderer,
+  type SlotRules,
   type SlotValues,
   slotIdentity,
   slotMatches,
   slotsMarkedIn,
   undeclaredSiteGap,
   undeclaredSites,
+  unmarkedPrintedSlots,
+  unvaluedPrintedSlots,
   type Varying,
 } from "../measure/slots.ts";
 import {
@@ -101,6 +105,7 @@ import {
   type Gap,
   type Gaps,
   type LiveRequest,
+  type LiveRequests,
   type NamedSpan,
   type Profile,
   type ProfileFields,
@@ -959,17 +964,6 @@ function lastUserTurn(base: ProbeCapture): AnsweredTurn {
   return lastUser;
 }
 
-// The live compaction request marked under its own placement's values; none where no suite compacted.
-function markedCompaction(
-  compaction: CapturedCompaction | undefined,
-  values: SlotValues,
-  render: SlotRenderer,
-): LiveRequest | null {
-  if (compaction === undefined) return null;
-
-  return markLive(liveOf(compaction.turn.first), values, render, "compact");
-}
-
 function allCalls(captures: readonly ProbeCapture[]): Answered[] {
   return captures.flatMap((capture) => capture.turns.flatMap((turn) => [...turn.scriptedCalls]));
 }
@@ -1357,6 +1351,69 @@ interface DraftFields {
   readonly values: MarkingValues;
 }
 
+// A slot `harness` prints that has no value on this host, refused before the mark: the harness's own spelling
+// would freeze in its place. The notes are the plug-in's rules', a reader of its own replacing the shared note.
+function refuseUnvalued(
+  harness: string,
+  values: SlotValues,
+  render: SlotRenderer,
+  rules: SlotRules,
+): void {
+  const unvalued = unvaluedPrintedSlots(values, render);
+  if (unvalued.length === 0) return;
+
+  const notes = unvalued.map((name) => rules[name].note).join("; ");
+  throw new Error(
+    `${harness} prints the ${unvalued.join(" and ")} slot, which has no value on this host (${notes}): a profile built now would freeze the harness's own spelling in its place`,
+  );
+}
+
+// A slot `harness` prints whose value no marked field carries a marker for, refused once every field is marked,
+// the turn's body included, where a harness prints its environment: the fenced harness disagrees with this host,
+// as an image without git does.
+function refuseUnmarked(
+  harness: string,
+  fields: MeasuredFields,
+  values: SlotValues,
+  render: SlotRenderer,
+): void {
+  const unmarked = unmarkedPrintedSlots(fields, values, render);
+  if (unmarked.length === 0) return;
+
+  const spelled = unmarked.map((name) => `${name} ${values[name]}`).join(", ");
+  throw new Error(
+    `${harness} printed none of ${spelled} where it prints the slot: the fenced harness disagrees with this host, as an image without git does`,
+  );
+}
+
+/**
+ * The draft's measured fields marked, the prompt's side under the first call's values and each live body under its
+ * own call's, and held to the slots `harness` prints: refused before the mark where a printed slot has no value on
+ * this host, and after it where no marked field, the turn's body included, carries a printed slot's marker.
+ *
+ * @throws {Error} a printed slot has no value here, or its value stands marked nowhere, named by slot
+ */
+export function markedDraft<T extends MeasuredFields>(
+  harness: string,
+  unmarked: T,
+  live: LiveRequests,
+  values: MarkingValues,
+  render: SlotRenderer,
+  rules: SlotRules,
+): T {
+  refuseUnvalued(harness, values.prompt, render, rules);
+  const marked = markMeasured(unmarked, values.prompt, render);
+  const request: LiveRequests = {
+    turn: markLive(live.turn, values.turn, render, "turn"),
+    compact:
+      live.compact === null ? null : markLive(live.compact, values.compact, render, "compact"),
+  };
+  const fields = { ...marked, request };
+  refuseUnmarked(harness, fields, values.prompt, render);
+
+  return fields;
+}
+
 // The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
 // own turn, so each is marked with the day of the call it came from, and a base suite whose turns straddle midnight
 // keeps every day a slot.
@@ -1374,7 +1431,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],
     wrapping: reading.wrapping,
-    // The turn is marked below under its own call's values, where the day is the call's.
+    // Each live body is marked in markedDraft under its own call's values, where the day is the call's.
     request: { turn: { query: "", headers: {}, body: {} }, compact: null },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
@@ -1391,8 +1448,18 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     turn: valuesOf(lastUser, first.base.suite),
     compact: compaction === undefined ? {} : valuesOf(compaction.turn, compaction.capture.suite),
   };
-  const marked = markMeasured(unmarked, values.prompt, render);
-  const turn = markLive(liveOf(lastUser.first), values.turn, render, "turn");
+  const live: LiveRequests = {
+    turn: liveOf(lastUser.first),
+    compact: compaction === undefined ? null : liveOf(compaction.turn.first),
+  };
+  const marked = markedDraft(
+    input.plugin.name,
+    unmarked,
+    live,
+    values,
+    render,
+    rulesOf(input.plugin),
+  );
   // The second run's prompt and first-turn framing, marked with that run's values, against the first run's marked
   // ones: the prompt's variation must be named, since the prompt is cloned; the framing's is recorded named or not,
   // the first run's framing the profile's marked one where its reading found one, else that reading.
@@ -1412,16 +1479,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     unstable: mergedSpans(promptNamed),
   };
 
-  return {
-    fields: {
-      ...marked,
-      prompt,
-      request: { turn, compact: markedCompaction(compaction, values.compact, render) },
-    },
-    promptNamed,
-    framing,
-    values,
-  };
+  return { fields: { ...marked, prompt }, promptNamed, framing, values };
 }
 
 /**
