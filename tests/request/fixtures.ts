@@ -175,11 +175,12 @@ export function withoutOrigins(request: Request): Request {
 }
 
 /**
- * A thrown refusal naming `kind` and, after it, `path`, the path ended by a character no path has, so a longer path
- * under it (messages[0] for messages) does not pass; with no path, the kind alone.
+ * A thrown refusal naming `kind` and, after it, `path`, the path bounded on both sides by a character no path has,
+ * so a longer path under it (messages[0] for messages) or over it (params.extras.params.max_tokens for
+ * params.max_tokens) does not pass; with no path, the kind alone.
  */
 export function refusing(kind: string, path?: string): RegExp {
-  const named = path === undefined ? "" : `.*${RegExp.escape(path)}(?![\\w[.])`;
+  const named = path === undefined ? "" : `.*(?<![\\w\\].])${RegExp.escape(path)}(?![\\w[.])`;
 
   return new RegExp(`${RegExp.escape(kind)}${named}`);
 }
