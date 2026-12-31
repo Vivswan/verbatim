@@ -19,11 +19,10 @@ import {
   type Edit,
   entriesOf,
   expectRefused,
-  markGone,
+  extensionsOf,
   NS,
   recordOf,
   recordPath,
-  wholeRecord,
   withAction,
   withEntry,
   withHeader,
@@ -107,12 +106,13 @@ function recordCase({ name, owner, change, field, also = [], markAlone = [] }: R
     );
   };
   const step = ownerStep(owner);
-  const whole = "sidechain" in owner ? recordPath(ownerPath(owner)) : wholeRecord(ownerPath(owner));
+  const whole =
+    "sidechain" in owner ? recordPath(ownerPath(owner)) : extensionsOf(ownerPath(owner));
 
   return {
     name,
     edit,
-    refused: [whole, ...also, ...markAlone.map(markGone)],
+    refused: [whole, ...also, ...markAlone.map(extensionsOf)],
     walked: [recordPath(ownerPath(owner)), ...also, ...markAlone.map(injectedPath)],
     within: field === undefined ? [] : [[whole, field]],
     ...(step === undefined ? {} : { same: [0, step] as const }),

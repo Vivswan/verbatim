@@ -80,10 +80,12 @@ export function recordPath(at: string): string {
   return `${at}.extensions["${NS}"].record`;
 }
 
-// A step's or an action's namespace holds its record alone, so a record refused whole takes the extensions with
-// it under the shared fold; a sidechain's namespace holds its harness too, so its record is named as is
-// (recordPath).
-export function wholeRecord(owner: string): string {
+/**
+ * The owner's extensions map, which the shared fold takes whole when the one key under verbatim's namespace there
+ * goes: a step's or an action's record, a part's mark, or a tail. A record named as is, the fold lifting nothing, is
+ * `recordPath`.
+ */
+export function extensionsOf(owner: string): string {
   return `${owner}.extensions`;
 }
 
@@ -191,12 +193,6 @@ function resultRecordUuids(step: Step | undefined): Record<string, unknown> {
       return [[`actions[${index}]`, (entriesOf(record)[0]?.row as JsonObject | undefined)?.uuid]];
     }),
   );
-}
-
-// A text whose mark the row will not give back loses it, the fold lifting the one key to the extensions map.
-// A part's namespace holds its mark alone, so a mark refused takes the extensions with it under the shared fold.
-export function markGone(part: string): string {
-  return `${part}.extensions`;
 }
 
 // The step as given with the fields the rows fill where it names none, taken from the read: a response's end and

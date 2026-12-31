@@ -29,13 +29,13 @@ import {
   expectIds,
   expectOwnRow,
   expectRefused,
+  extensionsOf,
   FIXTURE_VERSION,
   NS,
   recordOf,
   recordPath,
   stepOf,
   tailPath,
-  wholeRecord,
   withAction,
   withArguments,
   withEntry,
@@ -49,11 +49,6 @@ import {
 
 // The result row of step 6's call toolu_001, which a turn's tail may name.
 const RESULT_ROW = "00000000-0000-4000-8000-000000000009";
-
-// A tail the namespace holds alone goes with the map, the fold lifting the one key to the extensions.
-function tailGone(step: number): string {
-  return `steps[${step}].extensions`;
-}
 
 // `step` with `tail` under verbatim's namespace, its record kept or taken away.
 function withTail(step: Step, tail: unknown, record = true): Step {
@@ -123,7 +118,7 @@ const RECORD_RULE_CASES: Case[] = [
           withEntry(recordOf(step), (entry) => ({ ...entry, line: -0 })),
         ),
       ),
-    refused: [wholeRecord("steps[8]")],
+    refused: [extensionsOf("steps[8]")],
     walked: [`steps[8].extensions["${NS}"].record`],
     within: [["steps[8].extensions", "entries[0].line"]],
     same: [0, 8],
@@ -139,7 +134,7 @@ const RECORD_RULE_CASES: Case[] = [
           ),
         ),
       ),
-    refused: [wholeRecord("steps[6].actions[0]")],
+    refused: [extensionsOf("steps[6].actions[0]")],
     walked: [`steps[6].actions[0].extensions["${NS}"].record`],
     same: [0, 6],
   },
@@ -157,7 +152,7 @@ const RECORD_RULE_CASES: Case[] = [
         ),
         end_time: step.start_time,
       })),
-    refused: [wholeRecord("steps[10].actions[0]"), "steps[10].end_time"],
+    refused: [extensionsOf("steps[10].actions[0]"), "steps[10].end_time"],
     walked: [`steps[10].actions[0].extensions["${NS}"].record`, "steps[10].end_time"],
     same: [0, 10],
   },
@@ -214,7 +209,7 @@ const RECORD_RULE_CASES: Case[] = [
     name: "a tail naming its row otherwise than as { row }",
     edit: (document) =>
       withStep(document, 8, (step) => withTail(step, { row: RESULT_ROW, line: 23 }, false)),
-    refused: [tailGone(8)],
+    refused: [extensionsOf("steps[8]")],
     walked: [`steps[8].extensions["${NS}"].tail`],
     within: [["steps[8].extensions", "line"]],
     same: [0, 8],
@@ -226,7 +221,7 @@ const RECORD_RULE_CASES: Case[] = [
       withStep(document, 15, (step) =>
         withTail(step, { row: "00000000-0000-4000-8000-000000000019" }, false),
       ),
-    refused: [tailGone(15)],
+    refused: [extensionsOf("steps[15]")],
     walked: [`steps[15].extensions["${NS}"].tail`],
     same: [0, 15],
   },
@@ -236,7 +231,7 @@ const RECORD_RULE_CASES: Case[] = [
       withStep(document, 8, (step) =>
         withTail(step, { row: "00000000-0000-4000-8000-000000000404" }, false),
       ),
-    refused: [tailGone(8)],
+    refused: [extensionsOf("steps[8]")],
     walked: [`steps[8].extensions["${NS}"].tail`],
     same: [0, 8],
   },
@@ -582,7 +577,7 @@ const CARRIED_CASES: Case[] = [
     name: "an answered call whose output no part of survives, with the end its result row carried",
     edit: withAudioOutput,
     refused: [
-      wholeRecord("steps[11].actions[0]"),
+      extensionsOf("steps[11].actions[0]"),
       "steps[11].actions[0].output",
       "steps[11].actions[0].errored",
       "steps[11].actions[0].end_time",
@@ -608,7 +603,7 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]"),
+      extensionsOf("steps[11].actions[0]"),
       "steps[11].actions[0].output",
       "steps[11].actions[0].errored",
       "steps[11].actions[0].end_time",
@@ -749,7 +744,7 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]"),
+      extensionsOf("steps[11].actions[0]"),
       "steps[11].actions[0].output",
       "steps[11].actions[0].errored",
       "steps[11].actions[0].end_time",
@@ -776,7 +771,7 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]"),
+      extensionsOf("steps[11].actions[0]"),
       "steps[11].actions[0].output",
       "steps[11].actions[0].errored",
       "steps[11].actions[0].end_time",
@@ -796,7 +791,7 @@ const CARRIED_CASES: Case[] = [
     edit: (document) =>
       withStep(document, 11, (step) => withAction(step, 0, (action) => omit(action, ["output"]))),
     refused: [
-      wholeRecord("steps[11].actions[0]"),
+      extensionsOf("steps[11].actions[0]"),
       "steps[11].actions[0].errored",
       "steps[11].actions[0].end_time",
       "steps[11].end_time",
@@ -822,7 +817,7 @@ const CARRIED_CASES: Case[] = [
           ),
         ),
       ),
-    refused: [wholeRecord("steps[11].actions[0]")],
+    refused: [extensionsOf("steps[11].actions[0]")],
     walked: [`steps[11].actions[0].extensions["${NS}"].record`],
     same: [0, 11],
   },
@@ -843,7 +838,7 @@ const CARRIED_CASES: Case[] = [
           ),
         ),
       ),
-    refused: [wholeRecord("steps[11].actions[0]")],
+    refused: [extensionsOf("steps[11].actions[0]")],
     walked: [`steps[11].actions[0].extensions["${NS}"].record`],
     same: [0, 11],
   },
@@ -1011,7 +1006,7 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]"),
+      extensionsOf("steps[11].actions[0]"),
       "steps[11].actions[0].output",
       "steps[11].actions[0].errored",
       "steps[11].actions[0].end_time",
@@ -1316,7 +1311,7 @@ const CARRIED_CASES: Case[] = [
           withRow(recordOf(step), (row) => ({ ...row, extra: 1 })),
         ),
       ),
-    refused: [wholeRecord("steps[4]")],
+    refused: [extensionsOf("steps[4]")],
     walked: [`steps[4].extensions["${NS}"].record`],
     back: (_reduced, back) => {
       const step = stepOf(back, [0, 4]);
@@ -1372,7 +1367,7 @@ const CARRIED_CASES: Case[] = [
           part.type === "action" ? { ...part, action_id: "toolu_B" } : part,
         ),
       })),
-    refused: [wholeRecord("steps[6].actions[0]")],
+    refused: [extensionsOf("steps[6].actions[0]")],
     walked: [`steps[6].actions[0].extensions["${NS}"].record`],
     same: [0, 6],
   },
@@ -1424,7 +1419,7 @@ const CARRIED_CASES: Case[] = [
           })),
         );
       }),
-    refused: [wholeRecord("steps[14]")],
+    refused: [extensionsOf("steps[14]")],
     walked: [`steps[14].extensions["${NS}"].record`],
     same: [0, 14],
   },
@@ -1438,7 +1433,7 @@ const CARRIED_CASES: Case[] = [
         content: [{ type: "text", text: "x" }],
         compaction: { summary: "x" },
       })),
-    refused: ["steps[3].compaction", wholeRecord("steps[3]")],
+    refused: ["steps[3].compaction", extensionsOf("steps[3]")],
     walked: ["steps[3].compaction", `steps[3].extensions["${NS}"].record`],
     same: [0, 3],
   },

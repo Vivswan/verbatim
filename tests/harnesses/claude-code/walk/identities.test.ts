@@ -36,13 +36,12 @@ import {
   entriesOf,
   expectIds,
   expectRefused,
+  extensionsOf,
   fixture,
-  markGone,
   NS,
   recordOf,
   recordPath,
   stepOf,
-  wholeRecord,
   withAction,
   withHeader,
   withRecord,
@@ -170,7 +169,7 @@ const IDENTITY_CASES: Case[] = [
         ...main,
         steps: [...main.steps, main.steps[15] as Step],
       })),
-    refused: [wholeRecord("steps[18]")],
+    refused: [extensionsOf("steps[18]")],
     walked: [`steps[18].extensions["${NS}"].record`],
     same: [0, 18],
   },
@@ -189,7 +188,7 @@ const IDENTITY_CASES: Case[] = [
         }),
         true,
       ),
-    refused: [wholeRecord("trajectories[2]")],
+    refused: [extensionsOf("trajectories[2]")],
     walked: [`trajectories[2].extensions["${NS}"].record`],
     back: expectThreeTrajectories,
   },
@@ -270,7 +269,7 @@ const IDENTITY_CASES: Case[] = [
           freshSidechain(document, THIRD_ID),
         ],
       ),
-    refused: [recordPath("trajectories[1]"), wholeRecord("trajectories[2]")],
+    refused: [recordPath("trajectories[1]"), extensionsOf("trajectories[2]")],
     walked: [
       `trajectories[1].extensions["${NS}"].record`,
       `trajectories[2].extensions["${NS}"].record`,
@@ -324,7 +323,7 @@ const IDENTITY_CASES: Case[] = [
       withTrajectories(document, [
         recordedSidechain(document, SECOND_ID, `agent-${AGENT_ID}.jsonl.record`),
       ]),
-    refused: [wholeRecord("trajectories[2]")],
+    refused: [extensionsOf("trajectories[2]")],
     walked: [`trajectories[2].extensions["${NS}"].record`],
     back: expectIds([SESSION_ID, AGENT_ID, SECOND_ID]),
   },
@@ -484,7 +483,7 @@ const IDENTITY_CASES: Case[] = [
           recordedSidechain(document, "a/b", `agent-${SECOND_ID}.jsonl`),
         ],
       ),
-    refused: [recordPath("trajectories[1]"), wholeRecord("trajectories[3]")],
+    refused: [recordPath("trajectories[1]"), extensionsOf("trajectories[3]")],
     walked: [
       `trajectories[1].extensions["${NS}"].record`,
       `trajectories[3].extensions["${NS}"].record`,
@@ -549,7 +548,7 @@ const IDENTITY_CASES: Case[] = [
           ),
         1,
       ),
-    refused: [wholeRecord("trajectories[1].steps[3].actions[0]")],
+    refused: [extensionsOf("trajectories[1].steps[3].actions[0]")],
     walked: [`trajectories[1].steps[3].actions[0].extensions["${NS}"].record`],
     same: [1, 3],
   },
@@ -560,9 +559,9 @@ const IDENTITY_CASES: Case[] = [
       ...[0, 1, 2, 3, 4].map((step) => `trajectories[2].steps[${step}]`),
       ...[0, 1].map((call) => `trajectories[2].steps[3].actions[${call}]`),
     ]
-      .map((at) => wholeRecord(at))
+      .map((at) => extensionsOf(at))
       // The attachment step's record gone, it writes as the meta row, which gives its mark back as meta.
-      .concat(markGone("trajectories[2].steps[1].content[0]")),
+      .concat(extensionsOf("trajectories[2].steps[1].content[0]")),
     walked: [
       `trajectories[2].steps[0].extensions["${NS}"].record`,
       `trajectories[2].steps[1].content[0].extensions["${NS}"].injected`,
@@ -606,8 +605,8 @@ const IDENTITY_CASES: Case[] = [
         };
       }),
     refused: [
-      wholeRecord("steps[18]"),
-      wholeRecord("steps[18].actions[0]"),
+      extensionsOf("steps[18]"),
+      extensionsOf("steps[18].actions[0]"),
       "steps[18].metrics.response_id",
     ],
     walked: [
@@ -773,7 +772,7 @@ test("two recorded sidechains naming one transcript file that is not well formed
         recordedSidechain(document, "x\ufffd", file),
         recordedSidechain(document, "b\ud800", file),
       ]),
-    refused: [wholeRecord("trajectories[2]"), "trajectories[3]"],
+    refused: [extensionsOf("trajectories[2]"), "trajectories[3]"],
     walked: [`trajectories[2].extensions["${NS}"].record`, "trajectories[3]"],
     within: [["trajectories[2].extensions", "file"]],
     back: expectIds([SESSION_ID, AGENT_ID, "x\ufffd"]),

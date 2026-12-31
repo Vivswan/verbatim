@@ -30,7 +30,7 @@ export const PATH_PATTERN = new RegExp(
 );
 
 // A key an identifier spells, which the grammar writes bare; any other is quoted.
-const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const IDENTIFIER = new RegExp(`^${NAME}$`);
 
 /** The document's own key for its header record. */
 export const META = "meta";
