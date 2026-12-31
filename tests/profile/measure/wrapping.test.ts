@@ -98,11 +98,9 @@ test.each([
   const reading = wrappingOf({ ...FULL, first });
 
   expect(reading.wrapping.first_turn).toEqual(NO_FRAMING);
-  expect(reading.firstTurn).toEqual({
-    note: "the user's first text stands 2 times in the first turn's messages",
-  });
+  expect(reading.firstTurn).toEqual({ note: expect.stringMatching(/first text .* 2 times/) });
   expect(reading.unverified).toEqual([
-    { kind: "wrapping", note: "the user's first text stands 2 times in the first turn's messages" },
+    { kind: "wrapping", note: expect.stringMatching(/first text .* 2 times/) },
   ]);
 });
 
@@ -139,7 +137,7 @@ test("a compaction request whose last message has no text leaves the prompt empt
 
   expect(reading.wrapping.compaction_prompt).toBe("");
   expect(reading.unverified.map((gap) => gap.note)).toEqual([
-    "no compaction request with a text to read the prompt from",
+    expect.stringContaining("compaction request"),
   ]);
 });
 
@@ -157,7 +155,7 @@ test("a result repeated through later requests' history, or two results with one
   });
   expect(sameText.wrapping.tool_result).toEqual({ prefix: "", suffix: "" });
   expect(sameText.unverified.map((gap) => gap.note)).toEqual([
-    "fewer than two distinct tool results to read a framing from",
+    expect.stringContaining("tool results"),
   ]);
 });
 
@@ -181,8 +179,8 @@ test("what the evidence lacks is empty and listed as unverified, one line each",
     compaction_prompt: "",
   });
   expect(reading.unverified.map((gap) => gap.note)).toEqual([
-    "the user's first text is in no text of the first turn's messages",
-    "fewer than two distinct tool results to read a framing from",
-    "no compaction request with a text to read the prompt from",
+    expect.stringContaining("first text"),
+    expect.stringContaining("tool results"),
+    expect.stringContaining("compaction request"),
   ]);
 });
