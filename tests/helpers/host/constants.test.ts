@@ -38,20 +38,11 @@ interface Loaded {
   readonly caps: Record<"host" | "profile" | "scripts", Record<string, number>>;
 }
 
-/** This process's environment with the variable at `value`, or unset for undefined. */
-function envWith(value: string | undefined): Record<string, string | undefined> {
-  const env = { ...process.env };
-  delete env[SCALE_VARIABLE];
-  if (value !== undefined) env[SCALE_VARIABLE] = value;
-
-  return env;
-}
-
 /** A child bun that loads both cap modules with the variable at `value`. */
 function loadCaps(value: string | undefined): Collected {
   return runCollectedSync([process.execPath, "-e", PRINT], {
     cwd: import.meta.dir,
-    env: envWith(value),
+    env: { ...process.env, [SCALE_VARIABLE]: value },
   });
 }
 
@@ -70,7 +61,7 @@ function caplessRun(value: string): Collected {
 
   return runCollectedSync([process.execPath, "test", "--preload", PRELOAD, "./capless.test.ts"], {
     cwd: scratch.path,
-    env: envWith(value),
+    env: { ...process.env, [SCALE_VARIABLE]: value },
   });
 }
 

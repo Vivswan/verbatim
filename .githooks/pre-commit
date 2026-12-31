@@ -6,3 +6,14 @@ bun run lint
 bun run typecheck
 bun run knip
 bun dedupe --check
+# --no-install: an uninstalled clone fails the commit instead of bun fetching the action's packages.
+# GITHUB_STEP_SUMMARY, GITHUB_OUTPUT (GitHub Actions' own) and REPORT_PATH (the action's) are where the check writes, so
+# they are unset, and --no-env-file keeps a dotenv file here from setting them again.
+if [ -n "$REPO_PLATFORM_DIR" ]; then
+  (
+    unset REPORT_PATH GITHUB_STEP_SUMMARY GITHUB_OUTPUT
+    exec bun --no-install --no-env-file "$REPO_PLATFORM_DIR/actions/check-file-size/check-file-size.ts"
+  )
+else
+  echo "pre-commit: file-size check skipped, REPO_PLATFORM_DIR names no repo-platform clone; CI runs it" >&2
+fi
