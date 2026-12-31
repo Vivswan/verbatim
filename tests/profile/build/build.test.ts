@@ -140,7 +140,7 @@ function input(plugin: Harness, model = PROBE_MODEL): BuildInput {
 }
 
 // The one build of the unmodified example, started by the first test that reads it and shared with the rest: the
-// exact profile itself, and the control beside a refused derive and a failed fill.
+// exact profile itself, and the control beside a failed fill and beside a model name the profile does not declare.
 function exactBuild(): Promise<Profile> {
   exactBuilt ??= buildProfile(input(example));
 
@@ -528,26 +528,15 @@ test.concurrent(
   BUILD_CAP,
 );
 
-test.concurrent.each([
-  {
-    case: "a derive that refuses a turn by name is that turn's open gap, one per compact turn derived, and the build runs on",
-    build: () => buildProfile(input(refusingDerive())),
-    exact: false,
-    open: COMPACT_TURNS.map((label) => ({ kind: "derive", note: `${label}: ${DERIVE_REFUSAL}` })),
-  },
-  {
-    case: "the example's own derive builds exact with no gap: the control for the refusal, read off the exact build",
-    build: exactBuild,
-    exact: true,
-    open: [],
-  },
-])(
-  "$case",
-  async ({ build, exact, open }) => {
-    const profile = await build();
+test.concurrent(
+  "a derive that refuses a turn by name is that turn's open gap, one per compact turn derived, and the build runs on",
+  async () => {
+    const profile = await buildProfile(input(refusingDerive()));
 
-    expect(profile.derived_exact).toBe(exact);
-    expect([...profile.gaps.open]).toEqual([...open]);
+    expect(profile.derived_exact).toBe(false);
+    expect([...profile.gaps.open]).toEqual(
+      COMPACT_TURNS.map((label) => ({ kind: "derive", note: `${label}: ${DERIVE_REFUSAL}` })),
+    );
   },
   BUILD_CAP,
 );
