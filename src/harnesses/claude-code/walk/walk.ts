@@ -68,6 +68,7 @@ import {
   resultIdsOf,
   sideRowsOf,
 } from "../store/retained.ts";
+import type { Faults, Walk } from "./identities.ts";
 import {
   checkIdentities,
   FileUuids,
@@ -78,6 +79,7 @@ import {
   refusedOf,
   type StepJudgment,
 } from "./identities.ts";
+import { extrasStand, goneOf, injectedLeft, judgedParts } from "./parts.ts";
 import {
   CARRIED_ANSWER,
   CARRIED_ANSWERS,
@@ -112,20 +114,8 @@ import {
   TRAILING_DUPLICATE,
   UNDERIVED_STEP,
 } from "./reasons.ts";
-import {
-  attachmentRowOf,
-  checkModel,
-  checkStep,
-  extrasStand,
-  type Faults,
-  goneOf,
-  injectedLeft,
-  judgedParts,
-  NAMESPACE_WORDS,
-  retainedOfTrajectory,
-  type Walk,
-  writesNamespace,
-} from "./steps.ts";
+import { attachmentRowOf, NAMESPACE_WORDS, retainedOfTrajectory, writesNamespace } from "./rows.ts";
+import { checkModel, checkStep } from "./steps.ts";
 
 function checkEnvironment(
   out: Out,

@@ -4,6 +4,7 @@
 // step then writes fresh rows, the sidechain under its own id), a sidechain left with no transcript to write whole.
 
 import { munkres } from "munkres";
+import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -35,6 +36,25 @@ import {
 } from "../store/retained.ts";
 
 type Out = UnsupportedField[];
+
+/** Every leaf the shared encoding check names on the document as given, by its path. */
+export type Faults = ReadonlyMap<string, string>;
+
+/**
+ * What one walk carries beside the document: the bytes its media parts name, the encoding's findings, and for
+ * the file under judgment the uuids its rows have taken and the sidechain's id its rows carry (none on the main
+ * trajectory).
+ */
+export interface Walk {
+  readonly blobs: Blobs;
+  readonly faults: Faults;
+  readonly uuids: FileUuids;
+  readonly agentId: string | undefined;
+  /** The plan of each response's results (resultPlan) by the step's path, kept for the header check after the steps. */
+  readonly plans: Map<string, ResultPlan>;
+  /** The records decided gone before the walk, by path, with why (the carried-answers rule, walk.ts): each is refused where the walk first reads it, so every rule after sees it gone. */
+  readonly verdicts: ReadonlyMap<string, string>;
+}
 
 // Why a second response under one id goes by its field.
 const DUPLICATE_RESPONSE =

@@ -1,6 +1,7 @@
 // The words and the tables of the claude-code walk: the reason each rule gives (in the words the refusal carries),
 // the keys each row kind keeps, the payloads a part may carry, and the types the rules share. A leaf of the walk,
-// so the step rules (steps.ts) and the trajectory rules (walk.ts) read one declaration.
+// so the part rules (parts.ts), the row rules (rows.ts), the step rules (steps.ts) and the trajectory rules
+// (walk.ts) read one declaration.
 
 import type { ContentPart } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
