@@ -25,11 +25,11 @@ import { unlimited } from "../../contract/harness.ts";
 import { headerLines, hostPlatform, npmLaunch } from "../../contract/launch.ts";
 import type { Endpoint, Roots } from "../../contract/records.ts";
 import { isDefaultLayout } from "../../contract/records.ts";
-import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder, isChainRow } from "../harness/records.ts";
+import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
 
 import { jsonFileOf } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
-import { lastRowEffort, readRows } from "../store/rows.ts";
+import { firstChainRow, lastRowEffort, readRows } from "../store/rows.ts";
 
 const BINARY_NAME = "claude";
 const PLATFORM_PACKAGE_PREFIX = "@anthropic-ai/claude-code-";
@@ -259,7 +259,8 @@ async function storedEntrypoint(path: string): Promise<string | undefined> {
   if (!(await isFile(path))) return undefined;
 
   for await (const { row } of readRows(path)) {
-    if (isChainRow(row)) return row.entrypoint;
+    const first = firstChainRow([row]);
+    if (first !== undefined) return first.entrypoint;
   }
 
   return undefined;
