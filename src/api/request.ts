@@ -137,7 +137,7 @@ export interface LiveRequestOptions extends RequestInputs {
 /** What a request runs with: derived from the profile, or with `live` captured from the real binary. */
 export type RequestOptions = DerivedRequestOptions | LiveRequestOptions;
 
-/** What a check runs with: the inputs both paths share; the live side keeps its clock, so the derived side takes today. */
+/** What a check runs with: the inputs both paths share; the live side keeps its clock, so the derived side takes the day the live call arrived. */
 export interface RequestCheckOptions extends RequestInputs {
   readonly date?: never;
 }
@@ -222,9 +222,10 @@ interface Live {
   readonly body: string;
 }
 
-/** The live capture: the request, the placement it ran in, and the document as its write left it. */
+/** The live capture: the request, the day its call arrived (the day the harness printed), the placement it ran in, and the document as its write left it. */
 interface Captured {
   readonly live: Live;
+  readonly day: CalendarDay;
   readonly placement: Placement;
   readonly reduced: Reduced;
 }
@@ -561,7 +562,20 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     );
   }
 
-  return { live: { request: first.request, body: first.body }, placement, reduced };
+  // The call's instant in the zone the sandbox handed the harness as TZ (this process's) is the day the harness
+  // printed, read as a build reads its day.
+  return {
+    live: { request: first.request, body: first.body },
+    day: calendarDay(localDate(new Date(first.time))),
+    placement,
+    reduced,
+  };
+}
+
+// The run as a derive beside the capture takes it: under the live call's day, whatever this process's clock read
+// when the run started, so a check or a map that crosses midnight in between compares one day.
+function underDay(run: Prepared, day: CalendarDay): Prepared {
+  return { ...run, settings: { ...run.settings, date: day } };
 }
 
 async function liveRequest(run: Prepared): Promise<RequestResult> {
@@ -658,9 +672,13 @@ function referenceFor(run: Prepared, reduced: Reduced, placement: Placement): Re
 // The real binary's request, and the derived one for the same placement where the plug-in builds it.
 async function liveMapped(run: Prepared): Promise<Mapped> {
   await using stack = new AsyncDisposableStack();
-  const { live, placement, reduced } = await captureLive(run, stack);
+  const { live, day, placement, reduced } = await captureLive(run, stack);
 
-  return { request: live.request, reference: referenceFor(run, reduced, placement), reduced };
+  return {
+    request: live.request,
+    reference: referenceFor(underDay(run, day), reduced, placement),
+    reduced,
+  };
 }
 
 /**
@@ -699,14 +717,15 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   const run = await prepare(options);
 
   await using stack = new AsyncDisposableStack();
-  const { live, placement, reduced } = await captureLive(run, stack);
+  const { live, day, placement, reduced } = await captureLive(run, stack);
+  const checked = underDay(run, day);
   const remainder = await afterDrop(reduced.dropped, async () => {
-    const derived = derive(run, reduced, placement);
+    const derived = derive(checked, reduced, placement);
 
     return compareRequests(
       derived,
       live,
-      fillPrompt(run.profile.prompt, valuesIn(placement, run.settings), rendererOf(run.plugin)),
+      fillPrompt(run.profile.prompt, valuesIn(placement, checked.settings), rendererOf(run.plugin)),
       DIALECTS[run.plugin.dialect],
       { paths: run.profile.unstable_leaves, namer: run.plugin },
       callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),

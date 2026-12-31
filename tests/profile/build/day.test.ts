@@ -2,16 +2,12 @@
 // zone, the one the sandbox hands the harness as TZ, never the build's own clock. One field pass's opencode build
 // under claude-fable-5.1 straddled local midnight and came out inexact at the prompt's date line for that alone.
 import { expect, setSystemTime, test } from "bun:test";
-import { resolve } from "node:path";
-import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
+import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { localDate, processZone } from "../../../src/profile/measure/slots.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
-
-/** The example's script printing a day under its base prompt, run as the dated example's binary. */
-const DAY_SCRIPT = resolve(import.meta.dir, "day_example.ts");
+import { buildInput, datedBinary } from "../../helpers/profile/example.ts";
 
 /** The tail of the dated example's prompt once the finder has made its day the `date` slot. */
 const DATED_PROMPT_END = "\nToday: {date}";
@@ -73,10 +69,6 @@ function farZone(): Bent {
   }
 
   return { plugin: example, restore };
-}
-
-async function datedBinary(): Promise<Binary> {
-  return { path: DAY_SCRIPT, version: (await exampleBinary()).version };
 }
 
 // Each case builds the dated example exact with its day a slot of the prompt and of the stored body: inside one day

@@ -8,6 +8,7 @@ import {
   expect,
   onTestFinished,
   setDefaultTimeout,
+  setSystemTime,
   spyOn,
   test,
   vi,
@@ -45,6 +46,8 @@ import { droppedBefore } from "../../src/harnesses/contract/records.ts";
 import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
 
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
+import { buildProfile } from "../../src/profile/build/build.ts";
+import { localDate } from "../../src/profile/measure/slots.ts";
 import {
   agentStep,
   childTrajectory,
@@ -55,7 +58,7 @@ import {
 } from "../../src/profile/probe/suite/util.ts";
 import { binaryDir, type Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
-import type { Origin, Request } from "../../src/request/records.ts";
+import { type Origin, type Request, systemText } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { messageOf } from "../../src/shared/error.ts";
 import * as temp from "../../src/shared/temp.ts";
@@ -68,8 +71,10 @@ import { tmpdirScope } from "../helpers/host/env.ts";
 import { cacheScope } from "../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import {
+  buildInput,
   builtExample,
   builtProfile,
+  datedBinary,
   EXAMPLE_KEY,
   exampleBinary,
   exampleProfile,
@@ -92,6 +97,31 @@ const OPENCODE: ResolvedHarness = { ...OPENCODE_PROFILE.harness, binary: undefin
 // Most cases plant a profile in a cache of their own or write a session, so the file, its in-memory tests included,
 // runs under the store cap.
 setDefaultTimeout(STORE_CAP);
+
+// The last second of the day before `now`'s in this process's zone, the zone the sandbox hands the harness as TZ.
+function lastSecondOfDayBefore(now: Date): Date {
+  const instant = new Date(now);
+  instant.setDate(instant.getDate() - 1);
+  instant.setHours(23, 59, 59, 0);
+  if (localDate(instant) === localDate(now)) throw new Error("the day before is this day");
+
+  return instant;
+}
+
+// The dated example's line under its prompt, the one leaf of its request a day moves.
+function dayLine(day: string): string {
+  return `\nToday: ${day}`;
+}
+
+// `request` with its prompt's date line moved from the day `from` to the day `to`.
+function withDayLine(request: Request, from: string, to: string): Request {
+  const system = request.system?.map((block) => ({
+    ...block,
+    text: block.text.replace(dayLine(from), dayLine(to)),
+  }));
+
+  return system === undefined ? request : { ...request, system };
+}
 
 // Every compaction count a document holds, in step order.
 function tokenCounts(document: AtifTrajectory): number[] {
@@ -152,6 +182,43 @@ test(
       entries: [],
       report: "",
     });
+  },
+  BUILD_CAP,
+);
+
+// A gate's check that started before midnight UTC and got the harness's call after it read the date line as its one
+// remainder. The case rests on bun's setSystemTime freezing this process's clock alone, so the fence, the dated
+// example and the recorder keep the real day.
+test(
+  "requestCheck compares under the day the live call arrived: started at the last second of the day before, the dated example's check reads no remainder, where that start's day differs from the live day at the prompt's date line alone",
+  async () => {
+    using cache = cacheScope();
+    const dated = await datedBinary();
+    await writeProfile(cache.root, await buildProfile(buildInput(exampleHarness, dated)));
+    const inputs = { harness: { ...example, binary: dated }, atif: fx.atif("fresh"), turn: TURN };
+    const now = new Date();
+    const started = lastSecondOfDayBefore(now);
+    const before = calendarDay(localDate(started));
+    const today = calendarDay(localDate(now));
+    // The control: placed alike, the request derived under the day before is the one derived today once its date
+    // line reads today, so that line is where a day moves and nowhere else.
+    const work = join(fx.work, "day-check");
+    const roots = {
+      home: join(work, "home"),
+      osHome: join(work, "os-home"),
+      workspace: join(work, "workspace"),
+    };
+    await Promise.all(Object.values(roots).map((dir) => mkdir(dir, { recursive: true })));
+    const underStart = await request({ ...inputs, ...roots, date: before });
+    const underLive = await request({ ...inputs, ...roots, date: today });
+    expect(systemText(underStart.request)).toContain(dayLine(before));
+    expect(withDayLine(underStart.request, before, today)).toEqual(underLive.request);
+
+    setSystemTime(started);
+    onTestFinished(() => setSystemTime());
+    const checked = await requestCheck(inputs);
+
+    expect(checked).toMatchObject({ entries: [], report: "" });
   },
   BUILD_CAP,
 );

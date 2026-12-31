@@ -5,7 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { prefetch } from "../../../src/api/index.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
@@ -40,6 +40,9 @@ export interface SuiteFixture extends AsyncDisposable {
   readonly work: string;
   atif(name: string): string;
 }
+
+/** The example's script printing `Today: <day>` under its prompt, the dated example of the build's day test. */
+const DAY_SCRIPT = resolve(import.meta.dir, "..", "..", "profile", "build", "day_example.ts");
 
 /** The fields of a hand-authored profile for `example@1.0.0`: its prompt marks the cwd and the model, which the example's own build never prints there, so a prompt with two slots is filled; a fill-only shape, not the example's measured one. */
 export const EXAMPLE_FIELDS: ProfileFields = {
@@ -122,6 +125,11 @@ export async function exampleBinary(): Promise<Binary> {
   if (found === undefined) throw new Error("the example binary is not installed");
 
   return found;
+}
+
+/** The dated example as a binary: its script at the installed example's version, the one request shape of the tests whose day is a leaf. */
+export async function datedBinary(): Promise<Binary> {
+  return { path: DAY_SCRIPT, version: (await exampleBinary()).version };
 }
 
 /** A build of `plugin` from `binary` under the automatic fence, silent, in this process's environment: what a build test runs. */
