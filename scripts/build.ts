@@ -42,6 +42,10 @@ const TYPES = "types";
 const TYPES_ENTRY = join(TYPES, "api", "index.d.ts");
 const EXPECTED = [...PROGRAM_FILES, LIBRARY_FILE].sort();
 
+// js-yaml 3 requires esprima inside a try, through an aliased `require`, for its `!!js/function` type, which
+// gray-matter's safeLoad schema never reaches; the built program runs without it, so the specifier is no dependency.
+const GUARDED_REQUIRES: ReadonlySet<string> = new Set(["esprima"]);
+
 function fail(...lines: readonly string[]): never {
   for (const line of lines) process.stderr.write(`build: ${line}\n`);
   process.exit(1);
@@ -58,11 +62,11 @@ function requireDirectoryOrAbsent(path: string): void {
 }
 
 /**
- * The specifiers the built bundles at `paths` load at run time, node's builtins left out, sorted: nft's reading of
- * each output's imports and requires, a createRequire binding's among them. The resolver records each specifier and
- * resolves it to nothing, so nothing past the bundles is traced; file references stay unread, since a bundled
- * library's `/proc` read is no dependency. A warning from nft is a reading left incomplete: refused, never an empty
- * list.
+ * The specifiers the built bundles at `paths` load at run time, node's builtins and the guarded requires left out,
+ * sorted: nft's reading of each output's imports and requires, a createRequire binding's among them. The resolver
+ * records each specifier and resolves it to nothing, so nothing past the bundles is traced; file references stay
+ * unread, since a bundled library's `/proc` read is no dependency. A warning from nft is a reading left incomplete:
+ * refused, never an empty list.
  *
  * @throws {Error} nft warned: an output it could not parse or analyze
  */
@@ -72,7 +76,7 @@ export async function externalImports(paths: readonly string[]): Promise<string[
     base: "/",
     analysis: { emitGlobs: false, computeFileReferences: false },
     resolve: async (specifier) => {
-      if (!isBuiltin(specifier)) specifiers.add(specifier);
+      if (!isBuiltin(specifier) && !GUARDED_REQUIRES.has(specifier)) specifiers.add(specifier);
 
       return [];
     },
