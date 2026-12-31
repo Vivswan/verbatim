@@ -491,6 +491,10 @@ export const WEB_SEARCH_KEYS_BY_TYPE: Readonly<
 /**
  * The thread's bookkeeping on a response_item line: its place in the history, who authored it, and for an item
  * a person or the model wrote, the retained record it came from; a block the harness wrote has none.
+ * `harness_authored_configuration` is set on an effort update Codex recorded itself
+ * (`record_reasoning_effort_override`; `is_api_message` replays one with it alone), `tool_audio_budget_applied`
+ * where Codex applied the tool audio budget to an output as it recorded it (`record_item_with_metadata` then
+ * truncates it no further on replay).
  */
 export interface ResponseItemMetadata {
   readonly history_sequence?: number;
@@ -498,8 +502,8 @@ export interface ResponseItemMetadata {
   readonly client_authored?: boolean;
   readonly retained_source?: JsonObject;
   readonly user_input_order?: number;
-  /** Set on an effort update Codex recorded itself (`record_reasoning_effort_override`); `is_api_message` replays one with it alone. */
   readonly harness_authored_configuration?: boolean;
+  readonly tool_audio_budget_applied?: boolean;
 }
 
 /** An event the harness showed its UI, kept in the rollout; `type` names the kind, the rest is the kind's own. */

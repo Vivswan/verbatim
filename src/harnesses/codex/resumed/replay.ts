@@ -82,12 +82,6 @@ const CONTEXTUAL_DEVELOPER_PREFIXES: readonly string[] = [
 /** The markers around the model switch text (`model_switch_instructions.rs`), which the switch module renders and the replay reads a retained one by. */
 export const MODEL_SWITCH_MARKERS = ["<model_switch>", "</model_switch>"] as const;
 
-// The item kinds whose `output` is a tool's result: a string, or a list of content elements.
-const TOOL_OUTPUT_TYPES: ReadonlySet<string> = new Set([
-  "function_call_output",
-  "custom_tool_call_output",
-]);
-
 // The texts a rollback strips from a developer message of the first turn (`ModelSwitchInstructions` and
 // `PersistentModeState`, read by `drop_last_n_user_turns`).
 const REBUILT_DEVELOPER_MARKERS: readonly (readonly [string, string])[] = [
@@ -101,6 +95,11 @@ const PAIR_BY_CALL: Readonly<Record<string, Pair>> = OUTPUT_KIND_BY_CALL;
 const PAIR_BY_OUTPUT: ReadonlyMap<string, CallKind> = new Map(
   Object.values(PAIR_BY_CALL).map((entry) => [entry.kind, entry.pair]),
 );
+
+// The outputs `record_item_with_metadata` truncates (history.rs L911-921): a function call's and a custom tool
+// call's; a tool search's output is no payload.
+const TRUNCATED_PAIRS: ReadonlySet<CallKind> = new Set(["function", "custom"]);
+
 // `InterAgentCommunication` (protocol/src/protocol.rs L971-987) as serde reads it: `AgentPath`'s grammar
 // (protocol/src/agent_path.rs: `/morpheus`, or `/root` with segments of lower-case letters, digits and underscores,
 // none of them `root`), the passthrough's typed fields (`InternalChatMessageMetadataPassthrough`,
@@ -1036,8 +1035,9 @@ function worldOf(replay: readonly ReplayItem[]): JsonObject | undefined {
 // installed whole (`replace_annotated`).
 function recordedOutput(entry: ReplayedItem): ReplayedItem {
   const { item } = entry.item;
+  const pair = PAIR_BY_OUTPUT.get(String(item.type));
   const budgeted = entry.metadata?.tool_audio_budget_applied === true;
-  if (budgeted || !TOOL_OUTPUT_TYPES.has(String(item.type)) || !Array.isArray(item.output)) {
+  if (budgeted || pair === undefined || !TRUNCATED_PAIRS.has(pair) || !Array.isArray(item.output)) {
     return entry;
   }
 
