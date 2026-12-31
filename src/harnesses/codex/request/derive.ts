@@ -420,10 +420,10 @@ function profileWorld(profile: Profile): JsonObject {
 
 // The deferred tool namespaces block (`tools.rs`), rendered by the port on every turn: at a first one it must be
 // the block the profile's live body carries, or the port does not hold for this profile.
-function toolsDelta(stored: JsonObject | undefined, profile: Profile): Block | undefined {
+function toolsDelta(stored: JsonObject | undefined, profiles: FilledProfile): Block | undefined {
   const known = stringMap(stored?.tools);
-  const text = namespacesListing(known, stringMap(profileWorld(profile).tools) ?? {});
-  if (known === undefined && text !== findExemplarBlock(profile, "tools")) {
+  const text = namespacesListing(known, stringMap(profileWorld(profiles.filled).tools) ?? {});
+  if (known === undefined && text !== findExemplarBlock(profiles, "tools")) {
     throw new Error(
       "the deferred namespaces listing the derivation renders from the profile's world differs from the block its live body carries, so the port of Codex's listing does not hold for this profile; use --live",
     );
@@ -561,7 +561,7 @@ function deltaBlocks(
       : [
           {
             kind: "permissions_instructions" as const,
-            text: exemplarBlock(profile, "permissions_instructions"),
+            text: exemplarBlock(profiles, "permissions_instructions"),
           },
         ]),
   ];
@@ -572,7 +572,7 @@ function deltaBlocks(
     configured.rootMarkers,
   );
   const environment = configured.environment
-    ? environmentDelta(configured, stored, exemplarBlock(profile, "environment_context"))
+    ? environmentDelta(configured, stored, exemplarBlock(profiles, "environment_context"))
     : undefined;
 
   return {
@@ -580,7 +580,7 @@ function deltaBlocks(
     agents,
     environment:
       environment === undefined ? undefined : { kind: "environment_context", text: environment },
-    tools: toolsDelta(stored, profile),
+    tools: toolsDelta(stored, profiles),
     // A window opened anew renders the full context, every section absent, so no notice (`render_full`).
     selectedSkills: opened
       ? undefined

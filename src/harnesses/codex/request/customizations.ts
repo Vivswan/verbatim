@@ -93,14 +93,15 @@ function inputItems(profile: Profile): JsonValue[] {
 }
 
 // The live request carries the block of each kind the probe's first turn injected; it is the exemplar of the
-// block's prose and layout. Found in the filled input, where every literal the probe printed (an item's type, the
-// block's opening) stands as printed.
+// block's prose and layout. Found in the marked input, where every literal the probe printed (an item's type, the
+// block's opening) stands as printed: the build marks a name slot at its declared sites alone, and a path is the
+// sandbox's own.
 function findExemplarPlace(
-  filled: Profile,
+  marked: Profile,
   kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
 ): InputPlace | undefined {
   const opening = injectedOpening(kind);
-  for (const [item, entry] of inputItems(filled).entries()) {
+  for (const [item, entry] of inputItems(marked).entries()) {
     if (!isJsonObject(entry) || entry.type !== "message" || !Array.isArray(entry.content)) continue;
     const part = entry.content.findIndex(
       (candidate) =>
@@ -115,14 +116,13 @@ function findExemplarPlace(
 }
 
 function exemplarPlace(
-  filled: Profile,
+  profiles: FilledProfile,
   kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
 ): InputPlace {
-  const place = findExemplarPlace(filled, kind);
+  const place = findExemplarPlace(profiles.marked, kind);
   if (place === undefined) {
-    throw new Error(
-      `the profile of ${filled.harness.name}@${filled.harness.version} holds no ${kind} block to derive from`,
-    );
+    const { name, version } = profiles.marked.harness;
+    throw new Error(`the profile of ${name}@${version} holds no ${kind} block to derive from`);
   }
 
   return place;
@@ -130,12 +130,12 @@ function exemplarPlace(
 
 /** The filled block of `kind` where the live body carries one, nothing otherwise. */
 export function findExemplarBlock(
-  filled: Profile,
+  profiles: FilledProfile,
   kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
 ): string | undefined {
-  const place = findExemplarPlace(filled, kind);
+  const place = findExemplarPlace(profiles.marked, kind);
 
-  return place === undefined ? undefined : inputText(filled, place);
+  return place === undefined ? undefined : inputText(profiles.filled, place);
 }
 
 function inputText(profile: Profile, place: InputPlace): string {
@@ -151,21 +151,20 @@ function inputText(profile: Profile, place: InputPlace): string {
   return part.text;
 }
 
-/** The filled block of `kind`, read as the request sends it. */
+/** The filled block of `kind`, read as the request sends it: the fill rewrites each string in place, so the marked input's place is the filled input's. */
 export function exemplarBlock(
-  filled: Profile,
+  profiles: FilledProfile,
   kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
 ): string {
-  return inputText(filled, exemplarPlace(filled, kind));
+  return inputText(profiles.filled, exemplarPlace(profiles, kind));
 }
 
-// The marked block of `kind`, at the coordinates the filled input gives it: where no path value spells a line or a
-// tag the block is cut at.
+// The marked block of `kind`, where a derive cuts lines and tags, since no path value can spell one there.
 function markedExemplar(
   profiles: FilledProfile,
   kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
 ): string {
-  return inputText(profiles.marked, exemplarPlace(profiles.filled, kind));
+  return inputText(profiles.marked, exemplarPlace(profiles, kind));
 }
 
 /** What bounds the skills listing beside the files: Codex's token budget for it, and the project's trust. */
@@ -195,8 +194,8 @@ export function skillsBlock(
   render: SlotRenderer,
   bounds: ListingBounds,
 ): string {
-  // The exemplar's lines are cut marked, where no root path spells a line break, and each read filled, where a
-  // marker no longer stands for an alias or a name the model string met.
+  // The exemplar's lines are cut marked, where no root path spells a line break, and each read filled, so a path
+  // marker in a line spells its value.
   const lines = markedExemplar(profiles, "skills_instructions")
     .split("\n")
     .map((line) => fillText(line, slots, render));

@@ -496,9 +496,9 @@ test("a workspace spelling a skills entry line adds no skill, a home spelling a 
   expect(block).not.toContain("- fake:");
 });
 
-// The build marks every spelling of a slot's value, so a model string equal to the system skill's name leaves
-// `- {model}:` on the exemplar's entry; the lines are read filled, so a home Codex has not run in still lists the
-// skill. The control is the same derivation under a model string that overlaps nothing.
+// The lines of the marked block are read filled, so a marker standing in the system skill's entry spells its value
+// and a home Codex has not run in still lists the skill. The marker is planted (the build marks a model at its
+// declared sites alone); the control is the same derivation under a model string that overlaps nothing.
 test("a model string equal to the system skill's name lists the skill as the plain model string does", () => {
   const control = "codex-control-1";
   const planted = JSON.parse(
