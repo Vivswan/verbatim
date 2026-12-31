@@ -1,15 +1,20 @@
 // The two reminders that quote files, the project's CLAUDE.md and the auto-memory file, in the harness's own
-// wording, and what a resume announces of a placement that changed since the session's rows were written: the
-// environment update, the date line, and the instruction files re-read, measured in the fence at 2.1.353 (GAPS
-// `resume-announcements`); a drift in the rendered request here is exactly the diff `request --check` prints.
+// wording; the paths a placement is read at (the config directory for the skills and the memory file, the user
+// home's .claude.json for the device id, the project root's slug for the memory directory, the live layout's
+// copy of each); the git status of the tree as the harness renders it; and what a resume announces of a placement
+// that changed since the session's rows were written: the environment update, the date line, and the instruction
+// files re-read, measured in the fence at 2.1.353 (GAPS `resume-announcements`); a drift in the rendered request
+// here is exactly the diff `request --check` prints.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { projectPathToHash } from "cc-session-io";
 import { omit } from "es-toolkit";
+import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   COMPACT_BOUNDARY,
+  type Row,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
@@ -22,32 +27,53 @@ import { deriveRequest } from "../../../../src/harnesses/claude-code/request/der
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import type {
   Placement,
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
-import { fillSpliced } from "../../../../src/profile/measure/slots.ts";
+import {
+  fillSlots,
+  fillSpliced,
+  findSlots,
+  localDate,
+  rendererOf,
+} from "../../../../src/profile/measure/slots.ts";
+import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Request } from "../../../../src/request/records.ts";
-import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import type { Message, Request } from "../../../../src/request/records.ts";
+import { makeHome } from "../../../../src/sandbox/process/home.ts";
+import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
+import { runCollectedSync } from "../../../../src/sandbox/process/util.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { tempRoot } from "../../../../src/shared/temp.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
+import { scratchRepositories } from "../../../helpers/host/git.ts";
 import {
+  answeredForeign,
+  COMPACTION_PROMPT_BARE,
   chained,
+  conversation,
   derive,
   FULL_SESSION,
   FULL_SLOTS,
   FULL_TREE,
   fixtureValues,
   foreignDocument,
+  fullHomeWith,
   LISTING_ATTACHMENTS,
   placementsUnder,
   profile,
   rowsOf,
   SESSION_ID,
+  suiteDocument,
   texts,
-  UNFINISHED_AGENT_NOTIFICATION,
+  UNFINISHED,
   WORKSPACE,
+  withRows,
+  withRowsBeforeCompaction,
   withScratch,
   wrapped,
 } from "../harness/fixtures.ts";
@@ -57,8 +83,6 @@ import {
 const SESSION_MODEL = "example-model";
 const PROBE_MODEL = "probe-model";
 const TURN: Turn = { type: "user", text: "And now?" };
-// The fixture's background agent rides on every resume: its notification, the seam newline on it, right before the text.
-const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
 
 // Where the session is resumed: the recorded workspace, or another, whose files the scratch tree holds.
 const ELSEWHERE = "/home/example/elsewhere";
@@ -1492,3 +1516,767 @@ test("the instruction reminder reads CLAUDE.md under the tree and names it under
     expect(text).not.toContain(tree);
   });
 });
+
+// Measured on 2.1.353 with HOME and CLAUDE_CONFIG_DIR apart: the skills, the memory file, and the config file holding
+// the device id all come from the config directory, and nothing under the user home's `.claude` is read.
+test("a real placement: the skills, the memory reminder, and the device id come from the config directory, and the same files under the user home's .claude are not read", async () => {
+  const foreign = foreignDocument();
+  await withScratch((userHome) => {
+    const home = join(userHome, "cfg");
+    const workspace = join(userHome, "work");
+    const slug = projectPathToHash(workspace);
+    mkdirSync(workspace, { recursive: true });
+    for (const [path, text] of [
+      [join(home, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Mine\n---\n"],
+      [
+        join(userHome, ".claude", "skills", "decoy", "SKILL.md"),
+        "---\nname: decoy\ndescription: Decoy\n---\n",
+      ],
+      [
+        join(home, "projects", slug, "memory", "MEMORY.md"),
+        "# Memory\n\n- from the config directory\n",
+      ],
+      [
+        join(userHome, ".claude", "projects", slug, "memory", "MEMORY.md"),
+        "# Memory\n\n- from the user home\n",
+      ],
+      [join(home, ".claude.json"), JSON.stringify({ userID: "cfg-device" })],
+      [join(userHome, ".claude.json"), JSON.stringify({ userID: "os-device" })],
+    ] as const) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+
+    const request = derive(
+      foreign,
+      { type: "user", text: "Next." },
+      { home, userHome, workspace, tree: workspace },
+      {},
+    );
+    const first = request.messages?.at(-2);
+    const systemTurn = request.messages?.at(-1);
+    const memory = texts(first).find((text) => text.includes("Auto-memory")) ?? "";
+    const listing = texts(systemTurn)[0] ?? "";
+    const rendered = JSON.stringify(anthropic.render(request));
+
+    expect(listing).toContain("- mine: Mine");
+    expect(listing).not.toContain("decoy");
+    expect(memory).toContain(`Contents of ${join(home, "projects", slug, "memory", "MEMORY.md")}`);
+    expect(memory).toContain("from the config directory");
+    expect(memory).not.toContain("from the user home");
+    expect(rendered).toContain("cfg-device");
+    expect(rendered).not.toContain("os-device");
+  });
+});
+
+// The binary reads the memory file under the slug of its cwd's project root (GAPS `project`: the repository's
+// main checkout, whose worktrees and subdirectories share one file; a plain directory is its own root), in the
+// sandbox the root of the sandbox tree, so the entry is read from the caller's root's slug and laid under the
+// sandbox's; laid under the caller's slug it would sit where the binary never looks. The other home paths are the
+// same names in both placements.
+test("the live layout lays the memory file from the slug of the caller's project root under the slug of the sandbox's, and the other home paths at their own", async () => {
+  using scratch = tempRoot("verbatim-derive-");
+  const dir = scratch.path;
+  const { repository } = scratchRepositories(dir);
+  const source = {
+    home: join(dir, "cfg"),
+    userHome: join(dir, "os"),
+    workspace: join(repository, "sub"),
+    tree: join(repository, "sub"),
+  };
+  const sandbox = {
+    home: join(dir, "sandbox", "cfg"),
+    userHome: join(dir, "sandbox", "os"),
+    workspace: join(dir, "sandbox", "work-b"),
+    tree: join(dir, "sandbox", "work-b"),
+  };
+  mkdirSync(sandbox.tree, { recursive: true });
+  for (const [path, text] of [
+    [join(source.home, memoryPath(repository)), "# Memory\n"],
+    [join(source.home, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Mine\n---\n"],
+  ] as const) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  }
+
+  const laid = (await placementLayout(harness, source))(sandbox);
+
+  expect(laid.map((entry) => `${entry.root}:${entry.path}`)).toEqual([
+    "home:skills/mine/SKILL.md",
+    `home:${memoryPath(sandbox.workspace)}`,
+  ]);
+  expect(memoryPath(sandbox.workspace)).not.toBe(memoryPath(repository));
+  expect(memoryPath(repository)).not.toBe(memoryPath(source.workspace));
+});
+
+// A linked worktree's `.git` file points at the main checkout, and the laid copy keeps it, so the sandbox's project
+// root is the main checkout once the workspace stands and the memory file lands under its slug; read before the
+// copy, the empty tree would name the sandbox workspace, where the binary never looks.
+test("the live sandbox lays a linked worktree's memory file under the main checkout's slug, the destination read after the workspace is laid", async () => {
+  using scratch = tempRoot("verbatim-derive-");
+  const { repository, linked } = scratchRepositories(scratch.path);
+  const source = {
+    home: join(scratch.path, "cfg"),
+    userHome: join(scratch.path, "os"),
+    workspace: linked,
+    tree: linked,
+  };
+  mkdirSync(dirname(join(source.home, memoryPath(repository))), { recursive: true });
+  writeFileSync(join(source.home, memoryPath(repository)), "# Memory\n");
+  await using sandbox = await makeHome(
+    layoutOf(harness, source),
+    harness.launch.homeUnder,
+    await placementLayout(harness, source),
+  );
+
+  expect(existsSync(join(sandbox.paths.home, memoryPath(repository)))).toBe(true);
+  expect(existsSync(join(sandbox.paths.home, memoryPath(sandbox.paths.workspace)))).toBe(false);
+});
+
+// The system prompt names the memory directory by the project root's slug after `projects/` (measured: the root's
+// under a repository's subdirectory, the cwd's under none), so the build marks it as the project slot and a request
+// for another placement fills it from that slot, never from the cwd, which the prompt carries as the bare path.
+test("the memory directory in a prompt is marked as the project slot's slug and filled from another placement's project root; the cwd is the bare path", () => {
+  const render = rendererOf(harness);
+  const built = { cwd: "/probe/repo/sub", home: "/probe/home", project: "/probe/repo" };
+  const marked = findSlots(
+    "memory at `/probe/home/projects/-probe-repo/memory/`; cwd /probe/repo/sub",
+    built,
+    render,
+  );
+  const other = { cwd: "/work/tree/deep", home: "/cfg", project: "/work/tree" };
+
+  expect(marked).toEqual({
+    text: "memory at `{home}/projects/{project:slug}/memory/`; cwd {cwd}",
+    slots: ["cwd", "home", "project"],
+  });
+  expect(fillSlots(marked, other, render)).toBe(
+    "memory at `/cfg/projects/-work-tree/memory/`; cwd /work/tree/deep",
+  );
+});
+
+// The binary names its root resolved, so a relative or slash-ended project root has the memory file of its resolved path.
+test("the memory file's path follows the resolved project root: a trailing slash or a relative spelling names the same file", () => {
+  expect(memoryPath("/tmp/example-work/")).toBe(memoryPath("/tmp/example-work"));
+  expect(memoryPath(".")).toBe(memoryPath(process.cwd()));
+  expect(memoryPath(".")).not.toContain("/-/");
+});
+
+// Measured on 2.1.353 in the default layout, the variable unset: the binary keeps `.claude.json` beside the config
+// directory under HOME, where a default install has it, not inside the config directory.
+test("a default install's placement, the config directory at its place under the user home: the device id comes from the user home's .claude.json, and one inside the config directory is not read", async () => {
+  const foreign = foreignDocument();
+  await withScratch((userHome) => {
+    const home = join(userHome, ".claude");
+    const workspace = join(userHome, "work");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(userHome, ".claude.json"), JSON.stringify({ userID: "os-device" }));
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ userID: "cfg-device" }));
+
+    const rendered = JSON.stringify(
+      anthropic.render(
+        derive(
+          foreign,
+          { type: "user", text: "Next." },
+          { home, userHome, workspace, tree: workspace },
+          {},
+        ),
+      ),
+    );
+
+    expect(rendered).toContain("os-device");
+    expect(rendered).not.toContain("cfg-device");
+  });
+});
+
+test("a reminder for a file the placement lacks is left out rather than quoted empty", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const request = derive(
+      foreign,
+      { type: "user", text: "Next." },
+      { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
+      {},
+    );
+    expect(texts(request.messages?.at(-2)).map((text) => text.slice(0, 29))).toEqual([
+      "<system-reminder>\nAttribution",
+      "Next.",
+    ]);
+  });
+});
+
+const GIT_STATUS_OPENING = [
+  "<system-reminder>",
+  "As you answer the user's questions, you can use the following context:",
+  "# gitStatus",
+].join("\n");
+const GIT_STATUS_CLOSING =
+  "\n\nClaude Code attached this context automatically; it isn't part of the user's message. It describes the user's own account and workspace, so they don't need it reported back.\n</system-reminder>";
+const GIT_STATUS_NOTE =
+  "Note that this status is a snapshot in time, and will not update during the conversation.";
+
+// A repository is built by git itself, a dozen spawns before the derive's own, which bun's default cap does not
+// cover on a loaded machine.
+const REPOSITORY_CAP = scaled(60_000);
+
+// A hand-made repository, built by git itself under a fixed identity and clock, so its shas are the ones the
+// expectations name; the home is the scratch directory, so nothing of this host's configuration reaches it.
+function git(
+  cwd: string,
+  home: string,
+  args: readonly string[],
+  date = "2026-01-01T10:00:00Z",
+): string {
+  const result = runCollectedSync(["git", ...args], {
+    cwd,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Example User",
+      GIT_AUTHOR_EMAIL: "example-user@example.com",
+      GIT_COMMITTER_NAME: "Example User",
+      GIT_COMMITTER_EMAIL: "example-user@example.com",
+      GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_DATE: date,
+    },
+  });
+  if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+
+  return result.stdout.trim();
+}
+
+// A repository of one commit on main, `74d0105 add notes`, under `scratch/<name>`; the placement for it, its homes
+// the scratch directory's `home` and the scratch directory itself.
+function oneCommitRepository(scratch: string, name = "work"): Placement {
+  const workspace = join(scratch, name);
+  const home = join(scratch, "home");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  git(workspace, scratch, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(workspace, "notes.txt"), "probe notes\n");
+  git(workspace, scratch, ["add", "notes.txt"]);
+  git(workspace, scratch, ["commit", "-q", "-m", "add notes"]);
+
+  return { home, userHome: scratch, workspace, tree: workspace };
+}
+
+// The git status block of a derive of `document` for the next user turn in `placement`: the first text of the
+// opening message, where the reminders stand.
+function statusOf(document: SessionDocument, placement: Placement): string {
+  return (
+    texts(derive(document, { type: "user", text: "Next." }, placement, {}).messages?.at(-2))[0] ??
+    ""
+  );
+}
+
+// The one-commit repository with a second commit, a remote whose HEAD names develop beside a local branch named
+// `origin/develop` (the remote's HEAD still names develop, measured), its user named in its own configuration, a
+// tracked file modified, and an untracked CLAUDE.md; the placement for it.
+function authoredRepository(scratch: string): Placement {
+  const placement = oneCommitRepository(scratch);
+  const workspace = placement.tree;
+  git(workspace, scratch, ["config", "user.name", "Example User"]);
+  writeFileSync(join(workspace, "hello.sh"), "echo hello\n");
+  git(workspace, scratch, ["add", "hello.sh"]);
+  git(workspace, scratch, ["commit", "-q", "-m", "add the greeting"], "2026-01-02T10:00:00Z");
+  // The remote's refs as a fetch would leave them, written directly: nothing is fetched from the named path.
+  git(workspace, scratch, ["remote", "add", "origin", join(scratch, "origin.git")]);
+  git(workspace, scratch, ["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+  git(workspace, scratch, [
+    "symbolic-ref",
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/develop",
+  ]);
+  git(workspace, scratch, ["branch", "origin/develop"]);
+  writeFileSync(join(workspace, "notes.txt"), "probe notes\nmore\n");
+  writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
+
+  return placement;
+}
+
+// The lines are what 2.1.353 printed for repositories authored to show each: the branch `git branch --show-current`
+// names, the remote's default branch with its `origin/` cut, the user the configuration names, the short status,
+// the last five commits as `git log --oneline` prints them.
+test(
+  "a document from elsewhere opened in a repository carries the git status after the files and before the attribution: the branch, the remote's default branch, the user, the short status, and the last commits",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const placement = authoredRepository(scratch);
+      const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
+      const opening = texts(request.messages?.at(-2));
+      expect(opening.map((text) => text.slice(0, 29))).toEqual([
+        "<system-reminder>\nCodebase an",
+        "<system-reminder>\nAs you answ",
+        "<system-reminder>\nAttribution",
+        "Next.",
+      ]);
+      expect(opening[1]).toBe(
+        [
+          GIT_STATUS_OPENING,
+          `This is the git status at the start of the conversation. ${GIT_STATUS_NOTE}`,
+          "",
+          "Current branch: main",
+          "",
+          "Main branch (you will usually use this for PRs): develop",
+          "",
+          "Git user: Example User",
+          "",
+          "Status:",
+          " M notes.txt",
+          "?? CLAUDE.md",
+          "",
+          "Recent commits:",
+          `e3e2b05 add the greeting\n74d0105 add notes${GIT_STATUS_CLOSING}`,
+        ].join("\n"),
+      );
+      expect(opening[1]?.endsWith("\n")).toBe(false);
+      expect(texts(request.messages?.at(-1))[0]).toContain(" - Is a git repository: true");
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// One process from the first step carried the opening's rows with the first person's turn, the git status among them
+// (GAPS `continuous-history`, `git-status`): the history's first turn, composed at a later turn under the continuous
+// history, reads the status the opening read, the same row the resumed opening carries, and the later turn none.
+test(
+  "under the continuous history the history's first turn carries the opening's git status, the row the resumed opening carries, and the later turn carries none",
+  async () => {
+    await withScratch((scratch) => {
+      const placement = oneCommitRepository(scratch);
+      const document = suiteDocument("continuous-git", [userStep("First"), agentStep("Ok")]);
+      const turn = { type: "user", text: "Next." } as const;
+      const resumed = derive(document, turn, placement, {});
+      const continuous = derive(document, turn, placement, {}, "continuous");
+      const statusIn = (messages: readonly Message[]): string[] =>
+        messages
+          .flatMap((message) => texts(message))
+          .filter((text) => text.includes("# gitStatus"));
+
+      const [resumedStatus, ...moreResumed] = statusIn(resumed.messages ?? []);
+      expect(moreResumed).toEqual([]);
+      expect(resumedStatus).toContain("Current branch: main");
+      // The first person's turn is the first message, its reminders among its blocks; the context system turn
+      // follows it, the environment piece reading the repository; the response and the new turn come after.
+      const [first, context, ...later] = continuous.messages ?? [];
+      expect(statusIn(first === undefined ? [] : [first])).toEqual([resumedStatus ?? ""]);
+      expect(texts(context)[0]).toContain(" - Is a git repository: true");
+      expect(statusIn(later)).toEqual([]);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// A detached checkout names `HEAD`, a clean tree `(clean)`, a user no configuration names no line, and no remote
+// `main`; an unborn branch names itself over no commits, and a status past 2,000 characters is cut with the note.
+test(
+  "the git status of a detached, clean, unnamed checkout, and of an unborn branch over 250 untracked files, cut at the measured place",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const placement = oneCommitRepository(scratch, "detached");
+      git(placement.tree, scratch, ["checkout", "-q", "74d0105"]);
+      const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
+      expect(texts(request.messages?.at(-2))[0]).toBe(
+        [
+          GIT_STATUS_OPENING,
+          `This is the git status at the start of the conversation. ${GIT_STATUS_NOTE}`,
+          "",
+          "Current branch: HEAD",
+          "",
+          "Main branch (you will usually use this for PRs): main",
+          "",
+          "Status:",
+          "(clean)",
+          "",
+          "Recent commits:",
+          `74d0105 add notes${GIT_STATUS_CLOSING}`,
+        ].join("\n"),
+      );
+
+      const many = join(scratch, "many");
+      mkdirSync(many, { recursive: true });
+      git(many, scratch, ["init", "-q", "-b", "main"]);
+      for (let index = 1; index <= 250; index += 1) {
+        writeFileSync(join(many, `f${String(index).padStart(3, "0")}.txt`), `${index}\n`);
+      }
+      const wide = derive(
+        foreign,
+        { type: "user", text: "Next." },
+        { home: scratch, userHome: scratch, workspace: many, tree: many },
+        {},
+      );
+      const [status] = texts(wide.messages?.at(-2));
+      expect(status).toContain("\nCurrent branch: main\n");
+      expect(status).toContain("\nStatus:\n?? f001.txt\n?? f002.txt\n");
+      expect(status).toEndWith(
+        [
+          "?? f166.txt",
+          "?? f167.",
+          '... (truncated because it exceeds 2k characters. If you need more information, run "git status" using Bash)',
+          "",
+          `Recent commits:\n${GIT_STATUS_CLOSING}`,
+        ].join("\n"),
+      );
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// The live run lays nothing under its homes but the paths the plug-in lists, so a configuration under either home
+// is read by neither side: the reads switch the global and system configuration off. The broken case is the OS
+// home's alone; a broken configuration under the harness home is the slot rule's reading, another file's.
+test(
+  "a .gitconfig under the user home or the harness home changes nothing derived: no user line, no status setting; a broken one under the user home breaks nothing",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const placement = oneCommitRepository(scratch);
+      writeFileSync(join(placement.tree, "loose.txt"), "loose\n");
+      const expected = [
+        "\nMain branch (you will usually use this for PRs): main",
+        "",
+        "Status:",
+        "?? loose.txt",
+        "",
+        "Recent commits:",
+        "74d0105 add notes\n",
+      ].join("\n");
+      const configured = "[user]\n\tname = Someone Else\n[status]\n\tshowUntrackedFiles = no\n";
+
+      writeFileSync(join(scratch, ".gitconfig"), configured);
+      expect(statusOf(foreign, placement)).toContain(expected);
+      writeFileSync(join(placement.home, ".gitconfig"), configured);
+      expect(statusOf(foreign, placement)).toContain(expected);
+
+      writeFileSync(join(scratch, ".gitconfig"), "[[[\n");
+      expect(statusOf(foreign, placement)).toContain(expected);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// A reading leaves the repository as it found it: git refreshes a stale index entry under `git status` unless the
+// optional lock is declined (a touched tracked file rewrote .git/index without it).
+test(
+  "the derive rewrites no index: a touched tracked file leaves .git/index byte for byte",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch(async (scratch) => {
+      const placement = authoredRepository(scratch);
+      const index = join(placement.tree, ".git", "index");
+      const before = readFileSync(index);
+      const later = new Date(Date.now() + 5_000);
+      utimesSync(join(placement.tree, "hello.sh"), later, later);
+
+      derive(foreign, { type: "user", text: "Next." }, placement, {});
+
+      expect(readFileSync(index).equals(before)).toBe(true);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// The status is read with the repository's own filters off, so a tracked change a clean filter hides shows, with
+// the harness's note beside it; a status git refuses outright, and a configuration with an include, plain or
+// conditional, each render as unavailable before the commits (all measured on 2.1.353).
+test(
+  "a tracked change a clean filter hides shows with the filters off and the harness's note; a status git refuses and a configuration with an include, plain or conditional, read as unavailable before the commits",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const unavailable = "\nStatus:\n(unavailable)\n\nRecent commits:\n74d0105 add notes\n";
+
+      const filtered = oneCommitRepository(scratch, "filtered");
+      git(filtered.tree, scratch, ["config", "filter.hide.clean", "printf 'probe notes\\n'"]);
+      git(filtered.tree, scratch, ["config", "filter.hide.smudge", "cat"]);
+      writeFileSync(join(filtered.tree, ".git", "info", "attributes"), "notes.txt filter=hide\n");
+      // A change of the same length, which this git hides under the filter; whether plain git hides it is left
+      // unasserted, since its size shortcut is version-bound: the pin is the derive's listing with the filter off.
+      writeFileSync(join(filtered.tree, "notes.txt"), "PROBE NOTES\n");
+      expect(statusOf(foreign, filtered)).toContain(
+        [
+          "Status:",
+          " M notes.txt",
+          "This status was taken with the repository's own git filters off, so a file it lists may be unchanged.",
+          "",
+          "Recent commits:",
+          "74d0105 add notes\n",
+        ].join("\n"),
+      );
+      // A truncated listing with a tracked change draws the note (measured); git lists tracked entries before
+      // untracked ones, so the cut never hides the only tracked entry and the whole listing is the judge.
+      const cut = oneCommitRepository(scratch, "cut");
+      git(cut.tree, scratch, ["mv", "notes.txt", "zz.txt"]);
+      git(cut.tree, scratch, ["commit", "-q", "-m", "rename"], "2026-01-02T10:00:00Z");
+      git(cut.tree, scratch, ["config", "filter.pass.clean", "cat"]);
+      for (let index = 1; index <= 250; index += 1) {
+        writeFileSync(join(cut.tree, `f${String(index).padStart(3, "0")}.txt`), `${index}\n`);
+      }
+      writeFileSync(join(cut.tree, "zz.txt"), "probe notes\nmore\n");
+      const past = statusOf(foreign, cut);
+      expect(past).toContain("\nStatus:\n M zz.txt\n?? f001.txt\n");
+      expect(past).toContain(
+        [
+          '... (truncated because it exceeds 2k characters. If you need more information, run "git status" using Bash)',
+          "This status was taken with the repository's own git filters off, so a file it lists may be unchanged.",
+          "",
+          "Recent commits:",
+        ].join("\n"),
+      );
+
+      // The control: the same filter over an untracked-only listing draws no note, a branch header above it or not.
+      writeFileSync(join(filtered.tree, "notes.txt"), "probe notes\n");
+      writeFileSync(join(filtered.tree, "loose.txt"), "loose\n");
+      expect(statusOf(foreign, filtered)).toContain(
+        "\nStatus:\n?? loose.txt\n\nRecent commits:\n74d0105 add notes\n",
+      );
+      git(filtered.tree, scratch, ["config", "status.branch", "true"]);
+      expect(statusOf(foreign, filtered)).toContain(
+        "\nStatus:\n## main\n?? loose.txt\n\nRecent commits:\n74d0105 add notes\n",
+      );
+
+      // A filter whose name carries `=`: the harness's own override splits at the first `=` and its status reads
+      // as unavailable (measured), so the name is unavailable here before any override.
+      const named = oneCommitRepository(scratch, "named");
+      git(named.tree, scratch, ["config", "filter.a=b.clean", "printf 'probe notes\\n'"]);
+      writeFileSync(join(named.tree, ".git", "info", "attributes"), "notes.txt filter=a=b\n");
+      writeFileSync(join(named.tree, "notes.txt"), "PROBE NOTES\n");
+      expect(statusOf(foreign, named)).toContain(unavailable);
+
+      const refused = oneCommitRepository(scratch, "refused");
+      git(refused.tree, scratch, ["config", "status.showUntrackedFiles", "bogus"]);
+      expect(statusOf(foreign, refused)).toContain(unavailable);
+
+      const included = oneCommitRepository(scratch, "included");
+      writeFileSync(join(included.tree, ".git", "empty.cfg"), "");
+      git(included.tree, scratch, ["config", "include.path", "./empty.cfg"]);
+      writeFileSync(join(included.tree, "notes.txt"), "probe notes\nmore\n");
+      expect(statusOf(foreign, included)).toContain(unavailable);
+
+      const conditional = oneCommitRepository(scratch, "conditional");
+      git(conditional.tree, scratch, ["config", "includeIf.gitdir:/nowhere/.path", "./none.cfg"]);
+      expect(statusOf(foreign, conditional)).toContain(unavailable);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// Settings the harness neutralizes in its readings (measured on 2.1.353 against repositories configured for each):
+// a dirty submodule worktree is ignored, color is off, the log shows no signature and re-encodes nothing, and the
+// user's name is trimmed, its line gone when empty.
+test(
+  "a dirty submodule reads clean, forced color leaves no escapes, a signature and encoding setting leave the log plain, and the user's name is trimmed or omitted",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      // The submodule as `git submodule add` leaves it: a gitlink in the parent's index and the child's own
+      // checkout under it, laid directly since that command is a shell script wanting more of PATH than a test has.
+      const child = oneCommitRepository(scratch, "child");
+      const parent = oneCommitRepository(scratch, "parent");
+      const childHead = git(child.tree, scratch, ["rev-parse", "HEAD"]);
+      cpSync(child.tree, join(parent.tree, "child"), { recursive: true });
+      git(parent.tree, scratch, [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        `160000,${childHead},child`,
+      ]);
+      git(parent.tree, scratch, ["commit", "-q", "-m", "add child"], "2026-01-02T10:00:00Z");
+      writeFileSync(join(parent.tree, "child", "notes.txt"), "dirty\n");
+      expect(statusOf(foreign, parent)).toContain("\nStatus:\n(clean)\n");
+
+      const colored = oneCommitRepository(scratch, "colored");
+      git(colored.tree, scratch, ["config", "color.ui", "always"]);
+      writeFileSync(join(colored.tree, "notes.txt"), "probe notes\nmore\n");
+      const plain = statusOf(foreign, colored);
+      expect(plain).toContain("\nStatus:\n M notes.txt\n\nRecent commits:\n74d0105 add notes\n");
+      expect(plain).not.toContain("\u001b[");
+
+      const configured = oneCommitRepository(scratch, "configured");
+      git(configured.tree, scratch, ["config", "log.showSignature", "true"]);
+      git(configured.tree, scratch, ["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
+      writeFileSync(join(configured.tree, "b.txt"), "b\n");
+      git(configured.tree, scratch, ["add", "b.txt"]);
+      git(configured.tree, scratch, ["commit", "-q", "-m", "se\u00f1or"], "2026-01-02T10:00:00Z");
+      expect(statusOf(foreign, configured)).toContain(
+        "\nRecent commits:\n4d0c29e se\u00f1or\n74d0105 add notes\n",
+      );
+
+      const padded = oneCommitRepository(scratch, "padded");
+      git(padded.tree, scratch, ["config", "user.name", "  Leading  "]);
+      expect(statusOf(foreign, padded)).toContain("\n\nGit user: Leading\n\nStatus:\n");
+
+      const unnamed = oneCommitRepository(scratch, "unnamed");
+      git(unnamed.tree, scratch, ["config", "user.name", ""]);
+      expect(statusOf(foreign, unnamed)).toContain(
+        "\nMain branch (you will usually use this for PRs): main\n\nStatus:\n",
+      );
+      expect(statusOf(foreign, unnamed)).not.toContain("Git user");
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// The environment line as the full fixture renders it, and as a session in a repository would.
+const NO_REPOSITORY_LINE = " - Is a git repository: false";
+const REPOSITORY_LINE = " - Is a git repository: true";
+
+// The full fixture's home under `home` with its main transcript recording a repository, which the fixture's own
+// workspace is not: the environment row's snapshot and rendered text, the opening blob's text and its hash by the
+// store's rule, and the request index's tail entry for it; the sidechain copied as it is. The session a reopening
+// in a repository continues.
+async function repositorySession(home: string): Promise<SessionDocument> {
+  const rows = await rowsOf<Row>(FULL_SESSION);
+  const inRepository = (text: string): string => text.replace(NO_REPOSITORY_LINE, REPOSITORY_LINE);
+  const hashes = new Map<string, string>();
+  const flipped = rows.map((row): Row => {
+    if (row.type === "attachment" && isJsonObject(row.attachment.snapshot)) {
+      return {
+        ...row,
+        attachment: {
+          ...row.attachment,
+          snapshot: { ...row.attachment.snapshot, isGitRepo: true },
+        },
+        rendered: row.rendered?.map((piece) =>
+          typeof piece.content === "string"
+            ? { ...piece, content: inRepository(piece.content) }
+            : piece,
+        ),
+      };
+    }
+    if (row.type === "api-request-blob") {
+      const { content } = row.message;
+      const message = {
+        ...row.message,
+        content:
+          typeof content === "string"
+            ? inRepository(content)
+            : content.map((block) =>
+                typeof block.text === "string"
+                  ? { ...block, text: inRepository(block.text) }
+                  : block,
+              ),
+      };
+      const hash = messageHash(message);
+      hashes.set(row.hash, hash);
+
+      return { ...row, hash, message };
+    }
+
+    return row;
+  });
+  const retailed = flipped.map(
+    (row): Row =>
+      row.type === "api-request"
+        ? { ...row, tail: row.tail.map((hash) => hashes.get(hash) ?? hash) }
+        : row,
+  );
+
+  return readSession(await fullHomeWith(home, "main", retailed));
+}
+
+// The turn after the harness's own compaction gets the git status again, its first sentence naming the compaction
+// (measured on the after-compaction suite: four characters longer, the rest alike).
+test(
+  "the first turn after the harness's own compaction carries the git status again, worded for the compaction, before the attribution",
+  async () => {
+    await withScratch(async (scratch) => {
+      const placement = { ...authoredRepository(scratch), workspace: WORKSPACE };
+      const document = await repositorySession(placement.home);
+      // The session's environment as its rows record it, the repository among it, so the reopening announces no change.
+      const request = derive(document, { type: "user", text: "And now?" }, placement, {
+        ...FULL_SLOTS,
+        git: "true",
+      });
+      const reopening = texts(request.messages?.[4]);
+      expect(reopening.map((text) => text.slice(0, 29))).toEqual([
+        "<system-reminder>\nCodebase an",
+        "<system-reminder>\nAs you answ",
+        "<system-reminder>\nAttribution",
+        "<local-command-caveat>The com",
+        "<local-command-stdout>Session",
+        "<system-reminder>\n[SYSTEM NOT",
+        "And now?",
+      ]);
+      expect(reopening[1]).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status after the conversation was compacted. ${GIT_STATUS_NOTE}\n\nCurrent branch: main\n`,
+      );
+      // A session_context row since the boundary withdraws the status, one before it does not (GAPS `reopening-rows`).
+      const contextRow = {
+        type: "session_context",
+        context: "# gitStatus\nCurrent branch: main\n",
+      };
+      const statusOf = (document: SessionDocument): string[] =>
+        texts(
+          derive(document, { type: "user", text: "And now?" }, placement, {
+            ...FULL_SLOTS,
+            git: "true",
+          }).messages?.[4],
+        ).filter((text) => text.startsWith(GIT_STATUS_OPENING));
+      expect(statusOf(withRows(document, [contextRow]))).toEqual([]);
+      expect(statusOf(withRowsBeforeCompaction(document, [contextRow]))).toHaveLength(1);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// A compaction on a session the harness opens carries the instruction files and the git status before the prompt
+// (measured on written one-exchange sessions in a repository, the prompt standing alone after the response), the
+// date after it as before.
+test(
+  "a compact turn on a session the harness never opened, in a repository, carries the git status before the prompt and the date after it",
+  async () => {
+    const exchange = suiteDocument("probe-fresh", [userStep("Say hello."), agentStep("Hello.")]);
+    await withScratch((scratch) => {
+      const placement = authoredRepository(scratch);
+      const request = derive(exchange, { type: "compact" }, placement, {});
+      const messages = request.messages ?? [];
+      expect(messages.map((message) => message.role)).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "user",
+      ]);
+      expect(messages[3]).toMatchObject({ extras: { role: "system" } });
+      const [instructions, status, prompt] = texts(messages[2]);
+      expect(texts(messages[2])).toHaveLength(3);
+      expect(instructions).toStartWith("<system-reminder>\nCodebase and user instructions");
+      expect(status).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status at the start of the conversation.`,
+      );
+      expect(status).toEndWith("</system-reminder>\n");
+      expect(prompt).toBe(COMPACTION_PROMPT_BARE);
+      expect(texts(messages[3])).toEqual([`Today's date is ${localDate()}.`]);
+
+      // The prompt joining the last call's results: the instruction files fold into the result, the status stays a
+      // block before the prompt (a fenced compaction of a written session in a repository).
+      const joined = derive(conversation(1), { type: "compact" }, placement, {}).messages ?? [];
+      const results = joined.at(-2);
+      expect(results?.parts.map((part) => part.type)).toEqual(["tool_result", "text", "text"]);
+      const result = results?.parts[0];
+      const folded = result?.type === "tool_result" ? (result.parts ?? []).at(-1) : undefined;
+      expect(folded?.type === "text" ? folded.text : "").toContain(
+        "<system-reminder>\nCodebase and user instructions",
+      );
+      expect(texts(results)[0]).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status at the start of the conversation.`,
+      );
+      expect(texts(results)[1]).toBe(COMPACTION_PROMPT_BARE);
+
+      // A session holding a boundary words the status for the compaction, one the harness never opened too.
+      const compacted =
+        derive(answeredForeign(), { type: "compact" }, placement, {}).messages ?? [];
+      const compactedStatus = texts(compacted.at(-2)).find((text) =>
+        text.startsWith(GIT_STATUS_OPENING),
+      );
+      expect(compactedStatus).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status after the conversation was compacted.`,
+      );
+    });
+  },
+  REPOSITORY_CAP,
+);

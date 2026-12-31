@@ -167,6 +167,10 @@ export const UNFINISHED_AGENT_NOTIFICATION = [
   "</system-reminder>",
 ].join("\n");
 
+// The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
+// turn's text follows: every continuing turn and reopening derived from the fixture below carries this block last.
+export const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
+
 /** The error result the resume answers the last response's unanswered calls with, hand-authored to the fenced captures at 2.1.358 (GAPS `dangling-call`). */
 export const INTERRUPTED_RESULT =
   "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]";
@@ -396,6 +400,20 @@ export const MIXED_STRINGS_SESSION = join(
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
   return { trajectory: parseAtifV2(readFileSync(FOREIGN_ATIF, "utf8")).document, blobs: new Map() };
+}
+
+// The foreign document with a response right after its boundary, since a compaction whose history holds none
+// draws no model call; the steps after the boundary move down one id.
+export function answeredForeign(): SessionDocument {
+  const foreign = foreignDocument();
+  const steps = foreign.trajectory.trajectories[0]?.steps ?? [];
+  const boundary = steps.findIndex((step) => step.compaction !== undefined);
+
+  return withSteps(foreign, [
+    ...steps.slice(0, boundary + 1),
+    agentStep("Noted."),
+    ...steps.slice(boundary + 1),
+  ]);
 }
 
 /** A hand-authored ATIF document whose model created, updated, and deleted tasks, then read a file past the reminder's count. */
@@ -1350,6 +1368,10 @@ export function wireMessagesOf(request: Request): JsonObject[] {
 /** Each wire message's `output_config`, by message, undefined where a message carries none. */
 export function controlsOf(request: Request): (JsonValue | undefined)[] {
   return wireMessagesOf(request).map((message) => message.output_config);
+}
+
+export function wireRoles(request: Request): (JsonValue | undefined)[] {
+  return wireMessagesOf(request).map((message) => message.role);
 }
 
 /** The settings tests' shared placement under `scratch`: the config directory, the workspace, the three settings files the derive reads, and the readers the tests share. */
