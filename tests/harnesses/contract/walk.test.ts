@@ -1565,6 +1565,7 @@ test("judgedRecord reads the record as present says and leaves the holder as str
   ).toEqual({
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} },
   });
+  expect(recordOnly.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record).toEqual({ kind: "row" });
 
   const keyAlone = {
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: undefined } },
@@ -1580,6 +1581,8 @@ test("judgedRecord reads the record as present says and leaves the holder as str
   });
 
   const out: UnsupportedField[] = [];
+  expect(heldRecord(out, bare, at, { ...rule, fault: () => "off shape" }).kind).toBe("absent");
+  expect(out).toEqual([]);
   expect(heldRecord(out, holder, at, { ...rule, fault: () => "off shape" }).kind).toBe("refused");
   expect(out).toEqual([{ path: fieldPath(...at, ...RECORD_KEYS), why: "off shape" }]);
   expect(heldRecord(out, holder, at, { ...rule, fault: () => undefined })).toEqual({
