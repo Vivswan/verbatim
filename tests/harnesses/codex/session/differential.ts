@@ -12,7 +12,7 @@ import type {
   ResponseItem,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
@@ -35,7 +35,7 @@ import {
 } from "../harness/fixtures.ts";
 import { expectedUnsupported } from "./expected.ts";
 
-// The refusals the derivation documents (request.ts); any other error is a defect and propagates.
+// The refusals the derivation documents (derive.ts); any other error is a defect and propagates.
 const KNOWN_REFUSALS = [
   /^base instructions differ/,
   /; what Codex re-sends of a stored world under the switch is unmeasured, so use --live$/,

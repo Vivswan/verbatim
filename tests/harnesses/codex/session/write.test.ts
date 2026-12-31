@@ -29,7 +29,7 @@ import type {
   StepExtension,
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";

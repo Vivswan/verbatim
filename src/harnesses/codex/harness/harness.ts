@@ -3,7 +3,8 @@
 import type { Harness } from "../../contract/records.ts";
 import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
-import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
+import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
+import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";

@@ -1,13 +1,14 @@
 // What the codex request tests share: the fixture roots, the recorded placement, the openai profile, and the
 // readers of a derived request (its input items, their texts, the turn metadata, a passthrough) beside a fresh
-// thread, a laid placement, and the kept rollout's place in a document.
+// thread, a laid placement, and the kept rollout's place in a document, with the skills intro the fixtures
+// share.
 import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { validate, version } from "uuid";
 import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
-import type { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
+import type { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
@@ -33,6 +34,9 @@ export const PLACEMENT = {
 };
 
 export const RECORDED = { date: "2026-03-04" };
+
+export const SKILLS_INTRO =
+  "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
 
 /** The kept rollout record of a document: the path to it under the trajectory, and its context lines. */
 export function keptRollout(document: SessionDocument): {

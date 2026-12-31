@@ -1,6 +1,6 @@
 // The model switch Codex announces on a thread resumed under another model than its turns ran under: the
 // developer block of `model.rs`'s ModelSwitchInstructions, the asked model's base instructions under a fixed
-// preamble, measured on 0.179.0 on sessions the writer wrote, under both routes. request/request.ts places it
+// preamble, measured on 0.179.0 on sessions the writer wrote, under both routes. request/derive.ts places it
 // after the tool catalog's updates and before the blocks, an item of its own behind a context reference and the
 // head of the first context's developer item otherwise; a pre-turn compaction carries none, the turn after it
 // announces. The settings the thread ran under come from the replay (replay.ts, `previous_turn_settings`).
@@ -128,7 +128,7 @@ function checklistItemEnd(lines: readonly string[], index: number): number | und
  * under the default configuration (the `update_plan` tool off, no model catalog): the checklist sections, the
  * two-line progress-visibility note with the blank line after it, and the two list items with their indented
  * continuations. The request copies a model-provenance header in this form (`get_prompt_base_instructions`,
- * session/mod.rs; request.ts), and Codex renders the current model's instructions in it
+ * session/mod.rs; derive.ts), and Codex renders the current model's instructions in it
  * (`render_current_instructions`, world_state.rs), so the live base item carries it already.
  */
 export function withoutUpdatePlanInstructions(instructions: string): string {

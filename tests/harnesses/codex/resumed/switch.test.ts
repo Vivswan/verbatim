@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type { StepExtension } from "../../../../src/harnesses/codex/harness/records.ts";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import type {
   Placement,

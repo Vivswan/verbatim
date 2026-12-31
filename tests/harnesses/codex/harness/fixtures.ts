@@ -107,7 +107,7 @@ export const PLACEMENT = {
 };
 // The derivation's slots are the caller's: the date the fixtures were recorded on, and one model, so the
 // comparison is over what the document gives the request (the trajectory's own model fallback is pinned in
-// request.test.ts).
+// derive.test.ts).
 export const RECORDED = { date: "2026-03-04", model: "example-model" };
 // The harness blocks the differential writes as steps (GAPS `block-by-text`): the AGENTS.md block has two heading
 // forms, bare (the removal notice's) and naming the directory, each followed at once by the INSTRUCTIONS tag, and

@@ -4,12 +4,11 @@
 // ignores); the turn item in the wrong shape (an id on the compaction prompt, none on the user's text); the
 // thread id missing from the cache key or the metadata; a slot the caller fixed overridden; a block Codex injects
 // at the turn missing (every block for a trajectory no Codex session wrote, the block whose state moved for a
-// moved placement or another day), or one injected where the world stands; a skills listing or an AGENTS.md text
-// that does not follow the placement's files the way Codex reads them.
+// moved placement or another day), or one injected where the world stands.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { v5, validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
@@ -27,8 +26,7 @@ import {
   deriveRequest,
   placementPaths,
   slotSite,
-  unstableSpan,
-} from "../../../../src/harnesses/codex/request/request.ts";
+} from "../../../../src/harnesses/codex/request/derive.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
@@ -42,18 +40,14 @@ import {
   markLive,
   rendererOf,
 } from "../../../../src/profile/measure/slots.ts";
-import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { vary } from "../../../helpers/profile/variation.ts";
-import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
   baseStep,
-  FIXTURES,
   inserting,
   keptRecordIndex,
   linesOf,
@@ -67,6 +61,8 @@ import {
   writeRollout,
 } from "../harness/fixtures.ts";
 import {
+  bodyOf,
+  FIXTURES,
   FRESH_THREAD,
   firstText,
   fresh,
@@ -77,6 +73,7 @@ import {
   PLACEMENT,
   PROFILE_LITE,
   RECORDED,
+  SKILLS_INTRO,
   texts,
   withPlacement,
   worldStatePath,
@@ -85,28 +82,36 @@ import {
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 
 const BASE_TEXT = "You are an example coding agent.";
+
 // Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
 // namespace (codex-rs/thread-context-ids); these are that derivation for the fixture's thread and four texts.
 const TEXT_TURN_BASE_ID = "msg_3e29260e-b628-5356-a4ee-973587b44ab1";
+
 const EDITED_BASE_ID = "msg_7e16a954-667f-5f59-beba-1542e86daee9";
+
 const STEPPED_BASE_ID = "msg_9eeb2081-3bfd-5b3c-bb11-5e4c97bc9120";
+
 const LIVE_BASE_ID = "msg_52d62243-51ec-595d-b2f1-85919ae84786";
+
 const LITE_BASE_TEXT = "You are an example lite agent.";
+
 // A legacy window's prefix ids under the fresh thread (`id_by_content` in codex-rs/thread-context-ids): the v5
 // UUID of the tools declaration's JSON, and of the base text, each under the v5 UUID of the thread id in the OID
 // namespace.
 const LEGACY_TOOLS_ID = "at_1e264177-5343-5a7a-a50a-b97f6850452f";
+
 const LEGACY_BASE_ID = "msg_ec00e1ff-5b98-5846-8c25-09ccc0de4bbe";
+
 const TOOLS_BLOCK =
   "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>";
-const SKILLS_INTRO =
-  "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
 
 // The update Codex's selected-environment skills section draws where it has nothing to list (`NO_EXECUTOR_SKILLS_BODY`).
 const SKILLS_UPDATE =
   "<skills_instructions>\n## Skills update\nNo selected-environment skills are currently available.\n</skills_instructions>";
+
 const GREET_LISTING =
   "<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `/home/example/project/.agents/skills`\n### Available skills\n- greet: (file: r0/greet/SKILL.md)\n</skills_instructions>";
+
 const GREET_SKILL = "---\nname: greet\ndescription: Greets the person by name.\n---\nSay hello.\n";
 
 /** A text part the harness put in, marked with its block's kind as the reader marks one. */
@@ -422,7 +427,9 @@ const MIXED_CONTENT = [
   { type: "text", text: "<environment_context>\n</environment_context>" },
   { type: "text", text: "Hello" },
 ] as const;
+
 const MIXED_REPLY: Step = { source: "agent", content: [{ type: "text", text: "Hi." }] };
+
 const MIXED_COMPACTION: Step = { source: "system", compaction: { summary: "They said hello." } };
 
 test.each([
@@ -878,270 +885,6 @@ test("a stored AGENTS.md text gone from the disk is announced first, and a moved
   );
 });
 
-// Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
-// under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
-test("a real placement: the `.agents/skills` root and its skill come from the OS home, not the harness home's decoy; the home's own skills, AGENTS.md, and installation id from the harness home", async () => {
-  await withPlacement(
-    {
-      "os-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
-      "home/.agents/skills/decoy/SKILL.md": "---\nname: decoy\ndescription: Never listed.\n---\n",
-      "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
-      "home/skills/.system/skill-creator/SKILL.md":
-        "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
-      "home/AGENTS.md": "# Home\n\nBe brief.\n",
-      "home/installation_id": "00000000-0000-4000-8000-0000000000bb",
-      "os-home/AGENTS.md": "# Never read\n",
-      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
-    },
-    (placement) => {
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
-      const [, developer, user] = inputOf(request);
-
-      expect(texts(developer)[0]).toBe(
-        [
-          "<skills_instructions>",
-          "## Skills",
-          SKILLS_INTRO,
-          "### Skill roots",
-          `- \`r0\` = \`${placement.home}/skills\``,
-          `- \`r1\` = \`${placement.osHome}/.agents/skills\``,
-          `- \`r2\` = \`${placement.home}/skills/.system\``,
-          `- \`r3\` = \`${placement.workspace}/.agents/skills\``,
-          "### Available skills",
-          "- skill-creator: (file: r2/skill-creator/SKILL.md)",
-          "- greet: (file: r3/greet/SKILL.md)",
-          "- mine: (file: r0/mine/SKILL.md)",
-          "- tide: (file: r1/tide/SKILL.md)",
-          "</skills_instructions>",
-        ].join("\n"),
-      );
-      expect(texts(developer)[0]).not.toContain("decoy");
-      expect(texts(user)[0]).toBe(
-        "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Home\n\nBe brief.\n</INSTRUCTIONS>",
-      );
-      expect(metadataOf(request)).toMatchObject({
-        "x-codex-installation-id": "00000000-0000-4000-8000-0000000000bb",
-      });
-    },
-  );
-});
-
-test("the placement's files decide the listing (roots in Codex's order, entries by rank, a hidden skill left out), the AGENTS.md text (the home's trimmed before the project-doc marker), and the installation id", async () => {
-  await withPlacement(
-    {
-      "home/AGENTS.md": "# Home\n\nBe brief.\n",
-      "home/installation_id": "00000000-0000-4000-8000-0000000000aa",
-      "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
-      "home/skills/.system/skill-creator/SKILL.md":
-        "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
-      "home/skills/.system/review-agent/SKILL.md":
-        "---\nname: review-agent\ndescription: Review a change.\n---\n",
-      "home/skills/.system/review-agent/agents/openai.yaml":
-        "policy:\n  allow_implicit_invocation: false\n",
-      "workspace/AGENTS.md": "# Project\n\nAnswer in one line.\n",
-      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
-      "workspace/.agents/skills/zz-dir/SKILL.md":
-        "---\ndescription:   Named   by  its directory.\n---\n",
-    },
-    (placement) => {
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
-      const [, developer, user] = inputOf(request);
-
-      expect(texts(developer)[0]).toBe(
-        [
-          "<skills_instructions>",
-          "## Skills",
-          SKILLS_INTRO,
-          "### Skill roots",
-          `- \`r0\` = \`${placement.home}/skills\``,
-          `- \`r1\` = \`${placement.home}/skills/.system\``,
-          `- \`r2\` = \`${placement.workspace}/.agents/skills\``,
-          "### Available skills",
-          "- skill-creator: (file: r1/skill-creator/SKILL.md)",
-          "- greet: (file: r2/greet/SKILL.md)",
-          "- zz-dir: (file: r2/zz-dir/SKILL.md)",
-          "- mine: (file: r0/mine/SKILL.md)",
-          "</skills_instructions>",
-        ].join("\n"),
-      );
-      expect(texts(user)[0]).toBe(
-        `# AGENTS.md instructions for ${placement.workspace}\n\n<INSTRUCTIONS>\n# Home\n\nBe brief.\n\n--- project-doc ---\n\n# Project\n\nAnswer in one line.\n\n</INSTRUCTIONS>`,
-      );
-      expect(texts(user)[1]?.startsWith("<environment_context>")).toBe(true);
-      expect(metadataOf(request)).toMatchObject({
-        "x-codex-installation-id": "00000000-0000-4000-8000-0000000000aa",
-        "x-codex-window-id": `${FRESH_THREAD}:0`,
-      });
-      // Every item names what it renders: the base and the two injected items their kinds, each block its own,
-      // the turn item the turn.
-      expect(request.messages?.map((message) => message.origin)).toEqual([
-        { from: "injected", kind: "base_instructions" },
-        { from: "injected", kind: "skills_instructions, permissions_instructions" },
-        { from: "injected", kind: "agents_md, environment_context" },
-        { from: "turn" },
-      ]);
-      expect(
-        request.messages?.[2]?.parts.map((part) =>
-          part.type === "text" ? part.origin : part.type,
-        ),
-      ).toEqual([
-        { from: "injected", kind: "agents_md" },
-        { from: "injected", kind: "environment_context" },
-      ]);
-    },
-  );
-});
-
-test("a SKILL.md is a skill as Codex's parser accepts it and where its walk finds it: no frontmatter or description is no skill, a `: ` scalar is repaired, a long name is refused, the walk reaches the sixth level and skips hidden ones", async () => {
-  await withPlacement(
-    {
-      "workspace/.agents/skills/bare/SKILL.md": "# No frontmatter\n\nJust prose.\n",
-      "workspace/.agents/skills/mute/SKILL.md": "---\nname: mute\n---\n",
-      "workspace/.agents/skills/blank/SKILL.md": "---\nname: blank\ndescription:\n---\n",
-      "workspace/.agents/skills/aws/SKILL.md":
-        "---\nname: aws\ndescription: Build for AWS: ECS # the deploy path\n---\n",
-      "workspace/.agents/skills/long/SKILL.md": `---\nname: ${"n".repeat(65)}\ndescription: Too long a name.\n---\n`,
-      "workspace/.agents/skills/wide/SKILL.md": `---\nname: ${"\u{1F600}".repeat(33)}\ndescription: Sixty-six code units, thirty-three characters.\n---\n`,
-      "workspace/.agents/skills/meta/SKILL.md":
-        "---\nname: meta\ndescription: Listed.\nmetadata:\n  short-description: Short.\n---\n",
-      "workspace/.agents/skills/scalar-meta/SKILL.md":
-        "---\nname: scalar-meta\ndescription: Refused.\nmetadata: invalid\n---\n",
-      "workspace/.agents/skills/null-meta/SKILL.md":
-        "---\nname: null-meta\ndescription: Refused.\nmetadata:\n---\n",
-      "workspace/.agents/skills/bools/SKILL.md":
-        "---\nname: bools\ndescription: true\nmetadata:\n  short-description: 42\n---\n",
-      "workspace/.agents/skills/plain/SKILL.md": "---\nname: plain\ndescription: Listed.\n---\n",
-      // Codex reads a plain scalar's own text where YAML 1.2 would coerce it: 007 stays 007 (not 7) and 0x10 stays
-      // 0x10 (not 16); a quoted scalar is its value.
-      "workspace/.agents/skills/oo7/SKILL.md": "---\nname: 007\ndescription: 1.50\n---\n",
-      "workspace/.agents/skills/hex/SKILL.md": "---\nname: 0x10\ndescription: true\n---\n",
-      "workspace/.agents/skills/quoted/SKILL.md": '---\nname: "007"\ndescription: "yes"\n---\n',
-      // An alias is followed to its anchor; one to no anchor, under any key, fails Codex's deserializer, so the
-      // skill is refused.
-      "workspace/.agents/skills/aliased/SKILL.md":
-        "---\nname: &label aliased\ndescription: *label\n---\n",
-      "workspace/.agents/skills/dangling/SKILL.md":
-        "---\nname: *missing\ndescription: Refused.\n---\n",
-      "workspace/.agents/skills/stray/SKILL.md":
-        "---\nname: stray\ndescription: Refused too.\nextra: *missing\n---\n",
-      // The walk: a SKILL.md at any level to the sixth below the root counts, named by its directory when the
-      // frontmatter names none; the seventh level and a hidden directory are not entered.
-      "workspace/.agents/skills/team/review/SKILL.md": "---\ndescription: Two levels down.\n---\n",
-      "workspace/.agents/skills/a/b/c/d/e/f/SKILL.md": "---\ndescription: Six levels down.\n---\n",
-      "workspace/.agents/skills/a/b/c/d/e/f/g/SKILL.md":
-        "---\ndescription: Seven levels down.\n---\n",
-      "workspace/.agents/skills/.disabled/SKILL.md":
-        "---\nname: disabled\ndescription: Hidden.\n---\n",
-      // Measured against the binary: a malformed interface file hides nothing; a SKILL.md directory is no skill.
-      "workspace/.agents/skills/broken/SKILL.md":
-        "---\nname: broken\ndescription: A malformed interface file.\n---\n",
-      "workspace/.agents/skills/broken/agents/openai.yaml": "policy: [\n",
-      "workspace/.agents/skills/dirskill/SKILL.md/keep": "",
-    },
-    (placement) => {
-      const [, developer] = inputOf(
-        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
-      );
-      const listed = texts(developer)[0]
-        ?.split("\n")
-        .filter((line) => line.startsWith("- ") && line.includes("(file: "));
-
-      // The system root's entry first, then the project root's by name in byte order (the emoji name last), two
-      // of one name by path.
-      expect(listed).toEqual([
-        "- skill-creator: (file: r0/skill-creator/SKILL.md)",
-        "- 007: (file: r1/oo7/SKILL.md)",
-        "- 007: (file: r1/quoted/SKILL.md)",
-        "- 0x10: (file: r1/hex/SKILL.md)",
-        "- aliased: (file: r1/aliased/SKILL.md)",
-        "- aws: (file: r1/aws/SKILL.md)",
-        "- bools: (file: r1/bools/SKILL.md)",
-        "- broken: (file: r1/broken/SKILL.md)",
-        "- f: (file: r1/a/b/c/d/e/f/SKILL.md)",
-        "- meta: (file: r1/meta/SKILL.md)",
-        "- plain: (file: r1/plain/SKILL.md)",
-        "- review: (file: r1/team/review/SKILL.md)",
-        `- ${"\u{1F600}".repeat(33)}: (file: r1/wide/SKILL.md)`,
-      ]);
-    },
-  );
-});
-
-test("a skill reached through a directory symlink is named by its real directory and listed once, under the first root that reaches it; a SKILL.md that is a file symlink is no skill", async () => {
-  await withPlacement(
-    {
-      "shared/deploy/SKILL.md": "---\ndescription: Shared.\n---\n",
-      "shared/apart/SKILL.md": "---\ndescription: Reached by a file symlink alone.\n---\n",
-      "workspace/.agents/skills/own/SKILL.md": "---\nname: own\ndescription: Own.\n---\n",
-    },
-    (placement) => {
-      const shared = join(dirname(placement.home), "shared", "deploy");
-      mkdirSync(join(placement.home, "skills"));
-      symlinkSync(shared, join(placement.home, "skills", "shortcut"));
-      symlinkSync(shared, join(placement.workspace, ".agents", "skills", "twin"));
-      mkdirSync(join(placement.workspace, ".agents", "skills", "filelink"));
-      symlinkSync(
-        join(dirname(shared), "apart", "SKILL.md"),
-        join(placement.workspace, ".agents", "skills", "filelink", "SKILL.md"),
-      );
-      const [, developer] = inputOf(
-        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
-      );
-      const lines = texts(developer)[0]?.split("\n") ?? [];
-
-      expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
-        `- \`r0\` = \`${placement.home}/skills\``,
-        `- \`r1\` = \`${placement.home}/skills/.system\``,
-        `- \`r2\` = \`${placement.workspace}/.agents/skills\``,
-      ]);
-      expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
-        "- skill-creator: (file: r1/skill-creator/SKILL.md)",
-        "- own: (file: r2/own/SKILL.md)",
-        "- deploy: (file: r0/shortcut/SKILL.md)",
-      ]);
-    },
-  );
-});
-
-/** The text between the INSTRUCTIONS tags of a fresh thread's AGENTS.md block at a placement. */
-function instructionsAt(placement: Placement): string {
-  const [, , user] = inputOf(
-    deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
-  );
-  const block = texts(user)[0] ?? "";
-  const open = "<INSTRUCTIONS>\n";
-
-  return block.slice(block.indexOf(open) + open.length, block.lastIndexOf("\n</INSTRUCTIONS>"));
-}
-
-test("the home's AGENTS.override.md is read before its AGENTS.md, a blank override passed over, and the home's text alone heads the block with no directory", async () => {
-  const block = (files: Readonly<Record<string, string>>) =>
-    withPlacement(files, (placement) => {
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
-      const [, , user] = inputOf(request);
-
-      return texts(user)[0];
-    });
-
-  expect(
-    await block({ "home/AGENTS.override.md": "# Over\n", "home/AGENTS.md": "# Plain\n" }),
-  ).toBe("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Over\n</INSTRUCTIONS>");
-  expect(await block({ "home/AGENTS.override.md": " \n", "home/AGENTS.md": "# Plain\n" })).toBe(
-    "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Plain\n</INSTRUCTIONS>",
-  );
-});
-
-test("a project document is the first candidate that is a regular file: a directory named AGENTS.override.md falls through to AGENTS.md, and an override beside a directory named AGENTS.md is read", async () => {
-  await withPlacement(
-    { "workspace/AGENTS.override.md/keep": "", "workspace/AGENTS.md": "# Fallback\n" },
-    (placement) => expect(instructionsAt(placement)).toBe("# Fallback\n"),
-  );
-  await withPlacement(
-    { "workspace/AGENTS.override.md": "# Override\n", "workspace/AGENTS.md/keep": "" },
-    (placement) => expect(instructionsAt(placement)).toBe("# Override\n"),
-  );
-});
-
 test("a trajectory id shaped like a UUID that RFC 9562 does not accept (a variant the library rejects) is hashed to a thread id like any other id, so the derivation and the writer never hand it to the namespace", async () => {
   const document = fresh("11111111-1111-1111-1111-111111111111");
   const request = deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, {});
@@ -1154,35 +897,6 @@ test("a trajectory id shaped like a UUID that RFC 9562 does not accept (a varian
   });
 });
 
-test("the project documents share Codex's 32768-byte budget: a document of that size goes whole, one byte more is cut at the byte (a split character reads as U+FFFD), and a later document is skipped once the first spent it", async () => {
-  await withPlacement({ "workspace/AGENTS.md": "a".repeat(32_768) }, (placement) => {
-    expect(instructionsAt(placement)).toBe("a".repeat(32_768));
-  });
-  await withPlacement({ "workspace/AGENTS.md": `${"a".repeat(32_767)}bc` }, (placement) => {
-    expect(instructionsAt(placement)).toBe(`${"a".repeat(32_767)}b`);
-  });
-  // The cut falls inside a two-byte character: Codex's lossy decode reads the first byte as U+FFFD.
-  await withPlacement({ "workspace/AGENTS.md": `${"a".repeat(32_767)}\u00e9` }, (placement) => {
-    expect(instructionsAt(placement)).toBe(`${"a".repeat(32_767)}\uFFFD`);
-  });
-  await withPlacement(
-    {
-      "workspace/.git/HEAD": "ref: refs/heads/main\n",
-      "workspace/AGENTS.md": "r".repeat(32_768),
-      "workspace/sub/AGENTS.md": "# Sub\n",
-    },
-    (placement) => {
-      const sub = {
-        ...placement,
-        workspace: join(placement.workspace, "sub"),
-        tree: join(placement.tree, "sub"),
-      };
-
-      expect(instructionsAt(sub)).toBe("r".repeat(32_768));
-    },
-  );
-});
-
 test("a trajectory id that is a UUID in upper case is the same thread as its lower-case spelling, in the cache key and the base item's id", () => {
   const derive = (id: string) =>
     deriveRequest(fresh(id), PROFILE, { type: "user", text: "x" }, PLACEMENT, {});
@@ -1193,31 +907,6 @@ test("a trajectory id that is a UUID in upper case is the same thread as its low
     "00000000-0000-4000-8000-0000000000aa",
   );
   expect(inputOf(upper)[0]?.id).toBe(inputOf(lower)[0]?.id);
-});
-
-test("AGENTS.override.md outranks AGENTS.md, and a project root marked by .git adds the documents from the root down to the workspace, no marker before the first", async () => {
-  await withPlacement(
-    {
-      "workspace/.git/HEAD": "ref: refs/heads/main\n",
-      "workspace/AGENTS.override.md": "# Override\n",
-      "workspace/AGENTS.md": "# Shadowed\n",
-      "workspace/sub/AGENTS.md": "# Sub\n",
-    },
-    (placement) => {
-      const sub = {
-        ...placement,
-        workspace: join(placement.workspace, "sub"),
-        tree: join(placement.tree, "sub"),
-      };
-      const [, , user] = inputOf(
-        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, sub, {}),
-      );
-
-      expect(texts(user)[0]).toBe(
-        `# AGENTS.md instructions for ${sub.workspace}\n\n<INSTRUCTIONS>\n# Override\n\n\n# Sub\n\n</INSTRUCTIONS>`,
-      );
-    },
-  );
 });
 
 test("a trajectory id that is no UUID becomes the thread the writer names the file by, and the derivation puts the same thread in the cache key", async () => {
@@ -2882,81 +2571,6 @@ test("a second compaction carries forward what the first retained, and the block
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:2");
 });
 
-// What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole with the prefix Codex
-// spells it under, the v4 sampling request id under its key inside the turn metadata string, and the millisecond
-// start inside that string; a date, a v4 elsewhere or a v5 id, or an ISO clock is nobody's, the control. The prefix is the token's: the word diff keeps `msg_` glued to the id's first
-// segment, the v7 timestamp's top 32 bits, so a derived id minted in another 65.536-second window than the live one
-// differs in that token, and a rule owning the bare id alone could not hold it (a build of 0.179.0 once reported
-// the notes member's injected ids as derived differences for that reason); a prefix that differs, one side
-// bare, or a prefix Codex spells no item under, is nobody's.
-test.each([
-  {
-    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
-    second: "msg_019b5c2e-7c1a-7a2b-9f3e-ffffffffffff",
-    named: { start: 0, end: 40, kind: "minted-id" },
-  },
-  {
-    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
-    second: "msg_019b5c2f-0000-7000-8000-000000000000",
-    named: { start: 0, end: 40, kind: "minted-id" },
-  },
-  {
-    first: '"id":"fco_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f"',
-    second: '"id":"fco_019b5c2f-0000-7000-8000-000000000000"',
-    named: { start: 6, end: 46, kind: "minted-id" },
-  },
-  {
-    first: '"turn_id":"019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f"',
-    second: '"turn_id":"019b5c2f-0000-7000-8000-000000000000"',
-    named: { start: 11, end: 47, kind: "minted-id" },
-  },
-  {
-    first: '"sampling_request_id":"d562d97e-9bd8-4f62-afaf-0d120eb55efb"',
-    second: '"sampling_request_id":"396851ad-1c2e-4b7d-8e9f-0a1b2c3d4e5f"',
-    named: { start: 23, end: 59, kind: "minted-id" },
-  },
-  {
-    first: '{"turn_started_at_unix_ms":1798529927199,"model":"m"}',
-    second: '{"turn_started_at_unix_ms":1798529999999,"model":"m"}',
-    named: { start: 27, end: 40, kind: "turn-start" },
-  },
-  {
-    first: "1798603765.1653333",
-    second: "1798603771.5691824",
-    named: { start: 0, end: 18, kind: "create-time" },
-  },
-])("$first against $second is named $named.kind", ({ first, second, named }) => {
-  expect(unstableSpan(vary(first, second))).toEqual(named);
-});
-
-test.each([
-  { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
-  {
-    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
-    second: "fco_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
-  },
-  {
-    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
-    second: "019b5c2f-0000-7000-8000-000000000000",
-  },
-  {
-    first: "external_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
-    second: "external_019b5c2f-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
-  },
-  {
-    first: "thread 019b5c2e-7c1a-4a2b-9f3e-0a1b2c3d4e5f started",
-    second: "thread 019b5c2e-7c1a-4a2b-9f3e-ffffffffffff started",
-  },
-  {
-    first: "msg_019b5c2e-7c1a-5a2b-9f3e-0a1b2c3d4e5f",
-    second: "msg_019b5c2e-7c1a-5a2b-9f3e-ffffffffffff",
-  },
-  { first: "at 2026-03-04T09:00:07.000Z the run", second: "at 2026-03-04T09:00:12.000Z the run" },
-  { first: "count 1798603765 so far", second: "count 1798603771 so far" },
-])("$first against $second is nobody's", ({ first, second }) => {
-  expect(unstableSpan(vary(first, second))).toBeUndefined();
-});
-
 // Codex XML-escapes the cwd inside `<cwd>` and the workspace roots inside `<root>` (environment.rs,
 // environment_context.rs at the tag) and prints it raw everywhere else, so a path holding one of the five
 // characters reads two ways in one request; the escaped site wins where its tag precedes the value, the raw site
@@ -2980,41 +2594,6 @@ test("the cwd slot has an XML-escaped form under <cwd> and <root> and the raw fo
   // A plain path marks the tagged sites by their form too, so a later fill with a path that needs escaping lands.
   const plain = findSlots("<cwd>/plain/path</cwd> and /plain/path", { cwd: "/plain/path" }, render);
   expect(plain.text).toBe("<cwd>{cwd:xml}</cwd> and {cwd}");
-});
-
-test("GAPS.md's unstable rows for codex are the kinds the rules name", () => {
-  // The grammar names a kind once per rule, the minted id once per prefix; the rows name each kind once.
-  expect([...gapRows("codex", "unstable")].sort()).toEqual([...new Set(unstableSpan.kinds)].sort());
-});
-
-// The repository skill root and the project document are read under the tree and named where the harness has them,
-// at the claim a live run shows the tree at; nothing in the request names the tree's own path.
-test("a repository skill root and the project document are read under the tree and named under the workspace the session claims", async () => {
-  await withPlacement(
-    {
-      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
-      "workspace/AGENTS.md": "# Project\n\nBe brief.\n",
-    },
-    (placement) => {
-      const claimed = { ...placement, workspace: "/home/example/project" };
-
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, claimed, {});
-      const all = JSON.stringify(inputOf(request));
-
-      expect(all).toContain("/home/example/project/.agents/skills");
-      expect(all).toContain("Be brief.");
-      expect(all).not.toContain(placement.tree);
-    },
-  );
-});
-
-// A v7 id's first group is the top 32 bits of its clock, so two ids minted 65,536 ms apart differ there, under the
-// `msg_` the word diff keeps with the group; a build read inexact on such a turn by the clock.
-test("a minted id whose first group moved under its prefix is the grammar's own, the pair trimmed to the id", () => {
-  const first = "item msg_01a2c41f-0000-7000-8000-000000000001 sent";
-  const across = "item msg_01a2c420-0000-7000-8000-000000000002 sent";
-
-  expect(ownedThroughout(first, across, variations(first, across), { unstableSpan })).toBe(true);
 });
 
 // Codex sends a stored reasoning item back with `content: null` when the rollout holds the key as null or not at
@@ -3053,5 +2632,312 @@ test("a stored reasoning item is sent with content null when the rollout holds n
     expect(reasoningSent(document)).toEqual([
       expect.objectContaining({ id: "rs_0001", content: null }),
     ]);
+  });
+});
+
+// The client metadata minted for a turn, through the derive: the `x-codex-turn-metadata` string keeps Codex's own
+// field order and puts a settled effort among the extras in key order, as the flattened BTreeMap serializes them.
+// The profile with the turn's live metadata string set to `live`.
+function metadata(live: Record<string, unknown>): Profile {
+  return {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: { "x-codex-turn-metadata": JSON.stringify(live) },
+        },
+      },
+    },
+  };
+}
+
+// The turn metadata string of the user turn `x` derived from `document` under `home`.
+function serialized(document: SessionDocument, profile: Profile, home: string): string {
+  const body = bodyOf(
+    deriveRequest(document, profile, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED),
+  );
+
+  return String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+}
+
+// Codex writes the effort it resolved into the turn metadata (`x-codex-turn-metadata`): the payload's own fields
+// in their order, then its extra map in key order (`CodexTurnMetadataPayload`), so a settled effort lands in the
+// sorted run where the live metadata carried none, and in place where it did.
+test("a configured effort lands in the turn metadata string: replaced in place, or inserted among the extras in key order", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const live = {
+    turn_id: "t",
+    analytics_enabled: "false",
+    model: "probe-model",
+    workspace_kind: "local",
+  };
+  const tail = (text: string): string => text.slice(text.indexOf('"analytics_enabled"'));
+
+  expect(tail(serialized(document, metadata(live), PLACEMENT.home))).toBe(
+    '"analytics_enabled":"false","model":"example-model","workspace_kind":"local"}',
+  );
+  await withPlacement({ "home/config.toml": 'model_reasoning_effort = "high"\n' }, (laid) => {
+    expect(tail(serialized(document, metadata(live), laid.home))).toBe(
+      '"analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}',
+    );
+    // A live effort sits in the sorted run already, and is replaced in place.
+    const withLow = {
+      turn_id: "t",
+      analytics_enabled: "false",
+      model: "probe-model",
+      reasoning_effort: "low",
+      workspace_kind: "local",
+    };
+    expect(tail(serialized(document, metadata(withLow), laid.home))).toBe(
+      '"analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}',
+    );
+  });
+});
+
+// Codex resumes a thread under the originator its session_meta names (`effective_originator` in
+// `thread_manager.rs`, an empty one read as none by `get_session_originator`), else the process default, which
+// `codex exec` sets to `codex_exec` (`exec/src/lib.rs`) and the profile's live metadata carries; a fresh thread's
+// session_meta is the exemplar's, as the writer lays it. Measured: a rollout naming another originator, resumed
+// under `codex exec`, posted the rollout's, where the derive had posted the live one; the control naming
+// `codex_exec` was exact.
+test("client_metadata.originator is the kept session_meta's where it names one, the exemplar's on a fresh thread, and the live metadata's where neither names one", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const originatorPath = [...keptRollout(document).path, "meta", "payload", "originator"];
+  const originatorOf = (edited: SessionDocument, profile = PROFILE): unknown =>
+    metadataOf(deriveRequest(edited, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED))
+      .originator;
+  // The profile whose live metadata names one originator (the process default of the probe's run) and whose
+  // session_meta exemplar names another, which the writer lays for a fresh thread, so each step of the precedence
+  // is told from the next.
+  const laying = (exemplar: string): Profile => ({
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: {
+            ...(PROFILE.request.turn.body.client_metadata as JsonObject),
+            originator: "example_process",
+          },
+        },
+      },
+    },
+    exemplars: {
+      ...PROFILE.exemplars,
+      session_meta: {
+        ...PROFILE.exemplars.session_meta,
+        payload: {
+          ...(PROFILE.exemplars.session_meta?.payload as JsonObject),
+          originator: exemplar,
+        },
+      },
+    },
+  });
+
+  expect(
+    originatorOf(planted(document, originatorPath, "example_acp_client"), laying("example_laid")),
+  ).toBe("example_acp_client");
+  expect(originatorOf(planted(document, originatorPath, ""), laying("example_laid"))).toBe(
+    "example_process",
+  );
+  expect(originatorOf(fresh(), laying("example_laid"))).toBe("example_laid");
+  expect(originatorOf(fresh(), laying(""))).toBe("example_process");
+});
+
+// Under the built-in provider Codex sends its internal request metadata whatever the base URL
+// (`create_openai_provider` sets `include_internal_metadata`): a v4 `sampling_request_id` minted per request
+// (`SamplingRequest::new`, `hook_runtime/sampling.rs`) and, on a turn's first request, `predecessor_response_ids`
+// as the empty list (`Source::First` in `turn_metadata/sampling_lineage.rs`), both payload fields after
+// `root_turn_id`, before the extras. The custom provider's live string carries neither, so the derive adds neither.
+test("a live sampling_request_id is minted anew as a v4 and the empty predecessor list is kept, in Codex's field order; a string without them gains none", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const liveId = "d562d97e-9bd8-4f62-afaf-0d120eb55efb";
+  const internal = {
+    root_turn_id: "t",
+    sampling_request_id: liveId,
+    predecessor_response_ids: [],
+    thread_source: "cli",
+    analytics_enabled: "false",
+    model: "probe-model",
+    workspace_kind: "local",
+  };
+  await withPlacement({ "home/config.toml": 'model_reasoning_effort = "high"\n' }, (laid) => {
+    const text = serialized(document, metadata(internal), laid.home);
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const minted = String(parsed.sampling_request_id);
+
+    expect(isUuid(minted, 4)).toBe(true);
+    expect(minted).toBe(minted.toLowerCase());
+    expect(minted).not.toBe(liveId);
+    expect(text.slice(text.indexOf('"sampling_request_id"'))).toBe(
+      `"sampling_request_id":"${minted}","predecessor_response_ids":[],"thread_source":"cli","analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}`,
+    );
+    // Two derivations mint two ids.
+    expect(
+      JSON.parse(serialized(document, metadata(internal), laid.home)).sampling_request_id,
+    ).not.toBe(minted);
+  });
+  const custom = { root_turn_id: "t", analytics_enabled: "false", model: "probe-model" };
+
+  expect(Object.keys(JSON.parse(serialized(document, metadata(custom), PLACEMENT.home)))).toEqual([
+    "root_turn_id",
+    "analytics_enabled",
+    "model",
+  ]);
+});
+
+// A compaction's request metadata carries no effort: `compaction_responses_metadata_for_window` applies no execution
+// metadata where `responses_metadata` does for a turn (measured: the recorded compaction request's string ends at
+// `analytics_enabled` and `compaction`, the turn's at `model` and `reasoning_effort`).
+test("a configured effort stays out of a compaction request's turn metadata", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const live = JSON.stringify({
+    turn_id: "t",
+    request_kind: "compaction",
+    analytics_enabled: "false",
+    compaction: { trigger: "auto" },
+  });
+  const compact = PROFILE.request.compact;
+  if (compact === null) throw new Error("the fixture measured no compaction");
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      compact: {
+        ...compact,
+        body: { ...compact.body, client_metadata: { "x-codex-turn-metadata": live } },
+      },
+    },
+  };
+  await withPlacement(
+    { "home/config.toml": 'model_auto_compact_token_limit = 1\nmodel_reasoning_effort = "high"\n' },
+    (laid) => {
+      const body = bodyOf(
+        deriveRequest(
+          document,
+          profile,
+          { type: "compact" },
+          { ...PLACEMENT, home: laid.home },
+          RECORDED,
+        ),
+      );
+      const text = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+
+      expect((body.reasoning as JsonObject).effort).toBe("high");
+      expect(text).not.toContain("reasoning_effort");
+      expect(text.slice(text.indexOf('"analytics_enabled"'))).toBe(
+        '"analytics_enabled":"false","compaction":{"trigger":"auto"}}',
+      );
+    },
+  );
+});
+
+// Measured in the fence on 0.179.0: a `[responses_api_metadata]` entry rode in the `x-codex-turn-metadata` string
+// after `reasoning_effort`, where Codex's `BTreeMap` of extras puts it (`set_responses_api_metadata`,
+// `responses_metadata_template`), so each entry lands among the extras in key order; a key Codex once accepted
+// (`BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS`) loads and is filtered out, the client session header kept
+// (measured under its own name).
+test("responses_api_metadata rides in the turn metadata string among the extras in key order, a once-accepted reserved key filtered out and the client session header kept", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        body: {
+          ...PROFILE.request.turn.body,
+          client_metadata: {
+            "x-codex-turn-metadata": JSON.stringify({
+              turn_id: "t",
+              analytics_enabled: "false",
+              model: "probe-model",
+            }),
+          },
+        },
+      },
+    },
+  };
+  const config = [
+    "[responses_api_metadata]",
+    'team = "example"',
+    'alpha = "first"',
+    'window_number = "7"',
+    'ws_request_header_oai_client_session = "example-session"',
+    'constructor = "own"',
+    'model = "audit"',
+    "",
+  ].join("\n");
+  await withPlacement({ "home/config.toml": config }, (laid) => {
+    const body = bodyOf(
+      deriveRequest(
+        document,
+        profile,
+        { type: "user", text: "x" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      ),
+    );
+    const metadata = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+
+    // The execution metadata writes the model as run over a configured `model`; a key named like a prototype
+    // member is the home's own.
+    expect(metadata.slice(metadata.indexOf('"analytics_enabled"'))).toBe(
+      '"analytics_enabled":"false","alpha":"first","constructor":"own","model":"example-model","team":"example","ws_request_header_oai_client_session":"example-session"}',
+    );
+  });
+});
+
+// A compaction's request metadata takes no execution metadata (`compaction_responses_metadata_for_window` in
+// `session/session.rs`, `ExecutionMetadata::apply_to` in `turn_metadata.rs`), so a configured `model` or
+// `reasoning_effort` entry stands there as given, from the source (an ordinary entry was measured on a compaction);
+// a non-ASCII value is escaped as Codex escapes it (`to_ascii_json_string`: UTF-16 code units).
+test("a configured model and effort entry stand in a compaction request's turn metadata, and a non-ASCII value is escaped", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const live = JSON.stringify({
+    turn_id: "t",
+    request_kind: "compaction",
+    analytics_enabled: "false",
+  });
+  const compactLive = PROFILE.request.compact;
+  if (compactLive === null) throw new Error("the fixture measured no compaction");
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      compact: {
+        ...compactLive,
+        body: { ...compactLive.body, client_metadata: { "x-codex-turn-metadata": live } },
+      },
+    },
+  };
+  const config = [
+    "model_auto_compact_token_limit = 1",
+    "[responses_api_metadata]",
+    'model = "audit"',
+    'reasoning_effort = "high"',
+    'team = "\u00e9t\u00e9"',
+    "",
+  ].join("\n");
+  await withPlacement({ "home/config.toml": config }, (laid) => {
+    const body = bodyOf(
+      deriveRequest(
+        document,
+        profile,
+        { type: "compact" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      ),
+    );
+    const metadata = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+
+    expect(metadata.slice(metadata.indexOf('"analytics_enabled"'))).toBe(
+      '"analytics_enabled":"false","model":"audit","reasoning_effort":"high","team":"\\u00e9t\\u00e9"}',
+    );
   });
 });

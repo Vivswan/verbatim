@@ -8,7 +8,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { apply as applyMergePatch } from "json-merge-patch";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import {
   catalogUpdates,
   declaredHashes,
