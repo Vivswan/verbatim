@@ -7,25 +7,12 @@
 // response, the ceiling, the fit beside the summary prompt, and the kept tail. The body wire.ts compiles is parsed
 // back by the model's dialect into the neutral form, and each message is named by the built message it renders.
 
-import {
-  type BigIntStats,
-  type Dirent,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  type Stats,
-  statSync,
-} from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { SkillFile } from "@opencode/core/config/plugin/skill-file";
-import { SkillScan } from "@opencode/core/config/plugin/skill-scan";
+import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
 import { kept as keptStored, messageToText } from "@opencode/core/session/recent-text";
 import { Permission } from "@opencode/schema/permission";
-import { FSUtil } from "@opencode/util/fs-util";
-import { containsDirectory, sameDirectory } from "@opencode/util/path";
-import { ByteSize, Effect, FileSystem, Layer, Option, PlatformError, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { modelOf, stepIdAt } from "../../../atif/document/model.ts";
 import type { Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -50,18 +37,12 @@ import {
   type Request,
   withOrigins,
 } from "../../../request/records.ts";
-import { runCollectedSync } from "../../../sandbox/process/util.ts";
-import { ancestorDirectories, isMissing, isUnderFile, within } from "../../../shared/fs.ts";
+import { isMissing, isUnderFile } from "../../../shared/fs.ts";
 import { type FieldKey, fieldPath, isJsonObject } from "../../../shared/json.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
-import {
-  claimedPath,
-  type HomePath,
-  type Placement,
-  type SessionDocument,
-  type Turn,
-} from "../../contract/records/records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
+import { type Discovered, discoveryOf, HOME_PATHS, type Skill } from "../discovery/discovery.ts";
 import {
   CONTEXT_LIMIT,
   HARNESS_NAME,
@@ -77,7 +58,7 @@ import type {
   AdmittedSession,
   AdmittedStep,
 } from "../session/admitted.ts";
-import { GIT_CONFIGURATION_PATHS, vcsRootOf } from "../session/project.ts";
+import { GIT_CONFIGURATION_PATHS } from "../session/project.ts";
 import {
   admitted,
   compactionRetained,
@@ -165,39 +146,6 @@ const SKILL_ENTRY =
 const SKILL_FILE = "SKILL.md";
 const DATE_PREFIX = "Today's date: ";
 const WORKSPACE_ROOT_PREFIX = "Workspace root folder: ";
-// The instruction filenames, the block's shape and the size limit as the harness has them (instruction-discovery.ts
-// filenames and render, session/instructions.ts MAX_BYTES): those exports sit behind core's whole module graph, in
-// which jsonc-parser's CommonJS build requires paths the bundle does not carry, so the built CLI would not start.
-const INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
-const INSTRUCTIONS_PREFIX = "Instructions from: ";
-const INSTRUCTION_MAX_BYTES = 512 * 1024;
-// Where 2.7.0 looks under the user home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
-// config/plugin/instruction.ts): the XDG config directory, the two compatibility trees, and the project folder; the
-// harness home holds the store alone.
-const CONFIG_DIR = join(".config", "opencode");
-const CLAUDE_DIR = ".claude";
-const AGENTS_DIR = ".agents";
-const OPENCODE_DIR = ".opencode";
-const COMPATIBILITY_SKILLS = "skills";
-const SKILL_FOLDERS = ["skill", "skills"] as const;
-const GLOBAL_INSTRUCTIONS = [join(CONFIG_DIR, "AGENTS.md"), join(CLAUDE_DIR, "CLAUDE.md")] as const;
-// What the derive reads under the user home, which the live placement lays there: the global instruction files, the
-// compatibility trees' skills, the config directory's skill folders.
-const HOME_PATHS: readonly string[] = [
-  ...GLOBAL_INSTRUCTIONS,
-  ...[CLAUDE_DIR, AGENTS_DIR].map((tree) => join(tree, COMPATIBILITY_SKILLS)),
-  ...SKILL_FOLDERS.map((folder) => join(CONFIG_DIR, folder)),
-];
-// The Effect file system's name for an entry's or a stat's type, tested in its node layer's order.
-const FILE_TYPES = [
-  ["isFile", "File"],
-  ["isDirectory", "Directory"],
-  ["isSymbolicLink", "SymbolicLink"],
-  ["isBlockDevice", "BlockDevice"],
-  ["isCharacterDevice", "CharacterDevice"],
-  ["isFIFO", "FIFO"],
-  ["isSocket", "Socket"],
-] as const;
 // The role the Responses body carries the prompt under, as the dialect keeps it in a message's extras.
 const DEVELOPER = "developer";
 const DATE_VALUE = /^(?<year>\d{4})-\d{2}-(?<day>\d{2})$/;
@@ -273,36 +221,6 @@ const SUMMARY_OUTPUT_FLOOR = 32_000;
 const NUDGE =
   "The previous response did not fill in the required summary template. Do not call tools. Return the summary as text using the exact section headings from the template.";
 
-/** One skill as the listing names it; `advertised` is whether the harness lists it (built-in ones always are). */
-interface Skill {
-  readonly id: string;
-  readonly name: string;
-  readonly description: string;
-  readonly advertised: boolean;
-}
-
-/** One instruction file as the block lists it: its path under the name its root gives it, and its text. */
-interface InstructionFile {
-  readonly path: string;
-  readonly content: string;
-}
-
-/** Where an instruction file would be read, and the path the harness names it by. */
-interface InstructionCandidate {
-  readonly file: string;
-  readonly named: string;
-}
-
-/** The project the workspace sits in (project.ts Project.resolve): its directory on this host, the path the harness names it by, and the version control it is under, which the git line follows. */
-interface Project {
-  readonly root: string;
-  readonly named: string;
-  readonly vcs: "git" | "hg" | undefined;
-}
-
-/** The project's directory and version control, before naming. */
-type ProjectRoot = Pick<Project, "root" | "vcs">;
-
 /** The prompt's texts and the live body's tools: what the harness's character estimate counts beyond the messages. */
 interface Frame {
   readonly system: readonly string[];
@@ -346,8 +264,7 @@ interface Entry {
 
 /** What a system block is regenerated from: the placement with its roots real, the project it sits in, the request's model, the session's rules, and every slot value. */
 interface Regenerated {
-  readonly placement: Placement;
-  readonly project: Project;
+  readonly discovered: Discovered;
   readonly model: string;
   readonly policy: PermissionPolicy.Policy;
   readonly slots: SlotValues;
@@ -451,152 +368,6 @@ function liveRequest(profile: Profile, kind: Turn["type"]): LiveRequest {
   return structuredClone(live);
 }
 
-/** Every directory from `start` upward, nearest first, through `stop`, the stop compared as the harness compares directories (session/instructions.ts ancestors, sameDirectory). */
-function ancestorsThrough(start: string, stop: string): string[] {
-  const directories = ancestorDirectories(start);
-  const at = directories.findIndex((directory) => sameDirectory(directory, stop));
-
-  return at === -1 ? directories : directories.slice(0, at + 1);
-}
-
-// The project the harness places the workspace in (project.ts Project.resolve): the nearest `.git` or `.hg` up from
-// it, a file or a directory. A `.git` counts where git sees a repository there (git.repo.discover runs `git
-// rev-parse`), its top level the project under git; one git does not read, an empty `.git`, leaves the workspace
-// its own project under no version control. An `.hg` counts as it stands. The caller's git variables stay out, as
-// the git slot keeps them.
-function projectRootOf(tree: string, userHome: string): ProjectRoot {
-  const found = vcsRootOf(tree);
-  if (found === undefined) return { root: tree, vcs: undefined };
-  if (found.vcs === "hg") return found;
-
-  try {
-    const result = runCollectedSync(["git", "rev-parse", "--show-toplevel"], {
-      cwd: found.root,
-      env: { PATH: process.env.PATH ?? "", HOME: userHome },
-    });
-    if (result.code !== 0) return { root: tree, vcs: undefined };
-
-    return { root: resolve(result.stdout.replace(/\r?\n$/, "")), vcs: "git" };
-  } catch {
-    return { root: tree, vcs: undefined };
-  }
-}
-
-function fileTypeOf(entry: Dirent | BigIntStats): FileSystem.File.Type {
-  return FILE_TYPES.find(([test]) => entry[test]())?.[1] ?? "Unknown";
-}
-
-// A stat as the file system's record, every field filled from the bigint stat, though the scan reads the type alone.
-function fileInfoOf(stat: BigIntStats): FileSystem.File.Info {
-  return {
-    type: fileTypeOf(stat),
-    mtime: Option.some(stat.mtime),
-    atime: Option.some(stat.atime),
-    birthtime: Option.some(stat.birthtime),
-    dev: stat.dev,
-    ino: Option.some(stat.ino),
-    mode: Number(stat.mode),
-    nlink: Option.some(stat.nlink),
-    uid: Option.some(Number(stat.uid)),
-    gid: Option.some(Number(stat.gid)),
-    rdev: Option.some(stat.rdev),
-    size: ByteSize.bytes(stat.size),
-    blksize: Option.some(ByteSize.bytes(stat.blksize)),
-    blocks: Option.some(stat.blocks),
-  };
-}
-
-// A failed read as the file system's error.
-// The scan reads a failed listing as empty and a failed stat as no type (orElseSucceed), whatever the tag.
-function readFailure(method: string, path: string, cause: unknown): PlatformError.PlatformError {
-  return PlatformError.systemError({
-    _tag: isMissing(cause) ? "NotFound" : "Unknown",
-    module: "FileSystem",
-    method,
-    pathOrDescriptor: path,
-    cause,
-  });
-}
-
-// The skill files under a root as the harness scans them (SkillScan.scan), over node's synchronous reads.
-// The harness's own file system layer is promise-based, and Effect.runSync refuses it (AsyncFiberError).
-// The layer backs the two reads the scan makes: the directory listing, and the stat that reads a link by its target.
-function skillFiles(root: string): string[] {
-  const fileSystem = FileSystem.layerNoop({
-    readDirectoryEntries: (path) =>
-      Effect.try({
-        try: () =>
-          readdirSync(path, { withFileTypes: true }).map((entry) => ({
-            name: entry.name,
-            type: fileTypeOf(entry),
-          })),
-        catch: (cause) => readFailure("readDirectoryEntries", path, cause),
-      }),
-    stat: (path) =>
-      Effect.try({
-        try: () => fileInfoOf(statSync(path, { bigint: true })),
-        catch: (cause) => readFailure("stat", path, cause),
-      }),
-  });
-
-  return Effect.runSync(
-    SkillScan.scan(root).pipe(Effect.provide(Layer.provide(FSUtil.layer, fileSystem))),
-  );
-}
-
-// A skill file as the harness parses it (SkillFile.parse): the id from the folder, or from the file's own name at
-// the root; a frontmatter the schema refuses skips the file; the listing's description is the parsed one or empty.
-// An empty file is skipped before the parse, as the harness's loaders skip it, so it replaces no earlier skill.
-function skillOf(root: string, file: string): Skill | undefined {
-  const content = readFileSync(file, "utf8");
-  if (content === "") return undefined;
-
-  const parsed = SkillFile.parse(root, file, content);
-  if (parsed._tag !== "Parsed") return undefined;
-
-  const { id, name, description, autoinvoke } = parsed.skill;
-
-  return {
-    id,
-    name,
-    description: description ?? "",
-    advertised: description !== undefined && autoinvoke !== false,
-  };
-}
-
-/**
- * The roots skills are read from, in the order a later root's skill replaces an earlier one's of the same id: the
- * compatibility trees' `skills` under the user home and up from the workspace, farthest first, then the config
- * directory's and each project folder's `skill` and `skills` (config/discovery.ts, config/plugin/skill.ts).
- */
-function skillRoots(placement: Placement): string[] {
-  const home = placement.userHome;
-  const far = ancestorDirectories(placement.tree).reverse();
-  const compatibility = [CLAUDE_DIR, AGENTS_DIR].flatMap((tree) =>
-    [join(home, tree), ...far.map((dir) => join(dir, tree))].map((dir) =>
-      join(dir, COMPATIBILITY_SKILLS),
-    ),
-  );
-  const config = [join(home, CONFIG_DIR), ...far.map((dir) => join(dir, OPENCODE_DIR))].flatMap(
-    (dir) => SKILL_FOLDERS.map((folder) => join(dir, folder)),
-  );
-
-  return [...new Set([...compatibility, ...config])];
-}
-
-/** The placement's skills over the built-in ones, each root in turn replacing an earlier skill of the same id, opted-out ones included. */
-function placedSkills(placement: Placement, builtIn: readonly Skill[]): Map<string, Skill> {
-  const skills = new Map(builtIn.map((skill) => [skill.id, skill]));
-  for (const root of skillRoots(placement)) {
-    for (const file of skillFiles(root)) {
-      const skill = skillOf(root, file);
-      if (skill !== undefined) skills.set(skill.id, skill);
-    }
-  }
-
-  return skills;
-}
-
 /**
  * The session's effective policy, as the harness layers it (session/context.ts): the default agent's rules (agent.ts
  * defaultID is `build`), then the session's own.
@@ -664,8 +435,8 @@ function probeSkillIds(placement: Placement, model: string): Set<string> {
 // dropped, the placement's added, each listed while the session's rules allow it; nothing when no skill is listed,
 // where the harness drops the guidance whole.
 function renderSkills(marked: string, site: Regenerated): string | undefined {
-  const { placement, model, policy, slots } = site;
-  const probeIds = probeSkillIds(placement, model);
+  const { discovered, model, policy, slots } = site;
+  const probeIds = probeSkillIds(discovered.placement, model);
   const listing = fillText(marked, slots, slotSite);
   const kept: Skill[] = [BROWSER_SKILL];
   for (const match of listing.matchAll(SKILL_ENTRY)) {
@@ -673,7 +444,7 @@ function renderSkills(marked: string, site: Regenerated): string | undefined {
     if (!probeIds.has(id)) kept.push({ id, name, description, advertised: true });
   }
 
-  const skills = [...placedSkills(placement, kept).values()]
+  const skills = [...discovered.skills(kept).values()]
     .filter((skill) => skill.advertised && listedSkill(skill.id, policy))
     .sort((a, b) => a.id.localeCompare(b.id));
   if (skills.length === 0) return undefined;
@@ -686,118 +457,11 @@ function renderSkills(marked: string, site: Regenerated): string | undefined {
   return `${SKILLS_OPEN}\n${entries.join("\n")}\n${SKILLS_CLOSE}`;
 }
 
-// An instruction file the harness reads: a file of at most the session's limit (session/instructions.ts readFile).
-function instructionText(file: string): string | undefined {
-  try {
-    const stat = statSync(file);
-    if (!stat.isFile() || stat.size > INSTRUCTION_MAX_BYTES) return undefined;
+// The block as the harness renders it, then the separator before the date line.
+function renderInstructions(discovered: Discovered): string {
+  const block = discovered.instructionBlock();
 
-    return readFileSync(file, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
-// The placement with its roots real, as the harness resolves its directories (fs-util resolve): one home for the
-// discovery and for naming what it finds under the claim.
-function realPlacement(placement: Placement): Placement {
-  return {
-    ...placement,
-    home: FSUtil.resolve(placement.home),
-    userHome: FSUtil.resolve(placement.userHome),
-    tree: FSUtil.resolve(placement.tree),
-  };
-}
-
-// The instruction candidates in the harness's order (config/plugin/instruction.ts), over a placement whose roots
-// are real: the global group first, the config directory's AGENTS.md else the home's .claude/CLAUDE.md, each named
-// as the filesystem canonicalizes it (globalFiles resolves each); then one group per directory from the workspace
-// up, nearest first, AGENTS.md before CLAUDE.md, through the user home when it holds the workspace and through the
-// project root otherwise, none under a project that does not hold the workspace (a work tree git places elsewhere;
-// containsDirectory). A file of the tree's is named under the claim, every other by its own path.
-function instructionCandidates(placement: Placement, project: Project): InstructionCandidate[][] {
-  const { userHome: home, tree } = placement;
-  const directories = containsDirectory(project.root, tree)
-    ? ancestorsThrough(tree, containsDirectory(home, tree) ? home : project.root)
-    : [];
-  const ofHome = (name: string): InstructionCandidate => {
-    const file = FSUtil.resolve(join(home, name));
-
-    return { file, named: file };
-  };
-  const ofDirectory = (dir: string, name: string): InstructionCandidate => ({
-    file: join(dir, name),
-    named:
-      dir === tree ? claimedPath(placement, { root: "workspace", path: name }) : join(dir, name),
-  });
-
-  return [
-    GLOBAL_INSTRUCTIONS.map(ofHome),
-    ...directories.map((dir) => INSTRUCTION_NAMES.map((name) => ofDirectory(dir, name))),
-  ];
-}
-
-/** The instruction files as the harness lists them: the first readable candidate of each group, under the name its root gives it. */
-function instructionFiles(placement: Placement, project: Project): InstructionFile[] {
-  const files: InstructionFile[] = [];
-  for (const names of instructionCandidates(placement, project)) {
-    for (const { file, named } of names) {
-      const content = instructionText(file);
-      if (content === undefined) continue;
-
-      files.push({ path: named, content });
-      break;
-    }
-  }
-
-  return files;
-}
-
-/**
- * What the derive would read above the tree and the fence does not reproduce, by its path; nothing when the walks
- * stay in the tree and the laid roots. The global group is read through the laid home on both sides, so only the
- * per-directory groups are judged, by the tree alone. A skill root is exempt only as one of the laid home roots.
- */
-function readAboveTree(placement: Placement, project: Project): string | undefined {
-  const { tree, userHome: home } = placement;
-  const [, ...perDirectory] = instructionCandidates(placement, project);
-  const instruction = perDirectory
-    .flat()
-    .map((candidate) => candidate.file)
-    .filter((path) => !within(tree, path))
-    .find((path) => instructionText(path) !== undefined);
-  if (instruction !== undefined) return instruction;
-
-  const laid = HOME_PATHS.map((path) => join(home, path));
-
-  return skillRoots(placement)
-    .filter((root) => !within(tree, root) && !laid.includes(root))
-    .find((root) => skillFiles(root).length > 0);
-}
-
-// The block as the harness renders it (instruction-discovery.ts render), then the separator before the date line.
-function renderInstructions(placement: Placement, project: Project): string {
-  const files = instructionFiles(placement, project);
-  if (files.length === 0) return "";
-
-  const block = files
-    .map((file) => `${INSTRUCTIONS_PREFIX}${file.path}\n${file.content}`)
-    .join("\n\n");
-
-  return `${block}\n\n`;
-}
-
-// The project the workspace sits in, as the harness names it (builtins.ts, location.project.directory): the
-// workspace itself under the claim, a directory above the tree by its own path. The placement arrives with its
-// roots real.
-function projectOf(placement: Placement): Project {
-  const project = projectRootOf(placement.tree, placement.userHome);
-  const named =
-    project.root === placement.tree
-      ? claimedPath(placement, { root: "workspace", path: "" })
-      : project.root;
-
-  return { ...project, named };
+  return block === "" ? "" : `${block}\n\n`;
 }
 
 /**
@@ -808,7 +472,8 @@ function projectOf(placement: Placement): Project {
  * directory, which the probe's own workspace was.
  */
 function fillInjected(block: string, site: Regenerated): string {
-  const { placement, project, policy, slots } = site;
+  const { discovered, policy, slots } = site;
+  const { project } = discovered;
   // The namespace list's lines carry no value, so the browser line enters the marked block as it is.
   const marked = fillNamespaces(block, policy);
   const splices: Splice[] = [];
@@ -819,7 +484,7 @@ function fillInjected(block: string, site: Regenerated): string {
   if (date >= 0) {
     const listingEnd = close + SKILLS_CLOSE.length;
     const skills = renderSkills(marked.slice(open, listingEnd), site);
-    const instructions = renderInstructions(placement, project);
+    const instructions = renderInstructions(discovered);
     if (skills === undefined) {
       // The guidance is one instruction source, absent whole when its list is empty (instructions/index.ts
       // renderInitial).
@@ -835,7 +500,7 @@ function fillInjected(block: string, site: Regenerated): string {
   if (rootLine >= 0) {
     const from = rootLine + WORKSPACE_ROOT_PREFIX.length;
     const lineEnd = marked.indexOf("\n", from);
-    splices.push({ from, to: lineEnd < 0 ? marked.length : lineEnd, text: project.named });
+    splices.push({ from, to: lineEnd < 0 ? marked.length : lineEnd, text: project.root });
   }
   splices.sort((a, b) => a.from - b.from);
 
@@ -1399,18 +1064,16 @@ export function deriveRequest(
     );
   }
 
-  const placed = realPlacement(placement);
+  // The discovery over the placement once for the request: its view, its refusal and its walks serve the skill
+  // listing, the instruction block and the project.
+  const discovered = discoveryOf(placement);
   const policy = policyOf(sessionRules(root.entry.trajectory));
   // The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
   // a workspace under an `.hg` inside a git work tree reads `no`. A host without git keeps the slot's absence, so
   // the fill refuses rather than the project decision guessing.
-  const project = projectOf(placed);
-  const above = readAboveTree(placed, project);
-  if (above !== undefined) {
-    throw new Error(
-      `the harness reads ${above} above the workspace ${placed.tree}, which the fence does not carry: name a workspace with no instruction file or skill root above it`,
-    );
-  }
+  // The project is the discovery's (builtins.ts, location.project.directory): its root over the view names the
+  // workspace root line, the claim itself where nothing is found above it.
+  const project = discovered.project;
 
   const values: SlotValues = {
     ...slots,
@@ -1426,7 +1089,7 @@ export function deriveRequest(
   const defaults: RowDefaults = { agent: agentOf(filled), pinned };
   const key = metadataKeyOf(languageModel);
   const { rendered, boundary } = renderHistory({ root, model, key, defaults, profile: filled });
-  const site: Regenerated = { placement: placed, project, model, policy, slots: values };
+  const site: Regenerated = { discovered, model, policy, slots: values };
   const live = cloneLive(profiles, turn.type, site, harness);
   const { chosen, history, maxTokens } = turnHistory({
     rendered,
@@ -1441,7 +1104,7 @@ export function deriveRequest(
     slots: values,
   });
   const ids = sessionIdsOf(root.entry);
-  const head = headOf(chosen.head, ids, writtenProjectId(root.entry, placed));
+  const head = headOf(chosen.head, ids, writtenProjectId(root.entry, project, placement.workspace));
   const body = compile(chosen, languageModel, history, cacheAffinityOf(ids.affinity), maxTokens);
   const parsed = DIALECTS[dialect].parse(body, harness, head);
 

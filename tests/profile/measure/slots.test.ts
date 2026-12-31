@@ -1487,8 +1487,8 @@ test("the shell slot reads SHELL's basename for a plug-in with the shared rule, 
   expect(slotValues(unset, rules).shell).toBe("zsh");
 });
 
-// A review found the git reminder's reading and the slot's apart under an invalid global configuration: both run
-// git with the machine's configuration files at the null device (gitEnvironment), so the home's file cannot fail it.
+// A review found the git reminder's reading and the slot's apart under an invalid global configuration: both read
+// the repository's files in-process (src/git), so the home's file cannot fail them.
 test("the git slot answers true under an user home, or a harness home, whose global configuration is invalid, as the harness's line does", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
   const userHome = join(scratch.path, "home");

@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
+import type { Rebind } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   AT_FRESH_ROOT,
   CROSSES_CLAIM,
@@ -25,7 +26,6 @@ import {
   remadeTable,
   treesFor,
 } from "../../../../src/sandbox/fence/select/plan.ts";
-import type { Rebind } from "../../../../src/sandbox/fence/select/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { CLAIMABLE, OUTSIDE_ENTRY } from "../../process/fixtures.ts";

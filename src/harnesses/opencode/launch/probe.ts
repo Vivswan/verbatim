@@ -4,6 +4,8 @@
 // directory the memory file the prompt quotes.
 
 import type { ModelStep, ProbeFile, ProbeSuite } from "../../../profile/probe/runner/records.ts";
+import type { Placement } from "../../contract/records/records.ts";
+import { ancestorSkillRoots } from "../discovery/discovery.ts";
 import { type EditTool, wireOf } from "../harness/records.ts";
 
 const NOTE = "probe note\n";
@@ -13,6 +15,11 @@ const NOTE = "probe note\n";
 // git shows in the gate.
 const GIT_PLACEHOLDER: readonly ProbeFile[] = [
   { root: "workspace", path: ".git/HEAD", text: "ref: refs/heads/main\n" },
+  {
+    root: "workspace",
+    path: ".git/config",
+    text: "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
+  },
   { root: "workspace", path: ".git/objects/.keep", text: "" },
   { root: "workspace", path: ".git/refs/.keep", text: "" },
 ];
@@ -80,9 +87,19 @@ const EDIT_STEPS: Readonly<Record<EditTool, ModelStep>> = {
   },
 };
 
+// Why a suite refuses its placement: a skill root the host holds above the probe's workspace, which the build would
+// keep as a built-in of the harness (the probe's listing beyond the suite's own skills is the harness's).
+function skillRootsAbove(placement: Placement): string | undefined {
+  const roots = ancestorSkillRoots(placement).map((bind) => bind.at);
+  if (roots.length === 0) return undefined;
+
+  return `the host holds skill roots above the probe's workspace ${placement.workspace}, which the build would keep as the harness's built-in skills: ${roots.join(", ")}; build under a temp root with no .claude, .agents or .opencode above it`;
+}
+
 // The first member: a fresh session through every tool kind, two compactions, the edit through the model's tool.
 function sessionSuite(editStep: ModelStep): ProbeSuite {
   return {
+    refusal: skillRootsAbove,
     name: "session",
     files: () => [
       {
@@ -183,6 +200,7 @@ function sessionSuite(editStep: ModelStep): ProbeSuite {
 
 // The second member: a shorter session under another placement, a call in the exchange its compaction keeps.
 const OTHER_PLACEMENT: ProbeSuite = {
+  refusal: skillRootsAbove,
   name: "other-placement",
   files: () => [
     {

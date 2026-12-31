@@ -29,7 +29,6 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { identity } from "es-toolkit";
 import { outputFile } from "fs-extra/esm";
 import { stringify as stringifyToml } from "smol-toml";
-import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
@@ -50,7 +49,7 @@ import {
   npmLaunch,
   type PlatformPackage,
 } from "../../contract/harness/launch.ts";
-import type { Placement, Roots } from "../../contract/records/records.ts";
+import type { Placement, Rebind, Roots } from "../../contract/records/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,

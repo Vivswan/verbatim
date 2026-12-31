@@ -1,6 +1,7 @@
 // The Claude Code plug-in as the registry lists it, assembled from the five names.
 
 import { KEY_HEADERS } from "../../../request/records.ts";
+import { GIT_MARKER } from "../../../shared/fs.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import {
   binary,
@@ -70,6 +71,7 @@ export const harness: Harness = {
     exemplars,
   },
   probe: () => PROBE,
+  repositoryMarkers: [GIT_MARKER],
   suite,
   slots: DECLARED_SLOTS,
   slotRules: OWN_SLOT_RULES,

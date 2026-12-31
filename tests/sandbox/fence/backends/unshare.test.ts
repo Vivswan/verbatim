@@ -37,7 +37,7 @@ const PLAN: RootPlan = {
   rebind: [
     { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
     { from: "/opt/node/bin", at: "/home/user/bin", readOnly: true },
-    { from: "/srv/data/other", at: "/home/example/other", readOnly: true },
+    { from: "/home/example/other", at: "/home/example/other", readOnly: true },
   ],
   scratch: "/tmp/s/stage",
 };
@@ -93,7 +93,7 @@ test("with a plan: the mount namespace too, the prelude given the entry, the tre
     "/opt/node/bin",
     "/home/user/bin",
     "ro",
-    "/srv/data/other",
+    "/home/example/other",
     "/home/example/other",
     "ro",
     "/opt/verbatim",

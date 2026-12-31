@@ -1,5 +1,6 @@
 // The Codex plug-in as the registry lists it: the six names joined under the one name the CLI uses.
 
+import { GIT_MARKER } from "../../../shared/fs.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { launch } from "../launch/launch.ts";
@@ -40,6 +41,7 @@ export const harness: Harness = {
     exemplars,
   },
   probe: () => PROBE,
+  repositoryMarkers: [GIT_MARKER],
   // The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`), so a profile is built under
   // it; it compacts through the provider's route (`compact_remote_v2`), which the recorder cannot answer.
   providers: [{ id: OPENAI_PROVIDER, compaction: "remote" }],

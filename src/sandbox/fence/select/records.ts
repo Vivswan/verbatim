@@ -1,16 +1,11 @@
 // The fence's shapes: what `--fence` accepts, what a backend is, the program it runs, and what the control
 // inside it reports. The backend names are the profile's `Fence`, imported, since a profile records which one built it.
 
+import type { Rebind } from "../../../harnesses/contract/records/records.ts";
 import type { Fence } from "../../../profile/store/records.ts";
 
 /** What `--fence` accepts: one backend by name, or the first that works here. */
 export type FenceChoice = Fence | "auto";
-
-/** A tree bound at a path inside a fence: the real directory or file it is read from, and the path it stands at. */
-export interface Rebind {
-  readonly from: string;
-  readonly at: string;
-}
 
 /**
  * The paths a program must see from inside a backend that mounts: the trees read-write and read-only, directories

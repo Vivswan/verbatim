@@ -16,21 +16,20 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Rebind } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Fence } from "../../../../src/profile/store/records.ts";
 import { AUTO_ORDER, probeFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import { planFor, treesFor } from "../../../../src/sandbox/fence/select/plan.ts";
-import type {
-  FenceMounts,
-  FenceProbe,
-  Rebind,
-} from "../../../../src/sandbox/fence/select/records.ts";
+import type { FenceMounts, FenceProbe } from "../../../../src/sandbox/fence/select/records.ts";
 import { packageRoot, runCollected } from "../../../../src/sandbox/process/util.ts";
 import { SANDBOX_CAP } from "../../../helpers/host/constants.ts";
-import { CLAIM, HOST_REFUSALS, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
+import { HOST_REFUSALS, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
 
 setDefaultTimeout(SANDBOX_CAP);
 
-const CONFIGURED_AT = "/home/example/other";
+// The claim sits under the temp directory's entry, which the fence makes fresh, so the configured source under that
+// entry is bound there at its own place (a spelling apart from its source is a link the plan refuses).
+const CLAIM_UNDER_TEMP = join(tmpdir(), "verbatim-read-only-claim");
 
 const MARKER = "the configured source\n";
 const OUTSIDE_MARKER = "the source under a remade entry\n";
@@ -164,9 +163,10 @@ for (const backend of AUTO_ORDER) {
   test(`${backend.name} under ${backend.tool}: the configured source reads through its spelling, a write under it fails with EROFS, one under the tree lands, or the host refuses the fence by a reason it gave`, async () => {
     using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-read-only-test-"));
     const scratch = scratchUnder(dir.path);
-    const configured: Rebind[] = [{ from: scratch.other, at: CONFIGURED_AT }];
+    const other = realpathSync(scratch.other);
+    const configured: Rebind[] = [{ from: other, at: other }];
     const placing = (binds: readonly Rebind[]) => ({
-      at: CLAIM,
+      at: CLAIM_UNDER_TEMP,
       mounts: (root: string) => mountsOf(root, binds),
     });
 
@@ -203,17 +203,17 @@ for (const backend of AUTO_ORDER) {
     const shown = outside === "" ? configured : [...configured, { from: outside, at: outside }];
     const mounts = mountsOf(scratch.root, shown);
     const plan = planFor({
-      at: CLAIM,
+      at: CLAIM_UNDER_TEMP,
       tree: scratch.tree,
       root: scratch.root,
       ...treesFor(backend.name, mounts),
     });
-    if ("refused" in plan) throw new Error(`no plan for ${CLAIM}: ${plan.refused}`);
+    if ("refused" in plan) throw new Error(`no plan for ${CLAIM_UNDER_TEMP}: ${plan.refused}`);
 
     const argv = backend.wrap({
       script: scratch.script,
-      args: [`${CONFIGURED_AT}/marker`, `${CONFIGURED_AT}/written`, `${CLAIM}/written`, outside],
-      cwd: CLAIM,
+      args: [`${other}/marker`, `${other}/written`, `${CLAIM_UNDER_TEMP}/written`, outside],
+      cwd: CLAIM_UNDER_TEMP,
       plan,
       mounts,
     });

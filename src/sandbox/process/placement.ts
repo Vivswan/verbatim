@@ -262,9 +262,9 @@ async function checkGiven(root: PlacementRoot, dir: string): Promise<void> {
 
 // A derive on this host finds a repository above the tree (a project id's origin, an instruction walk's root) where
 // a fenced run, which has the tree alone, finds none, so the two would differ by construction: a tree inside a
-// repository is refused before either reads it.
-function checkRepository(tree: string): void {
-  const root = repositoryRoot(tree);
+// repository, by the markers the plug-in's own walks stop at, is refused before either reads it.
+function checkRepository(plugin: Plugin, tree: string): void {
+  const root = repositoryRoot(tree, plugin.repositoryMarkers);
   if (root === undefined || root === tree) return;
 
   throw new Error(
@@ -340,7 +340,7 @@ export async function placementOf(
       ? stack.use(tempRoot("verbatim-request-")).path
       : undefined;
   const dirs = await rootsOf(plugin, given, scratch, claim);
-  checkRepository(dirs.tree);
+  checkRepository(plugin, dirs.tree);
 
   const kept = stack.move();
 

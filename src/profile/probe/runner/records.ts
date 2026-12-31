@@ -72,4 +72,6 @@ export interface ProbeSuite {
 
   /** The repository the workspace is made into once its files are laid; absent, the files stand as laid. */
   readonly repository?: ProbeRepository;
+  /** Why the suite cannot be measured in `placement`, or nothing: the runner refuses the probe with it before the harness starts (a host condition the probe's listing would carry into the profile). */
+  refusal?(placement: Placement): string | undefined;
 }

@@ -10,6 +10,7 @@ import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { maxBy, memoize, partition, sortBy, uniq, uniqBy } from "es-toolkit";
 import which from "which";
+import type { PlacementMounts, Rebind } from "../../../harnesses/contract/records/records.ts";
 import {
   fencedView,
   HOST_VIEW,
@@ -24,7 +25,6 @@ import {
   type Binding,
   type FenceMounts,
   type PlanMount,
-  type Rebind,
   type RootPlan,
 } from "./records.ts";
 
@@ -538,5 +538,54 @@ export function planFor(input: PlanInput): RootPlan | PlanRefusal {
     entry,
     rebind: table.mounts.filter((each) => made(each.at)),
     scratch: join(root, STAGE_DIR),
+  };
+}
+
+// A plan's mount as a placement's bind: its source and its place.
+function asRebind(mount: PlanMount): Rebind {
+  return { from: mount.from, at: mount.at };
+}
+
+/**
+ * The filesystem a fence shows a run at `claim`, as a derive at the sandbox's placement reads it: under a fence that
+ * binds over this host, the entries it makes fresh (the plan's entry when a run claimed a path, and the host entries
+ * the backend remakes) and the binds over them (the plan's rebinds and the laid tree at the claim, or with no plan
+ * the configured paths under the remade entries alone, `remadeTable`), the bundle at its own path; under one that
+ * binds into an image, the image blank with the table it binds (`mountTable`), the bundle and the laid tree; under
+ * `none`, nothing (a claim under it was refused, and the host stands as it is).
+ *
+ * @throws {Error} the mount table refuses a configured spelling (`mountTable`, `remadeTable`), which the pick met first
+ */
+export function placementMounts(
+  fence: Fence,
+  claim: string,
+  plan: RootPlan | undefined,
+  mounts: FenceMounts,
+): PlacementMounts | undefined {
+  const binding = BINDINGS[fence];
+  if (binding === "none") return undefined;
+
+  const laid: Rebind[] = plan === undefined ? [] : [{ from: plan.tree, at: claim }];
+  const bundle: Rebind = { from: mounts.bundle.from, at: mounts.bundle.at };
+  if (binding === "image") {
+    const table = mountTable(
+      mounts,
+      plan === undefined ? undefined : { at: claim, tree: plan.tree },
+    );
+
+    return { base: "image", binds: [...table.map(asRebind), bundle, ...laid] };
+  }
+  if (plan === undefined) {
+    return {
+      base: "host",
+      fresh: REMADE[fence],
+      binds: remadeTable(fence, mounts.configured).map(asRebind),
+    };
+  }
+
+  return {
+    base: "host",
+    fresh: [plan.entry, ...REMADE[fence]],
+    binds: [...plan.rebind.map(asRebind), bundle, ...laid],
   };
 }

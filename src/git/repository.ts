@@ -17,7 +17,7 @@ import {
   type Stats,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import which from "which";
 import { isDirectorySync, isFileSync, isUnderFile, within } from "../shared/fs.ts";
 import {
@@ -139,10 +139,21 @@ export interface Repository {
 export type HeadTarget =
   { readonly ref: string; readonly oid?: never } | { readonly oid: string; readonly ref?: never };
 
-/** What discovery found at a `.git`: the repository with a work tree holding the tree, no work tree where git stops with none, or no git directory at all, where git walks on. */
-type Found = Repository | "no-work-tree" | undefined;
+/**
+ * What discovery makes of a `.git` entry, git's format check's outcomes kept apart: a repository with a work tree
+ * holding the tree; a bare one (its `top` the directory holding the `.git`, as a caller falling back to that
+ * directory takes it); a state git stops at, by name (a format it refuses, a `core.worktree` placing the tree
+ * outside the work tree, a gitfile naming no git directory); or none, no git directory at all, where git walks on.
+ */
+export type RootedRepository =
+  | { readonly kind: "work-tree"; readonly repository: Repository }
+  | { readonly kind: "bare"; readonly repository: Repository }
+  | { readonly kind: "refused"; readonly state: string }
+  | { readonly kind: "none" };
 
-/** How the configuration git's format check reads places the work tree: none where bare, elsewhere than the tree under core.worktree, whether the worktree's own configuration file is on, and the object format; or a format git refuses outright. */
+const NONE: RootedRepository = { kind: "none" };
+
+/** How git's format check places the work tree: none where bare, elsewhere than the tree under core.worktree, whether the worktree's own configuration file is on, and the object format; or a format git refuses outright, by its state. */
 type WorkTreeSetting =
   | {
       readonly bare: boolean;
@@ -150,7 +161,7 @@ type WorkTreeSetting =
       readonly worktreeConfig: boolean;
       readonly objectFormat: string;
     }
-  | "refused";
+  | { readonly refused: string };
 
 /** A ref the reader cannot follow as git would. */
 export class RefError extends Error {
@@ -287,10 +298,14 @@ function workTreeSetting(own: string, common: string, separate: boolean): WorkTr
   const spelledVersion = lastValue(commonEntries, FORMAT_VERSION);
   const version =
     spelledVersion === undefined ? CLEARED_VERSION : integerOf(spelledVersion, LARGEST_INT);
-  if (version === undefined || version > LAST_FORMAT_VERSION) return "refused";
+  if (version === undefined || version > LAST_FORMAT_VERSION) {
+    return { refused: `declares ${FORMAT_VERSION} ${spelledVersion}, which git refuses` };
+  }
   // An extension's value is read before the format is judged, so one git cannot read refuses the repository
   // whatever the version; with no version, or the one git clears at, the format's settings then say nothing.
-  if (!extensionValuesRead(commonEntries)) return "refused";
+  if (!extensionValuesRead(commonEntries)) {
+    return { refused: "declares an extension with a value git cannot read" };
+  }
   if (version === CLEARED_VERSION) {
     return { bare: false, workTree: undefined, worktreeConfig: false, objectFormat: SHA1_FORMAT };
   }
@@ -302,10 +317,14 @@ function workTreeSetting(own: string, common: string, separate: boolean): WorkTr
   if (version < CLEARED_VERSION) {
     return coreSetting(commonEntries, worktreeConfigRead(commonEntries) ?? false, objectFormat);
   }
-  if (!extensionsAccepted(commonEntries, version)) return "refused";
+  if (!extensionsAccepted(commonEntries, version)) {
+    return { refused: `declares an extension git refuses under ${FORMAT_VERSION} ${version}` };
+  }
 
   const worktreeConfig = worktreeConfigRead(commonEntries);
-  if (worktreeConfig === undefined) return "refused";
+  if (worktreeConfig === undefined) {
+    return { refused: `declares ${WORKTREE_EXTENSION} as no boolean git reads` };
+  }
   if (separate && !worktreeConfig) {
     return { bare: false, workTree: undefined, worktreeConfig, objectFormat };
   }
@@ -349,24 +368,24 @@ function coreSetting(
       objectFormat,
     };
   } catch (error) {
-    if (error instanceof ConfigError) return "refused";
+    if (error instanceof ConfigError) return { refused: error.message };
     throw error;
   }
 }
 
 // The repository a git directory `own` found at `top` is, for a reading of `tree` (a real path at or under
 // `top`), `spelled` the directory as git spells it (`own` itself for a `.git` directory, the real path for a
-// gitfile's target, which git resolves on reading): nothing where `own` is no git directory; no work tree where
-// the format is one git refuses, says bare, or puts the work tree (core.worktree, relative to the git directory)
-// where it is not, or nowhere `tree` sits (setup_explicit_git_dir).
-function repositoryOf(top: string, own: string, tree: string, spelled = own): Found {
+// gitfile's target, which git resolves on reading): none where `own` is no git directory; bare where the format
+// says so; refused where the format is one git refuses, or puts the work tree (core.worktree, relative to the git
+// directory) where it is not, or nowhere `tree` sits (setup_explicit_git_dir).
+function repositoryOf(top: string, own: string, tree: string, spelled = own): RootedRepository {
   const located = gitDirectoryAt(own);
-  if (located === undefined) return undefined;
+  if (located === undefined) return NONE;
   const common = located.common;
 
   const real = realpathSync.native(own);
   const setting = workTreeSetting(real, realpathSync.native(common), located.separate);
-  if (setting === "refused" || setting.bare) return "no-work-tree";
+  if ("refused" in setting) return { kind: "refused", state: setting.refused };
 
   const found = {
     own: real,
@@ -375,26 +394,39 @@ function repositoryOf(top: string, own: string, tree: string, spelled = own): Fo
     worktreeConfig: setting.worktreeConfig,
     objectFormat: setting.objectFormat,
   };
-  if (setting.workTree === undefined) return { top, ...found };
+  if (setting.bare) return { kind: "bare", repository: { top, ...found } };
+  if (setting.workTree === undefined) return { kind: "work-tree", repository: { top, ...found } };
 
   // The path is walked as the kernel walks it (a `..` after a link goes through the link), never collapsed first.
   let configured: string;
   try {
     configured = realpathSync.native(spelledUnder(real, setting.workTree));
   } catch {
-    return "no-work-tree";
+    return {
+      kind: "refused",
+      state: `places its work tree at ${setting.workTree}, which the kernel does not settle`,
+    };
   }
-  if (tree !== configured && !tree.startsWith(`${configured}/`)) return "no-work-tree";
+  if (tree !== configured && !tree.startsWith(`${configured}/`)) {
+    return { kind: "refused", state: `places its work tree at ${configured}, outside ${tree}` };
+  }
 
-  return { top: configured, ...found };
+  return { kind: "work-tree", repository: { top: configured, ...found } };
 }
 
 /** What a `.git` file holds: the git directory its `gitdir:` line names (under the file's directory when relative, as spelled), or that it cannot be read at all, or nothing where it is no gitfile to git. */
 type Gitfile = { readonly target: string } | "unreadable" | undefined;
 
+/** The path a `.git` file's text names (read_gitfile_gently): the `gitdir:` line's path as spelled, its trailing line ends cut; nothing where the text is no gitfile to git. */
+export function gitfilePath(text: string): string | undefined {
+  const line = text.replace(/[\r\n]+$/, "");
+
+  return line.startsWith(GITFILE_PREFIX) ? line.slice(GITFILE_PREFIX.length) : undefined;
+}
+
 // A `.git` file as read_gitfile_gently reads it: none past git's size cap, unreadable where it cannot be opened,
-// else the `gitdir:` line's path with its trailing line ends cut, spelled under the file's directory (the kernel
-// walks it, a `..` after a link through the link).
+// else the `gitdir:` line's path, spelled under the file's directory (the kernel walks it, a `..` after a link
+// through the link).
 function gitfileOf(file: string): Gitfile {
   let text: string;
   try {
@@ -403,10 +435,9 @@ function gitfileOf(file: string): Gitfile {
   } catch {
     return "unreadable";
   }
-  const line = text.replace(/[\r\n]+$/, "");
-  if (!line.startsWith(GITFILE_PREFIX)) return undefined;
+  const named = gitfilePath(text);
 
-  return { target: spelledUnder(dirname(file), line.slice(GITFILE_PREFIX.length)) };
+  return named === undefined ? undefined : { target: spelledUnder(dirname(file), named) };
 }
 
 // The git directory a readable `.git` file names, nothing otherwise.
@@ -423,37 +454,79 @@ function spelledUnder(base: string, path: string): string {
 }
 
 // The repository a `.git` file at `file` names, its directory `top`, for a reading of `tree`: the gitfile's
-// directory where it is a git directory, spelled by its real path as git resolves it; no work tree otherwise, as
-// git stops with an error there rather than walking on.
-function repositoryOfGitfile(top: string, file: string, tree: string): Found {
+// directory where it is a git directory, spelled by its real path as git resolves it; refused otherwise, as git
+// stops with an error there rather than walking on.
+function repositoryOfGitfile(top: string, file: string, tree: string): RootedRepository {
   const own = gitfileTarget(file);
-  if (own === undefined || !isDirectorySync(own)) return "no-work-tree";
+  if (own === undefined) {
+    return { kind: "refused", state: "is a gitfile naming no directory, which git stops at" };
+  }
 
-  return repositoryOf(top, own, tree, realpathSync.native(own)) ?? "no-work-tree";
+  return repositoryNamed(top, own, tree);
 }
 
-// The repository, where `found` is one.
-function repositoryFound(found: Found): Repository | undefined {
-  return found === undefined || found === "no-work-tree" ? undefined : found;
+// The repository the git directory `own` a gitfile names is, for the directory `top` and a reading of `tree`:
+// refused where it is no directory or no git directory, as git stops with an error there rather than walking on.
+function repositoryNamed(top: string, own: string, tree: string): RootedRepository {
+  if (!isDirectorySync(own)) {
+    return {
+      kind: "refused",
+      state: `is a gitfile naming ${own}, no directory, which git stops at`,
+    };
+  }
+  const found = repositoryOf(top, own, tree, realpathSync.native(own));
+
+  return found.kind === "none"
+    ? { kind: "refused", state: `is a gitfile naming ${own}, no git directory, which git stops at` }
+    : found;
+}
+
+// The repository with a work tree, where `found` is one.
+function repositoryFound(found: RootedRepository): Repository | undefined {
+  return found.kind === "work-tree" ? found.repository : undefined;
 }
 
 /**
- * The repository whose work tree is `directory` itself, by its own `.git` directory or file alone, as a
- * submodule's checkout stands under its superproject; nothing where none stands there, or it is no git directory.
+ * What stands at `directory` as a repository rooted there, as a submodule's checkout stands under its
+ * superproject: a repository with a work tree, a bare one, a state git stops at, or none; by its own `.git`
+ * directory or file, or by `own`, the git directory a caller placed for its `.git` file where the kernel the
+ * harness runs under walks the file's path otherwise than this host's (a fence showing the directory elsewhere).
  */
-export function repositoryRootedAt(directory: string): Repository | undefined {
+export function rootedRepositoryAt(directory: string, own?: string): RootedRepository {
   let dir: string;
   try {
     dir = realpathSync.native(directory);
   } catch {
-    return undefined;
+    return NONE;
   }
+  if (own !== undefined) return repositoryNamed(dir, own, dir);
 
   const entry = join(dir, GIT_ENTRY);
-  if (isDirectorySync(entry)) return repositoryFound(repositoryOf(dir, entry, dir));
-  if (isFileSync(entry)) return repositoryFound(repositoryOfGitfile(dir, entry, dir));
+  if (isDirectorySync(entry)) return repositoryOf(dir, entry, dir);
+  if (isFileSync(entry)) return repositoryOfGitfile(dir, entry, dir);
 
-  return undefined;
+  return NONE;
+}
+
+/** The repository whose work tree is `directory` itself (`rootedRepositoryAt`); nothing where none with a work tree stands there. */
+export function repositoryRootedAt(directory: string): Repository | undefined {
+  return repositoryFound(rootedRepositoryAt(directory));
+}
+
+/**
+ * The repository's main work tree: the top where git's own directory is the common one (a main checkout, a
+ * separate git directory's tree included), else, for a linked worktree, what `git worktree list` names first
+ * (worktree.c get_main_worktree): the common directory less its `.git` name, the main checkout or the bare
+ * repository itself.
+ */
+export function mainWorkTreeOf({
+  own,
+  common,
+  top,
+}: Pick<Repository, "own" | "common" | "top">): string {
+  if (own === common) return top;
+
+  return basename(common) === GIT_ENTRY ? dirname(common) : common;
 }
 
 /**
@@ -548,7 +621,7 @@ export function repositoryAt(tree: string): Repository | undefined {
     const entry = join(dir, GIT_ENTRY);
     if (isDirectorySync(entry)) {
       const found = repositoryOf(dir, entry, start);
-      if (found !== undefined) return repositoryFound(found);
+      if (found.kind !== "none") return repositoryFound(found);
     } else if (isFileSync(entry)) {
       return repositoryFound(repositoryOfGitfile(dir, entry, start));
     } else if (existsSync(entry) || gitDirectoryAt(dir) !== undefined) {
@@ -801,33 +874,35 @@ function refusePathsUnderClaim(
   }
 }
 
+// The refusal a reftable repository reads as (`keepsReftable`), none for one the readers read.
+function reftableRefusal(
+  repository: Repository,
+): Extract<RepositoryReading, { kind: "refused" }> | undefined {
+  if (!keepsReftable(repository)) return undefined;
+
+  return {
+    kind: "refused",
+    state: "the repository keeps its refs in reftable files, which the readers do not read",
+  };
+}
+
 /**
- * The repository holding `placement`'s tree with the configuration its git runs under, read as one step by every
- * derive, a conditional include judged where the harness's git sees the tree (the claimed workspace under a
- * fence): none where no repository holds the tree; refused by name where the refs are reftable files, HEAD's
- * chain is one the reader cannot follow, the configuration is one git's grammar refuses, names a file under the
- * claim, or holds an include the reader cannot judge, or the git directory stands outside a tree a fence shows
- * elsewhere.
+ * `repository` with the configuration its git runs under `userHome`, read as one step by every derive, a
+ * conditional include judged where the harness's git sees the tree (`claim`, the claimed workspace under a fence;
+ * none on the host itself): refused by name where the refs are reftable files, HEAD's chain is one the reader
+ * cannot follow, the configuration is one git's grammar refuses, names a file under the claim, or holds an
+ * include the reader cannot judge.
  */
-export function configuredRepository(placement: RepositoryPlacement): RepositoryReading {
-  const repository = repositoryAt(placement.tree);
-  if (repository === undefined) return { kind: "none" };
-  if (keepsReftable(repository)) {
-    return {
-      kind: "refused",
-      state: "the repository keeps its refs in reftable files, which the readers do not read",
-    };
-  }
+export function repositoryReading(
+  repository: Repository,
+  userHome: string,
+  claim: ClaimedRepository | undefined,
+): Exclude<RepositoryReading, { kind: "none" }> {
+  const reftable = reftableRefusal(repository);
+  if (reftable !== undefined) return reftable;
   try {
-    const claim = claimOf(placement, repository);
     const branch = headBranch(repository);
-    const configuration = gitConfiguration(
-      repository,
-      placement.userHome,
-      branch,
-      SYSTEM_FILES,
-      claim,
-    );
+    const configuration = gitConfiguration(repository, userHome, branch, SYSTEM_FILES, claim);
     refusePathsUnderClaim(configuration, claim);
 
     return { kind: "read", repository, branch, configuration };
@@ -837,4 +912,26 @@ export function configuredRepository(placement: RepositoryPlacement): Repository
     }
     throw error;
   }
+}
+
+/**
+ * The repository holding `placement`'s tree with the configuration its git runs under (`repositoryReading`):
+ * none where no repository holds the tree; refused by name as that reading refuses, or where the git directory
+ * stands outside a tree a fence shows elsewhere.
+ */
+export function configuredRepository(placement: RepositoryPlacement): RepositoryReading {
+  const repository = repositoryAt(placement.tree);
+  if (repository === undefined) return { kind: "none" };
+  // The refs' storage is refused before the claim's shape, so a relocated reftable checkout names that first.
+  const reftable = reftableRefusal(repository);
+  if (reftable !== undefined) return reftable;
+  let claim: ClaimedRepository | undefined;
+  try {
+    claim = claimOf(placement, repository);
+  } catch (error) {
+    if (error instanceof ConfigError) return { kind: "refused", state: error.message };
+    throw error;
+  }
+
+  return repositoryReading(repository, placement.userHome, claim);
 }

@@ -327,6 +327,38 @@ test("a turn the harness answered with no model call comes back with no calls; t
   expect(answered).toMatchObject({ scriptedCalls: [CALL], sideCalls: [done] });
 });
 
+// A suite's own refusal of its placement stops the probe before the harness starts, by the suite's words: a host
+// condition the probe's listing would carry into the profile stays out of it. The control is the suite's one turn,
+// whose scripted call expects what no tool result holds: reaching it fails the probe by the runner's own words, so
+// the suite's words prove no turn ran.
+test("a suite that refuses its placement stops the probe by its reason before any turn", async () => {
+  const refusing: ProbeSuite = {
+    name: "refusing",
+    files: () => [],
+    refusal: (placement) => `the probe's workspace ${placement.workspace} is refused by the suite`,
+    steps: [
+      { type: "user", text: "Hi." },
+      {
+        type: "model",
+        text: "",
+        tool_calls: [
+          {
+            name: "read_file",
+            arguments: { path: "{workspace}/missing.txt" },
+            expect: { result_contains: "never in any result" },
+          },
+        ],
+      },
+      { type: "model", text: "Done.", tool_calls: [] },
+    ],
+  };
+
+  await expect(run(refusing)).rejects.toThrow(/^the probe's workspace .+ is refused by the suite$/);
+  await expect(run({ ...refusing, refusal: () => undefined })).rejects.toThrow(
+    /never in any result/,
+  );
+});
+
 test("a suite that starts with a model reply, or a user turn with no reply, is refused before anything runs", async () => {
   await expect(
     run({

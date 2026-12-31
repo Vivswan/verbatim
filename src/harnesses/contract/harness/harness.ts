@@ -24,8 +24,8 @@ import type {
   Request,
   ResultOrders,
 } from "../../../request/records.ts";
-import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../../shared/error.ts";
+import type { RepositoryMarker } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import {
   type Binary,
@@ -35,6 +35,7 @@ import {
   type Owned,
   type Placement,
   printHarnessRef,
+  type Rebind,
   type Roots,
   type SessionDocument,
   type SessionFiles,
@@ -392,6 +393,14 @@ export interface Harness {
   readonly launch: Launch;
   readonly session: SessionStore;
 
+  /**
+   * What marks the repository root this harness's own walks stop at above its cwd (its project resolve, its
+   * instruction walk): a placement whose tree sits inside such a repository is refused, since a fenced run has the
+   * tree alone where the harness here would read the repository. The `.git` entry for most; one that reads another
+   * marker (a `.hg` directory, a `.jj` directory) names it too.
+   */
+  readonly repositoryMarkers: readonly RepositoryMarker[];
+
   /** The wire the harness speaks under `model`: one name for most harnesses, the model's family's where the harness picks its provider by the model. */
   dialect(model: string): DialectName;
 
@@ -510,8 +519,8 @@ export interface Harness {
    * `ExternalRunError`, naming the file and key, while the documents beside it stay read; `--live` leaves it to the
    * harness. The template plug-in's hooks file (gaps/example.md, its `external-runs` row) is the shape every
    * plug-in follows: a census of what the placement names (`externalRuns`), its first entry refused, and the live
-   * run starting it under the fence selected (`none` included). The one program a derive runs is the slot rules'
-   * `git rev-parse` over the tree, under no user configuration (`gitEnvironment`). `profiles.own` arrives as built, its slots marked: the plug-in fills what
+   * run starting it under the fence selected (`none` included). The programs a derive runs are a plug-in's
+   * project id's root-commit and hg readings, pinned to the repository's host places. `profiles.own` arrives as built, its slots marked: the plug-in fills what
    * it clones (`fillProfile`, with its own `slotSite`) and cuts the structure it regenerates in the marked text,
    * where no value can spell a boundary, filling the pieces around it (`fillText`, `fillSpliced`); `profiles.named`
    * holds the profile under each other string `namedModels` gave, which a request composed under that string

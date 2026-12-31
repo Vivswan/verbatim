@@ -2,6 +2,7 @@
 
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
+import { REPOSITORY_MARKERS } from "../discovery/discovery.ts";
 import { launch } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
@@ -32,6 +33,7 @@ export const harness: Harness = {
   },
   dialect: (model) => wireOf(model).dialect,
   probe,
+  repositoryMarkers: REPOSITORY_MARKERS,
   slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],
   placementPaths,
   // The config's MCP servers and tool switches change the tool list; the skills listing and instruction sections

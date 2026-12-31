@@ -77,7 +77,32 @@ export interface Roots extends SessionTarget {
  */
 export interface Placement extends Roots {
   readonly tree: string;
+
+  /** For a sandbox's placement, the mounts the fence applies for it, which a derive there reads through; absent on this host's own placement and under a fence that binds nothing (`none`). */
+  readonly mounts?: PlacementMounts;
 }
+
+/** A tree bound at a path inside a fence: the directory or file it is read from on this host (its real path, or a spelling the kernel takes for it), and the path it stands at. */
+export interface Rebind {
+  readonly from: string;
+  readonly at: string;
+}
+
+/** A fence's filesystem over this host: the entries it makes fresh (the claimed workspace's top-level entry, the host entries the backend remakes), and the binds applied over it, the fence's own and the laid tree at the claimed workspace. */
+interface HostMounts {
+  readonly base: "host";
+  readonly fresh: readonly string[];
+  readonly binds: readonly Rebind[];
+}
+
+/** A fence's filesystem over an image of its own: a blank root showing the binds alone, the fence's own and the laid tree at the claimed workspace. */
+interface ImageMounts {
+  readonly base: "image";
+  readonly binds: readonly Rebind[];
+}
+
+/** The filesystem a fence shows a run: over this host, or over an image of its own. */
+export type PlacementMounts = HostMounts | ImageMounts;
 
 /** A root a placement lays files under: one of the two homes, or the workspace, whose files are the tree's. */
 export type PlacementRoot = keyof Roots;

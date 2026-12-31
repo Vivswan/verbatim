@@ -920,6 +920,8 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   await fetchForFence(fence, notice);
   const binary = await binaryFor(harness, notice);
   const { claim } = settings;
+  // The launch's walk first, so a workspace it refuses by name is refused before the layout reads the placement.
+  const configured = plugin.launch.configuredPaths(given);
   const files = await placementLayout(plugin, given);
   // The fence is asked for the workspace the session claims when the trajectory records one or the caller named
   // the directory; a temp tree claims nothing, so the run sits in the sandbox's own.
@@ -932,7 +934,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       binary,
       model: settings.model,
       files,
-      configured: plugin.launch.configuredPaths(given),
+      configured,
       fence,
       notice,
       ...(asked === undefined ? {} : { workspaceAt: asked }),

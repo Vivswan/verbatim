@@ -9,7 +9,6 @@ import { readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { identity, pick } from "es-toolkit";
 import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
-import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, jsonFileOf, loadedJson } from "../../../shared/json.ts";
@@ -28,7 +27,7 @@ import {
   hostPlatform,
   npmLaunch,
 } from "../../contract/harness/launch.ts";
-import type { Endpoint, Placement, Roots } from "../../contract/records/records.ts";
+import type { Endpoint, Placement, Rebind, Roots } from "../../contract/records/records.ts";
 import { isDefaultLayout } from "../../contract/records/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder, SETTINGS_FILE } from "../harness/records.ts";
 import { underAutomount } from "../request/settings.ts";

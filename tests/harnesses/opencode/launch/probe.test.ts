@@ -5,7 +5,9 @@
 // summary off the template fails the compaction, and identical placements would let a cloned prompt pass as
 // derived. The edit step follows the tool the harness offers: patch under the gpt ids it gates, edit elsewhere.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { basename } from "node:path";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { Glob } from "bun";
 import { parse as parseYaml } from "yaml";
 import { probe } from "../../../../src/harnesses/opencode/launch/probe.ts";
@@ -189,4 +191,32 @@ test("the suite members lay down instruction files and skills that differ in id,
   for (const text of first?.skillTexts ?? []) expect(second?.skillTexts).not.toContain(text);
   for (const text of first?.instructionTexts ?? [])
     expect(second?.instructionTexts).not.toContain(text);
+});
+
+// The build keeps every skill the probe's listing shows beyond the suite's own as a built-in of the harness, so a
+// skill root the host holds above the probe's workspace would ride into every derived request as one. The suites
+// refuse such a placement by name before the harness starts; the same placement with nothing above it is measured.
+test("each suite refuses a probe placement with a skill root above its workspace, naming the root; one with nothing above is measured", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-probe-"));
+  const root = join(scratch.path, "sandbox");
+  const placement = {
+    home: join(root, "home"),
+    userHome: join(root, "home"),
+    workspace: join(root, "workspace"),
+    tree: join(root, "workspace"),
+  };
+  mkdirSync(placement.workspace, { recursive: true });
+  for (const suite of PROBE) expect(suite.refusal?.(placement)).toBeUndefined();
+
+  const above = join(scratch.path, ".agents", "skills");
+  mkdirSync(join(above, "ambient"), { recursive: true });
+  writeFileSync(
+    join(above, "ambient", "SKILL.md"),
+    "---\nname: Ambient\ndescription: Above the probe\n---\n\nSay ambient.\n",
+  );
+  for (const suite of PROBE) {
+    expect(suite.refusal?.(placement)).toBe(
+      `the host holds skill roots above the probe's workspace ${placement.workspace}, which the build would keep as the harness's built-in skills: ${above}; build under a temp root with no .claude, .agents or .opencode above it`,
+    );
+  }
 });

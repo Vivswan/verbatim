@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { outputFile } from "fs-extra/esm";
 import { callerUser } from "../../harnesses/contract/harness/launch.ts";
-import type { Binary } from "../../harnesses/contract/records/records.ts";
+import type { Binary, Rebind } from "../../harnesses/contract/records/records.ts";
 import { processZone } from "../../profile/measure/slots.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
 import { readLog } from "../../recorder/log.ts";
@@ -21,14 +21,13 @@ import { isJsonObject } from "../../shared/json.ts";
 import { IMAGE_BIN_DIRS } from "../fence/backends/container.ts";
 import { fenceHolds } from "../fence/control/network.ts";
 import { pickFence } from "../fence/select/pick.ts";
-import { planFor, treesFor } from "../fence/select/plan.ts";
+import { placementMounts, planFor, treesFor } from "../fence/select/plan.ts";
 import type {
   FenceBackend,
   FenceMounts,
   FenceProbe,
   NetworkCheck,
   PickedFence,
-  Rebind,
   RootPlan,
 } from "../fence/select/records.ts";
 import { makeHome, runtimeRoot } from "./home.ts";
@@ -276,29 +275,60 @@ interface FencedSpawn<Result> {
   readonly parse: (text: string) => Result;
 }
 
-// One shipped program spawned through the fence over the sandbox's mounts, its input written to the run directory
-// and its result read back from there through `parse`.
-async function spawnInside<Result>(
-  options: PickedSandboxOptions,
+/**
+ * What the fence shows a sandbox's runs, decided once when the sandbox opens: the mounts the fence binds (`none`
+ * binds none of them), the plan that shows the tree at the claim where a run claimed one, and the sandbox's paths
+ * as every run and every derive at its placement reads them, the fence's table on them.
+ */
+export interface Opened {
+  readonly mounts: FenceMounts;
+  readonly plan: RootPlan | undefined;
+  readonly paths: SandboxPaths;
+}
+
+/**
+ * What the fence `backend` shows the runs of the sandbox at `paths`: the mounts of `binary` and the launch's
+ * `configured` binds, made once per sandbox, the plan that shows the tree at the claim when the run claims one
+ * (`none` shows no tree at a claim, so a run under it claims none), and the fence's own table on the placement's
+ * paths, which every run and every derive there reads alike.
+ *
+ * @throws {Error} no plan shows the tree at the claimed workspace
+ */
+export function openedOf(
   backend: FenceBackend,
   paths: SandboxPaths,
+  binary: Binary,
+  configured: readonly Rebind[],
+): Opened {
+  const mounts = mountsFor(paths.root, paths.runtimeDir, binary, configured);
+  const plan = planOf(paths, backend, mounts);
+  const placement = placementMounts(backend.name, paths.workspace, plan, mounts);
+
+  return { mounts, plan, paths: placement === undefined ? paths : { ...paths, mounts: placement } };
+}
+
+// One shipped program spawned through the fence over what the sandbox opened with, its input written to the run
+// directory and its result read back from there through `parse`.
+async function spawnInside<Result>(
+  backend: FenceBackend,
+  opened: Opened,
   spawn: FencedSpawn<Result>,
 ): Promise<{ readonly collected: Collected; readonly result: Result }> {
   const { script, input, runDir, parse } = spawn;
-  const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary, options.configured);
+  const { paths, mounts } = opened;
   // The bundle's mount point is made here, under the temp root, so no fence makes one on this host.
   await mkdir(mounts.bundle.at, { recursive: true });
   const inputPath = join(runDir, INPUT_FILE);
   const resultPath = join(runDir, RESULT_FILE);
   await outputFile(inputPath, input);
 
-  // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim.
-  const plan = planOf(paths, backend, mounts);
+  // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim, by
+  // the one plan the sandbox opened with, and binds the mounts it opened with.
   const argv = backend.wrap({
     script: shippedScript(script),
     args: [inputPath, resultPath],
     cwd: paths.workspace,
-    ...(plan === undefined ? {} : { plan }),
+    ...(opened.plan === undefined ? {} : { plan: opened.plan }),
     mounts,
   });
   const collected = await runCollected(argv, {
@@ -313,11 +343,12 @@ async function spawnInside<Result>(
 async function runOnce(
   options: PickedSandboxOptions,
   backend: FenceBackend,
-  paths: SandboxPaths,
+  opened: Opened,
   runDir: string,
   input: RunInput | ProcessRunInput,
   callsBefore: number,
 ): Promise<SandboxRun & { readonly turns?: readonly ProcessTurn[] }> {
+  const { paths } = opened;
   const inside: InsideInput = {
     harness: options.harness.name,
     binary: options.binary,
@@ -331,7 +362,7 @@ async function runOnce(
     zone: processZone(),
     user: callerUser(),
   };
-  const { collected, result } = await spawnInside(options, backend, paths, {
+  const { collected, result } = await spawnInside(backend, opened, {
     script: SANDBOX_SCRIPTS.inside,
     input: insideInputFile.write(inside),
     runDir,
@@ -395,6 +426,7 @@ async function openCanonicalSandbox(
   );
   const { paths } = home;
   await canonical.harness.launch.seed(paths.home);
+  const opened = openedOf(picked.backend, paths, canonical.binary, canonical.configured);
 
   const kept = stack.move();
   let runs = 0;
@@ -406,7 +438,7 @@ async function openCanonicalSandbox(
     const run = await runOnce(
       canonical,
       picked.backend,
-      paths,
+      opened,
       join(paths.root, RUNS_DIR, String(runs)),
       input,
       calls,
@@ -426,11 +458,11 @@ async function openCanonicalSandbox(
       ...rest,
       argv: [canonical.binary.path, ...args],
       fence: backend.name,
-      paths,
+      paths: opened.paths,
       zone: processZone(),
       user: callerUser(),
     };
-    const { result } = await spawnInside(canonical, backend, paths, {
+    const { result } = await spawnInside(backend, opened, {
       script: SANDBOX_SCRIPTS.command,
       input: commandInputFile.write(handed),
       runDir: join(paths.root, RUNS_DIR, String(runs)),
@@ -444,7 +476,7 @@ async function openCanonicalSandbox(
   };
 
   return {
-    ...paths,
+    ...opened.paths,
     fence: picked.backend.name,
     probes: picked.probes,
     run: (input) => next(input),

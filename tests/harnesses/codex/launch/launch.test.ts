@@ -191,8 +191,8 @@ test("configuredPaths binds an absolute compaction prompt file from where it sta
   const home = scratch.path;
   const workspace = join(home, "ws");
   const tree = join(home, "tree");
-  const roots = { home, userHome: home, workspace };
-  const placement = { ...roots, tree: workspace };
+  const roots = { home, userHome: home, workspace, tree: workspace };
+  const placement = roots;
   const config = join(home, "config.toml");
   const prompts = join(home, "prompts");
   const target = join(home, "target");

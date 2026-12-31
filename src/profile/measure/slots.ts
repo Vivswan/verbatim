@@ -7,13 +7,14 @@
 // (a listing of model ids) is left as text and not listed.
 import { realpathSync } from "node:fs";
 import { platform, release, type, version } from "node:os";
-import { basename, dirname, relative } from "node:path";
+import { basename, relative } from "node:path";
 import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
 import { memoize } from "es-toolkit/compat";
 import { lastValue } from "../../git/config.ts";
 import {
   configuredRepository,
   gitOnPath,
+  mainWorkTreeOf,
   type Repository,
   repositoryAt,
 } from "../../git/repository.ts";
@@ -168,8 +169,6 @@ const SAMPLE_VALUES: readonly (readonly [SlotName, string])[] = [
   ["git", "false"],
   ["shell", "sh"],
 ];
-// The common directory's name beside a main checkout, which a linked worktree's project root is the parent of.
-const GIT_DIRECTORY = ".git";
 // One reading of the tree's repository per inputs record, which slotValues hands every rule, so the git, worktree
 // and project rules share it (the git-user rule reads through the shared placement reader, which discovers anew);
 // the record's identity is the key, held weakly.
@@ -578,16 +577,6 @@ function readRepository(inputs: ProjectInputs): Repository | undefined {
   return repositoryAt(inputs.tree);
 }
 
-// The root of the repository a tree sits in, as the harness keying its memory directory by it reads it (measured
-// under a main checkout, a linked worktree, a bare repository's worktree, and a submodule): the top level where
-// git's own directory is the common one, else the common directory less its `.git` (a linked worktree's main
-// checkout, or the bare repository itself).
-function projectRoot({ own, common, top }: Repository): string {
-  if (own === common) return top;
-
-  return basename(common) === GIT_DIRECTORY ? dirname(common) : common;
-}
-
 /**
  * The project root a placement sits in, as the `project` slot names it: the repository's main checkout, named as
  * every path is (`claimedPath`: the tree's own as the claim, one outside the tree as it is), else the workspace.
@@ -598,7 +587,9 @@ export function projectOf(inputs: ProjectInputs): string {
   const repository = repositoryOf(inputs);
   if (repository === undefined) return inputs.workspace;
 
-  const root = projectRoot(repository);
+  // The root of the repository a tree sits in, as the harness keying its memory directory by it reads it (measured
+  // under a main checkout, a linked worktree, a bare repository's worktree, and a submodule): the main work tree.
+  const root = mainWorkTreeOf(repository);
   const tree = realpathSync.native(inputs.tree);
   if (!within(tree, root)) return root;
 

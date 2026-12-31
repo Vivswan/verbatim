@@ -37,7 +37,7 @@ const PLAN: RootPlan = {
   rebind: [
     { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
     { from: "/opt/node/bin", at: "/home/user/bin", readOnly: true },
-    { from: "/srv/data/other", at: "/home/example/other", readOnly: true },
+    { from: "/home/example/other", at: "/home/example/other", readOnly: true },
   ],
   scratch: "/tmp/s/stage",
 };
@@ -53,7 +53,7 @@ test("bwrap binds the host's tree through, drops every capability, and starts th
 test("with no plan, a configured path under the fresh /dev is bound read-only at its spelling, one elsewhere is left to the host's tree", () => {
   const configured = [
     { from: "/dev/shm/example/compact.md", at: "/dev/shm/example/compact.md" },
-    { from: "/srv/data/other", at: "/home/example/other" },
+    { from: "/home/example/other", at: "/home/example/other" },
   ];
 
   expect(
@@ -97,7 +97,7 @@ test("with a plan: the entry a fresh tmpfs, the trees bound back under it by mod
     "/opt/node/bin",
     "/home/user/bin",
     "--ro-bind",
-    "/srv/data/other",
+    "/home/example/other",
     "/home/example/other",
     "--ro-bind",
     "/opt/verbatim",

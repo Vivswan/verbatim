@@ -17,11 +17,11 @@ import {
   ConfigError,
   type GitConfiguration,
   lastValue,
-  leadingRewrites,
   type Rewrite,
   refuseUnenumerated,
   remoteUrls,
   rewritesOf,
+  rewrittenUrl,
 } from "../../../git/config.ts";
 import {
   configuredRepository,
@@ -328,19 +328,17 @@ function remotesOf(configuration: GitConfiguration): Remotes {
   return { rewrites: rewritesOf(entries), urls };
 }
 
-// A url under the rewrites: as spelled where no insteadOf prefix leads it, rewritten where one does (what
-// `ls-remote --get-url` prints); led by several, whose longest git applies, it refuses by name.
-function rewrittenUrl(name: string, url: string, rewrites: readonly Rewrite[]): string {
-  const leading = leadingRewrites(url, rewrites);
-  if (leading.length > 1) {
+// A remote's url under the rewrites (`rewrittenUrl`: as spelled where no insteadOf prefix leads it, rewritten where
+// one does, what `ls-remote --get-url` prints); led by several, whose longest git applies, it refuses by name.
+function remoteUrlUnder(name: string, url: string, rewrites: readonly Rewrite[]): string {
+  const rewritten = rewrittenUrl(url, rewrites);
+  if (rewritten.led !== undefined) {
     throw unmeasuredWorkspaces(
-      `remote.${name}.url is led by ${leading.length} insteadOf prefixes, where the derive composes one`,
+      `remote.${name}.url is led by ${rewritten.led} insteadOf prefixes, where the derive composes one`,
     );
   }
 
-  const [lead] = leading;
-
-  return lead === undefined ? url : `${lead.base}${url.slice(lead.prefix.length)}`;
+  return rewritten.url;
 }
 
 // The fetch urls Codex collects (`get_git_remote_urls_with_progress`): every remote's url as spelled, or as its one
@@ -348,7 +346,7 @@ function rewrittenUrl(name: string, url: string, rewrites: readonly Rewrite[]): 
 function remoteUrlsOf(remotes: Remotes): JsonObject | undefined {
   const resolved = [...remotes.urls].map(
     ([name, url]) =>
-      [name, recognizedUrl(name, rewrittenUrl(name, url, remotes.rewrites))] as const,
+      [name, recognizedUrl(name, remoteUrlUnder(name, url, remotes.rewrites))] as const,
   );
 
   return resolved.length === 0 ? undefined : byteOrdered(Object.fromEntries(resolved));

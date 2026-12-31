@@ -68,11 +68,7 @@ const SPAWNING_FOLDERS = [
 // The readings that still ask a binary, each with what it asks for; a reader for each is unbuilt.
 const REMAINING: Readonly<Record<string, string>> = {
   "harnesses/opencode/discovery/discovery.ts":
-    "opencode's discovery asks git for the readings its in-process reader replaces",
-  "harnesses/opencode/request/derive.ts":
-    "opencode's derive asks git for the work tree's top level",
-  "harnesses/opencode/session/project.ts":
-    "opencode's project id asks git for the repository's directories and remote, and hg for its root",
+    "opencode's discovery asks git for the root commits and hg for its root, each pinned to the repository's host places; the repository layer's history reader replaces them",
 };
 
 function spawnSites(): string[] {

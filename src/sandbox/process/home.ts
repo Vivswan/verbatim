@@ -49,9 +49,9 @@ export function runtimeRoot(): TempRoot {
 
 /** The placement a sandbox's paths make: its three roots and the tree, and nothing of the sandbox's own. */
 export function sandboxPlacement(paths: SandboxPaths): Placement {
-  const { home, userHome, workspace, tree } = paths;
+  const { home, userHome, workspace, tree, mounts } = paths;
 
-  return { home, userHome, workspace, tree };
+  return { home, userHome, workspace, tree, ...(mounts === undefined ? {} : { mounts }) };
 }
 
 // The default harness home is the plug-in's own under the user home; one placed anywhere else would be written outside

@@ -6,8 +6,7 @@
 // and src/ on a checkout.
 
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { devNull } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa, execaSync, type Result, type SyncResult } from "execa";
 import pRetry from "p-retry";
@@ -19,15 +18,6 @@ import { rootWriter, stopGroup } from "../../shared/temp.ts";
 // Where this module runs: src/sandbox/process/ on a checkout, or the directory of the dist/ bundle it was inlined into.
 const HERE = realpathSync(dirname(fileURLToPath(import.meta.url)));
 
-// How git separates the paths it prints, one per line.
-const LINE_END = /\r?\n/;
-/** The arguments of the one git reading of a tree's directories: git's own directory, the repository's common one, and the work tree's top level. */
-export const GIT_DIRECTORIES_ARGS = [
-  "rev-parse",
-  "--git-dir",
-  "--git-common-dir",
-  "--show-toplevel",
-] as const;
 // An exit code or a signal is an outcome, never a throw, and the caller's env is the whole environment.
 const COLLECT_OPTIONS = {
   extendEnv: false,
@@ -118,13 +108,6 @@ export interface CollectOptions {
   readonly ownGroup?: boolean;
 }
 
-/** Git's own directory for a tree, the repository's common one, and the work tree's top level, as absolute paths. */
-export interface GitDirectories {
-  readonly own: string;
-  readonly common: string;
-  readonly top: string;
-}
-
 /** A spawn's result as either entry point hands it over, the streams as text under the collector's options. */
 type SpawnOutcome = Result<typeof COLLECT_OPTIONS> | SyncResult<typeof COLLECT_OPTIONS>;
 
@@ -202,40 +185,6 @@ export function shippedScript(name: string): string {
   if (!existsSync(path)) throw new Error(`no shipped copy of ${name} at ${path}`);
 
   return path;
-}
-
-/**
- * The three paths `GIT_DIRECTORIES_ARGS` printed to `stdout` at `cwd`, each resolved against it: git 2.13 and later
- * prints a path relative to the cwd where it can (`.git` at the main checkout's top, the common directory below
- * it) and the physical path otherwise.
- */
-export function gitDirectoriesOf(stdout: string, cwd: string): GitDirectories | undefined {
-  // Only each line's terminator goes, so a trailing space in a path stays the path's own.
-  const lines = stdout.split(LINE_END);
-  if (lines.at(-1) === "") lines.pop();
-  // Nothing where the output is not three paths; the caller refuses it or reads it as no repository by its own policy.
-  if (lines.length !== 3 || lines.some((line) => line === "")) return undefined;
-
-  const [own, common, top] = lines as [string, string, string];
-
-  return { own: resolve(cwd, own), common: resolve(cwd, common), top: resolve(cwd, top) };
-}
-
-/**
- * The environment of a git reading a plug-in still takes through the binary (a project id and a top level; the
- * reminder and the git slots read the files in-process, src/git/): `path` to find git, `home` for a `~` in the
- * repository's own configuration, and that configuration alone.
- */
-export function gitEnvironment(path: string | undefined, home: string): Record<string, string> {
-  return {
-    PATH: path ?? "",
-    HOME: home,
-    // The user's and the system's configuration files at the null device, so the repository's own alone speaks; an
-    // invalid global file would fail every command under it.
-    GIT_CONFIG_GLOBAL: devNull,
-    GIT_CONFIG_SYSTEM: devNull,
-    GIT_CONFIG_NOSYSTEM: "1",
-  };
 }
 
 /** The first non-blank line of a stream, or an empty string. */

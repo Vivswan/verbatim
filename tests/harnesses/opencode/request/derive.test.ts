@@ -6,10 +6,13 @@
 
 import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempDisposableSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -21,7 +24,7 @@ import { outputLimit as coreOutputLimit } from "@opencode/core/session/model-req
 import { estimate as coreEstimate } from "@opencode/core/util/token";
 import { Hash } from "@opencode/util/hash";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { attempt, omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 
 import { modelOf } from "../../../../src/atif/document/model.ts";
@@ -47,6 +50,7 @@ import type { LiveRequest, Profile } from "../../../../src/profile/store/records
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
+import { within } from "../../../../src/shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
@@ -62,6 +66,7 @@ import {
   SPELLED_ORIGIN,
 } from "../../../helpers/host/git.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
+import { laySandbox } from "../discovery/laid.ts";
 import { FRESH, PIXEL } from "../harness/foreign.ts";
 import {
   ACTION_REFUSALS,
@@ -91,7 +96,6 @@ import {
   type Roots,
   response,
   responsesInput,
-  SKILL,
   scratch,
   shapes,
   stored,
@@ -112,7 +116,30 @@ function placementOf(place: Roots): Placement {
     userHome: place.userHome,
     workspace: place.workspace,
     tree: place.tree ?? place.workspace,
+    ...(place.mounts === undefined ? {} : { mounts: place.mounts }),
   };
+}
+
+/** Whether `lookup` fails with EACCES for this process, the control a permission-hidden case runs under. */
+function deniedTo(lookup: () => unknown): boolean {
+  const [error] = attempt(lookup);
+
+  return (error as NodeJS.ErrnoException | null)?.code === "EACCES";
+}
+
+/** A skill planted under `root` as the folder `id`, listed under `name`, so a planted root shows in the listing by its skill's name. */
+function plantSkill(root: string, id: string, name: string): void {
+  skillFile(
+    join(root, id),
+    `---\nname: ${name}\ndescription: Marks ${name}\n---\n\nSay ${name}.\n`,
+  );
+}
+
+/** The skill listing of a rendered body: its third system block's, from its opening tag to its closing one. */
+function listingOf(body: JsonObject): string {
+  const long = systemText(body, 2);
+
+  return long.slice(long.indexOf("<available_skills>"), long.indexOf("</available_skills>"));
 }
 
 function systemText(body: JsonObject, index: number): string {
@@ -291,46 +318,262 @@ test.each([".gitconfig", join(".config", "git", "config")])(
   GIT_CAP,
 );
 
-// The fence lays the tree alone, so what the harness reads above it is refused by its path: an instruction file
-// between a workspace under the user home and that home, through a linked home too (both roots are read real), the
-// global file met at an ancestor's position, and a project folder's skill root under an ancestor. The user home's
-// laid compatibility root above the workspace is the control.
-test("an instruction file or a skill root above the workspace is refused by its path, a linked home and the global file as an ancestor's included, where the user home's laid roots above it are not", async () => {
+// The instruction walk is the harness's own over the view: from the claim up to the user home when it holds the
+// claim, else to the claim alone, so a file between a workspace and the home holding it is quoted under the caller's
+// placement, as the harness on this host quotes it (through a linked home too, both roots read real), where a check's
+// sandbox placement, its home laid apart, stops at the claim. A skill root above the workspace is listed on both
+// sides, the user home's laid compatibility root included.
+test("an instruction file between the workspace and the user home holding it is quoted under the caller's placement, a linked home included; a skill root above the workspace is listed, the user home's laid roots too", async () => {
   using place = await scratch();
   const workspace = join(place.userHome, "code", "app");
   const under = { ...place, workspace, tree: workspace };
   const turn = { type: "user", text: "x" } as const;
-  const refused = (path: string, tree: string = workspace): RegExp =>
-    new RegExp(
-      `reads ${RegExp.escape(path)} above the workspace ${RegExp.escape(tree)}(?![\\w./-])`,
-    );
   mkdirSync(workspace, { recursive: true });
-  mkdirSync(join(place.userHome, ".agents", "skills", "tide"), { recursive: true });
-  writeFileSync(join(place.userHome, ".agents", "skills", "tide", "SKILL.md"), SKILL);
+  plantSkill(join(place.userHome, ".agents", "skills"), "tide", "Tide");
 
-  expect(() => derive(place.document, turn, under)).not.toThrow();
+  expect(listingOf(wire(place.document, turn, under))).toContain("<name>Tide</name>");
 
   const between = join(place.userHome, "code", "AGENTS.md");
   writeFileSync(between, "above\n");
-  expect(() => derive(place.document, turn, under)).toThrow(refused(between));
+  expect(systemText(wire(place.document, turn, under), 2)).toContain(
+    `Instructions from: ${between}\nabove\n`,
+  );
   const link = join(dirname(place.userHome), "home-link");
   symlinkSync(place.userHome, link);
-  expect(() => derive(place.document, turn, { ...under, userHome: link })).toThrow(
-    refused(between),
+  expect(systemText(wire(place.document, turn, { ...under, userHome: link }), 2)).toContain(
+    `Instructions from: ${between}\nabove\n`,
   );
   rmSync(between);
 
-  const project = join(place.userHome, ".claude", "project");
-  mkdirSync(project, { recursive: true });
-  writeFileSync(join(place.userHome, ".claude", "CLAUDE.md"), "# Home\n");
-  expect(() =>
-    derive(place.document, turn, { ...under, workspace: project, tree: project }),
-  ).toThrow(refused(join(place.userHome, ".claude", "CLAUDE.md"), project));
+  plantSkill(join(place.userHome, ".opencode", "skill"), "far", "Far");
+  const listed = listingOf(wire(place.document, turn, under));
+  expect(listed).toContain("<name>Far</name>");
+  expect(listed).toContain("<name>Tide</name>");
 
-  mkdirSync(join(place.userHome, ".opencode", "skill", "far"), { recursive: true });
-  writeFileSync(join(place.userHome, ".opencode", "skill", "far", "SKILL.md"), SKILL);
-  expect(() => derive(place.document, turn, under)).toThrow(
-    refused(join(place.userHome, ".opencode", "skill")),
+  // The harness scans a root whole, and the fence shows the tree alone at a claim inside one, so a workspace inside
+  // a skill root above it is refused by the derive and by the launch's declaration alike, the sibling skill unread.
+  const holding = join(place.userHome, "code", ".opencode", "skills");
+  plantSkill(holding, "sibling", "Sibling");
+  const inside = join(holding, "editing");
+  mkdirSync(inside, { recursive: true });
+  const held = `the workspace ${inside} sits inside the skill root ${holding}, which the harness scans whole and the fence does not carry: name a workspace outside every skill root above it`;
+  expect(() => derive(place.document, turn, { ...under, workspace: inside, tree: inside })).toThrow(
+    held,
+  );
+  expect(() =>
+    harness.launch.configuredPaths(placementOf({ ...place, workspace: inside })),
+  ).toThrow(held);
+});
+
+// The skill roots above the workspace are one walk on both sides: the derive lists their skills, and the launch
+// declares each root that stands for the fence to show read-only where it stands, so a recorded cwd under one
+// derives and checks instead of refusing. The ancestors are the claimed workspace's, the harness's own working
+// directory, while the workspace's own roots are the tree's; the user home's laid roots are the placement's and are
+// declared by neither.
+test("the skill roots above the workspace are one set for the derive and the launch, family by family and farthest first: the claim's ancestors and the tree's own, the user home's laid roots left out; nothing planted above declares nothing", async () => {
+  using place = await scratch();
+  const parent = join(place.userHome, "code");
+  const workspace = join(parent, "app");
+  const laid = join(dirname(place.workspace), "laid");
+  const turn = { type: "user", text: "x" } as const;
+  const roots = { ...place, workspace };
+  const declared = (given: Roots): string[] =>
+    harness.launch
+      .configuredPaths(placementOf(given))
+      .map((bind) => bind.at)
+      .filter((root) => within(dirname(place.userHome), root));
+  plantSkill(join(place.userHome, ".agents", "skills"), "tide", "Tide");
+  plantSkill(join(place.userHome, ".opencode", "skill"), "far", "Far");
+  plantSkill(join(parent, ".claude", "skills"), "near-claude", "Near Claude");
+  plantSkill(join(parent, ".agents", "skills"), "near-agents", "Near Agents");
+  plantSkill(join(parent, ".opencode", "skills"), "near-skills", "Near Skills");
+  plantSkill(join(workspace, ".opencode", "skill"), "own", "Own");
+  plantSkill(join(laid, ".opencode", "skill"), "laid-own", "Laid Own");
+
+  const listed = listingOf(wire(place.document, turn, { ...roots, tree: workspace }));
+  for (const name of ["Tide", "Far", "Near Claude", "Near Agents", "Near Skills", "Own"]) {
+    expect(listed).toContain(`<name>${name}</name>`);
+  }
+  expect(declared(roots)).toEqual([
+    join(parent, ".claude", "skills"),
+    join(parent, ".agents", "skills"),
+    join(place.userHome, ".opencode", "skill"),
+    join(parent, ".opencode", "skills"),
+  ]);
+
+  const apart = listingOf(wire(place.document, turn, { ...roots, tree: laid }));
+  expect(apart).toContain("<name>Laid Own</name>");
+  expect(apart).toContain("<name>Near Skills</name>");
+  expect(apart).not.toContain("<name>Own</name>");
+
+  const control = listingOf(wire(place.document, turn, place));
+  expect(control).toContain("<name>Tide</name>");
+  expect(control).not.toContain("<name>Near Agents</name>");
+  expect(declared(place)).toEqual([]);
+});
+
+// The global-root exclusion is the entry's, as the harness applies it (config/discovery.ts): an ancestor's
+// `.agents`, `.claude` or `.opencode` that resolves to the user home's own is dropped before the skill folders are
+// appended, and one that stands on its own is kept whatever its `skills` folder links to. A skill file or a root the
+// process cannot read is skipped on both sides, as the harness's loaders skip it, never an error.
+test("an ancestor entry linked to the user home's is dropped and one whose skills folder links there is kept, as the harness decides; an unreadable skill file or root is skipped on both sides", async () => {
+  using place = await scratch();
+  const team = join(dirname(place.userHome), "team");
+  const nearer = join(team, "project", ".agents");
+  const workspace = join(team, "project", "app");
+  const roots = { ...place, workspace };
+  const turn = { type: "user", text: "x" } as const;
+  const listed = (): string => listingOf(wire(place.document, turn, roots));
+  const declared = (): string[] =>
+    harness.launch
+      .configuredPaths(placementOf(roots))
+      .map((bind) => bind.at)
+      .filter((root) => within(dirname(place.userHome), root));
+  mkdirSync(workspace, { recursive: true });
+  plantSkill(join(place.userHome, ".agents", "skills"), "shared", "Home");
+  plantSkill(join(team, ".agents", "skills"), "shared", "Team");
+
+  // The nearer entry stands on its own, and its skills folder links to the home's: the home's skill is read again
+  // there, nearer, and wins.
+  mkdirSync(nearer, { recursive: true });
+  symlinkSync(join(place.userHome, ".agents", "skills"), join(nearer, "skills"));
+  expect(listed()).toContain("<name>Home</name>");
+  expect(listed()).not.toContain("<name>Team</name>");
+  expect(declared()).toEqual([join(team, ".agents", "skills"), join(nearer, "skills")]);
+
+  // The nearer entry itself links to the home's: a global root at an ancestor's place, dropped on both sides.
+  rmSync(nearer, { recursive: true });
+  symlinkSync(join(place.userHome, ".agents"), nearer);
+  expect(listed()).toContain("<name>Team</name>");
+  expect(declared()).toEqual([join(team, ".agents", "skills")]);
+
+  // A nearer skill file the process may not read is skipped, the readable one above it kept; its root still stands.
+  // A process the mode does not stop (one with CAP_DAC_READ_SEARCH) reads the file, so the hidden case runs only
+  // where the lookup is denied, as tests/shared/fs.test.ts reads a hidden marker.
+  rmSync(nearer);
+  plantSkill(join(nearer, "skills"), "shared", "Nearer");
+  const unreadable = join(nearer, "skills", "shared", "SKILL.md");
+  chmodSync(unreadable, 0);
+  try {
+    if (deniedTo(() => readFileSync(unreadable))) {
+      expect(listed()).toContain("<name>Team</name>");
+      expect(declared()).toEqual([join(team, ".agents", "skills"), join(nearer, "skills")]);
+    } else
+      console.log("skip: this process reads a mode-000 file, so no skill file is hidden from it");
+  } finally {
+    chmodSync(unreadable, 0o644);
+  }
+
+  // A nearer entry the process may not search is nothing to the harness: read by neither side.
+  chmodSync(nearer, 0);
+  try {
+    if (deniedTo(() => statSync(join(nearer, "skills")))) {
+      expect(listed()).toContain("<name>Team</name>");
+      expect(declared()).toEqual([join(team, ".agents", "skills")]);
+    } else
+      console.log("skip: this process searches a mode-000 directory, so no root is hidden from it");
+  } finally {
+    chmodSync(nearer, 0o755);
+  }
+});
+
+// Discovery runs over the tree the harness sees, and this host's paths only supply the bytes. A recorded cwd that is
+// itself a discovery entry (`.agents`, `.claude` or `.opencode`) has its parent's skill folders inside it, so the
+// harness at the claim reads them from the tree laid there, the user home's own entry as the claim included (the home
+// is laid apart, so nothing inside the claim is the home's); the host's folder at the claim is not read, and the
+// launch declares nothing for it. A cwd that is itself a skills folder names its root skill by the folder the
+// harness sees, not by the tree's; and a tree that is also an ancestor of the claim is read once as the ancestor
+// and once as the workspace's own, as the harness reads it (Tree, Near, Tree, the last winning).
+test("a workspace that is a discovery entry, the user home's own included, reads its parent's folders from the tree and declares none; a skills folder names its root skill by the harness's path; a tree above the claim reads twice", async () => {
+  using place = await scratch();
+  const team = join(dirname(place.userHome), "team");
+  const source = join(dirname(place.userHome), "source");
+  const tree = join(source, ".agents");
+  const turn = { type: "user", text: "x" } as const;
+  const declared = (workspace: string): string[] =>
+    harness.launch
+      .configuredPaths(placementOf({ ...place, workspace }))
+      .map((bind) => bind.at)
+      .filter((root) => within(dirname(place.userHome), root));
+  plantSkill(join(team, ".agents", "skills"), "shared", "Host");
+  plantSkill(join(place.userHome, ".agents", "skills"), "shared", "Home");
+  plantSkill(join(tree, "skills"), "shared", "Laid");
+
+  for (const workspace of [join(team, ".agents"), join(place.userHome, ".agents")]) {
+    const listed = listingOf(wire(place.document, turn, { ...place, workspace, tree }));
+    expect(listed).toContain("<name>Laid</name>");
+    expect(listed).not.toContain("<name>Host</name>");
+    expect(listed).not.toContain("<name>Home</name>");
+    expect(declared(workspace)).toEqual([]);
+  }
+
+  // The user home's own entry as the claim, through a sandbox's placement: the sandbox home carries the home's copy
+  // (its skills read once, as the home's), the tree stands at the claim, and a root above the home is read between.
+  plantSkill(join(place.userHome, ".agents", "skills"), "home-only", "Home Only");
+  plantSkill(join(dirname(place.userHome), ".agents", "skills"), "shared", "Group");
+  plantSkill(join(tree, "skills"), "laid-only", "Laid Only");
+  const atHome = placementOf({ ...place, workspace: join(place.userHome, ".agents"), tree });
+  await using laidAtHome = await laySandbox(atHome);
+  const sandboxed = listingOf(
+    wire(place.document, turn, { ...laidAtHome.placement, temp: place.temp }),
+  );
+  for (const name of ["Home Only", "Laid Only", "Laid"]) {
+    expect(sandboxed).toContain(`<name>${name}</name>`);
+  }
+  for (const name of ["Home", "Group", "Host"])
+    expect(sandboxed).not.toContain(`<name>${name}</name>`);
+
+  const rooted = join(source, "rooted");
+  skillFile(
+    rooted,
+    "---\nname: Rooted\ndescription: At the root of the folder\n---\n\nSay rooted.\n",
+  );
+  const skills = join(team, ".agents", "skills");
+  const named = listingOf(
+    wire(place.document, turn, { ...place, workspace: skills, tree: rooted }),
+  );
+  expect(named).toContain("<id>skills</id>\n    <name>Rooted</name>");
+  expect(named).not.toContain("<id>rooted</id>");
+
+  const group = join(dirname(place.userHome), "group");
+  const app = join(group, "project", "app");
+  plantSkill(join(group, ".agents", "skills"), "shared", "Tree");
+  plantSkill(join(group, "project", ".agents", "skills"), "shared", "Near");
+  mkdirSync(app, { recursive: true });
+  const twice = listingOf(wire(place.document, turn, { ...place, workspace: app, tree: group }));
+  expect(twice).toContain("<name>Tree</name>");
+  expect(twice).not.toContain("<name>Near</name>");
+
+  // A cwd that is the singular project folder reads `skill` before `skills`, as the harness orders the two.
+  const singular = join(dirname(place.userHome), "ordered", ".opencode", "skill");
+  plantSkill(singular, "same", "Singular");
+  plantSkill(join(dirname(place.userHome), "ordered", ".opencode", "skills"), "same", "Plural");
+  const ordered = listingOf(
+    wire(place.document, turn, { ...place, workspace: singular, tree: singular }),
+  );
+  expect(ordered).toContain("<name>Plural</name>");
+  expect(ordered).not.toContain("<name>Singular</name>");
+
+  // A compatibility root that is a link inside the tree is resolved before the scan, as the harness resolves it, so
+  // the root's skill is named by the folder the link reaches, under the workspace.
+  const linked = join(dirname(place.userHome), "linked");
+  skillFile(
+    join(linked, "pack"),
+    "---\nname: Pack\ndescription: Behind a link\n---\n\nSay pack.\n",
+  );
+  mkdirSync(join(linked, ".agents"), { recursive: true });
+  symlinkSync(join("..", "pack"), join(linked, ".agents", "skills"));
+  const reached = listingOf(
+    wire(place.document, turn, { ...place, workspace: join(team, "project", "app"), tree: linked }),
+  );
+  expect(reached).toContain("<id>pack</id>\n    <name>Pack</name>");
+
+  // A recorded cwd the harness would not spell (a `..` in it) is refused by name, as the fence refuses it.
+  const unnormalized = `${join(team, "other")}/../app`;
+  expect(() =>
+    wire(place.document, turn, { ...place, workspace: unnormalized, tree: linked }),
+  ).toThrow(
+    `the workspace ${unnormalized} is not a normalized absolute path, which the fence refuses too: name the workspace as the harness spells its working directory`,
   );
 });
 
@@ -1314,42 +1557,55 @@ test("rules denying every skill against a prompt whose guidance lacks its openin
   ).not.toThrow();
 });
 
-test(
-  "the instruction files: the config directory's AGENTS.md, else the home's .claude/CLAUDE.md; the workspace's AGENTS.md before its CLAUDE.md, a file past 512 KiB passed over; one above the workspace is refused by its path",
-  async () => {
-    using place = await scratch();
-    writeFileSync(join(place.workspace, "CLAUDE.md"), "# Claude\n\nSecond.\n");
+test("the instruction files: the config directory's AGENTS.md, else the home's .claude/CLAUDE.md; the workspace's AGENTS.md before its CLAUDE.md, one past 512 KiB or denied passed over; one above a workspace the home does not hold unread", async () => {
+  using place = await scratch();
+  writeFileSync(join(place.workspace, "CLAUDE.md"), "# Claude\n\nSecond.\n");
 
-    const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
-    expect(long).toContain(
-      `Instructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
-    );
+  const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+  expect(long).toContain(
+    `Instructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
+  );
 
-    rmSync(join(place.userHome, ".config", "opencode", "AGENTS.md"));
-    mkdirSync(join(place.userHome, ".claude"), { recursive: true });
-    writeFileSync(join(place.userHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
-    writeFileSync(join(place.workspace, "AGENTS.md"), "x".repeat(512 * 1024 + 1));
-    const fallen = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
-    expect(fallen).toContain(
-      `Instructions from: ${place.userHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/CLAUDE.md\n# Claude\n\nSecond.\n\n\nToday's date: `,
-    );
-    expect(fallen).not.toContain(`${place.workspace}/AGENTS.md`);
+  rmSync(join(place.userHome, ".config", "opencode", "AGENTS.md"));
+  mkdirSync(join(place.userHome, ".claude"), { recursive: true });
+  writeFileSync(join(place.userHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
+  writeFileSync(join(place.workspace, "AGENTS.md"), "x".repeat(512 * 1024 + 1));
+  const fallen = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+  expect(fallen).toContain(
+    `Instructions from: ${place.userHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/CLAUDE.md\n# Claude\n\nSecond.\n\n\nToday's date: `,
+  );
+  expect(fallen).not.toContain(`${place.workspace}/AGENTS.md`);
 
-    // A workspace under a repository root reads the root's file on this host and none in the fence, so the derive
-    // refuses by the first file it would read there: the oversized AGENTS.md is passed over here as in the listing.
-    const sub = join(place.workspace, "sub");
-    // Under Project.resolve an empty `.git` leaves the workspace its own project, so the root is a repository here.
-    initRepository(place.workspace, place.userHome);
-    mkdirSync(sub, { recursive: true });
-    const nested = { ...place, workspace: sub };
-    expect(() => wire(place.document, { type: "user", text: "x" }, nested)).toThrow(
-      new RegExp(
-        `reads ${RegExp.escape(place.workspace)}/CLAUDE\\.md above the workspace ${RegExp.escape(sub)}(?![\\w./-])`,
-      ),
-    );
-  },
-  GIT_CAP,
-);
+  // A file the process may not read is skipped, as the harness's own reader skips a denied one, the files around it
+  // kept: the view hands the read's raw errno to the reader as the harness's driver does, where a wrapped cause would
+  // leave the walk unavailable and quote nothing. The hidden case runs only where the lookup is denied (a process
+  // with CAP_DAC_READ_SEARCH reads a mode-000 file).
+  const denied = join(place.workspace, "CLAUDE.md");
+  chmodSync(denied, 0);
+  try {
+    if (deniedTo(() => readFileSync(denied))) {
+      const skipped = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+      expect(skipped).toContain(
+        `Instructions from: ${place.userHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nToday's date: `,
+      );
+      expect(skipped).not.toContain(`${place.workspace}/CLAUDE.md`);
+    } else
+      console.log(
+        "skip: this process reads a mode-000 file, so no instruction file is hidden from it",
+      );
+  } finally {
+    chmodSync(denied, 0o644);
+  }
+
+  // The walk's stop is the user home when it holds the claim, else the claim itself: a subdirectory of this workspace,
+  // which the home does not hold, quotes none of the files above it.
+  const sub = join(place.workspace, "sub");
+  mkdirSync(sub, { recursive: true });
+  const nested = { ...place, workspace: sub };
+  const below = systemText(wire(place.document, { type: "user", text: "x" }, nested), 2);
+  expect(below).toContain(`Instructions from: ${place.userHome}/.claude/CLAUDE.md`);
+  expect(below).not.toContain(`Instructions from: ${place.workspace}/CLAUDE.md`);
+});
 
 // The profile arrives marked, its model leaf `{model}`, and the derive fills it: with no model among the slot values
 // the trajectory's model is the fill, so no marker survives in the request; a fixed model is the fill instead.
@@ -1435,21 +1691,18 @@ test("the shell slot is marked where the shell tool's description names the logi
 });
 
 test(
-  "the env block says no for a workspace without a .git entry and for an empty .git directory, which git rejects, and yes for a repository git accepts and for a subdirectory of it, as the harness asks git itself",
+  "the env block says no for a workspace without a .git entry, and yes for a repository git accepts and for a subdirectory of one; a host without git leaves the slot unfilled",
   async () => {
     using place = await scratch();
     const turn = { type: "user", text: "x" } as const;
     const line = (roots: Roots): string => systemText(wire(place.document, turn, roots), 2);
     expect(line(place)).toContain("Is directory a git repo: no\n");
 
-    mkdirSync(join(place.workspace, ".git"));
-    expect(line(place)).toContain("Is directory a git repo: no\n");
-
     initRepository(place.workspace, place.userHome);
     expect(line(place)).toContain("Is directory a git repo: yes\n");
 
-    // The derive refuses what it would read above the tree, so the root's instruction file and skill folder go
-    // before the subdirectory is derived; the slot's answer is git's for the repository above.
+    // The root's instruction file and skill folder go before the subdirectory is derived, so the lines below read
+    // one block; the slot's answer is git's for the repository above.
     const sub = join(place.workspace, "sub");
     mkdirSync(sub);
     rmSync(join(place.workspace, "AGENTS.md"));
@@ -2180,15 +2433,14 @@ test("a model string equal to the probe skill's id drops the entry as the plain 
   expect(marked).toBe(plain.replaceAll(control, "probe-skill"));
 });
 
-// The project is what Project.resolve finds, and it bounds the walk the derive refuses from: a `.git` git reads,
-// whose top level is the project, so the repository's file above the workspace is read and refused; an `.hg`
-// nearer than it, as it stands, and an empty `.git`, which git does not read, bound the walk below that file; a
-// work tree git places elsewhere is a project that does not hold the workspace, so no directory is walked
-// (instruction.ts containsDirectory). The root folder line names the project, and the git line follows the same
-// decision, `no` under the `.hg` where git itself still sees the work tree above. The workspace's skill folder goes
-// first, a skill root above the workspace being refused on its own.
+// The project bounds the instruction walk and names the root folder line: a repository whose top level is the
+// project quotes its file above the workspace on this host (the fence shows no marker above the claim, so a
+// sandbox's derive stops at the claim); an `.hg` nearer than it, as it stands, bounds the walk below that file; a
+// work tree git places outside the tree (`core.worktree`) is a state git stops at, refused by name (GAPS
+// git-modelled). The git line follows the same decision, `no` under the `.hg` where git itself still sees the
+// work tree above.
 test(
-  "the project bounds the instruction walk and names the root folder: an empty .git, a nearer .hg, and a work tree placed elsewhere leave the repository's file above the workspace unread; the repository's own root has it read and refused",
+  "the project bounds the instruction walk and names the root folder: a nearer .hg bounds the walk, and a work tree placed elsewhere refuses by name",
   async () => {
     using place = await scratch();
     const sub = join(place.workspace, "sub");
@@ -2198,16 +2450,12 @@ test(
     mkdirSync(sub);
     rmSync(join(place.workspace, ".opencode"), { recursive: true });
 
-    mkdirSync(join(place.workspace, ".git"));
-    expect(envText(nested)).toContain(
-      `Working directory: ${sub}\n  Workspace root folder: ${sub}\n  Is directory a git repo: no\n`,
-    );
-
-    rmSync(join(place.workspace, ".git"), { recursive: true });
     initRepository(place.workspace, place.userHome);
-    expect(() => wire(place.document, turn, nested)).toThrow(
-      `the harness reads ${place.workspace}/AGENTS.md above the workspace ${sub}, which the fence does not carry`,
+    const quoted = envText(nested);
+    expect(quoted).toContain(
+      `Working directory: ${sub}\n  Workspace root folder: ${place.workspace}\n  Is directory a git repo: yes\n`,
     );
+    expect(quoted).toContain(`Instructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}`);
 
     const vendor = join(place.workspace, "vendor");
     const inner = join(vendor, "sub");
@@ -2217,11 +2465,13 @@ test(
       `Working directory: ${inner}\n  Workspace root folder: ${vendor}\n  Is directory a git repo: no\n`,
     );
 
+    // `core.worktree` placing the work tree outside the tree is a state git stops at: refused by the `.git` that
+    // carries it, pointing at the live run (GAPS git-modelled).
     const elsewhere = join(place.userHome, "elsewhere");
     mkdirSync(elsewhere);
     git(place.workspace, place.userHome, ["config", "core.worktree", elsewhere]);
-    expect(envText(nested)).toContain(
-      `Working directory: ${sub}\n  Workspace root folder: ${elsewhere}\n  Is directory a git repo: yes\n`,
+    expect(() => envText(nested)).toThrow(
+      `${join(place.workspace, ".git")} places its work tree at ${realpathSync(elsewhere)}, outside ${realpathSync(place.workspace)}, a git repository state the derive does not model (GAPS git-modelled); run with --live`,
     );
   },
   GIT_CAP,
@@ -2255,7 +2505,8 @@ test("an OS home spelled through a linked parent still bounds the instruction wa
 
   expect(control).toContain(`Instructions from: ${tree}/AGENTS.md\n${PLACEMENT}`);
   expect(control).not.toContain("# Above home");
-  expect(planted).toContain(`Instructions from: ${linked.workspace}/AGENTS.md\n${PLACEMENT}`);
+  // The harness resolves its working directory (fs.resolve), so on this host the file is named by its real path.
+  expect(planted).toContain(`Instructions from: ${tree}/AGENTS.md\n${PLACEMENT}`);
   expect(planted).not.toContain("# Above home");
 });
 
@@ -2274,4 +2525,20 @@ test("a global instruction file that is a link is quoted under the file it reach
 
   expect(text).toContain(`Instructions from: ${reached}\n${MEMORY}`);
   expect(text).not.toContain(`Instructions from: ${spelled}\n`);
+});
+
+// The project id digests the claim as the harness resolves it over the view, where the tree bound at the claim covers
+// a link at the claim's own name: on this host a self-link there would loop under the host's realpath alone, and the
+// request would not derive.
+test("a request at a claim that is a self-link on this host derives, its project header digesting the claim itself", async () => {
+  using place = await scratch();
+  const app = join(dirname(place.userHome), "app");
+  symlinkSync("app", app);
+  const tree = join(dirname(place.userHome), "tree");
+  mkdirSync(tree);
+  const roots = { ...place, workspace: app, tree };
+
+  expect(
+    derive(place.document, { type: "user", text: "x" }, roots).headers["x-opencode-project"],
+  ).toBe(Hash.fast(`directory:${app}`));
 });

@@ -29,7 +29,6 @@ import {
   type FenceProbe,
   NoFenceError,
   type PickedFence,
-  type Rebind,
   type RootPlan,
 } from "../../../../src/sandbox/fence/select/records.ts";
 import {
@@ -47,6 +46,7 @@ import { stubRuntime } from "./fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
+import type { Rebind } from "../../../../src/harnesses/contract/records/records.ts";
 import { CLAIMABLE, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
 import { scripted } from "./fixtures.ts";
 

@@ -25,9 +25,12 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
+import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import type { HomePath, Placement, Turn } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
+import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { systemText } from "../../../src/request/records.ts";
 import { makeHome } from "../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/process/placement.ts";
@@ -835,3 +838,30 @@ test.skipIf(!BYTE_NAMES)(
     });
   },
 );
+// The repository refusal follows the plug-in's own markers, the ones its walks stop at above the workspace: opencode's
+// project resolve reads `.hg` beside `.git`, antigravity's walk a `.jj` directory, codex's `.git` alone (its
+// `project_root_markers` default), so a workspace under a Mercurial repository is refused for opencode and placed for
+// the others, and one under a jj repository the other way about.
+test("the repository refusal is by the plug-in's markers: a workspace under .hg is refused for opencode and placed for codex and antigravity; one under a .jj directory is refused for antigravity and placed for opencode", async () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const hg = join(root.path, "hg");
+  const jj = join(root.path, "jj");
+  const underHg = join(hg, "sub");
+  const underJj = join(jj, "sub");
+  for (const dir of [join(hg, ".hg"), underHg, join(jj, ".jj"), underJj]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const refused = (workspace: string, above: string): string =>
+    `the workspace ${realpathSync(workspace)} is inside the repository at ${realpathSync(above)}, which the fence does not carry: name a workspace that is a repository or stands in none`;
+
+  await expect(placementOf(opencode, { workspace: underHg })).rejects.toThrow(refused(underHg, hg));
+  for (const plugin of [codex, antigravity]) {
+    await using placed = await placementOf(plugin, { workspace: underHg });
+    expect(placed.tree).toBe(realpathSync(underHg));
+  }
+  await expect(placementOf(antigravity, { workspace: underJj })).rejects.toThrow(
+    refused(underJj, jj),
+  );
+  await using placed = await placementOf(opencode, { workspace: underJj });
+  expect(placed.tree).toBe(realpathSync(underJj));
+});

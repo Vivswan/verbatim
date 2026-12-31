@@ -46,6 +46,7 @@ import {
   type PlatformPackage,
 } from "../../contract/harness/launch.ts";
 import type { Binary, Roots } from "../../contract/records/records.ts";
+import { ancestorSkillRoots } from "../discovery/discovery.ts";
 import {
   CONTEXT_LIMIT,
   OUTPUT_LIMIT,
@@ -321,7 +322,10 @@ export const launch: Launch = {
     return { ...env, [KEY_VARIABLE]: input.endpoint.key, [SOCKET_DIR_VARIABLE]: socket };
   },
 
-  configuredPaths: () => [],
+  // The skill roots the harness reads above its working directory, which the fence shows read-only where they stand
+  // (GAPS `skills`); the OS home's roots are laid by `placementPaths`, and one inside the workspace is the laid
+  // tree's. A workspace inside one of those roots is refused by the walk, as the derive refuses it.
+  configuredPaths: ancestorSkillRoots,
 
   async resume(input: ResumeInput): Promise<void> {
     const args = [

@@ -518,8 +518,8 @@ export function laidText(file: ProbeFile): LaidFile {
  * since the recorder answers a model turn and not the provider's compaction route (measured on a harness under its
  * built-in provider: the compact turn exited on "Failed to run pre-sampling compact").
  *
- * @throws {Error} a step is out of order, a turn failed, the harness called the model a different number of
- *   times than the suite scripted, or a tool result lacks what its step expects
+ * @throws {Error} the suite refuses the placement, a step is out of order, a turn failed, the harness called the
+ *   model a different number of times than the suite scripted, or a tool result lacks what its step expects
  */
 export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promise<ProbeCapture> {
   const segments = compactsRemotely(options.plugin, options.provider)
@@ -527,6 +527,9 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
     : segmentsOf(suite);
   const sandbox = await suiteSandbox(suite, options);
   const placement = sandboxPlacement(sandbox);
+  const refused = suite.refusal?.(placement);
+  if (refused !== undefined) throw new Error(refused);
+
   const sessionId = options.plugin.session.mint();
   const fresh = freshDocument(sessionId, options.plugin.name, options.model, options.provider);
   const beforeCompact: Metrics = {

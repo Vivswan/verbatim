@@ -52,6 +52,7 @@ import type {
 } from "../../contract/records/records.ts";
 import { trajectoryKeys } from "../../contract/walk/paths.ts";
 import { admit as admitWalk, storeSession } from "../../contract/walk/walk.ts";
+import { GitUnmodelled, type ProjectRoot, resolvedProject } from "../discovery/discovery.ts";
 import { stopReasonOf, withCalls } from "../harness/end-state.ts";
 import {
   HARNESS_NAME,
@@ -76,6 +77,7 @@ import {
   tokensOf,
   usageAsRead,
 } from "../harness/records.ts";
+import { hostProjectId } from "../launch/project.ts";
 import { admission } from "../walk/walk.ts";
 import type {
   AdmittedAgentStep,
@@ -89,7 +91,7 @@ import type {
   AdmittedUserStep,
   CallOutcome,
 } from "./admitted.ts";
-import { type ProjectRoots, projectIdOf } from "./project.ts";
+import { projectIdOf } from "./project.ts";
 import { checkSchema, databasePath } from "./util.ts";
 
 const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -1108,14 +1110,32 @@ function recordedProjectId(kept: JsonObject, workspace: string): string | undefi
 
 /**
  * The project id the writer gives the root's session in a store holding no project yet: the recorded one where
- * the workspace is the directory it recorded, else the one the harness resolves at the roots (`projectIdOf`); what
- * `deriveRequest` names in the project header, since a request's own write is into a fresh store.
+ * the `workspace` is the directory it recorded, else the one the harness resolves for `project`, the discovery's
+ * over the placement (`projectIdOf`); what `deriveRequest` names in the project header, since a request's own
+ * write is into a fresh store.
  */
-export function writtenProjectId(root: TrajectoryWithSteps, roots: ProjectRoots): string {
+export function writtenProjectId(
+  root: TrajectoryWithSteps,
+  project: ProjectRoot,
+  workspace: string,
+): string {
   const record = (verbatimExtension("trajectory", root.trajectory)?.record ?? {}) as JsonObject;
   const kept = (record.project ?? {}) as JsonObject;
 
-  return recordedProjectId(kept, roots.workspace) ?? projectIdOf(roots);
+  return recordedProjectId(kept, workspace) ?? projectIdOf(project);
+}
+
+// The project id the writer gives a workspace: the discovery's over the placement's view, or, where the discovery
+// refuses a git state outside its canonical shapes, this host's git's own reading at the tree (the writer runs for
+// a live run or an import, which read the repository with git itself; the derive alone holds to the table).
+function placedProjectId(target: Placement): string {
+  try {
+    return projectIdOf(resolvedProject(target));
+  } catch (cause) {
+    if (cause instanceof GitUnmodelled) return hostProjectId(target);
+
+    throw cause;
+  }
 }
 
 // The project row for the workspace: the one already there, else the root's recorded project over the exemplar,
@@ -1142,10 +1162,7 @@ function projectRow(
   const taken =
     recorded !== undefined &&
     db.prepare("SELECT id FROM project WHERE id = ?").get(recorded) !== undefined;
-  const id =
-    recorded !== undefined && !taken
-      ? recorded
-      : projectIdOf({ workspace, tree: target.tree, userHome: target.userHome });
+  const id = recorded !== undefined && !taken ? recorded : placedProjectId(target);
   // The id the writer would give the workspace held by a row for another directory is the destination's state,
   // named before the store's own constraint would.
   const held = db.prepare("SELECT worktree FROM project WHERE id = ?").get(id) as

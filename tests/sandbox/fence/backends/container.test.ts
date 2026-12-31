@@ -23,7 +23,7 @@ const BUNDLE = { from: "/opt/verbatim", at: "/tmp/s/package" };
 const MOUNTS = {
   writable: ["/tmp/s"],
   readOnly: ["/opt/harness"],
-  configured: [{ from: "/srv/data/other", at: "/home/example/other" }],
+  configured: [{ from: "/home/example/other", at: "/home/example/other" }],
   bundle: BUNDLE,
 };
 const PLAN: RootPlan = {
@@ -67,7 +67,7 @@ test("docker runs the program in the image with every mount at its own path, eac
     "--mount",
     "type=bind,source=/opt/harness,target=/opt/harness,readonly",
     "--mount",
-    "type=bind,source=/srv/data/other,target=/home/example/other,readonly",
+    "type=bind,source=/home/example/other,target=/home/example/other,readonly",
     "--mount",
     "type=bind,source=/opt/verbatim,target=/tmp/s/package,readonly",
   ];
@@ -121,9 +121,9 @@ test("the container binds through the mount table: a configured path at the clai
       readOnly: ["/opt/harness"],
       configured: [
         { from: "/home/example/project", at: "/home/example/project" },
-        { from: "/srv/sub", at: "/home/example/project/sub" },
+        { from: "/home/example/project/sub", at: "/home/example/project/sub" },
         { from: "/opt/harness", at: "/opt/harness" },
-        { from: "/srv/data/other", at: "/home/example/other" },
+        { from: "/home/example/other", at: "/home/example/other" },
       ],
       bundle: BUNDLE,
     },
@@ -132,7 +132,7 @@ test("the container binds through the mount table: a configured path at the clai
   expect(argv.filter((_value, index) => argv[index - 1] === "--mount")).toEqual([
     "type=bind,source=/tmp/s,target=/tmp/s",
     "type=bind,source=/opt/harness,target=/opt/harness,readonly",
-    "type=bind,source=/srv/data/other,target=/home/example/other,readonly",
+    "type=bind,source=/home/example/other,target=/home/example/other,readonly",
     "type=bind,source=/opt/verbatim,target=/tmp/s/package,readonly",
     "type=bind,source=/tmp/s/workspace,target=/home/example/project",
   ]);

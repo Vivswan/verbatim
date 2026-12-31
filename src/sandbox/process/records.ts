@@ -8,6 +8,7 @@ import type {
   Binary,
   Placement,
   PlacementPath,
+  Rebind,
   Turn,
 } from "../../harnesses/contract/records/records.ts";
 import type { SlotValues } from "../../profile/measure/slots.ts";
@@ -15,7 +16,7 @@ import type { Fence } from "../../profile/store/records.ts";
 import type { Recorded, ScriptedTurn } from "../../recorder/records.ts";
 import type { Metrics } from "../../request/records.ts";
 import { EXACT, isNetworkCheck } from "../fence/control/network.ts";
-import type { FenceChoice, NetworkCheck, Rebind } from "../fence/select/records.ts";
+import type { FenceChoice, NetworkCheck } from "../fence/select/records.ts";
 
 // The protocol files as JSON spells them, each held to the record it carries: a record is written as the file's
 // fields alone (a field of the caller's own, an id on a turn, say, stays on the caller's side), and a text that is

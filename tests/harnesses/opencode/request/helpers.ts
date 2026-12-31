@@ -21,7 +21,10 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import type {
+  Placement,
+  SessionDocument,
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { takesPdf, wireOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/opencode/request/derive.ts";
@@ -58,7 +61,7 @@ export const MEMORY = "# Example memory\n\nKeep answers short.\n";
 
 export const PLACEMENT = "# Example placement\n\nRun the tests first.\n";
 
-export const SKILL =
+const SKILL =
   "---\nname: Example Skill\ndescription: Marks the example session\n---\n\nSay example.\n";
 
 interface Scratch {
@@ -105,6 +108,7 @@ export async function scratch(): Promise<Scratch> {
 /** The roots a derivation is placed in, and the temp directory its slot takes. */
 export type Roots = Pick<Scratch, "home" | "userHome" | "workspace" | "temp"> & {
   readonly tree?: string;
+  readonly mounts?: Placement["mounts"];
 };
 
 /** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile as built beside them. */
@@ -115,11 +119,12 @@ export function derive(
   slots: SlotValues = {},
   profile: Profile = PROFILE,
 ): ReturnType<typeof deriveRequest> {
-  const placement = {
+  const placement: Placement = {
     home: place.home,
     userHome: place.userHome,
     workspace: place.workspace,
     tree: place.tree ?? place.workspace,
+    ...(place.mounts === undefined ? {} : { mounts: place.mounts }),
   };
   const values: SlotValues = {
     ...slotValues({

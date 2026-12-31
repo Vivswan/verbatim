@@ -19,11 +19,13 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
 import {
-  type ProjectRoots,
-  projectIdOf,
-} from "../../../../src/harnesses/opencode/session/project.ts";
+  type ProjectRoot,
+  resolvedProject,
+} from "../../../../src/harnesses/opencode/discovery/discovery.ts";
+import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { hostProjectId } from "../../../../src/harnesses/opencode/launch/project.ts";
+import { projectIdOf } from "../../../../src/harnesses/opencode/session/project.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -887,8 +889,8 @@ function directoryId(path: string): string {
 
 interface ProjectScratch {
   readonly root: string;
-  /** The roots a project id is resolved at: the directory as the files' host tree and the claimed workspace both, git under the scratch home. */
-  at(directory: string): ProjectRoots;
+  /** The project the discovery resolves at the directory, as the files' host tree and the claimed workspace both, git under the scratch home. */
+  at(directory: string): ProjectRoot;
   git(cwd: string, ...args: string[]): string;
   repository(name: string, commits: number): string;
   commit(cwd: string, message: string): void;
@@ -912,7 +914,7 @@ function projectScratch(): ProjectScratch {
 
   return {
     root,
-    at: (directory) => ({ workspace: directory, tree: directory, userHome: root }),
+    at: (directory) => resolvedProject({ workspace: directory, tree: directory, userHome: root }),
     git: (cwd, ...args) => git(cwd, root, args),
     repository,
     commit,
@@ -1023,12 +1025,31 @@ test("an unborn repository with no remote takes the digest of its top level, fro
   expect(projectIdOf(place.at(join(place.root, "side")))).toBe(directoryId(repository));
 });
 
-test("a .git git reads as no repository (an empty directory) leaves the directory's own digest", () => {
+// The live writer's host fallback reads a bare `.git` as the harness's own resolve does (git.ts repo.discover: git
+// prints its two directories and exits 128, and the directory itself is the work tree), so the origin names the
+// project there as it does in a checkout.
+test("the writer's host fallback names a bare .git repository by its origin, as the harness's resolve does", () => {
+  using place = projectScratch();
+  const bare = join(place.root, "bare");
+  mkdirSync(bare);
+  place.git(place.root, "init", "-q", "--bare", join(bare, ".git"));
+  place.git(bare, "remote", "add", "origin", "https://example.com/octocat/Example");
+
+  expect(hostProjectId({ workspace: bare, tree: bare, userHome: place.root })).toBe(REMOTE_ID);
+  expect(hostProjectId({ workspace: place.root, tree: place.root, userHome: place.root })).toBe(
+    directoryId(place.root),
+  );
+});
+
+test("a .git that is no git directory to git (an empty directory) is refused by name, pointing at the live run", () => {
   using place = projectScratch();
   const broken = join(place.root, "broken");
   mkdirSync(join(broken, ".git"), { recursive: true });
 
-  expect(projectIdOf(place.at(broken))).toBe(directoryId(broken));
+  expect(() => projectIdOf(place.at(broken))).toThrow(
+    `${join(broken, ".git")} is no git directory to git`,
+  );
+  expect(() => projectIdOf(place.at(broken))).toThrow("run with --live");
 });
 
 // The Responses body names the session in prompt_cache_key, so the derive must name the session the write gives

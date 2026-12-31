@@ -821,6 +821,22 @@ export function leadingRewrites(url: string, rewrites: readonly Rewrite[]): Lead
   );
 }
 
+/**
+ * What `rewrites` make of `url`, as `git remote get-url` prints it (remote.c alias_url): the url rewritten by the
+ * one insteadOf prefix leading it, as spelled under none; or the count of prefixes leading it where several do,
+ * whose longest git applies, which a caller composing one rewrite refuses by in its own words.
+ */
+export function rewrittenUrl(
+  url: string,
+  rewrites: readonly Rewrite[],
+): { readonly url: string; readonly led?: never } | { readonly led: number; readonly url?: never } {
+  const leading = leadingRewrites(url, rewrites);
+  if (leading.length > 1) return { led: leading.length };
+  const [lead] = leading;
+
+  return { url: lead === undefined ? url : `${lead.base}${url.slice(lead.prefix.length)}` };
+}
+
 // A quoted subsection's text from `line` at `from` (after the opening quote): a backslash yields the character
 // after it, the closing quote ends it; the text and the index after that quote.
 function quotedSubsection(line: string, from: number, where: string): [text: string, end: number] {
