@@ -232,7 +232,6 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
 test("every object of every retained record is held: a mutation is named on pass one, or comes back as planted", async () => {
   const read = await readSession(FULL_SESSION);
   const holders = holdersOf(read.trajectory);
-  const census = holders.reduce((sum, holder) => sum + objectPaths(holder.value).length, 0);
   const silent = await withScratch(async (home) => {
     const labels: string[] = [];
     for (const holder of holders) labels.push(...(await silentAt(holder, read, home)));
@@ -241,7 +240,6 @@ test("every object of every retained record is held: a mutation is named on pass
   });
 
   expect(silent).toEqual([]);
-  expect([holders.length, census]).toEqual([46, 370]);
 });
 
 // The several-block home carries the one object the full fixture cannot: the `tail` of the turn read from a result

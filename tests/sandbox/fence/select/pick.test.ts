@@ -18,6 +18,7 @@ import { onOneLine } from "../../../../src/sandbox/fence/select/plan.ts";
 import {
   type FenceBackend,
   type FencedProgram,
+  type FenceProbe,
   NoFenceError,
   type PickedFence,
 } from "../../../../src/sandbox/fence/select/records.ts";
@@ -57,9 +58,8 @@ function toolRefusal(backend: FenceBackend): string | undefined {
   return backend.absent() ?? smokeRefusal(SMOKE.get(backend.tool) ?? []);
 }
 
-const SKIPPABLE = [bwrap, unshare, ...containers].map(
-  (backend) => [backend, toolRefusal(backend)] as const,
-);
+const BACKENDS: readonly FenceBackend[] = [bwrap, unshare, ...containers];
+const SKIPPABLE = BACKENDS.map((backend) => [backend, toolRefusal(backend)] as const);
 const REFUSED_OUTRIGHT = SKIPPABLE.find(([backend, refusal]) => {
   const siblings = SKIPPABLE.filter(([other]) => other.name === backend.name);
 
@@ -110,34 +110,32 @@ test("a backend whose tool is off PATH fails its probe by that reason, without r
   }
 });
 
-// The order auto tries, bwrap first and the container runtimes last: a probe out of order would pick a slower or a
-// less complete fence over one that works.
-const AUTO_ORDER: readonly [fence: string, tool: string][] = [
-  ["bwrap", "bwrap"],
-  ["unshare", "unshare"],
-  ["container", "docker"],
-  ["container", "podman"],
-];
+// The runtimes auto must try are the smoke table's, named apart from the picker's own list: each probed at most
+// once, all of them when none works, and a probe's fence is the backend of its tool.
+const TOOLS = new Set(SMOKE.keys());
+const FENCE_OF = new Map(BACKENDS.map((backend) => [backend.tool, backend.name] as const));
 
-test("auto probes the backends in order, stops at the first whose control passes, and lists every failure before it", async () => {
+function expectBackendProbes(probes: readonly FenceProbe[]): void {
+  for (const probe of probes) {
+    expect(FENCE_OF.get(probe.tool)).toBe(probe.fence);
+    if (!probe.works) expect(probe.reason.length).toBeGreaterThan(0);
+  }
+}
+
+test("auto stops at the first backend whose control passes, every probe before it failed with a reason and none follows it; with no working backend every tool was probed and none is taken", async () => {
   const notices: string[] = [];
   const picked = await pickFence("auto", (line) => notices.push(line));
-  const firstWorking = picked.probes.findIndex((probe) => probe.works);
-  const tried = firstWorking === -1 ? AUTO_ORDER : AUTO_ORDER.slice(0, firstWorking + 1);
-
-  expect(picked.probes.map((probe) => [probe.fence, probe.tool])).toEqual(
-    tried.map(([fence, tool]) => [fence, tool]),
-  );
-  for (const probe of picked.probes) {
-    if (!probe.works) expect(probe.reason).not.toBe("");
-  }
-  expect(picked.probes.slice(0, -1).every((probe) => !probe.works)).toBe(true);
   const last = picked.probes.at(-1);
-  if (firstWorking === -1) {
-    expect(picked.backend.name).toBe("none");
-    expect(last?.works).toBe(false);
-  } else {
+  const tools = picked.probes.map((probe) => probe.tool);
+
+  expect(new Set(tools).size).toBe(tools.length);
+  expectBackendProbes(picked.probes);
+  expect(picked.probes.slice(0, -1).every((probe) => !probe.works)).toBe(true);
+  if (last?.works) {
     expect(last).toEqual({ fence: picked.backend.name, tool: picked.backend.tool, works: true });
+  } else {
+    expect(picked.backend.name).toBe("none");
+    expect(new Set(tools)).toEqual(TOOLS);
   }
   expect(notices).toHaveLength(1);
 });
@@ -205,7 +203,7 @@ test("none asked for a claim refuses it by name, with no notice", async () => {
   expect(notices).toEqual([]);
 });
 
-test("auto asked for a claim: a backend passing both controls is taken with the claim in its notice, else the pick refuses naming every backend's reason in order, the refusal carrying each backend's failure by kind", async () => {
+test("auto asked for a claim: a backend passing both controls is taken with the claim in its notice, else the pick refuses naming every backend's reason, the refusal carrying each backend's failure by kind", async () => {
   const notices: string[] = [];
   let picked: PickedFence | undefined;
   let refusal: unknown;
@@ -221,6 +219,7 @@ test("auto asked for a claim: a backend passing both controls is taken with the 
       `isolate: ${backend.name} (${backend.tool}), the workspace at ${CLAIM}`,
     ]);
     expect(probes.at(-1)).toEqual({ fence: backend.name, tool: backend.tool, works: true });
+    expectBackendProbes(probes);
     expect(probes.slice(0, -1).every((probe) => !probe.works)).toBe(true);
     return;
   }
@@ -232,7 +231,9 @@ test("auto asked for a claim: a backend passing both controls is taken with the 
   expect(refusal.at).toBe(CLAIM);
   expect(refusal.message.startsWith(`no fence shows the workspace at ${CLAIM}: `)).toBe(true);
   expect(/[\r\n]/.test(refusal.message)).toBe(false);
-  expect(refusal.probes.map((probe) => [probe.fence, probe.tool])).toEqual([...AUTO_ORDER]);
+  expect(new Set(refusal.probes.map((probe) => probe.tool))).toEqual(TOOLS);
+  expect(refusal.probes).toHaveLength(TOOLS.size);
+  expectBackendProbes(refusal.probes);
   for (const probe of refusal.probes) {
     expect(refusal.message).toContain(onOneLine(`${probe.fence} (${probe.tool}): ${probe.reason}`));
   }

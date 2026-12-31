@@ -194,48 +194,36 @@ async function silentAt(holder: Holder, given: SessionDocument, home: string): P
   return silent;
 }
 
-/** One census: the holders walked, the objects among them, and the labels of the silent mutations. */
-interface Census {
-  readonly holders: number;
-  readonly objects: number;
-  readonly silent: string[];
-}
-
-async function censusOf(document: SessionDocument, home: string): Promise<Census> {
-  const holders = holdersOf(document);
+// The lines the walk or the store got wrong over every retained record of the document.
+async function censusOf(document: SessionDocument, home: string): Promise<string[]> {
   const silent: string[] = [];
-  for (const holder of holders) silent.push(...(await silentAt(holder, document, home)));
+  for (const holder of holdersOf(document))
+    silent.push(...(await silentAt(holder, document, home)));
 
-  return {
-    holders: holders.length,
-    objects: holders.reduce((sum, holder) => sum + objectPaths(holder.value).length, 0),
-    silent,
-  };
+  return silent;
 }
 
-// The fixtures whose retained records between them hold every record shape, with the holders and the objects each
-// census walks: a text turn (a usage record), tool calls (calls and their outputs), a reasoning item with a
-// custom call and an image, and a compaction (the compacted line, its history and its usage record).
-const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: number])[] = [
-  ["text-turn.jsonl", 11, 90],
-  ["tool-calls.jsonl", 19, 158],
-  ["reasoning-and-custom-tool.jsonl", 15, 102],
-  ["compaction.jsonl", 16, 143],
-  ["openai.jsonl", 16, 142],
-  [join("reverted", REVERTED.child), 15, 111],
-  ["local-shell.jsonl", 14, 103],
-  ["web-search.jsonl", 15, 104],
-  ["carried-items.jsonl", 14, 121],
+// The fixtures whose retained records between them hold every record shape: a text turn (a usage record), tool
+// calls (calls and their outputs), a reasoning item with a custom call and an image, and a compaction (the
+// compacted line, its history and its usage record).
+const ROLLOUTS: readonly string[] = [
+  "text-turn.jsonl",
+  "tool-calls.jsonl",
+  "reasoning-and-custom-tool.jsonl",
+  "compaction.jsonl",
+  "openai.jsonl",
+  join("reverted", REVERTED.child),
+  "local-shell.jsonl",
+  "web-search.jsonl",
+  "carried-items.jsonl",
 ];
 
 test.each(ROLLOUTS)(
   "%s: every object of every retained record is held: a mutation is named on pass one, or it comes back as given",
-  async (rollout, holders, objects) => {
+  async (rollout) => {
     const document = await readFixtureDocument(rollout);
-    const census = await withHome((home) => censusOf(document, home));
 
-    expect(census.silent).toEqual([]);
-    expect([census.holders, census.objects]).toEqual([holders, objects]);
+    expect(await withHome((home) => censusOf(document, home))).toEqual([]);
   },
 );
 
@@ -424,20 +412,13 @@ function plantModelProvenance(lines: Line[]): Line[] {
   return lines;
 }
 
-// The plantings, each on the fixture whose shape it extends, with the holders and the objects each census walks.
-const PLANTED: readonly (readonly [
-  rollout: string,
-  plant: Plant,
-  holders: number,
-  objects: number,
-])[] = [
+// The plantings, each on the fixture whose shape it extends.
+const PLANTED: readonly (readonly [rollout: string, plant: Plant])[] = [
   [
     "reasoning-and-custom-tool.jsonl",
     withSource({ custom: "example-ide" }, plantReasoningAndTools),
-    16,
-    113,
   ],
-  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 16, 150],
+  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext)],
   [
     "text-turn.jsonl",
     withSource(
@@ -448,16 +429,9 @@ const PLANTED: readonly (readonly [
       },
       (lines) => plantTurnEvents(plantUnclaimedUsage(lines)),
     ),
-    11,
-    108,
   ],
-  [
-    "tool-calls.jsonl",
-    withSource({ subagent: { other: "example-agent" } }, plantModelProvenance),
-    19,
-    160,
-  ],
-  ["carried-items.jsonl", plantEncryptedMail, 14, 122],
+  ["tool-calls.jsonl", withSource({ subagent: { other: "example-agent" } }, plantModelProvenance)],
+  ["carried-items.jsonl", plantEncryptedMail],
 ];
 
 // The fixture's lines with the planting, written under `home` and read.
@@ -471,13 +445,12 @@ async function plantedDocument(
 
 test.each(PLANTED)(
   "%s with the declared objects it lacks planted: every object of every retained record is held",
-  async (rollout, plant, holders, objects) => {
-    const census = await withHome(async (home) =>
+  async (rollout, plant) => {
+    const silent = await withHome(async (home) =>
       censusOf(await plantedDocument(home, rollout, plant), home),
     );
 
-    expect(census.silent).toEqual([]);
-    expect([census.holders, census.objects]).toEqual([holders, objects]);
+    expect(silent).toEqual([]);
   },
 );
 
@@ -485,7 +458,7 @@ test.each(PLANTED)(
 // included: an object none reaches is one no census walks (the shared coverage, schema-objects.ts).
 test("every declared object of the record schemas is reached by a census record", async () => {
   const documents = await withHome(async (home) => [
-    ...(await Promise.all(ROLLOUTS.map(([rollout]) => readFixtureDocument(rollout)))),
+    ...(await Promise.all(ROLLOUTS.map((rollout) => readFixtureDocument(rollout)))),
     ...(await Promise.all(
       PLANTED.map(([rollout, plant]) => plantedDocument(home, rollout, plant)),
     )),

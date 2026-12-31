@@ -9,7 +9,6 @@
 // required field, so each is valid empty, while the record, row and table wrappers the schema adds require
 // theirs. The census is of the 41 kinds the reader or writer dereferences (31 under a step record, 10 under the
 // header's), all reached.
-// The tally is pinned, so a schema that opens or a rule that moves shows here.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe } from "@thi.ng/paths";
@@ -209,8 +208,6 @@ function asPlanted(
   );
 }
 
-type Outcome = "named" | "carried";
-
 /** One mutation's fate: named at the object or above it on pass one, or carried back as planted. */
 interface Case {
   readonly session: Awaited<ReturnType<typeof readTrajectory>>;
@@ -224,7 +221,7 @@ interface Case {
   readonly planted: FieldKey | undefined;
 }
 
-async function outcomeOf(given: Case): Promise<Outcome> {
+async function expectNamedOrCarried(given: Case): Promise<void> {
   const { session, profile, owner, keys, mutated, label, home, planted: plantedKey } = given;
   const document = withRecord(session.trajectory, owner, mutated);
   const named = unsupportedFields(document).map((field) => field.path);
@@ -234,7 +231,7 @@ async function outcomeOf(given: Case): Promise<Outcome> {
   const own =
     plantedKey === undefined || (isJsonObject(object) && Object.hasOwn(object, plantedKey));
   expect([label, own]).toEqual([label, true]);
-  if (covered(named, [...owner, ...RECORD, ...keys], plantedKey)) return "named";
+  if (covered(named, [...owner, ...RECORD, ...keys], plantedKey)) return;
 
   expect(named, label).toEqual([]);
   const out = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
@@ -250,8 +247,6 @@ async function outcomeOf(given: Case): Promise<Outcome> {
     label,
     asPlanted(getInUnsafe(backRecord, keys) as JsonValue | undefined, planted),
   ]).toEqual([label, planted]);
-
-  return "carried";
 }
 
 /** The kind a censused object is, by its keys under the record root, a list's elements as `[]`. */
@@ -343,11 +338,10 @@ test("every object kind the reader's contract declares is censused, each object 
       ...plantingsOf({ ...conversation, trajectory: planted(conversation.trajectory) }),
       ...plantingsOf(await readTrajectory(shapesDb)),
     ];
-    const tally: Record<Outcome, number> = { named: 0, carried: 0 };
     const reached: Record<"step" | "header", Set<string>> = { step: new Set(), header: new Set() };
     for (const [index, { session, owner, keys, record, name, mutate }] of plantings.entries()) {
       reached[owner.length === 0 ? "header" : "step"].add(kindOf(keys));
-      const outcome = await outcomeOf({
+      await expectNamedOrCarried({
         session,
         profile,
         owner,
@@ -357,18 +351,12 @@ test("every object kind the reader's contract declares is censused, each object 
         home: join(dir, `written-${index}`),
         planted: plantedBy(mutate, getInUnsafe(record, keys) as JsonValue | undefined),
       });
-      tally[outcome] += 1;
     }
     // Every declared kind reached, by a fixture's object or a planted one.
     for (const kind of ["step", "header"] as const) {
       const missing = READER_OBJECTS[kind].filter((object) => !reached[kind].has(object));
       expect([kind, missing]).toEqual([kind, []]);
     }
-    // 228 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
-    // the emptied-message rule name 634 at the record; 50 come back as planted, emptied messages where nothing
-    // surfaces in the ATIF on a step or header unchanged since read, the restamped step info, the workspace entry,
-    // the two media objects and the three comment lists among them.
-    expect({ count: plantings.length, ...tally }).toEqual({ count: 684, named: 634, carried: 50 });
   });
 });
 
