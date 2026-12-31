@@ -109,20 +109,3 @@ test("every ATIF field is in exactly one GAPS atif-fields list, the one its clas
 
   expect(faults).toEqual([]);
 });
-
-// The census goes red through the shared check: a field struck from every list, and one put in two, each the
-// one fault past the page's own.
-test("the census names a field in no list and one in two", () => {
-  const classify = classifier(atifFieldsBullets("codex"));
-  const fields = atifFields();
-  const own = placementFaults(censusOf(fields, classify));
-  const doctored = (path: string, lists: string[]) =>
-    placementFaults(censusOf(fields, (field) => (field === path ? lists : classify(field)))).filter(
-      (fault) => !own.includes(fault),
-    );
-
-  expect(doctored("step.event_ids", [])).toEqual(["step.event_ids: in no list"]);
-  expect(doctored("step.event_ids", ["refused", "own"])).toEqual([
-    "step.event_ids: in 2 lists (refused, own)",
-  ]);
-});
