@@ -9,7 +9,13 @@ import { appendedMarkers } from "../../../atif/document/model.ts";
 import type { Action, ActionPart, ContentPart, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { type FieldKey, pathUnder } from "../../contract/walk/paths.ts";
-import { allRefused, knownRecord, refuseField, refuseWhole } from "../../contract/walk/walk.ts";
+import {
+  allRefused,
+  knownRecord,
+  refuseField,
+  refuseReadBack,
+  refuseWhole,
+} from "../../contract/walk/walk.ts";
 import { readsBackAs } from "../harness/end-state.ts";
 import {
   type Attachment,
@@ -232,7 +238,9 @@ function checkStopReason(out: Out, step: Step, at: readonly FieldKey[], left: Su
 
   const call = left.parts.some((part) => part.type === "action");
   const back = readsBackAs(step.stop_reason, call);
-  if (back !== undefined) refuseField(out, [...at, "stop_reason"], readsBackReason(back));
+  if (back !== undefined) {
+    refuseReadBack(out, [...at, "stop_reason"], back, readsBackReason);
+  }
 }
 
 // A person's or the harness's step: a response row alone holds a model, a stop reason, usage, and calls; its one

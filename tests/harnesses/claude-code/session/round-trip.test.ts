@@ -2421,14 +2421,15 @@ test("an API stop word given as the ATIF word, or completed on a response with c
 
   const respelled = (at: number, stop: string): SessionDocument =>
     planted(document, ["trajectories", 0, "steps", at, "stop_reason"], stop);
+  // The word the row would read back is the field's own, typed; the sentence is never read.
   const refused = (at: number, stop: string) =>
     unsupportedFields(respelled(at, stop).trajectory, WORKSPACE, respelled(at, stop).blobs)
-      .map((field) => field.path)
-      .filter((path) => path.endsWith("stop_reason"));
+      .filter((field) => field.path.endsWith("stop_reason"))
+      .map((field) => [field.path, field.readsBackAs]);
 
-  expect(refused(answer, "end_turn")).toEqual([`steps[${answer}].stop_reason`]);
-  expect(refused(calling, "end_turn")).toEqual([`steps[${calling}].stop_reason`]);
-  expect(refused(calling, "completed")).toEqual([`steps[${calling}].stop_reason`]);
+  expect(refused(answer, "end_turn")).toEqual([[`steps[${answer}].stop_reason`, "completed"]]);
+  expect(refused(calling, "end_turn")).toEqual([[`steps[${calling}].stop_reason`, "tools"]]);
+  expect(refused(calling, "completed")).toEqual([[`steps[${calling}].stop_reason`, "tools"]]);
   expect(refused(answer, "completed")).toEqual([]);
   expect(refused(calling, "tools")).toEqual([]);
   expect(refused(answer, "tools")).toEqual([]);

@@ -212,10 +212,11 @@ export interface LeafWalk {
   readonly root: LeafRoot;
 }
 
-/** A field the store has no place for: its path in the grammar of paths.ts, and why the store cannot carry it. */
+/** A field the store has no place for: its path in the grammar of paths.ts, why the store cannot carry it, and the word it would read back as where a rule refused the value for reading back as another (a stop reason the row spells with its own word). The sentence derives from the word and a reader takes the word, never the sentence; one entry per path keeps the word where every reason that gives one agrees. */
 export interface UnsupportedField {
   readonly path: string;
   readonly why: string;
+  readonly readsBackAs?: string;
 }
 
 /** A mark the reader writes under verbatim's namespace with a value of its own: the harness mark (the plug-in's name and the rows' version), or one with a fixed value (a system text's injected kind). */
@@ -308,6 +309,7 @@ export type SweepNamespace = (holder: readonly FieldKey[]) => boolean;
 interface FoldReason {
   readonly at: readonly FieldKey[];
   readonly why: string;
+  readonly readsBackAs?: string;
 }
 
 // A field as the fold carries it: its keys, whether a container took its children's place, the reasons named at
@@ -328,12 +330,18 @@ function sessionFieldsOf<K extends "file" | "store">(kind: K): readonly SessionF
 }
 
 // One entry per path: a path a writer names twice (two rules meeting at one part) carries both reasons, so a
-// list that drops by path drops each once.
+// list that drops by path drops each once; the read-back word stays where every reason that gives one gives the
+// same, and goes where two disagree, each sentence still naming its own.
 function byPath(fields: readonly UnsupportedField[]): UnsupportedField[] {
-  return [...Map.groupBy(fields, (field) => field.path)].map(([path, group]) => ({
-    path,
-    why: uniq(group.map((field) => field.why)).join("; "),
-  }));
+  return [...Map.groupBy(fields, (field) => field.path)].map(([path, group]) => {
+    const words = uniq(group.flatMap((field) => field.readsBackAs ?? []));
+
+    return {
+      path,
+      why: uniq(group.map((field) => field.why)).join("; "),
+      ...(words.length === 1 ? { readsBackAs: words[0] } : {}),
+    };
+  });
 }
 
 /**
@@ -369,6 +377,16 @@ export class UnsupportedFieldsError extends Error {
 /** Name a field the store has no place for, at `keys`, with the reason. */
 export function refuseField(out: UnsupportedField[], keys: readonly FieldKey[], why: string): void {
   out.push({ path: fieldPath(...keys), why });
+}
+
+/** Name a field whose value would read back as `readsBackAs`, by its grammar keys: the word rides the field typed, and `sentence` spells it into the reason, so the two never part. */
+export function refuseReadBack(
+  out: UnsupportedField[],
+  keys: readonly FieldKey[],
+  readsBackAs: string,
+  sentence: (word: string) => string,
+): void {
+  out.push({ path: fieldPath(...keys), why: sentence(readsBackAs), readsBackAs });
 }
 
 /** Name every key of `record` outside `kept`, each under `at`, with the one reason. */
@@ -1207,6 +1225,11 @@ function foldedOnce(document: AtifTrajectory, fields: readonly Folding[]): Foldi
   return folded ? foldedOnce(document, out) : out;
 }
 
+// The read-back word of a field or a reason, as a spread: present where it was given, absent otherwise.
+function readBackOf(given: { readonly readsBackAs?: string }): { readonly readsBackAs?: string } {
+  return given.readsBackAs === undefined ? {} : { readsBackAs: given.readsBackAs };
+}
+
 /**
  * The fields with every container the drops would leave empty named in its children's place: the only part of a
  * content, the last call of a list, the one key of an arguments record go as the container whole, with each
@@ -1224,7 +1247,7 @@ export function foldEmptied(
     fields.map((field) => ({
       keys: documentKeys(document, field.path),
       whole: false,
-      own: [{ at: [], why: field.why }],
+      own: [{ at: [], why: field.why, ...readBackOf(field) }],
       under: [],
     })),
   );
@@ -1233,7 +1256,7 @@ export function foldEmptied(
     const path = pathOfKeys(document, field.keys);
     // Own reasons first, then the folded ones nearest first, siblings as the pass named them.
     const reasons = [
-      ...field.own.map((reason) => ({ path, why: reason.why })),
+      ...field.own.map((reason) => ({ path, why: reason.why, ...readBackOf(reason) })),
       ...field.under
         .toSorted((a, b) => a.at.length - b.at.length)
         .map((reason) => ({ path, why: `${fieldPath(...reason.at)}: ${reason.why}` })),

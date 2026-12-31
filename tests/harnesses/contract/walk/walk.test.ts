@@ -36,7 +36,9 @@ import {
   refuseDerived,
   refuseDocumentRecords,
   refuseEncoding,
+  refuseField,
   refuseLeaves,
+  refuseReadBack,
   refuseUnwrittenNamespace,
   UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
@@ -1743,6 +1745,96 @@ test("a namespace rule carries no strip, and a refused holder promises its paylo
   });
   if (kept.kind !== "refused") throw new Error("the record key rule refused");
   expect(kept.holder.extensions[VERBATIM_EXTENSION_NAMESPACE].record.items).toEqual([1]);
+});
+
+test("refuseReadBack names a field with the word it would read back as, typed beside the sentence, and foldEmptied carries the word on the field's own reason and not on one lifted under a container", () => {
+  const document = twoTrajectories();
+  const out: UnsupportedField[] = [];
+  refuseReadBack(
+    out,
+    ["trajectories", 0, "steps", 0, "stop_reason"],
+    "tools",
+    (word) => `would read back as ${word}`,
+  );
+  refuseField(out, ["trajectories", 0, "steps", 1], "no step");
+  expect(out[0]).toStrictEqual({
+    path: fieldPath("trajectories", 0, "steps", 0, "stop_reason"),
+    why: "would read back as tools",
+    readsBackAs: "tools",
+  });
+  expect(out[1]).toStrictEqual({ path: fieldPath("trajectories", 0, "steps", 1), why: "no step" });
+  expect(
+    foldEmptied(document, out).find((field) => field.path.endsWith("stop_reason"))?.readsBackAs,
+  ).toBe("tools");
+
+  // A step's only part named with the word: the content list goes whole and the part's reason lifts under it, the
+  // word staying with the part's own reason, never on the lifted one.
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const step: Step = { source: "agent", content: [{ type: "data", data: { k: "v" } }] };
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [step] }],
+  };
+  const lifted = foldEmptied(given, [
+    { path: "steps[0].content[0]", why: "would read back as text", readsBackAs: "text" },
+  ]);
+  expect(lifted.map((field) => field.path)).toEqual(["steps[0].content", "steps[0].content"]);
+  expect(lifted.some((field) => field.readsBackAs !== undefined)).toBe(false);
+  // The container named with a word of its own beside the lifted child: its own reason keeps its word, the
+  // lifted one carries none.
+  const both = foldEmptied(given, [
+    { path: "steps[0].content", why: "would read back as blocks", readsBackAs: "blocks" },
+    { path: "steps[0].content[0]", why: "would read back as text", readsBackAs: "text" },
+  ]);
+  expect(both.map((field) => [field.path, field.readsBackAs])).toEqual([
+    ["steps[0].content", "blocks"],
+    ["steps[0].content", undefined],
+  ]);
+});
+
+test("the read-back word survives the error's one entry per path where every word given agrees, goes where two disagree, and reaches refusalOf's fields", () => {
+  const same = new UnsupportedFieldsError("example", [
+    { path: "steps[0].stop_reason", why: "would read back as tools", readsBackAs: "tools" },
+    { path: "steps[0].stop_reason", why: "only a response row holds it" },
+    { path: "steps[0].stop_reason", why: "the table's word is tools", readsBackAs: "tools" },
+  ]);
+  expect(same.fields).toStrictEqual([
+    {
+      path: "steps[0].stop_reason",
+      why: "would read back as tools; only a response row holds it; the table's word is tools",
+      readsBackAs: "tools",
+    },
+  ]);
+  const apart = new UnsupportedFieldsError("example", [
+    { path: "steps[0].stop_reason", why: "as tools", readsBackAs: "tools" },
+    { path: "steps[0].stop_reason", why: "as completed", readsBackAs: "completed" },
+  ]);
+  expect(apart.fields).toStrictEqual([
+    { path: "steps[0].stop_reason", why: "as tools; as completed" },
+  ]);
+
+  const document = setInUnsafe(
+    twoTrajectories(),
+    ["trajectories", 0, "steps", 0, "stop_reason"],
+    "end_turn",
+  ) as AtifTrajectory;
+  const walk = (left: AtifTrajectory) =>
+    (left.trajectories[0] as TrajectoryWithSteps).steps[0]?.stop_reason === undefined
+      ? []
+      : [
+          {
+            path: fieldPath("trajectories", 0, "steps", 0, "stop_reason"),
+            why: "would read back as tools",
+            readsBackAs: "tools",
+          },
+        ];
+  expect(refusalOf("example", document, walk)?.fields).toStrictEqual([
+    {
+      path: fieldPath("trajectories", 0, "steps", 0, "stop_reason"),
+      why: "would read back as tools",
+      readsBackAs: "tools",
+    },
+  ]);
 });
 
 test("admit runs the pass to the fixed point: a first pass that names a field is followed by one on the reduced document before the refusal is thrown, and a walk that names nothing returns its one pass's settled value", () => {
