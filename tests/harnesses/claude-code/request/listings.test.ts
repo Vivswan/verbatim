@@ -35,6 +35,7 @@ import {
   systemTurnsProfile,
   texts,
   toolSearchAction,
+  UNFINISHED_AGENT_NOTIFICATION,
   underSessionModel,
   withRows,
   withRowsBeforeCompaction,
@@ -43,6 +44,8 @@ import {
   wrapped,
 } from "../harness/fixtures.ts";
 
+// The fixture's background agent rides on every resume: its notification, the seam newline on it, right before the text.
+const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
 const TURN = { type: "user", text: "Next." } as const;
 
 // The withdrawal pieces at 2.1.353, byte for byte (fenced resumes under fable and sonnet-5-5): the deferred tools
@@ -129,14 +132,18 @@ test("a switch announces the model piece, the never-listed deferred names, the n
 
     const announced = deriveRequest(document, switched, TURN, fixturePlacement, {});
     const [user, system] = (announced.messages ?? []).slice(-2);
-    expect(texts(user)).toEqual([attributionAgain(PROFILE_ATTRIBUTION_LINES.commit), "Next."]);
+    expect(texts(user)).toEqual([
+      attributionAgain(PROFILE_ATTRIBUTION_LINES.commit),
+      UNFINISHED,
+      "Next.",
+    ]);
     expect(texts(system)).toEqual([
       [PIECES.model, deferred, PIECES.autoMode, PIECES.budget].join("\n\n"),
     ]);
 
     const carried = withRows(document, [DELTA_ROW, NOTE_ROW]);
     const own = deriveRequest(carried, underSessionModel(switched), TURN, fixturePlacement, {});
-    expect(texts(own.messages?.at(-2))).toEqual(["Next."]);
+    expect(texts(own.messages?.at(-2))).toEqual([UNFINISHED, "Next."]);
     expect(texts(own.messages?.at(-1))).toEqual([PIECES.budget]);
 
     const listed = withRows(document, [
@@ -275,7 +282,9 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
       const [user, turn] = (request.messages ?? []).slice(-2);
       expect(texts(turn)).toEqual([[...system, PIECES.budget].join("\n\n")]);
       expect(texts(user)).toEqual(
-        attribution ? [attributionAgain(SESSION_COMMIT_LINE), "Next."] : ["Next."],
+        attribution
+          ? [attributionAgain(SESSION_COMMIT_LINE), UNFINISHED, "Next."]
+          : [UNFINISHED, "Next."],
       );
     });
   },
@@ -502,6 +511,7 @@ test("under the reminders layout the cut listing and the tools' withdrawal share
       ),
       wrapped(withdrawnAgents(["reviewer"])),
       `${wrapped(PIECES.budget)}\n`,
+      UNFINISHED,
       "Next.",
     ]);
   });

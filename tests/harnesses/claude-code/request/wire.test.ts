@@ -84,6 +84,7 @@ import {
   textBlock,
   texts,
   UNCOMMITTED_STOP,
+  UNFINISHED_AGENT_NOTIFICATION,
   WORKSPACE,
   withResultRow,
   withRowsBeforeCompaction,
@@ -93,6 +94,11 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
+
+// The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
+// turn's text follows (GAPS `resume-announcements`).
+const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
+
 import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
 // The compaction prompt as a one-turn history gets it: without the sentence on the summarization request
@@ -289,7 +295,7 @@ test("a tagged or image-only prompt after the harness's own compaction is a turn
       const request = derive(continued, { type: "user", text: "Next." }, placement, {
         model: SESSION_MODEL,
       });
-      expect(texts(request.messages?.at(-1))).toEqual(["Next."]);
+      expect(texts(request.messages?.at(-1))).toEqual([UNFINISHED, "Next."]);
       expect(JSON.stringify(request.messages)).not.toContain("Attribution for git commits");
     }
   });
@@ -442,6 +448,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   const turnOf = () => ({
     kind: "user" as const,
     text: "Next.",
+    queued: [],
     attachments: [
       attachment("system", PIECES.budget),
       attachment("system", PIECES.date),
@@ -677,6 +684,7 @@ test("a reminder ending in its own newline folds whole beside a prompt block: th
   const turnOf = () => ({
     kind: "user" as const,
     text: "And now?",
+    queued: [],
     attachments: [attachment("user", note), attachment("prompt", wrapped(PIECES.attribution))],
   });
 

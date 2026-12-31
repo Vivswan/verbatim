@@ -17,7 +17,11 @@ import { harness } from "../../../../src/harnesses/claude-code/harness/harness.t
 import type { Row, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import { projectSlug, sessionIdOf } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import {
+  projectSlug,
+  sessionIdOf,
+  sessionPath,
+} from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
@@ -54,6 +58,7 @@ import {
   COMPACTION_PROMPT,
   CONTEXT_PIECES,
   CONTROL,
+  chained,
   controlsOf,
   conversation,
   derive,
@@ -67,6 +72,7 @@ import {
   kept,
   LAB_SKILLS,
   LISTING_ATTACHMENTS,
+  NOTIFICATION_REMINDER_OPENING,
   PIECES,
   PNG,
   PNG_BLOBS,
@@ -85,6 +91,7 @@ import {
   systemTurnsProfile,
   texts,
   UNCOMMITTED_STOP,
+  UNFINISHED_AGENT_NOTIFICATION,
   underSessionModel,
   WORKSPACE,
   wireMessagesOf,
@@ -104,6 +111,10 @@ const BILLING_VERSION = /cc_version=\d+\.\d+\.\d+\./;
 
 // The compaction prompt as a one-turn history gets it: without the sentence on the summarization request itself,
 // which the harness adds at two user turns or more.
+// The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
+// turn's text follows: every continuing turn and reopening derived from the fixture below carries this block last.
+const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
+
 const COMPACTION_PROMPT_ONE_TURN =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
 
@@ -907,6 +918,7 @@ test(
         "<system-reminder>\nAttribution",
         "<local-command-caveat>The com",
         "<local-command-stdout>Session",
+        "<system-reminder>\n[SYSTEM NOT",
         "And now?",
       ]);
       expect(reopening[1]).toStartWith(
@@ -1102,7 +1114,7 @@ test("after a compaction the conversation restarts with the summary, then the ro
     expect(texts(messages[0])[0]).toStartWith("This session is being continued");
     expect(
       messages.slice(1).map((message) => message.parts.map((part) => part.type).join("+")),
-    ).toEqual(["tool_call", "tool_result", "text", "text+text+text+text+text", "text"]);
+    ).toEqual(["tool_call", "tool_result", "text", "text+text+text+text+text+text", "text"]);
     expect(texts(messages[3])).toEqual(["The folder is missing; the count is delegated."]);
     expect(texts(messages[4])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(texts(messages[4])[1]).toStartWith("<system-reminder>\nAttribution");
@@ -1110,7 +1122,8 @@ test("after a compaction the conversation restarts with the summary, then the ro
     expect(texts(messages[4])[2]).toEndWith("\n");
     expect(texts(messages[4])[3]).toStartWith("<local-command-stdout>");
     expect(texts(messages[4])[3]).toEndWith("\n");
-    expect(texts(messages[4])[4]).toBe("And now?");
+    expect(texts(messages[4])[4]).toBe(UNFINISHED);
+    expect(texts(messages[4])[5]).toBe("And now?");
     expect(texts(messages[5])).toEqual([`Today's date is ${FULL_SLOTS.date}.`]);
   });
 });
@@ -2228,25 +2241,31 @@ test(
           { type: "remote_session_change", url: null, ...ATTRIBUTION_ROW_FIELDS, ...row },
         ]);
       strings("Probe trailer", "Probe footer");
-      expect(turnOf(continuing)).toEqual([withStrings, "Next."]);
-      expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([withStrings, "Next."]);
-      expect(turnOf(stored({ commit: "Probe trailer", pr: "Probe footer" }))).toEqual(["Next."]);
+      expect(turnOf(continuing)).toEqual([withStrings, UNFINISHED, "Next."]);
+      expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([withStrings, UNFINISHED, "Next."]);
+      expect(turnOf(stored({ commit: "Probe trailer", pr: "Probe footer" }))).toEqual([
+        UNFINISHED,
+        "Next.",
+      ]);
       strings("", "Probe footer");
       expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
         reminderOf(opener, prHeading, "Probe footer"),
+        UNFINISHED,
         "Next.",
       ]);
-      expect(turnOf(stored({ commit: "", pr: "Probe footer" }))).toEqual(["Next."]);
+      expect(turnOf(stored({ commit: "", pr: "Probe footer" }))).toEqual([UNFINISHED, "Next."]);
       strings("Probe trailer\nsecond line", "Probe footer");
       expect(turnOf(stored({ commit: "Probe trailer\nsecond line", pr: "Probe footer" }))).toEqual([
+        UNFINISHED,
         "Next.",
       ]);
       expect(turnOf(stored({ commit: "Probe trailer", pr: "Probe footer" }))).toEqual([
         reminderOf(opener, commitHeading, "Probe trailer\nsecond line", prHeading, "Probe footer"),
+        UNFINISHED,
         "Next.",
       ]);
       strings(prHeading, "");
-      expect(turnOf(stored({ commit: prHeading, pr: "" }))).toEqual(["Next."]);
+      expect(turnOf(stored({ commit: prHeading, pr: "" }))).toEqual([UNFINISHED, "Next."]);
       // The reopening: the fixture's compacted session with the harness's attribution row before the boundary.
       strings("Probe trailer", "Probe footer");
       const compacted = withRowsBeforeCompaction(lab.stored(), [ATTRIBUTION_ATTACHMENT]);
@@ -2263,9 +2282,10 @@ test(
       strings("", "");
       expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
         `${wrapped("From here on, do not add attribution lines to git commit messages or pull request descriptions (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, and applies even if a CLAUDE.md or memory rule asks for attribution lines).")}\n`,
+        UNFINISHED,
         "Next.",
       ]);
-      expect(turnOf(continuing)).toEqual(["Next."]);
+      expect(turnOf(continuing)).toEqual([UNFINISHED, "Next."]);
       expect(JSON.stringify(at(compacted, lab.fixturePlacement))).not.toContain("attribution");
     });
   },
@@ -2660,5 +2680,205 @@ test("the derive refuses a file's alias target under a profile whose model strin
     expect(() => deriveRequest(foreign, aliased, turn, placement, {})).toThrow(
       "the alias sonnet resolves to",
     );
+  });
+});
+
+// The background agents a resume names as launched and never heard back from (GAPS `resume-announcements`),
+// measured in the fence at 2.1.353 under fable on hand-authored sessions: one reminder, the last block before the
+// turn's text, after the attribution, on a continuing turn and on the turn after the harness's own compaction, the
+// agents in their result rows' order; a stored task notification naming the id, bare or in the harness's reminder,
+// silences it, one naming another id does not, a compaction request carries none, and a launch whose output an edit
+// changed launches nothing, since the write drops its marker, and a marker short of its description refuses by row.
+// Nothing but this test holds the derive to the wording.
+const SEVERAL_NOTE =
+  "<note>They were running when the previous Claude Code process exited and did not complete. Their in-process state was lost. Check each agent's worktree/output for partial work before assuming the tasks landed.</note>";
+const NOTES_THEN_BYTES = [
+  `${NOTIFICATION_REMINDER_OPENING}<task-notification>`,
+  "<task-id>aaaa000000000001</task-id>",
+  "<task-id>aaaa000000000002</task-id>",
+  "<status>failed</status>",
+  `<summary>2 background agents didn't finish before the previous session ended: "Count the notes" (aaaa000000000001), "Count the bytes" (aaaa000000000002).</summary>`,
+  SEVERAL_NOTE,
+  "</task-notification>",
+  "</system-reminder>",
+  "",
+].join("\n");
+const BYTES_THEN_NOTES = [
+  `${NOTIFICATION_REMINDER_OPENING}<task-notification>`,
+  "<task-id>aaaa000000000002</task-id>",
+  "<task-id>aaaa000000000001</task-id>",
+  "<status>failed</status>",
+  `<summary>2 background agents didn't finish before the previous session ended: "Count the bytes" (aaaa000000000002), "Count the notes" (aaaa000000000001).</summary>`,
+  SEVERAL_NOTE,
+  "</task-notification>",
+  "</system-reminder>",
+  "",
+].join("\n");
+// The notification the harness stores when a background agent finishes, as a user row's text.
+const DELIVERED = (id: string): string =>
+  `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_004</tool-use-id>\n<status>completed</status>\n<summary>Agent "Count the notes" completed</summary>\n<result>One line, twelve bytes.</result>\n</task-notification>`;
+
+// A stored notification as the reader keeps the harness's meta user row: a system step over the row's text.
+function notificationStep(text: string): Step {
+  const row = { type: "user", uuid: "notification-row", isMeta: true } as unknown as StoreRow;
+
+  return { source: "system", content: [{ type: "text", text }], extensions: kept(row) };
+}
+
+/** A row of the full fixture's file, by the fields the launches below read and copy. */
+type LaunchRow = StoreRow & {
+  readonly uuid: string;
+  readonly subtype?: string;
+  readonly message?: JsonObject;
+  readonly toolUseResult?: JsonObject;
+};
+
+/** The launches a written session holds: two in the first's response, their result rows in call order or reversed, or the fixture's one with its result row's description gone. */
+type Launches = "in order" | "reversed" | "no description";
+
+// The full fixture's rows before its compaction with its launch rows as `shape` says: a second launch's call row
+// beside the first's and its result row after the first's or before it (the call names the agent otherwise than the
+// result row does, which is what the harness quotes), or the first's result row without its description. Written
+// and read back, so the rows link and digest as a file's do.
+async function launchesWritten(home: string, shape: Launches): Promise<SessionDocument> {
+  const all = await rowsOf<LaunchRow>(FULL_SESSION);
+  const boundary = all.findIndex(
+    (row) => row.type === "system" && row.subtype === "compact_boundary",
+  );
+  const rows = all.slice(0, boundary);
+  const call = rows.findIndex(
+    (row) => row.type === "assistant" && JSON.stringify(row.message?.content).includes('"Agent"'),
+  );
+  const first = rows[call] as LaunchRow;
+  const firstResult = rows[call + 1] as LaunchRow;
+  const second: LaunchRow = {
+    ...first,
+    uuid: "00000000-0000-4000-8000-0000000000a5",
+    apiBlockIndex: 1,
+    message: {
+      ...first.message,
+      content: [
+        {
+          type: "tool_use",
+          id: "toolu_005",
+          name: "Agent",
+          input: {
+            description: "Count bytes",
+            prompt: "Read notes.txt and report its byte count.",
+            subagent_type: "general-purpose",
+          },
+        },
+      ],
+    },
+  };
+  const secondResult: LaunchRow = {
+    ...firstResult,
+    uuid: "00000000-0000-4000-8000-0000000000a6",
+    message: {
+      ...firstResult.message,
+      content: [
+        {
+          tool_use_id: "toolu_005",
+          type: "tool_result",
+          content: [{ type: "text", text: "Async agent launched successfully." }],
+        },
+      ],
+    },
+    toolUseResult: {
+      ...firstResult.toolUseResult,
+      agentId: "aaaa000000000002",
+      description: "Count the bytes",
+    },
+  };
+  const { description: _gone, ...headless } = firstResult.toolUseResult ?? {};
+  const launches: Record<Launches, LaunchRow[]> = {
+    "in order": [first, second, firstResult, secondResult],
+    reversed: [first, second, secondResult, firstResult],
+    "no description": [first, { ...firstResult, toolUseResult: headless }],
+  };
+  const path = sessionPath(home, WORKSPACE, SESSION_ID);
+  await writeRows(
+    path,
+    chained([...rows.slice(0, call), ...launches[shape], ...rows.slice(call + 2)]),
+  );
+
+  return readSession(path);
+}
+
+test("a resume names the background agents launched and never heard back from, last before the turn's text: one, two in their result rows' order, none once a stored notification names the id (bare or in the reminder) or an edit changed the launch's output, still one under another id, none on a compaction, and on the turn after the harness's compaction", async () => {
+  const document = await readSession(FULL_SESSION);
+  const steps = rootTrajectory(document.trajectory).steps;
+  const before = steps.slice(
+    0,
+    steps.findIndex((step) => step.compaction !== undefined),
+  );
+  const launch = before.findIndex((step) =>
+    step.actions?.some((action) => action.name === "Agent"),
+  );
+  const one = withSteps(document, before);
+  const withStep = (step: Step): SessionDocument =>
+    withSteps(document, before.toSpliced(launch + 1, 0, step));
+  const edited = setInUnsafe(
+    one,
+    ["trajectory", "trajectories", 0, "steps", launch, "actions", 0, "output", 0, "text"],
+    "Launched.",
+  ) as SessionDocument;
+  const turn = { type: "user", text: "And now?" } as const;
+  const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const values = fixtureValues(fixturePlacement, { date: FULL_SLOTS.date });
+    const turnOf = (authored: SessionDocument): Message | undefined =>
+      deriveRequest(authored, profile, turn, fixturePlacement, values).messages?.find((message) =>
+        texts(message).includes(turn.text),
+      );
+    const cases: readonly (readonly [string, SessionDocument, string | undefined])[] = [
+      ["one", one, UNFINISHED],
+      ["two in row order", await launchesWritten(scratch, "in order"), NOTES_THEN_BYTES],
+      [
+        "two with the result rows reversed",
+        await launchesWritten(scratch, "reversed"),
+        BYTES_THEN_NOTES,
+      ],
+      ["delivered bare", withStep(notificationStep(DELIVERED("aaaa000000000001"))), undefined],
+      [
+        "delivered wrapped",
+        withStep(
+          notificationStep(
+            `${NOTIFICATION_REMINDER_OPENING}${DELIVERED("aaaa000000000001")}\n</system-reminder>`,
+          ),
+        ),
+        undefined,
+      ],
+      ["another id", withStep(notificationStep(DELIVERED("aaaa000000000009"))), UNFINISHED],
+      ["an edited launch output", edited, undefined],
+    ];
+    for (const [name, authored, expected] of cases) {
+      const message = turnOf(authored);
+      expect(texts(message), name).toEqual([
+        expect.stringMatching(ATTRIBUTION_OPENING),
+        ...(expected === undefined ? [] : [expected]),
+        turn.text,
+      ]);
+      if (expected !== undefined) {
+        expect(message?.parts.at(-2)?.origin, name).toEqual({
+          from: "injected",
+          kind: "agents-unfinished",
+        });
+      }
+    }
+
+    const compaction = deriveRequest(one, profile, { type: "compact" }, fixturePlacement, values);
+    expect(JSON.stringify(compaction.messages)).not.toContain("[SYSTEM NOTIFICATION");
+    // Store data is refused at the boundary: a launch marker short of its description names the row.
+    const headless = await launchesWritten(scratch, "no description");
+    expect(() => turnOf(headless)).toThrow(
+      /row [0-9a-f-]+ marks an async Agent launch without a string agentId and description/,
+    );
+
+    // The fixture whole ends in the harness's own compaction, which the launch precedes.
+    const reopened = turnOf(document);
+    expect(texts(reopened).slice(-2)).toEqual([UNFINISHED, turn.text]);
+    expect(JSON.stringify(reopened).split("<task-notification>")).toHaveLength(2);
   });
 });

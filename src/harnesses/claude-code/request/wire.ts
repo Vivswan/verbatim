@@ -201,12 +201,29 @@ export interface TurnAttachment {
   readonly origins: readonly Origin[];
 }
 
-/** What a turn adds to the conversation: the person's text or the harness's compaction prompt as one more user row, and the reminders the harness attaches with the turn, in the order it writes their rows. */
-export interface TurnItems {
-  readonly kind: "user" | "compaction";
+/** A text the harness queues as a user row of its own right before the turn's text (a background agent's notification), with the origin that names it. */
+export interface QueuedRow {
   readonly text: string;
-  readonly attachments: readonly TurnAttachment[];
+  readonly origin: Origin;
 }
+
+/**
+ * What a turn adds to the conversation: the person's text as one more user row, the rows the harness queues right
+ * before it, and the reminders it attaches with the turn, in the order it writes their rows; or the harness's
+ * compaction prompt with the reminders alone, since a compaction request queues nothing (measured).
+ */
+export type TurnItems =
+  | {
+      readonly kind: "user";
+      readonly text: string;
+      readonly queued: readonly QueuedRow[];
+      readonly attachments: readonly TurnAttachment[];
+    }
+  | {
+      readonly kind: "compaction";
+      readonly text: string;
+      readonly attachments: readonly TurnAttachment[];
+    };
 
 /** Where a piece goes: the user or the system side, `prompt` for a block of the turn's own message, `null` for one the harness does not send. */
 type PieceSide = RenderedRole | "prompt";
@@ -1072,10 +1089,28 @@ class Composer {
       : withTurnControls(messages, this.#controls, this.#trajectory);
   }
 
-  // The turn's pieces as the harness writes them: the text row, then its attachments; a prompt or tool result the
-  // resume found unanswered gets the harness's own response before a user turn. The compaction prompt names no
-  // message of its own: it is the turn's block of the message it joins.
+  // The turn's pieces as the harness writes them: the rows it queues, the text row, then its attachments; a prompt
+  // or tool result the resume found unanswered gets the harness's own response before a user turn. The compaction
+  // prompt names no message of its own: it is the turn's block of the message it joins. A queued row is a text of
+  // the harness's own, never the person's: it takes the seam newline and gives one, and the resume answers it with
+  // nothing (measured on the background agents' notification, GAPS `resume-announcements`).
   #withTurn(turn: TurnItems, awaited: boolean): Item[] {
+    const queued = (turn.kind === "user" ? turn.queued : []).map(
+      ({ text, origin }): MessageItem => ({
+        kind: "user",
+        side: null,
+        blocks: [{ type: TEXT, text }],
+        origin: { from: "turn" },
+        blockOrigins: [origin],
+        owner: false,
+        rows: [],
+        awaited: false,
+        meta: true,
+        called: false,
+        tail: false,
+        stop: false,
+      }),
+    );
     const attachments = turn.attachments.map(
       ({ side, blocks, origins }): AttachmentItem => ({
         kind: "attachment",
@@ -1128,7 +1163,7 @@ class Composer {
           ]
         : [];
 
-    return [...this.#history(turn), ...response, text, ...attachments];
+    return [...this.#history(turn), ...response, ...queued, text, ...attachments];
   }
 
   // What a compaction summarizes: the history less the response after the last call's results when no prompt of the

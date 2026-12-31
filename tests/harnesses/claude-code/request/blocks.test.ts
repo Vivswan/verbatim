@@ -44,6 +44,7 @@ import {
   rowsOf,
   SESSION_ID,
   texts,
+  UNFINISHED_AGENT_NOTIFICATION,
   WORKSPACE,
   withScratch,
   wrapped,
@@ -54,6 +55,8 @@ import {
 const SESSION_MODEL = "example-model";
 const PROBE_MODEL = "probe-model";
 const TURN: Turn = { type: "user", text: "And now?" };
+// The fixture's background agent rides on every resume: its notification, the seam newline on it, right before the text.
+const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
 
 // Where the session is resumed: the recorded workspace, or another, whose files the scratch tree holds.
 const ELSEWHERE = "/home/example/elsewhere";
@@ -299,6 +302,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] }>([
       expect(tail(derivedAt(document, placement, slots))).toEqual({
         user: [
           `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+          UNFINISHED,
           "And now?",
         ],
         system,
@@ -327,7 +331,10 @@ test("an OS version other than the snapshot's draws the whole environment piece 
     expect(tail(deriveRequest(document, filled, TURN, moved, slots)).system).toEqual([
       ENVIRONMENT_PIECE("bash", "linux").replace("Linux 6.6.0-example", "Linux 7.0.0-example"),
     ]);
-    expect(tail(derivedAt(document, here))).toEqual({ user: ["And now?"], system: undefined });
+    expect(tail(derivedAt(document, here))).toEqual({
+      user: [UNFINISHED, "And now?"],
+      system: undefined,
+    });
   });
 });
 
@@ -583,7 +590,7 @@ test("a day other than the date row's adds the date line last in the system turn
     const here: Placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
 
     expect(tail(derivedAt(document, here, { date: "2026-03-05" }))).toEqual({
-      user: ["And now?"],
+      user: [UNFINISHED, "And now?"],
       system: [DATE_LINE],
     });
     expect(
@@ -609,14 +616,14 @@ test.each<{
     files: [STORED_PROJECT],
     tree: NO_FILES,
     memory: false,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "no stored file and a project file at the new workspace",
     files: [],
     tree: PROJECT_FILE,
     memory: false,
-    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "a stored project file and a memory file the rows never stored",
@@ -626,6 +633,7 @@ test.each<{
     user: [
       wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`),
       "MEMORY_REPLACED\n",
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -637,6 +645,7 @@ test.each<{
     user: [
       wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`),
       "MEMORY_REPLACED\n",
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -647,6 +656,7 @@ test.each<{
     memory: false,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -657,6 +667,7 @@ test.each<{
     memory: false,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_MEMORY}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -668,6 +679,7 @@ test.each<{
     userFile: USER_CONTENT,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -679,6 +691,7 @@ test.each<{
     userFile: USER_CONTENT_CHANGED,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\nUSER_CHANGED\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -689,6 +702,7 @@ test.each<{
     memory: false,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -700,6 +714,7 @@ test.each<{
     userFile: USER_CONTENT,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -708,7 +723,11 @@ test.each<{
     files: [STORED_DOT],
     tree: DOT_FILE,
     memory: false,
-    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`, "And now?"],
+    user: [
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`,
+      UNFINISHED,
+      "And now?",
+    ],
   },
   {
     name: "both project locations present, the root one quoted first",
@@ -717,6 +736,7 @@ test.each<{
     memory: false,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${CONTENTS_DOT}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -727,6 +747,7 @@ test.each<{
     memory: false,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -765,31 +786,35 @@ test.each<{
     name: "the stored project file present with the same content, the control",
     files: [STORED_PROJECT],
     tree: PROJECT_FILE,
-    user: ["And now?"],
+    user: [UNFINISHED, "And now?"],
   },
   {
     name: "the stored project file gone",
     files: [STORED_PROJECT],
     tree: NO_FILES,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "the stored project file with other content",
     files: [STORED_PROJECT],
     tree: CHANGED_FILE,
-    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "the stored .claude/CLAUDE.md gone",
     files: [STORED_DOT],
     tree: NO_FILES,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_DOT}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_DOT}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "a stored AGENTS.md with a CLAUDE.md standing now",
     files: [STORED_AGENTS],
     tree: PROJECT_FILE,
-    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE}\n\n${GONE_AGENTS}`)}\n`, "And now?"],
+    user: [
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE}\n\n${GONE_AGENTS}`)}\n`,
+      UNFINISHED,
+      "And now?",
+    ],
   },
   {
     name: "the stored CLAUDE.md gone with an AGENTS.md standing in",
@@ -797,6 +822,7 @@ test.each<{
     tree: AGENTS_ONLY,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS_HERE}\n\n${GONE_PROJECT}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -804,7 +830,7 @@ test.each<{
     name: "a stored project file at an ancestor's location, the cwd's own the same",
     files: [STORED_ANCESTOR, STORED_PROJECT],
     tree: PROJECT_FILE,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_ANCESTOR}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_ANCESTOR}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "a stored project file at an ancestor's location, the cwd's own changed",
@@ -812,6 +838,7 @@ test.each<{
     tree: CHANGED_FILE,
     user: [
       `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_HERE_CHANGED}\n\n${GONE_ANCESTOR}`)}\n`,
+      UNFINISHED,
       "And now?",
     ],
   },
@@ -819,20 +846,20 @@ test.each<{
     name: "a stored project file at a subdirectory's location, standing there with the same content",
     files: [STORED_PROJECT, STORED_SUB],
     tree: WITH_SUB,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "a stored project file at a subdirectory's location, absent",
     files: [STORED_PROJECT, STORED_SUB],
     tree: PROJECT_FILE,
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_SUB}`)}\n`, UNFINISHED, "And now?"],
   },
   {
     name: "the stored project file gone beside a dropped additional working directory",
     files: [STORED_PROJECT],
     tree: NO_FILES,
     snapshot: { additionalWorkingDirectories: ["/home/example/other"] },
-    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, UNFINISHED, "And now?"],
     system: [`${UPDATE_HEADING}\n${REMOVED}\n${entry("/home/example/other")}`],
   },
 ])(
@@ -851,9 +878,9 @@ test.each<{
 
 // A real session resumed in the fence drew the turn message as three text blocks where the derive sent one (field
 // pass 10): the notice, the memory reminder, and the text, a list on the wire with no cache mark, since the system
-// turn after it takes the mark; the control's turn, the last message here, is its one text block under the mark
+// turn after it takes the mark; the control's turn, the last message here, is the fixture's notification and its text block under the mark
 // (the string form of a bare block is `message-form`'s, pinned in derive.test.ts).
-test("the turn message goes out as a list of three text blocks with the notice and the memory reminder; the control's one block carries the mark", async () => {
+test("the turn message goes out as a list of text blocks: the notice, the memory reminder, the fixture's notification, and the text; the control's last block carries the mark", async () => {
   await withScratch(async (home) => {
     const document = await written(home, withFiles([STORED_PROJECT, STORED_MEMORY]));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
@@ -870,11 +897,13 @@ test("the turn message goes out as a list of three text blocks with the notice a
         ),
       },
       { type: "text", text: `${memoryReplaced(home)}\n` },
+      { type: "text", text: UNFINISHED },
       { type: "text", text: "And now?" },
     ]);
     const unmoved = await written(home, withFiles([STORED_PROJECT]));
     const control = anthropic.render(derivedAt(unmoved, here)).messages as JsonObject[];
     expect(control.at(-1)?.content).toEqual([
+      { type: "text", text: UNFINISHED },
       { type: "text", text: "And now?", cache_control: { type: "ephemeral" } },
     ]);
   });
@@ -948,7 +977,7 @@ test("a regular file at .claude/rules holds no rules, and a directory named CLAU
     const placement = placed(home, ELSEWHERE, { ".claude/rules": "not a directory\n" });
     mkdirSync(join(placement.tree, "CLAUDE.md"), { recursive: true });
     const expected = {
-      user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}`)}\n`, "And now?"],
+      user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}`)}\n`, UNFINISHED, "And now?"],
       system: [`${UPDATE_HEADING}\n${CWD_LINE}`],
     };
     writeFileSync(join(placement.tree, "AGENTS.md"), "# Agents project\n\nAnswer kindly.\n");
@@ -1016,6 +1045,7 @@ test("the environment update's former working directory is the latest environmen
     expect(tail(derivedAt(document, placement))).toEqual({
       user: [
         `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\nInstructions no longer present: ${latest}/CLAUDE.md`)}\n`,
+        UNFINISHED,
         "And now?",
       ],
       system: [`${UPDATE_HEADING}\n - Primary working directory: ${ELSEWHERE} (was ${latest})`],
@@ -1190,7 +1220,10 @@ test.each<{ name: string; type: string; laid: string | undefined }>([
     expect(() => derivedAt(document, placement)).toThrow(/GAPS resume-announcements/);
 
     layUnderHome(home, under, content);
-    expect(tail(derivedAt(document, placement))).toEqual({ user: ["And now?"], system: undefined });
+    expect(tail(derivedAt(document, placement))).toEqual({
+      user: [UNFINISHED, "And now?"],
+      system: undefined,
+    });
   });
 });
 

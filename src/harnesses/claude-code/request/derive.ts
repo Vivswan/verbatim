@@ -17,7 +17,8 @@
 // names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder,
 // and withdraws a listed deferred tool or agent type the placement lacks; where the placement changed since the
 // rows were written, a continuing turn announces the environment update,
-// the date line, and the instruction files re-read. Every message names the step it renders, the turn, or the
+// the date line, and the instruction files re-read, and a turn after the process ended names the background agents
+// it never heard back from. Every message names the step it renders, the turn, or the
 // block the harness puts in; the
 // reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
 // placement's settings files move the request where a capture measured them (the effort variable and its cap, the
@@ -67,6 +68,7 @@ import { lastRowEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
 import {
+  AGENT_TOOL,
   ATTRIBUTION_WITHDRAWN,
   type AttributionAnnouncement,
   type AttributionState,
@@ -89,6 +91,7 @@ import {
   storedInstructions,
   USER_FILE,
   USER_RULES_DIR,
+  unfinishedAgentsText,
   unwrapped,
   unwrappedRun,
   type Values,
@@ -143,6 +146,7 @@ import {
   isPersonsTurn,
   type Layout,
   layoutOf,
+  type QueuedRow,
   SYSTEM_ROLE,
   sinceCompaction,
   TOOL_ADDITION,
@@ -181,13 +185,16 @@ const BUDGET_KIND = "total_tokens_reminder";
 
 const TASK_KIND = "task_reminder";
 
-// The blocks a resume adds for a placement that changed since the rows were written (GAPS `resume-announcements`),
-// by what each announces, and the rows it reads them against, by the harness's attachment kinds.
+// The blocks a resume adds for a placement or a state that changed since the rows were written (GAPS
+// `resume-announcements`), by what each announces, and the rows it reads them against, by the harness's attachment
+// kinds.
 const ENVIRONMENT_UPDATE_KIND = "environment-update";
 
 const DATE_CHANGED_KIND = "date-changed";
 
 const REREAD_KIND = "instructions-reread";
+
+const AGENTS_UNFINISHED_KIND = "agents-unfinished";
 
 const ENVIRONMENT_ROW_KIND = "environment";
 
@@ -307,9 +314,7 @@ const REMOVED_SERVER_LINE = "- MCP server removed from the configuration: ";
 const AMBIENT_NOTE =
   "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.";
 
-// The tool whose schema loses its `effort` parameter under the effort variable, and that parameter.
-const AGENT_TOOL = "Agent";
-
+// The parameter the Agent tool's schema loses under the effort variable.
 const EFFORT_PARAMETER = "effort";
 
 // What `enableWorkflows` false takes out (GAPS `settings-files`): the Workflow tool where the harness opens or
@@ -366,6 +371,9 @@ interface TurnInputs {
 
   /** The tools the session loaded through ToolSearch, the MCP ones parted by the config file. */
   readonly loaded: LoadedTools;
+
+  /** The session's own file as the write lays it, which the harness reads back on resume. */
+  readonly written: readonly StoreRow[];
 }
 
 /** The listed deferred tools the placement lacks, as the harness withdraws them: the MCP names, which lead the block, and the built-in names, each group in code-unit order. */
@@ -398,11 +406,16 @@ interface Announced {
   readonly attribution: AttributionAnnouncement;
 }
 
-/** What a resume announces of a placement that changed since the session's rows were written (GAPS `resume-announcements`): the environment change, the date line, and the instruction files re-read. */
+/**
+ * What a resume announces of a placement or a state that changed since the session's rows were written (GAPS
+ * `resume-announcements`): the environment change, the date line, the instruction files re-read, and the row
+ * the turn queues naming the background agents never heard back from (none for none).
+ */
 interface Resumed {
   readonly environment: EnvironmentChange | undefined;
   readonly date: string | undefined;
   readonly instructions: ResumedInstructions;
+  readonly agents: readonly QueuedRow[];
 }
 
 /**
@@ -434,6 +447,7 @@ const NOTHING_RESUMED: Resumed = {
   environment: undefined,
   date: undefined,
   instructions: { notice: undefined, memory: undefined },
+  agents: [],
 };
 
 // A session in auto mode, by its rows: a user row's `permissionMode`, or the auto-mode note row with its `bypass`
@@ -637,19 +651,19 @@ function announces(announced: Announced, kind: PieceKind): boolean {
 // and the placement agree, as the build's resume turns show. The turn after the harness's own compaction sends the
 // date and the files afresh, and with the environment changed re-sent the listings and the context pieces whole
 // before the update in every capture, a shape the derive holds no rule for, so it refuses. An opening has no rows.
-function resumedOf(
-  trajectory: TrajectoryWithSteps,
-  situation: Situation,
-  placement: Placement,
-  slots: SlotValues,
-  directories: readonly string[],
-): Resumed {
+// A continuing turn and that turn alike queue the row naming the background agents the written file never heard
+// back from (fenced resumes under fable on hand-authored sessions, one and two agents, the fixture's reopening too).
+function resumedOf(inputs: TurnInputs): Resumed {
+  const { trajectory, written, situation, placement, slots, settings } = inputs;
   if (situation === "opening") return NOTHING_RESUMED;
 
   const { steps } = trajectory;
+  const text = unfinishedAgentsText(written);
+  const agents: QueuedRow[] =
+    text === undefined ? [] : [{ text, origin: injected(AGENTS_UNFINISHED_KIND) }];
   const snapshot = attachmentsOf(steps, ENVIRONMENT_ROW_KIND).at(-1)?.snapshot;
   const environment = isJsonObject(snapshot)
-    ? environmentChange(snapshot, placement.workspace, slots, directories)
+    ? environmentChange(snapshot, placement.workspace, slots, settings.directories)
     : undefined;
   if (situation === "reopening") {
     if (environment !== undefined) {
@@ -662,7 +676,7 @@ function resumedOf(
       );
     }
 
-    return NOTHING_RESUMED;
+    return { ...NOTHING_RESUMED, agents };
   }
 
   const stored = attachmentsOf(steps, DATE_ROW_KIND).at(-1)?.date;
@@ -679,7 +693,7 @@ function resumedOf(
     files: instructionsStep === undefined ? undefined : attachmentOf(instructionsStep)?.files,
   });
 
-  return { environment, date, instructions: resumedInstructions(files, placement) };
+  return { environment, date, instructions: resumedInstructions(files, placement), agents };
 }
 
 function entrypointOf(trajectory: TrajectoryWithSteps, fallback: string): string {
@@ -961,7 +975,8 @@ function userRowOf(texts: readonly (readonly [string | undefined, string])[]): T
 // The rows `resumed` adds (GAPS `resume-announcements`): the environment update as a row of its own, or the
 // environment piece again (`piece`, the profile's filled, formatted here alone where it goes out) as a context
 // piece; the re-read notice and the memory reminder sent again as one user-side row, as the opening's files go;
-// the date line as a system row.
+// the date line as a system row. The background agents' notification is no attachment but a row the turn queues
+// (`turnItemsOf`).
 function resumedRows(resumed: Resumed, piece: () => readonly SystemPiece[]): ResumedRows {
   const { environment, date, instructions } = resumed;
   let environmentRows: TurnAttachment[] = [];
@@ -1423,16 +1438,21 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
     directories: settings.directories,
   };
 
+  // The background agents' notification is the row the harness queues right before the text, after every reminder
+  // and a reopening's command rows (fenced resumes under fable, GAPS `resume-announcements`); `#withTurn` seams it.
+  const resumed = resumedOf(inputs);
+
   return {
     kind: "user",
     text: turn.text,
+    queued: resumed.agents,
     attachments: openingAttachments(situation, pieces, placement, {
       task,
       listing: deferred.listing,
       agents,
       added: inputs.added,
       announced,
-      resumed: resumedOf(trajectory, situation, placement, inputs.slots, settings.directories),
+      resumed,
       launch,
       reminders,
       hiddenSkills: hiddenSkillsOf(settings),
@@ -1850,6 +1870,7 @@ export function deriveRequest(
     added: resume.added,
     settings,
     loaded,
+    written: written.rows,
   };
   const { shaped, controls } = withOwnControl(body, written, settings);
   const tools = toolsOf(resume.tools, inputs);
