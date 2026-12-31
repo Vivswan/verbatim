@@ -2,7 +2,7 @@
 // refusal in and `withoutFields` reads back, the keys a path names on the document, the prefix tests over named
 // paths, and the drop that takes the named fields off.
 
-import { isEmptyObject, uniqBy } from "es-toolkit";
+import { attempt, isEmptyObject, uniqBy } from "es-toolkit";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
@@ -17,8 +17,17 @@ import { isJsonObject } from "../../shared/json.ts";
 // a key no identifier spells (an extension namespace) per `["..."]` in JSON; another trajectory record whole, or a
 // field of it, under `trajectories[k]`. Every writer spells a refusal in this one grammar and `withoutFields` reads it
 // back, so what one names the other drops.
-const PATH_TOKEN =
-  /^(?:(?<first>[A-Za-z_][A-Za-z0-9_]*)|\.(?<key>[A-Za-z_][A-Za-z0-9_]*)|\[(?<index>0|[1-9]\d*)\]|\[(?<quoted>"(?:[^"\\]|\\.)*")\])/;
+const NAME = "[A-Za-z_][A-Za-z0-9_]*";
+const INDEX = "0|[1-9]\\d*";
+const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
+// One token at the text's start: a bare name, a dotted name, an index, or a quoted key, the reader's step.
+const PATH_TOKEN = new RegExp(
+  `^(?:(?<first>${NAME})|\\.(?<key>${NAME})|\\[(?<index>${INDEX})\\]|\\[(?<quoted>${QUOTED})\\])`,
+);
+/** A path's shape in a text, the candidate a reader finds; `isFieldPath` decides it, the quoted keys read as JSON. */
+export const PATH_PATTERN = new RegExp(
+  `(?:${NAME}|\\[(?:${INDEX})\\]|\\[${QUOTED}\\])(?:\\.${NAME}|\\[(?:${INDEX})\\]|\\[${QUOTED}\\])*`,
+);
 
 // A key an identifier spells, which the grammar writes bare; any other is quoted.
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -107,6 +116,11 @@ export function fieldKeys(path: string): FieldKey[] {
   if (keys.length === 0) throw new Error("an empty field path");
 
   return keys;
+}
+
+/** Whether `text` is a path of the grammar, whole: what `fieldKeys` reads without refusing. */
+export function isFieldPath(text: string): boolean {
+  return attempt(() => fieldKeys(text))[0] === null;
 }
 
 /** The root trajectory's index (rootTrajectory), which the grammar leaves bare and every walk starts from. */

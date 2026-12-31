@@ -16,38 +16,24 @@ import type {
   Step,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { EMPTY_NAMESPACE } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { AGENT_ID, SESSION_ID, WORKSPACE } from "../harness/fixtures.ts";
 import {
   AUDIO,
-  AUDIO_NO_BLOCK,
   BYTES,
   type Case,
   DIGEST,
-  DUPLICATE_ROWS,
   type Extended,
   entriesOf,
   expectIds,
   expectOwnRow,
   expectRefused,
   FIXTURE_VERSION,
-  FROM_LAST_RESPONSE,
-  MARK_NOT_CARRIED,
-  NAMESPACE_KEY,
-  NOT_A_FIELD,
-  NOTHING_LEFT,
   NS,
-  ONE_ROW_END,
-  RESULT_END,
-  RESULT_LINE,
   recordOf,
   recordPath,
-  rowReplaced,
   stepOf,
-  TAIL_PAST,
-  TAIL_UNHELD,
   tailPath,
   wholeRecord,
   withAction,
@@ -61,66 +47,12 @@ import {
   withStep,
 } from "../harness/refusal-cases.ts";
 
-const ENCODED_NUMBER =
-  "a number no store's encoding gives back as given: not finite, a negative zero, or an integer past 2^53 - 1";
-
-const RECORD_ENCODING = "the retained record holds a value no store's encoding gives back as given";
-
-const RESULT_ROW_OPENING =
-  "a person's row opening with a tool_result block is read as a result row, which names no call of this step";
-
-const NO_DIGEST =
-  "a media block carries its bytes from the document's blob, which only a digest names";
-
-const ACTION_ORDER =
-  "the reader gives the calls back in the order of their markers in the content, a call no part names after them, and this list orders them otherwise, so the calls go with their markers";
-
-const UNWRITTEN_RECORD =
-  "the call writes no result row (no output, or none of its parts stands), so its retained record would be lost in silence; without the record a result writes fresh";
-
-const BUILT_KEY =
-  "the block takes this field from the part, so the reader gives the part's back, not this one";
-
-const BARE_BLOCK =
-  "a data part's block is written as given and read back bare, so nothing under its namespace comes back";
-
-const SOURCE_EXTRAS =
-  "a media source's extras ride beside its digest as an object with a key; anything else the writer drops";
-
-const STRING_FRAGMENT = "the row renders its text as a bare string, which carries no extras";
-
-const BLOCK_TEXT_EXTRAS =
-  "a text rendered as a block reads back with the block's type in its extras, so one left without extras would not come back as given";
-
-const RENDERED_UNFILLED =
-  "the fragments render parts the step leaves none for, so the row writes unrendered";
-
-// The reason a kind's attachment gives when the parts left do not fill its fragments.
-function layout(kind: string): string {
-  return `the ${kind} attachment renders its parts in its record's fragments, a text per bare string and a block per block of its kind, which the parts left do not fill`;
-}
-
-const SUMMARY_ROW_UNWRITTEN =
-  "the compaction names no summary, so its summary row is not written: the retained entry goes by its path and the boundary row stands alone";
-
-const RESULT_UNHELD =
-  "its result row's line stands after the row holding its call, which no retained row of the step holds, so the writer lays the result after the response rendered anew";
-
-const TAIL_NOT_TURN =
-  "a response or a compaction is no row's tail: the tail rides on the turn read from the blocks after a result row's results";
-
-const TAIL_WITH_RECORD =
-  "a step with rows of its own is no row's tail: the tail rides on a turn whose row the result before it keeps";
-
 // The result row of step 6's call toolu_001, which a turn's tail may name.
 const RESULT_ROW = "00000000-0000-4000-8000-000000000009";
 
 // A tail the namespace holds alone goes with the map, the fold lifting the one key to the extensions.
-function tailGone(step: number, why: string): { readonly path: string; readonly why: string } {
-  return {
-    path: `steps[${step}].extensions`,
-    why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].tail: ${why}`,
-  };
+function tailGone(step: number): string {
+  return `steps[${step}].extensions`;
 }
 
 // `step` with `tail` under verbatim's namespace, its record kept or taken away.
@@ -129,31 +61,6 @@ function withTail(step: Step, tail: unknown, record = true): Step {
   const payload = { ...rest, ...(record && own !== undefined ? { record: own } : {}), tail };
 
   return { ...step, extensions: { ...step.extensions, [NS]: payload as JsonObject } };
-}
-
-const META_UNLINKED =
-  "the meta file names the call that spawned the sidechain; with no such call standing the sidechain writes none, so its retained meta would be lost";
-
-const HARNESS_KEY =
-  "the namespace's harness names the store that wrote the record by name and version alone, and no row has a field for this key";
-
-const HARNESS_VALUE =
-  "the namespace's harness names the store that wrote the record, claude-code and the version its rows say; another name, or a version that is no string, is no reader's record, and the reader gives the rows' own back";
-
-const EMPTY_EXTRAS =
-  "the reader never writes empty extras: a block with no key beyond the part's own gives none";
-
-const TEXT_EXTRAS_TYPE =
-  "a text's extras carry the block's own keys as the reader writes them, its type text among them; without it, or with another, the reader would give its own";
-
-// The reason the shared fold spells for empty extras alone under the namespace, lifted to the extensions map.
-function emptyExtras(): string {
-  return `${NOTHING_LEFT}; [${JSON.stringify(NS)}].extras: ${EMPTY_EXTRAS}`;
-}
-
-// The reason the shared fold spells for an empty namespace payload, lifted to the extensions map it alone fills.
-function emptyNamespace(): string {
-  return `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: ${EMPTY_NAMESPACE}`;
 }
 
 // The keys under verbatim's namespace on read back: the reader's own, and nothing of a given payload.
@@ -216,7 +123,9 @@ const RECORD_RULE_CASES: Case[] = [
           withEntry(recordOf(step), (entry) => ({ ...entry, line: -0 })),
         ),
       ),
-    refused: [wholeRecord("steps[8]", `${RECORD_ENCODING} (entries[0].line: ${ENCODED_NUMBER})`)],
+    refused: [wholeRecord("steps[8]")],
+    walked: [`steps[8].extensions["${NS}"].record`],
+    within: [["steps[8].extensions", "entries[0].line"]],
     same: [0, 8],
   },
   {
@@ -230,7 +139,8 @@ const RECORD_RULE_CASES: Case[] = [
           ),
         ),
       ),
-    refused: [wholeRecord("steps[6].actions[0]", RESULT_LINE)],
+    refused: [wholeRecord("steps[6].actions[0]")],
+    walked: [`steps[6].actions[0].extensions["${NS}"].record`],
     same: [0, 6],
   },
   // The refused record's row is written fresh, past every recorded row, so the end the rows give back is that
@@ -247,10 +157,8 @@ const RECORD_RULE_CASES: Case[] = [
         ),
         end_time: step.start_time,
       })),
-    refused: [
-      wholeRecord("steps[10].actions[0]", RESULT_LINE),
-      { path: "steps[10].end_time", why: RESULT_END },
-    ],
+    refused: [wholeRecord("steps[10].actions[0]"), "steps[10].end_time"],
+    walked: [`steps[10].actions[0].extensions["${NS}"].record`, "steps[10].end_time"],
     same: [0, 10],
   },
   {
@@ -262,12 +170,9 @@ const RECORD_RULE_CASES: Case[] = [
           extensions: { [NS]: { injected: { kind: "meta", extra: 1 } } },
         })),
       ),
-    refused: [
-      {
-        path: "steps[15].content[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: the retained part payload is not the shape the reader wrote (injected.extra: ${NOT_A_FIELD})`,
-      },
-    ],
+    refused: ["steps[15].content[0].extensions"],
+    walked: [`steps[15].content[0].extensions["${NS}"]`],
+    within: [["steps[15].content[0].extensions", "injected.extra"]],
     same: [0, 15],
   },
   {
@@ -276,12 +181,9 @@ const RECORD_RULE_CASES: Case[] = [
       withStep(document, 7, (step) =>
         withPart(step, 1, (part) => ({ ...part, extensions: { [NS]: { extras: "none" } } })),
       ),
-    refused: [
-      {
-        path: "steps[7].content[1].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: the retained part payload is not the shape the reader wrote (extras: must be object)`,
-      },
-    ],
+    refused: ["steps[7].content[1].extensions"],
+    walked: [`steps[7].content[1].extensions["${NS}"]`],
+    within: [["steps[7].content[1].extensions", "extras"]],
     same: [0, 7],
   },
   // The turn read from the blocks after a result row's results names that row as its tail, which the first
@@ -290,26 +192,31 @@ const RECORD_RULE_CASES: Case[] = [
   {
     name: "a tail on a response",
     edit: (document) => withStep(document, 6, (step) => withTail(step, { row: RESULT_ROW })),
-    refused: [{ path: tailPath(6), why: TAIL_NOT_TURN }],
+    refused: [tailPath(6)],
+    walked: [`steps[6].extensions["${NS}"].tail`],
     same: [0, 6],
   },
   {
     name: "a tail on a compaction",
     edit: (document) => withStep(document, 14, (step) => withTail(step, { row: RESULT_ROW })),
-    refused: [{ path: tailPath(14), why: TAIL_NOT_TURN }],
+    refused: [tailPath(14)],
+    walked: [`steps[14].extensions["${NS}"].tail`],
     same: [0, 14],
   },
   {
     name: "a tail beside the turn's own record",
     edit: (document) => withStep(document, 8, (step) => withTail(step, { row: RESULT_ROW })),
-    refused: [{ path: tailPath(8), why: TAIL_WITH_RECORD }],
+    refused: [tailPath(8)],
+    walked: [`steps[8].extensions["${NS}"].tail`],
     same: [0, 8],
   },
   {
     name: "a tail naming its row otherwise than as { row }",
     edit: (document) =>
       withStep(document, 8, (step) => withTail(step, { row: RESULT_ROW, line: 23 }, false)),
-    refused: [tailGone(8, `the tail is not the shape the reader wrote (line: ${NOT_A_FIELD})`)],
+    refused: [tailGone(8)],
+    walked: [`steps[8].extensions["${NS}"].tail`],
+    within: [["steps[8].extensions", "line"]],
     same: [0, 8],
   },
   // The meta row after the compaction, made a tail of the toolu_004 result row before it.
@@ -319,7 +226,8 @@ const RECORD_RULE_CASES: Case[] = [
       withStep(document, 15, (step) =>
         withTail(step, { row: "00000000-0000-4000-8000-000000000019" }, false),
       ),
-    refused: [tailGone(15, TAIL_PAST)],
+    refused: [tailGone(15)],
+    walked: [`steps[15].extensions["${NS}"].tail`],
     same: [0, 15],
   },
   {
@@ -328,7 +236,8 @@ const RECORD_RULE_CASES: Case[] = [
       withStep(document, 8, (step) =>
         withTail(step, { row: "00000000-0000-4000-8000-000000000404" }, false),
       ),
-    refused: [tailGone(8, TAIL_UNHELD)],
+    refused: [tailGone(8)],
+    walked: [`steps[8].extensions["${NS}"].tail`],
     same: [0, 8],
   },
 ];
@@ -337,9 +246,6 @@ test.each(RECORD_RULE_CASES)(
   "a retained record the writer cannot restore goes whole: $name",
   expectRefused,
 );
-
-const UNANSWERED =
-  "a result row carries the flag and the end, and a call without an output writes no result row";
 
 // The call makes the response one with calls, which stopped to call tools (the end-state table), so its word follows.
 function withUnansweredCall(document: SessionDocument, call: Action): SessionDocument {
@@ -372,9 +278,6 @@ function withAudioOutput(document: SessionDocument): SessionDocument {
 
 const UNWRITTEN_RESULT_UUID = "00000000-0000-4000-8000-000000000017";
 
-const SUMMARY_FOLDED =
-  "the reader folds a compact summary row after a boundary into that compaction, which names no summary; give the compaction its summary";
-
 const RESULT_PART: ContentPart = {
   type: "data",
   data: { type: "tool_result", tool_use_id: "toolu_001", content: "x" },
@@ -384,14 +287,16 @@ const CARRIED_CASES: Case[] = [
   {
     name: "an unanswered call flagged as errored",
     edit: (document) => withUnansweredCall(document, { ...CALL, errored: true }),
-    refused: [{ path: "steps[13].actions[0].errored", why: UNANSWERED }],
+    refused: ["steps[13].actions[0].errored"],
+    walked: ["steps[13].actions[0].errored"],
     same: [0, 13],
   },
   {
     name: "an unanswered call with an end",
     edit: (document) =>
       withUnansweredCall(document, { ...CALL, end_time: "2026-03-04T09:00:07.500Z" }),
-    refused: [{ path: "steps[13].actions[0].end_time", why: UNANSWERED }],
+    refused: ["steps[13].actions[0].end_time"],
+    walked: ["steps[13].actions[0].end_time"],
     same: [0, 13],
   },
   {
@@ -401,12 +306,8 @@ const CARRIED_CASES: Case[] = [
         ...withoutNamespace(step, ["steps", 0]),
         end_time: "2026-03-04T09:00:07.500Z",
       })),
-    refused: [
-      {
-        path: "steps[13].end_time",
-        why: "the response's one row carries one time, which reads back as its start and its end alike",
-      },
-    ],
+    refused: ["steps[13].end_time"],
+    walked: ["steps[13].end_time"],
     back: (reduced, back) => {
       const step = stepOf(back, [0, 13]);
       expect([step?.start_time, step?.end_time]).toEqual([
@@ -419,12 +320,8 @@ const CARRIED_CASES: Case[] = [
     name: "a response ended by its result row, given another end",
     edit: (document) =>
       withStep(document, 6, (step) => ({ ...step, end_time: "2026-03-04T09:00:02.500Z" })),
-    refused: [
-      {
-        path: "steps[6].end_time",
-        why: "the step's last row is a result at its own end, which the reader gives back as the step's end",
-      },
-    ],
+    refused: ["steps[6].end_time"],
+    walked: ["steps[6].end_time"],
     back: (_reduced, back) => {
       const step = stepOf(back, [0, 6]);
       expect(step?.end_time).toBe(step?.actions?.[0]?.end_time);
@@ -440,12 +337,8 @@ const CARRIED_CASES: Case[] = [
           { type: "data", data: { type: "text", text: "Plain." } },
         ],
       })),
-    refused: [
-      {
-        path: "steps[7].content[2]",
-        why: "its payload is a block the reader gives back as a text part; give it as one",
-      },
-    ],
+    refused: ["steps[7].content[2]"],
+    walked: ["steps[7].content[2]"],
     same: [0, 7],
   },
   {
@@ -455,12 +348,8 @@ const CARRIED_CASES: Case[] = [
         ...step,
         content: [...(step.content ?? []), { type: "data", data: { foo: "bar" } }],
       })),
-    refused: [
-      {
-        path: "steps[7].content[2]",
-        why: "the reader keeps a block by its type, and this payload names none, so the row would not read back",
-      },
-    ],
+    refused: ["steps[7].content[2]"],
+    walked: ["steps[7].content[2]"],
     same: [0, 7],
   },
   {
@@ -473,12 +362,8 @@ const CARRIED_CASES: Case[] = [
           ...(step.content ?? []),
         ],
       })),
-    refused: [
-      {
-        path: "steps[8].content[0]",
-        why: "a person's row opening with a tool_result block is read as a result row, which names no call of this step",
-      },
-    ],
+    refused: ["steps[8].content[0]"],
+    walked: ["steps[8].content[0]"],
     same: [0, 8],
   },
   {
@@ -490,12 +375,8 @@ const CARRIED_CASES: Case[] = [
           { type: "data", data: { type: "tool_result", tool_use_id: "toolu_001", content: "x" } },
         ],
       })),
-    refused: [
-      {
-        path: "steps[8].content",
-        why: `${NOTHING_LEFT}; [0]: a person's row opening with a tool_result block is read as a result row, which names no call of this step`,
-      },
-    ],
+    refused: ["steps[8].content"],
+    walked: ["steps[8].content[0]"],
     same: [0, 8],
   },
   // The opening rule is judged on the first part the drops leave, not the first as given.
@@ -512,12 +393,8 @@ const CARRIED_CASES: Case[] = [
           { type: "data", data: { type: "tool_result", tool_use_id: "toolu_001", content: "x" } },
         ],
       })),
-    refused: [
-      {
-        path: "steps[8].content",
-        why: `${NOTHING_LEFT}; [0]: a audio part has no block in the Messages API; [1]: a person's row opening with a tool_result block is read as a result row, which names no call of this step`,
-      },
-    ],
+    refused: ["steps[8].content"],
+    walked: ["steps[8].content[0]", "steps[8].content[1]"],
     same: [0, 8],
   },
   // The markers go whole with the calls, so a key on one is named under nothing.
@@ -539,11 +416,14 @@ const CARRIED_CASES: Case[] = [
         1,
       ),
     refused: [
-      ...["actions", "content[0]", "content[1]"].map((leaf) => ({
-        path: `trajectories[1].steps[3].${leaf}`,
-        why: ACTION_ORDER,
-      })),
-      { path: "trajectories[1].steps[3].end_time", why: ONE_ROW_END },
+      ...["actions", "content[0]", "content[1]"].map((leaf) => `trajectories[1].steps[3].${leaf}`),
+      "trajectories[1].steps[3].end_time",
+    ],
+    walked: [
+      "trajectories[1].steps[3].actions",
+      "trajectories[1].steps[3].content[0]",
+      "trajectories[1].steps[3].content[1]",
+      "trajectories[1].steps[3].end_time",
     ],
     same: [1, 3],
   },
@@ -553,23 +433,15 @@ const CARRIED_CASES: Case[] = [
       withStep(document, 6, (step) =>
         withAction(step, 0, (action) => ({ ...action, errored: false })),
       ),
-    refused: [
-      {
-        path: "steps[6].actions[0].errored",
-        why: "a result row carries is_error only when the call errored, so a false flag reads back as absent",
-      },
-    ],
+    refused: ["steps[6].actions[0].errored"],
+    walked: ["steps[6].actions[0].errored"],
     same: [0, 6],
   },
   {
     name: "a sidechain's parent step other than the one holding its call",
     edit: (document) => withHeader(document, (header) => ({ ...header, parent_step_id: 12 }), 1),
-    refused: [
-      {
-        path: "trajectories[1].parent_step_id",
-        why: "the reader derives it from the step holding the parent action, which is another step",
-      },
-    ],
+    refused: ["trajectories[1].parent_step_id"],
+    walked: ["trajectories[1].parent_step_id"],
     back: (_reduced, back) => {
       expect(back.trajectories[1]?.trajectory.parent_step_id).toBe(13);
     },
@@ -581,12 +453,8 @@ const CARRIED_CASES: Case[] = [
         ...header,
         agent: { ...header.agent, model: { name: "other-model" } },
       })),
-    refused: [
-      {
-        path: "agent.model",
-        why: "the reader gives the agent's model as the last response's, and this record names another, or no response writes one",
-      },
-    ],
+    refused: ["agent.model"],
+    walked: ["agent.model"],
     back: (_reduced, back) => {
       expect(agentModelOf(back)).toBe("example-model");
     },
@@ -595,12 +463,8 @@ const CARRIED_CASES: Case[] = [
     name: "a trajectory start other than its first step's",
     edit: (document) =>
       withHeader(document, (header) => ({ ...header, start_time: "2026-03-04T08:59:59.000Z" })),
-    refused: [
-      {
-        path: "start_time",
-        why: "the reader gives the trajectory's start as its first step's, and this one differs",
-      },
-    ],
+    refused: ["start_time"],
+    walked: ["start_time"],
     back: (reduced, back) => {
       expect(back.trajectories[0]?.trajectory.start_time).toBe(stepOf(reduced, [0, 0])?.start_time);
     },
@@ -612,12 +476,8 @@ const CARRIED_CASES: Case[] = [
         ...header,
         environments: [{ ...header.environments?.[0], cwd: "/home/example/elsewhere" }],
       })),
-    refused: [
-      {
-        path: "environments[0].cwd",
-        why: "the store's environment attachment says it, and the writer carries that row, not the field",
-      },
-    ],
+    refused: ["environments[0].cwd"],
+    walked: ["environments[0].cwd"],
     back: (_reduced, back) => {
       expect(back.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe(WORKSPACE);
     },
@@ -632,13 +492,8 @@ const CARRIED_CASES: Case[] = [
           ...(step.content ?? []).slice(1),
         ],
       })),
-    refused: [
-      {
-        path: "steps[7].content[0]",
-        why: "a thinking block carries its text, and this part names none, so it would read back as an empty text",
-      },
-      { path: "steps[7].end_time", why: ONE_ROW_END },
-    ],
+    refused: ["steps[7].content[0]", "steps[7].end_time"],
+    walked: ["steps[7].content[0]", "steps[7].end_time"],
     same: [0, 7],
   },
   {
@@ -653,12 +508,8 @@ const CARRIED_CASES: Case[] = [
       })),
       blobs: new Map([...document.blobs, [DIGEST, BYTES]]),
     }),
-    refused: [
-      {
-        path: "steps[8].content[1].source.size_bytes",
-        why: "is not the size of the blob the digest names, which the reader gives back",
-      },
-    ],
+    refused: ["steps[8].content[1].source.size_bytes"],
+    walked: ["steps[8].content[1].source.size_bytes"],
     back: (_reduced, back) => {
       const part = stepOf(back, [0, 8])?.content?.[1];
       expect(part?.type === "image" ? part.source.size_bytes : undefined).toBe(BYTES.length);
@@ -667,34 +518,22 @@ const CARRIED_CASES: Case[] = [
   {
     name: "an empty content on a user turn",
     edit: (document) => withStep(document, 8, (step) => ({ ...step, content: [] })),
-    refused: [
-      {
-        path: "steps[8].content",
-        why: "an empty list the row cannot tell from none; the reader gives none",
-      },
-    ],
+    refused: ["steps[8].content"],
+    walked: ["steps[8].content"],
     same: [0, 8],
   },
   {
     name: "an empty list of calls on a response",
     edit: (document) => withStep(document, 7, (step) => ({ ...step, actions: [] })),
-    refused: [
-      {
-        path: "steps[7].actions",
-        why: "an empty list the row cannot tell from none; the reader gives none",
-      },
-    ],
+    refused: ["steps[7].actions"],
+    walked: ["steps[7].actions"],
     same: [0, 7],
   },
   {
     name: "an empty list of environments",
     edit: (document) => withHeader(document, (header) => ({ ...header, environments: [] })),
-    refused: [
-      {
-        path: "environments",
-        why: "an empty list the row cannot tell from none; the reader gives none",
-      },
-    ],
+    refused: ["environments"],
+    walked: ["environments"],
     back: (_reduced, back) => {
       expect(back.trajectories[0]?.trajectory.environments?.length).toBe(1);
     },
@@ -705,25 +544,23 @@ const CARRIED_CASES: Case[] = [
       withStep(document, 6, (step) =>
         withAction(step, 0, (action) => ({ ...action, arguments: {} })),
       ),
-    refused: [
-      {
-        path: "steps[6].actions[0].arguments",
-        why: "an empty arguments object the block cannot tell from none; the reader gives none",
-      },
-    ],
+    refused: ["steps[6].actions[0].arguments"],
+    walked: ["steps[6].actions[0].arguments"],
     same: [0, 6],
   },
   {
     name: "a compact summary step after a compaction without a summary",
     edit: (document) => withSplitSummary(document, () => []),
-    refused: [{ path: "steps[15]", why: SUMMARY_FOLDED }],
+    refused: ["steps[15]"],
+    walked: ["steps[15]"],
     same: [0, 14],
   },
   // The reader walks back past the harness's own rows and over what the drops leave out.
   {
     name: "a compact summary step after a compaction without a summary, the harness's meta step between",
     edit: (document) => withSplitSummary(document, (main) => [main.steps[15] as Step]),
-    refused: [{ path: "steps[16]", why: SUMMARY_FOLDED }],
+    refused: ["steps[16]"],
+    walked: ["steps[16]"],
     same: [0, 14],
   },
   {
@@ -736,13 +573,8 @@ const CARRIED_CASES: Case[] = [
           metrics: { ...main.steps[7]?.metrics, response_id: "msg_blockless" },
         },
       ]),
-    refused: [
-      {
-        path: "steps[15]",
-        why: "a response row holds at least one block, and none of this step's would survive",
-      },
-      { path: "steps[16]", why: SUMMARY_FOLDED },
-    ],
+    refused: ["steps[15]", "steps[16]"],
+    walked: ["steps[15]", "steps[16]"],
     same: [0, 14],
   },
   // The end rule reads the output as the drops leave it: none standing, the call is unanswered.
@@ -750,14 +582,18 @@ const CARRIED_CASES: Case[] = [
     name: "an answered call whose output no part of survives, with the end its result row carried",
     edit: withAudioOutput,
     refused: [
-      wholeRecord("steps[11].actions[0]", UNWRITTEN_RECORD),
-      {
-        path: "steps[11].actions[0].output",
-        why: `${NOTHING_LEFT}; [0]: a audio part has no block in the Messages API`,
-      },
-      { path: "steps[11].actions[0].errored", why: UNANSWERED },
-      { path: "steps[11].actions[0].end_time", why: UNANSWERED },
-      { path: "steps[11].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[11].actions[0]"),
+      "steps[11].actions[0].output",
+      "steps[11].actions[0].errored",
+      "steps[11].actions[0].end_time",
+      "steps[11].end_time",
+    ],
+    walked: [
+      "steps[11].actions[0].end_time",
+      "steps[11].actions[0].errored",
+      `steps[11].actions[0].extensions["${NS}"].record`,
+      "steps[11].actions[0].output[0]",
+      "steps[11].end_time",
     ],
     same: [0, 11],
   },
@@ -772,14 +608,18 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]", UNWRITTEN_RECORD),
-      {
-        path: "steps[11].actions[0].output",
-        why: `${NOTHING_LEFT}; [0]: a audio part has no block in the Messages API`,
-      },
-      { path: "steps[11].actions[0].errored", why: UNANSWERED },
-      { path: "steps[11].actions[0].end_time", why: UNANSWERED },
-      { path: "steps[11].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[11].actions[0]"),
+      "steps[11].actions[0].output",
+      "steps[11].actions[0].errored",
+      "steps[11].actions[0].end_time",
+      "steps[11].end_time",
+    ],
+    walked: [
+      "steps[11].actions[0].end_time",
+      "steps[11].actions[0].errored",
+      `steps[11].actions[0].extensions["${NS}"].record`,
+      "steps[11].actions[0].output[0]",
+      "steps[11].end_time",
     ],
     same: [0, 8],
   },
@@ -794,7 +634,8 @@ const CARRIED_CASES: Case[] = [
           ...(step.content ?? []),
         ],
       })),
-    refused: [{ path: "steps[8].content[0]", why: RESULT_ROW_OPENING }],
+    refused: ["steps[8].content[0]"],
+    walked: ["steps[8].content[0]"],
     same: [0, 8],
   },
   // The agent's model goes whole with the keys under it that have no field.
@@ -805,7 +646,8 @@ const CARRIED_CASES: Case[] = [
         ...header,
         agent: { ...header.agent, model: { name: "other-model", provider: "anthropic" } },
       })),
-    refused: [{ path: "agent.model", why: FROM_LAST_RESPONSE }],
+    refused: ["agent.model"],
+    walked: ["agent.model"],
   },
   // The fold is predicted on the parts the turn rules, the encoding check, and the fold leave: a leading result
   // block goes, as do extras the encoding empties, and one plain text is left either way.
@@ -820,7 +662,8 @@ const CARRIED_CASES: Case[] = [
           content: [RESULT_PART, ...(step.content ?? [])],
         }),
       ),
-    refused: [{ path: "steps[15]", why: SUMMARY_FOLDED }],
+    refused: ["steps[15]"],
+    walked: ["steps[15]"],
     same: [0, 14],
   },
   {
@@ -840,7 +683,8 @@ const CARRIED_CASES: Case[] = [
           ],
         }),
       ),
-    refused: [{ path: "steps[15]", why: SUMMARY_FOLDED }],
+    refused: ["steps[15]"],
+    walked: ["steps[15]"],
     same: [0, 14],
   },
   // Extras the encoding empties a leaf of still stand where a key of theirs stays, since checkPartPayload and
@@ -867,7 +711,8 @@ const CARRIED_CASES: Case[] = [
           ],
         }),
       ),
-    refused: [{ path: `steps[15].content[0].extensions["${NS}"].extras.n`, why: ENCODED_NUMBER }],
+    refused: [`steps[15].content[0].extensions["${NS}"].extras.n`],
+    walked: [`steps[15].content[0].extensions["${NS}"].extras.n`],
     back: expectOwnRow("compact_summary"),
   },
   // A payload out of the reader's shape goes in this pass, and the kind it carried with it, leaving a system step.
@@ -888,12 +733,9 @@ const CARRIED_CASES: Case[] = [
           ],
         }),
       ),
-    refused: [
-      {
-        path: "steps[15].content[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: the retained part payload is not the shape the reader wrote (extras: must be object)`,
-      },
-    ],
+    refused: ["steps[15].content[0].extensions"],
+    walked: [`steps[15].content[0].extensions["${NS}"]`],
+    within: [["steps[15].content[0].extensions", "extras"]],
     back: expectOwnRow("meta"),
   },
   // A result record on a call that loses its whole output is never written, so no rule of a written row holds it,
@@ -907,14 +749,18 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]", UNWRITTEN_RECORD),
-      {
-        path: "steps[11].actions[0].output",
-        why: `${NOTHING_LEFT}; [0]: a audio part has no block in the Messages API`,
-      },
-      { path: "steps[11].actions[0].errored", why: UNANSWERED },
-      { path: "steps[11].actions[0].end_time", why: UNANSWERED },
-      { path: "steps[11].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[11].actions[0]"),
+      "steps[11].actions[0].output",
+      "steps[11].actions[0].errored",
+      "steps[11].actions[0].end_time",
+      "steps[11].end_time",
+    ],
+    walked: [
+      "steps[11].actions[0].end_time",
+      "steps[11].actions[0].errored",
+      `steps[11].actions[0].extensions["${NS}"].record`,
+      "steps[11].actions[0].output[0]",
+      "steps[11].end_time",
     ],
     same: [0, 11],
   },
@@ -930,14 +776,18 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]", UNWRITTEN_RECORD),
-      {
-        path: "steps[11].actions[0].output",
-        why: `${NOTHING_LEFT}; [0]: a audio part has no block in the Messages API`,
-      },
-      { path: "steps[11].actions[0].errored", why: UNANSWERED },
-      { path: "steps[11].actions[0].end_time", why: UNANSWERED },
-      { path: "steps[11].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[11].actions[0]"),
+      "steps[11].actions[0].output",
+      "steps[11].actions[0].errored",
+      "steps[11].actions[0].end_time",
+      "steps[11].end_time",
+    ],
+    walked: [
+      "steps[11].actions[0].end_time",
+      "steps[11].actions[0].errored",
+      `steps[11].actions[0].extensions["${NS}"].record`,
+      "steps[11].actions[0].output[0]",
+      "steps[11].end_time",
     ],
     same: [0, 11],
   },
@@ -946,10 +796,16 @@ const CARRIED_CASES: Case[] = [
     edit: (document) =>
       withStep(document, 11, (step) => withAction(step, 0, (action) => omit(action, ["output"]))),
     refused: [
-      wholeRecord("steps[11].actions[0]", UNWRITTEN_RECORD),
-      { path: "steps[11].actions[0].errored", why: UNANSWERED },
-      { path: "steps[11].actions[0].end_time", why: UNANSWERED },
-      { path: "steps[11].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[11].actions[0]"),
+      "steps[11].actions[0].errored",
+      "steps[11].actions[0].end_time",
+      "steps[11].end_time",
+    ],
+    walked: [
+      "steps[11].actions[0].end_time",
+      "steps[11].actions[0].errored",
+      `steps[11].actions[0].extensions["${NS}"].record`,
+      "steps[11].end_time",
     ],
     same: [0, 11],
   },
@@ -966,7 +822,8 @@ const CARRIED_CASES: Case[] = [
           ),
         ),
       ),
-    refused: [wholeRecord("steps[11].actions[0]", RESULT_LINE)],
+    refused: [wholeRecord("steps[11].actions[0]")],
+    walked: [`steps[11].actions[0].extensions["${NS}"].record`],
     same: [0, 11],
   },
   {
@@ -986,14 +843,16 @@ const CARRIED_CASES: Case[] = [
           ),
         ),
       ),
-    refused: [wholeRecord("steps[11].actions[0]", DUPLICATE_ROWS)],
+    refused: [wholeRecord("steps[11].actions[0]")],
+    walked: [`steps[11].actions[0].extensions["${NS}"].record`],
     same: [0, 11],
   },
   // Verbatim's namespace holds the reader's own keys alone; another key would be dropped in silence.
   {
     name: "a key of its own under verbatim's namespace on a step",
     edit: (document) => withStep(document, 11, (step) => withNamespaceKey(step, "extra", 1)),
-    refused: [{ path: `steps[11].extensions["${NS}"].extra`, why: NAMESPACE_KEY }],
+    refused: [`steps[11].extensions["${NS}"].extra`],
+    walked: [`steps[11].extensions["${NS}"].extra`],
     same: [0, 11],
   },
   {
@@ -1002,13 +861,15 @@ const CARRIED_CASES: Case[] = [
       withStep(document, 11, (step) =>
         withAction(step, 0, (action) => withNamespaceKey(action, "extra", 1)),
       ),
-    refused: [{ path: `steps[11].actions[0].extensions["${NS}"].extra`, why: NAMESPACE_KEY }],
+    refused: [`steps[11].actions[0].extensions["${NS}"].extra`],
+    walked: [`steps[11].actions[0].extensions["${NS}"].extra`],
     same: [0, 11],
   },
   {
     name: "a key of its own under verbatim's namespace on a sidechain",
     edit: (document) => withHeader(document, (header) => withNamespaceKey(header, "extra", 1), 1),
-    refused: [{ path: `trajectories[1].extensions["${NS}"].extra`, why: NAMESPACE_KEY }],
+    refused: [`trajectories[1].extensions["${NS}"].extra`],
+    walked: [`trajectories[1].extensions["${NS}"].extra`],
     back: expectIds([SESSION_ID, AGENT_ID]),
   },
   {
@@ -1017,7 +878,8 @@ const CARRIED_CASES: Case[] = [
       withStep(document, 7, (step) =>
         withPart(step, 1, (part) => withNamespaceKey(part, "extra", 1)),
       ),
-    refused: [{ path: `steps[7].content[1].extensions["${NS}"].extra`, why: NAMESPACE_KEY }],
+    refused: [`steps[7].content[1].extensions["${NS}"].extra`],
+    walked: [`steps[7].content[1].extensions["${NS}"].extra`],
     same: [0, 7],
   },
   // A part's payload holds what its block gives back: a data part's block comes back bare, and a key the block
@@ -1036,12 +898,8 @@ const CARRIED_CASES: Case[] = [
           },
         ],
       })),
-    refused: [
-      {
-        path: "steps[7].content[2].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].extras: ${BARE_BLOCK}`,
-      },
-    ],
+    refused: ["steps[7].content[2].extensions"],
+    walked: [`steps[7].content[2].extensions["${NS}"].extras`],
     same: [0, 7],
   },
   {
@@ -1053,7 +911,8 @@ const CARRIED_CASES: Case[] = [
           extensions: { [NS]: { extras: { type: "text", text: "gone" } } },
         })),
       ),
-    refused: [{ path: `steps[7].content[1].extensions["${NS}"].extras.text`, why: BUILT_KEY }],
+    refused: [`steps[7].content[1].extensions["${NS}"].extras.text`],
+    walked: [`steps[7].content[1].extensions["${NS}"].extras.text`],
     same: [0, 7],
   },
   // An empty payload under verbatim's namespace is the empty-map class on every holder: refused at the namespace,
@@ -1065,7 +924,8 @@ const CARRIED_CASES: Case[] = [
         ...withoutNamespace(step, ["steps", 0]),
         extensions: { [NS]: {} },
       })),
-    refused: [{ path: "steps[8].extensions", why: emptyNamespace() }],
+    refused: ["steps[8].extensions"],
+    walked: [`steps[8].extensions["${NS}"]`],
     same: [0, 8],
     back: (_reduced, back) => {
       expect(namespaceKeysOf(stepOf(back, [0, 8]))).toEqual(["record"]);
@@ -1080,7 +940,8 @@ const CARRIED_CASES: Case[] = [
           extensions: { [NS]: {} },
         })),
       ),
-    refused: [{ path: "steps[6].actions[0].extensions", why: emptyNamespace() }],
+    refused: ["steps[6].actions[0].extensions"],
+    walked: [`steps[6].actions[0].extensions["${NS}"]`],
     same: [0, 6],
     back: (_reduced, back) => {
       expect(namespaceKeysOf(stepOf(back, [0, 6])?.actions?.[0])).toEqual(["record"]);
@@ -1097,7 +958,8 @@ const CARRIED_CASES: Case[] = [
         }),
         1,
       ),
-    refused: [{ path: "trajectories[1].extensions", why: emptyNamespace() }],
+    refused: ["trajectories[1].extensions"],
+    walked: [`trajectories[1].extensions["${NS}"]`],
     back: (reduced, back) => {
       expectIds([SESSION_ID, AGENT_ID])(reduced, back);
       expect(namespaceKeysOf(back.trajectories[1]?.trajectory)).toEqual(["harness", "record"]);
@@ -1109,7 +971,8 @@ const CARRIED_CASES: Case[] = [
       withStep(document, 7, (step) =>
         withPart(step, 1, (part) => ({ ...part, extensions: { [NS]: {} } })),
       ),
-    refused: [{ path: "steps[7].content[1].extensions", why: emptyNamespace() }],
+    refused: ["steps[7].content[1].extensions"],
+    walked: [`steps[7].content[1].extensions["${NS}"]`],
     same: [0, 7],
     // The record restores the row, so the block's extras come back as the reader's own.
     back: (_reduced, back) => {
@@ -1131,12 +994,8 @@ const CARRIED_CASES: Case[] = [
           },
         ],
       })),
-    refused: [
-      {
-        path: "steps[5].content",
-        why: "the prompt_snapshot attachment renders nothing, so it takes no content",
-      },
-    ],
+    refused: ["steps[5].content"],
+    walked: ["steps[5].content"],
     same: [0, 5],
   },
   // A result record on a call that loses its whole output is never written, so no rule of a written row holds it.
@@ -1152,14 +1011,18 @@ const CARRIED_CASES: Case[] = [
         ),
       ),
     refused: [
-      wholeRecord("steps[11].actions[0]", UNWRITTEN_RECORD),
-      {
-        path: "steps[11].actions[0].output",
-        why: `${NOTHING_LEFT}; [0]: a audio part has no block in the Messages API`,
-      },
-      { path: "steps[11].actions[0].errored", why: UNANSWERED },
-      { path: "steps[11].actions[0].end_time", why: UNANSWERED },
-      { path: "steps[11].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[11].actions[0]"),
+      "steps[11].actions[0].output",
+      "steps[11].actions[0].errored",
+      "steps[11].actions[0].end_time",
+      "steps[11].end_time",
+    ],
+    walked: [
+      "steps[11].actions[0].end_time",
+      "steps[11].actions[0].errored",
+      `steps[11].actions[0].extensions["${NS}"].record`,
+      "steps[11].actions[0].output[0]",
+      "steps[11].end_time",
     ],
     same: [0, 11],
   },
@@ -1183,7 +1046,8 @@ const CARRIED_CASES: Case[] = [
           ],
         }),
       ),
-    refused: [{ path: "steps[15]", why: SUMMARY_FOLDED }],
+    refused: ["steps[15]"],
+    walked: ["steps[15]"],
     same: [0, 14],
   },
   // A mark comes back only from a system step's row, as that row's kind; any other mark goes by its path.
@@ -1196,12 +1060,8 @@ const CARRIED_CASES: Case[] = [
           extensions: { [NS]: { injected: { kind: "meta" } } },
         })),
       ),
-    refused: [
-      {
-        path: "steps[8].content[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].injected: ${MARK_NOT_CARRIED}`,
-      },
-    ],
+    refused: ["steps[8].content[0].extensions"],
+    walked: [`steps[8].content[0].extensions["${NS}"].injected`],
     same: [0, 8],
   },
   {
@@ -1210,7 +1070,8 @@ const CARRIED_CASES: Case[] = [
       withStep(document, 13, (step) =>
         withPart(step, 0, (part) => withNamespaceKey(part, "injected", { kind: "meta" })),
       ),
-    refused: [{ path: `steps[13].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED }],
+    refused: [`steps[13].content[0].extensions["${NS}"].injected`],
+    walked: [`steps[13].content[0].extensions["${NS}"].injected`],
     same: [0, 13],
   },
   {
@@ -1224,12 +1085,8 @@ const CARRIED_CASES: Case[] = [
           })),
         ),
       ),
-    refused: [
-      {
-        path: "steps[11].actions[0].output[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].injected: ${MARK_NOT_CARRIED}`,
-      },
-    ],
+    refused: ["steps[11].actions[0].output[0].extensions"],
+    walked: [`steps[11].actions[0].output[0].extensions["${NS}"].injected`],
     same: [0, 11],
   },
   {
@@ -1241,27 +1098,23 @@ const CARRIED_CASES: Case[] = [
           extensions: { [NS]: { injected: { kind: "nope" } } },
         })),
       ),
-    refused: [
-      {
-        path: "steps[15].content[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].injected: ${MARK_NOT_CARRIED}`,
-      },
-    ],
+    refused: ["steps[15].content[0].extensions"],
+    walked: [`steps[15].content[0].extensions["${NS}"].injected`],
     same: [0, 15],
   },
   // A media source's extras come back only as an object with a key beside the digest.
   ...(
     [
-      ["a media source's extras that are no object", "lost", SOURCE_EXTRAS],
-      ["a media source's extras with no key", {}, SOURCE_EXTRAS],
+      ["a media source's extras that are no object", "lost", ["source"]],
+      ["a media source's extras with no key", {}, ["source"]],
       [
         "a media source's extras of a built key alone, which the drops empty",
         { type: "base64" },
-        `${SOURCE_EXTRAS} (type: ${BUILT_KEY})`,
+        ["source", "type"],
       ],
     ] as const
   ).map(
-    ([name, source, taken]): Case => ({
+    ([name, source, named]): Case => ({
       name,
       edit: (document) => ({
         ...withStep(document, 8, (step) => ({
@@ -1277,12 +1130,10 @@ const CARRIED_CASES: Case[] = [
         })),
         blobs: new Map([...document.blobs, [DIGEST, BYTES]]),
       }),
-      refused: [
-        {
-          path: "steps[8].content[1].extensions",
-          why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].extras: ${EMPTY_EXTRAS} (source: ${taken})`,
-        },
-      ],
+      refused: ["steps[8].content[1].extensions"],
+      walked: [`steps[8].content[1].extensions["${NS}"].extras`],
+      // The reason names the source field the media extras lack or hold alone, and the built key it would drop.
+      within: named.map((field) => ["steps[8].content[1].extensions", field] as const),
       same: [0, 8],
     }),
   ),
@@ -1293,7 +1144,8 @@ const CARRIED_CASES: Case[] = [
       withStep(document, 1, (step) =>
         withPart(step, 0, (part) => withNamespaceKey(part, "extras", { foo: 1 })),
       ),
-    refused: [{ path: `steps[1].content[0].extensions["${NS}"].extras`, why: STRING_FRAGMENT }],
+    refused: [`steps[1].content[0].extensions["${NS}"].extras`],
+    walked: [`steps[1].content[0].extensions["${NS}"].extras`],
     same: [0, 1],
   },
   // A notice row renders its text as a bare string too, so the extras on its one text go by that one rule, once:
@@ -1312,7 +1164,8 @@ const CARRIED_CASES: Case[] = [
           ...step,
           content: (step.content ?? []).map((part) => withNamespaceKey(part, "extras", extras)),
         })),
-      refused: [{ path: `steps[17].content[0].extensions["${NS}"].extras`, why: STRING_FRAGMENT }],
+      refused: [`steps[17].content[0].extensions["${NS}"].extras`],
+      walked: [`steps[17].content[0].extensions["${NS}"].extras`],
       same: [0, 17],
     }),
   ),
@@ -1336,12 +1189,11 @@ const CARRIED_CASES: Case[] = [
           [{ content: [{ type: "thinking" }, { type: "image" }] }],
           [{ type: "reasoning", reasoning: { text: "keep" } }, image as ContentPart],
         ),
-      refused: [
-        {
-          path: "steps[3].content",
-          why: `${NOTHING_LEFT}; [1]: ${NO_DIGEST}; [0]: ${layout("instructions")}`,
-        },
-        { path: `${recordPath("steps[3]")}.entries[0].row.rendered`, why: RENDERED_UNFILLED },
+      refused: ["steps[3].content", `${recordPath("steps[3]")}.entries[0].row.rendered`],
+      walked: [
+        "steps[3].content[0]",
+        "steps[3].content[1]",
+        `steps[3].extensions["${NS}"].record.entries[0].row.rendered`,
       ],
       same: [0, 3],
     }),
@@ -1353,10 +1205,8 @@ const CARRIED_CASES: Case[] = [
         ...step,
         content: (step.content ?? []).map((part) => omit(part, ["extensions"]) as ContentPart),
       })),
-    refused: [
-      { path: "steps[3].content", why: `${NOTHING_LEFT}; [0]: ${BLOCK_TEXT_EXTRAS}` },
-      { path: `${recordPath("steps[3]")}.entries[0].row.rendered`, why: RENDERED_UNFILLED },
-    ],
+    refused: ["steps[3].content", `${recordPath("steps[3]")}.entries[0].row.rendered`],
+    walked: ["steps[3].content[0]", `steps[3].extensions["${NS}"].record.entries[0].row.rendered`],
     same: [0, 3],
   },
   {
@@ -1372,12 +1222,12 @@ const CARRIED_CASES: Case[] = [
           { type: "text", text: "C", extensions: { [NS]: { extras: { type: "text" } } } },
         ],
       ),
-    refused: [
-      {
-        path: "steps[3].content",
-        why: `${NOTHING_LEFT}; [0]: ${layout("instructions")}; [1]: ${layout("instructions")}; [2]: ${layout("instructions")}`,
-      },
-      { path: `${recordPath("steps[3]")}.entries[0].row.rendered`, why: RENDERED_UNFILLED },
+    refused: ["steps[3].content", `${recordPath("steps[3]")}.entries[0].row.rendered`],
+    walked: [
+      "steps[3].content[0]",
+      "steps[3].content[1]",
+      "steps[3].content[2]",
+      `${recordPath("steps[3]")}.entries[0].row.rendered`,
     ],
     same: [0, 3],
   },
@@ -1393,12 +1243,8 @@ const CARRIED_CASES: Case[] = [
           { type: "text", text: "B", extensions: { [NS]: { extras: { type: "text" } } } },
         ],
       ),
-    refused: [
-      {
-        path: "steps[3].content[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].extras: ${STRING_FRAGMENT}`,
-      },
-    ],
+    refused: ["steps[3].content[0].extensions"],
+    walked: [`steps[3].content[0].extensions["${NS}"].extras`],
     same: [0, 3],
   },
   // The slots the survivors fill are judged after the step's own drops: a part gone, the next fills its slot.
@@ -1412,22 +1258,19 @@ const CARRIED_CASES: Case[] = [
           withNamespaceKey(step.content?.[0] as ContentPart, "extras", { type: "text" }),
         ],
       })),
-    refused: [
-      { path: "steps[1].content[0]", why: AUDIO_NO_BLOCK },
-      { path: `steps[1].content[1].extensions["${NS}"].extras`, why: STRING_FRAGMENT },
-    ],
+    refused: ["steps[1].content[0]", `steps[1].content[1].extensions["${NS}"].extras`],
+    walked: ["steps[1].content[0]", `steps[1].content[1].extensions["${NS}"].extras`],
     same: [0, 1],
   },
   {
     name: "an audio part then a text without its extras, under an attachment's text-block fragment",
     edit: (document) =>
       withStep(document, 3, (step) => ({ ...step, content: [AUDIO, { type: "text", text: "B" }] })),
-    refused: [
-      {
-        path: "steps[3].content",
-        why: `${NOTHING_LEFT}; [0]: ${AUDIO_NO_BLOCK}; [1]: ${BLOCK_TEXT_EXTRAS}`,
-      },
-      { path: `${recordPath("steps[3]")}.entries[0].row.rendered`, why: RENDERED_UNFILLED },
+    refused: ["steps[3].content", `${recordPath("steps[3]")}.entries[0].row.rendered`],
+    walked: [
+      "steps[3].content[0]",
+      "steps[3].content[1]",
+      `steps[3].extensions["${NS}"].record.entries[0].row.rendered`,
     ],
     same: [0, 3],
   },
@@ -1438,12 +1281,11 @@ const CARRIED_CASES: Case[] = [
         ...step,
         content: [...(step.content ?? []), { type: "text", text: "B" }],
       })),
-    refused: [
-      {
-        path: "steps[3].content",
-        why: `${NOTHING_LEFT}; [0]: ${layout("instructions")}; [1]: ${layout("instructions")}`,
-      },
-      { path: `${recordPath("steps[3]")}.entries[0].row.rendered`, why: RENDERED_UNFILLED },
+    refused: ["steps[3].content", `${recordPath("steps[3]")}.entries[0].row.rendered`],
+    walked: [
+      "steps[3].content[0]",
+      "steps[3].content[1]",
+      `${recordPath("steps[3]")}.entries[0].row.rendered`,
     ],
     same: [0, 3],
   },
@@ -1455,10 +1297,8 @@ const CARRIED_CASES: Case[] = [
         ...step,
         content: [{ type: "data", data: { type: "text", value: 1 } }],
       })),
-    refused: [
-      { path: "steps[1].content", why: `${NOTHING_LEFT}; [0]: ${layout("environment")}` },
-      { path: `${recordPath("steps[1]")}.entries[0].row.rendered`, why: RENDERED_UNFILLED },
-    ],
+    refused: ["steps[1].content", `${recordPath("steps[1]")}.entries[0].row.rendered`],
+    walked: ["steps[1].content[0]", `steps[1].extensions["${NS}"].record.entries[0].row.rendered`],
     same: [0, 1],
   },
   // A retained row of a kind the step no longer maps to is not restored: the record goes whole, the step fresh.
@@ -1476,7 +1316,8 @@ const CARRIED_CASES: Case[] = [
           withRow(recordOf(step), (row) => ({ ...row, extra: 1 })),
         ),
       ),
-    refused: [wholeRecord("steps[4]", rowReplaced("meta", "attachment"))],
+    refused: [wholeRecord("steps[4]")],
+    walked: [`steps[4].extensions["${NS}"].record`],
     back: (_reduced, back) => {
       const step = stepOf(back, [0, 4]);
       const row = (recordOf(step as Step).entries as JsonObject[])[0]?.row as JsonObject;
@@ -1496,7 +1337,8 @@ const CARRIED_CASES: Case[] = [
           extensions: { [NS]: { extras: { type: "text", citations: [1] }, other: 1 } },
         })),
       ),
-    refused: [{ path: `steps[8].content[0].extensions["${NS}"].other`, why: NAMESPACE_KEY }],
+    refused: [`steps[8].content[0].extensions["${NS}"].other`],
+    walked: [`steps[8].content[0].extensions["${NS}"].other`],
     same: [0, 8],
   },
   // A payload out of the reader's shape goes whole, one judgment per holder: no key of it is named beside.
@@ -1509,12 +1351,9 @@ const CARRIED_CASES: Case[] = [
           extensions: { [NS]: { extras: "bad", unknownKey: 1 } },
         })),
       ),
-    refused: [
-      {
-        path: "steps[8].content[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: the retained part payload is not the shape the reader wrote (extras: must be object)`,
-      },
-    ],
+    refused: ["steps[8].content[0].extensions"],
+    walked: [`steps[8].content[0].extensions["${NS}"]`],
+    within: [["steps[8].content[0].extensions", "extras"]],
     same: [0, 8],
   },
   // A retained result row's line stands after the row holding its call; a call the step's record no longer holds
@@ -1533,7 +1372,8 @@ const CARRIED_CASES: Case[] = [
           part.type === "action" ? { ...part, action_id: "toolu_B" } : part,
         ),
       })),
-    refused: [wholeRecord("steps[6].actions[0]", RESULT_UNHELD)],
+    refused: [wholeRecord("steps[6].actions[0]")],
+    walked: [`steps[6].actions[0].extensions["${NS}"].record`],
     same: [0, 6],
   },
   // A result whose time neither the step nor its call names is written at the chain's, not the step's end.
@@ -1545,7 +1385,8 @@ const CARRIED_CASES: Case[] = [
         end_time: "2026-03-04T09:59:59.000Z",
         actions: (step.actions ?? []).map((action) => omit(action, ["end_time"])),
       })),
-    refused: [{ path: "steps[6].end_time", why: RESULT_END }],
+    refused: ["steps[6].end_time"],
+    walked: ["steps[6].end_time"],
     back: (_reduced, back) => {
       const step = stepOf(back, [0, 6]);
       expect([step?.actions?.[0]?.output !== undefined, step?.end_time]).toEqual([
@@ -1563,7 +1404,8 @@ const CARRIED_CASES: Case[] = [
 
         return { ...step, compaction };
       }),
-    refused: [{ path: `${recordPath("steps[14]")}.entries[1]`, why: SUMMARY_ROW_UNWRITTEN }],
+    refused: [`${recordPath("steps[14]")}.entries[1]`],
+    walked: [`steps[14].extensions["${NS}"].record.entries[1]`],
     same: [0, 14],
   },
   // A record refused whole takes the entry named under it: one judgment per holder.
@@ -1582,7 +1424,8 @@ const CARRIED_CASES: Case[] = [
           })),
         );
       }),
-    refused: [wholeRecord("steps[14]", DUPLICATE_ROWS)],
+    refused: [wholeRecord("steps[14]")],
+    walked: [`steps[14].extensions["${NS}"].record`],
     same: [0, 14],
   },
   // The row kind is judged beside a person's refused compaction, not after its drop.
@@ -1595,13 +1438,8 @@ const CARRIED_CASES: Case[] = [
         content: [{ type: "text", text: "x" }],
         compaction: { summary: "x" },
       })),
-    refused: [
-      {
-        path: "steps[3].compaction",
-        why: "a compaction is the harness's own boundary row, never a person's or the model's step",
-      },
-      wholeRecord("steps[3]", rowReplaced("user", "attachment")),
-    ],
+    refused: ["steps[3].compaction", wholeRecord("steps[3]")],
+    walked: ["steps[3].compaction", `steps[3].extensions["${NS}"].record`],
     same: [0, 3],
   },
   // The namespace's harness is the reader's own: name and version, both, as the reader writes them.
@@ -1636,8 +1474,13 @@ const CARRIED_CASES: Case[] = [
         ),
       refused: [
         key === undefined
-          ? { path: `${prefix}extensions["${NS}"].harness`, why: HARNESS_VALUE }
-          : { path: `${prefix}extensions["${NS}"].harness.${key}`, why: HARNESS_KEY },
+          ? `${prefix}extensions["${NS}"].harness`
+          : `${prefix}extensions["${NS}"].harness.${key}`,
+      ],
+      walked: [
+        key === undefined
+          ? `${prefix}extensions["${NS}"].harness`
+          : `${prefix}extensions["${NS}"].harness.${key}`,
       ],
       // The reader gives its own harness back on every trajectory, the sidechain still there.
       back: (_reduced, back) => {
@@ -1663,7 +1506,8 @@ const CARRIED_CASES: Case[] = [
     ([kind, step, index]): Case => ({
       name: `empty extras on ${kind}`,
       edit: (document) => withPartExtras(document, step, index, {}),
-      refused: [{ path: `steps[${step}].content[${index}].extensions`, why: emptyExtras() }],
+      refused: [`steps[${step}].content[${index}].extensions`],
+      walked: [`steps[${step}].content[${index}].extensions["${NS}"].extras`],
       same: [0, step],
     }),
   ),
@@ -1683,7 +1527,8 @@ const CARRIED_CASES: Case[] = [
       })),
       blobs: new Map([...document.blobs, [DIGEST, BYTES]]),
     }),
-    refused: [{ path: "steps[8].content[1].extensions", why: emptyExtras() }],
+    refused: ["steps[8].content[1].extensions"],
+    walked: [`steps[8].content[1].extensions["${NS}"].extras`],
     same: [0, 8],
   },
   {
@@ -1703,7 +1548,8 @@ const CARRIED_CASES: Case[] = [
           ],
         }),
       ),
-    refused: [{ path: "steps[15]", why: SUMMARY_FOLDED }],
+    refused: ["steps[15]"],
+    walked: ["steps[15]"],
     same: [0, 14],
   },
   // A text's extras carry the block's type, text, as the reader writes them; without it, or with another, the
@@ -1718,12 +1564,8 @@ const CARRIED_CASES: Case[] = [
     ([what, extras]): Case => ({
       name: `a text part's extras ${what}`,
       edit: (document) => withPartExtras(document, 13, 0, extras),
-      refused: [
-        {
-          path: "steps[13].content[0].extensions",
-          why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].extras: ${TEXT_EXTRAS_TYPE}`,
-        },
-      ],
+      refused: ["steps[13].content[0].extensions"],
+      walked: [`steps[13].content[0].extensions["${NS}"].extras`],
       same: [0, 13],
     }),
   ),
@@ -1746,32 +1588,37 @@ const CARRIED_CASES: Case[] = [
           ],
         }),
       ),
-    refused: [{ path: "steps[15]", why: SUMMARY_FOLDED }],
+    refused: ["steps[15]"],
+    walked: ["steps[15]"],
     same: [0, 14],
   },
   // On a text an attachment rendered as a string (step 1, the environment), the extras go whole, one judgment:
   // nothing beneath them, and a payload out of shape goes as the namespace alone.
   ...(
     [
-      ["naming the text and more", { text: "gone", foo: 1 }, STRING_FRAGMENT],
-      ["of another type", { type: "image", foo: 1 }, STRING_FRAGMENT],
-      ["that are no object", "bad", undefined],
+      ["naming the text and more", { text: "gone", foo: 1 }, true],
+      ["of another type", { type: "image", foo: 1 }, true],
+      ["that are no object", "bad", false],
     ] as const
   ).map(
-    ([what, extras, why]): Case => ({
+    ([what, extras, inExtras]): Case => ({
       name: `extras ${what}, on the text of an attachment rendered as a string`,
       edit: (document) =>
         withStep(document, 1, (step) =>
           withPart(step, 0, (part) => withNamespaceKey(part, "extras", extras)),
         ),
       refused: [
-        why === undefined
-          ? {
-              path: "steps[1].content[0].extensions",
-              why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: the retained part payload is not the shape the reader wrote (extras: must be object)`,
-            }
-          : { path: `steps[1].content[0].extensions["${NS}"].extras`, why },
+        inExtras
+          ? `steps[1].content[0].extensions["${NS}"].extras`
+          : "steps[1].content[0].extensions",
       ],
+      walked: [
+        inExtras
+          ? `steps[1].content[0].extensions["${NS}"].extras`
+          : `steps[1].content[0].extensions["${NS}"]`,
+      ],
+      // A payload out of shape is named by the schema's field under the namespace.
+      within: inExtras ? [] : [["steps[1].content[0].extensions", "extras"]],
       same: [0, 1],
     }),
   ),
@@ -1780,7 +1627,8 @@ const CARRIED_CASES: Case[] = [
     name: "a sidechain record's meta with no parent call",
     edit: (document) =>
       withHeader(document, (header) => omit(header, ["parent_action_id", "parent_step_id"]), 1),
-    refused: [{ path: `${recordPath("trajectories[1]")}.meta`, why: META_UNLINKED }],
+    refused: [`${recordPath("trajectories[1]")}.meta`],
+    walked: [`trajectories[1].extensions["${NS}"].record.meta`],
     back: expectIds([SESSION_ID, AGENT_ID]),
   },
   // Every leading result block opens a result row in turn, so each goes in the one pass.
@@ -1791,10 +1639,8 @@ const CARRIED_CASES: Case[] = [
         ...step,
         content: [RESULT_PART, RESULT_PART, ...(step.content ?? [])],
       })),
-    refused: [0, 1].map((index) => ({
-      path: `steps[8].content[${index}]`,
-      why: RESULT_ROW_OPENING,
-    })),
+    refused: [0, 1].map((index) => `steps[8].content[${index}]`),
+    walked: ["steps[8].content[0]", "steps[8].content[1]"],
     same: [0, 8],
   },
   // A part refused whole takes its payload with it, named under nothing.
@@ -1812,7 +1658,8 @@ const CARRIED_CASES: Case[] = [
           },
         ],
       })),
-    refused: [{ path: "steps[8].content[1]", why: NO_DIGEST }],
+    refused: ["steps[8].content[1]"],
+    walked: ["steps[8].content[1]"],
     same: [0, 8],
   },
 ];
@@ -1826,13 +1673,26 @@ const ENCODING_CASES: Case[] = [
   {
     name: "a negative zero in a call's arguments",
     edit: (document) => withArguments(document, { offset: -0 }),
-    refused: [{ path: "steps[6].actions[0].arguments.offset", why: ENCODED_NUMBER }],
+    refused: ["steps[6].actions[0].arguments.offset"],
+    walked: ["steps[6].actions[0].arguments.offset"],
     same: [0, 6],
   },
   {
     name: "a negative zero nested in a call's arguments",
     edit: (document) => withArguments(document, { lines: [1, -0] }),
-    refused: [{ path: "steps[6].actions[0].arguments.lines[1]", why: ENCODED_NUMBER }],
+    refused: ["steps[6].actions[0].arguments.lines[1]"],
+    walked: ["steps[6].actions[0].arguments.lines[1]"],
+    same: [0, 6],
+  },
+  // A call's only argument: the fold lifts the refusal to the arguments and names the child bare, as a dot child.
+  {
+    name: "a negative zero as a call's only argument",
+    edit: (document) =>
+      withStep(document, 6, (step) =>
+        withAction(step, 0, (action) => ({ ...action, arguments: { offset: -0 } })),
+      ),
+    refused: ["steps[6].actions[0].arguments"],
+    walked: ["steps[6].actions[0].arguments.offset"],
     same: [0, 6],
   },
   {
@@ -1842,12 +1702,9 @@ const ENCODING_CASES: Case[] = [
         ...withoutNamespace(step, ["steps", 0]),
         metrics: { ...step.metrics, output_tokens: -0 },
       })),
-    refused: [
-      {
-        path: "steps[13].metrics",
-        why: `a response row writes input_tokens and output_tokens, and this record lacks one, so a zero would stand in; the record goes whole; output_tokens: ${ENCODED_NUMBER}`,
-      },
-    ],
+    refused: ["steps[13].metrics"],
+    walked: ["steps[13].metrics", "steps[13].metrics"],
+    within: [["steps[13].metrics", "output_tokens"]],
   },
   {
     name: "a negative zero in a recorded response's counts, which its row has no value for",
@@ -1856,12 +1713,9 @@ const ENCODING_CASES: Case[] = [
         ...step,
         metrics: { ...step.metrics, output_tokens: -0 },
       })),
-    refused: [
-      {
-        path: "steps[13]",
-        why: `a recorded response row writes input_tokens and output_tokens from the step, and this step's metrics would carry no value for one of them; metrics.output_tokens: ${ENCODED_NUMBER}`,
-      },
-    ],
+    refused: ["steps[13]"],
+    walked: ["steps[13]", "steps[13]"],
+    within: [["steps[13]", "metrics.output_tokens"]],
   },
   {
     name: "a negative zero as a cache count goes as the zero it is",
@@ -1870,12 +1724,8 @@ const ENCODING_CASES: Case[] = [
         ...step,
         metrics: { ...step.metrics, cache_read_tokens: -0 },
       })),
-    refused: [
-      {
-        path: "steps[7].metrics.cache_read_tokens",
-        why: "a zero cache or reasoning count reads back as absent; name no count or a positive one",
-      },
-    ],
+    refused: ["steps[7].metrics.cache_read_tokens"],
+    walked: ["steps[7].metrics.cache_read_tokens"],
     same: [0, 7],
   },
   {
@@ -1885,12 +1735,9 @@ const ENCODING_CASES: Case[] = [
         ...step,
         compaction: { ...step.compaction, tokens_before: -0 },
       })),
-    refused: [
-      {
-        path: "steps[14]",
-        why: `a boundary row writes the compaction's trigger, tokens_before, and tokens_after; this one lacks one, so the step has no row; compaction.tokens_before: ${ENCODED_NUMBER}`,
-      },
-    ],
+    refused: ["steps[14]"],
+    walked: ["steps[14]", "steps[14]"],
+    within: [["steps[14]", "compaction.tokens_before"]],
   },
   {
     name: "a negative zero in a data part",
@@ -1910,13 +1757,15 @@ const ENCODING_CASES: Case[] = [
           },
         ],
       })),
-    refused: [{ path: "steps[7].content[2].data.input.n", why: ENCODED_NUMBER }],
+    refused: ["steps[7].content[2].data.input.n"],
+    walked: ["steps[7].content[2].data.input.n"],
     same: [0, 7],
   },
   {
     name: "an integer past the ones JSON holds exactly",
     edit: (document) => withArguments(document, { offset: 2 ** 53 }),
-    refused: [{ path: "steps[6].actions[0].arguments.offset", why: ENCODED_NUMBER }],
+    refused: ["steps[6].actions[0].arguments.offset"],
+    walked: ["steps[6].actions[0].arguments.offset"],
     same: [0, 6],
   },
 ];

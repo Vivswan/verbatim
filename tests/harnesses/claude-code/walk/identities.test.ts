@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { omit } from "es-toolkit";
+import { attempt, omit } from "es-toolkit";
 import { validate, version } from "uuid";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
@@ -15,7 +15,6 @@ import { sessionIdOf } from "../../../../src/harnesses/claude-code/session/locat
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { UNSPELLED_ID } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
@@ -32,17 +31,14 @@ import {
 } from "../harness/fixtures.ts";
 import {
   type Case,
-  DUPLICATE_ROWS,
   type Edit,
   type Extended,
   entriesOf,
   expectIds,
   expectRefused,
-  FROM_LAST_RESPONSE,
   fixture,
   markGone,
   NS,
-  outOfShape,
   recordOf,
   recordPath,
   stepOf,
@@ -54,17 +50,6 @@ import {
   withStep,
   withTrajectory,
 } from "../harness/refusal-cases.ts";
-
-const DUPLICATE_FILE =
-  "another sidechain writes the same transcript, or the meta file beside it, under the session folder; without the record the sidechain writes under its own id";
-const NO_DESTINATION =
-  "no record places its transcript, and its id carries a path separator, so it names none under the session folder's subagents/; the sidechain has no file";
-const YIELDED_NO_DESTINATION =
-  "another sidechain writes the same transcript under the session folder, and its own id names no transcript free for it; the sidechain has no file";
-const DUPLICATE_ID =
-  "another trajectory of the document carries its id, which names the sidechain's transcript; ATIF holds ids unique, so this one goes whole";
-const META_LINK =
-  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, or none, so it goes whole";
 
 const SECOND_ID = "aaaa000000000002";
 const THIRD_ID = "aaaa000000000003";
@@ -169,12 +154,8 @@ const IDENTITY_CASES: Case[] = [
           })),
         document,
       ),
-    refused: [
-      {
-        path: "steps[13].metrics.response_id",
-        why: "the reader folds rows into one response by this id, and another response of the file already carries it; without it the writer mints one",
-      },
-    ],
+    refused: ["steps[13].metrics.response_id"],
+    walked: ["steps[13].metrics.response_id"],
     back: (_reduced, back) => {
       const ids = (back.trajectories[0]?.steps ?? []).flatMap((step) =>
         step.source === "agent" ? [step.metrics?.response_id] : [],
@@ -189,7 +170,8 @@ const IDENTITY_CASES: Case[] = [
         ...main,
         steps: [...main.steps, main.steps[15] as Step],
       })),
-    refused: [wholeRecord("steps[18]", DUPLICATE_ROWS)],
+    refused: [wholeRecord("steps[18]")],
+    walked: [`steps[18].extensions["${NS}"].record`],
     same: [0, 18],
   },
   // The session folder's name is the record's first segment, whatever it was when the sidechain was read.
@@ -207,7 +189,8 @@ const IDENTITY_CASES: Case[] = [
         }),
         true,
       ),
-    refused: [wholeRecord("trajectories[2]", DUPLICATE_FILE)],
+    refused: [wholeRecord("trajectories[2]")],
+    walked: [`trajectories[2].extensions["${NS}"].record`],
     back: expectThreeTrajectories,
   },
   {
@@ -226,14 +209,16 @@ const IDENTITY_CASES: Case[] = [
         (again) => again,
         true,
       ),
-    refused: [{ path: recordPath("trajectories[1]"), why: DUPLICATE_FILE }],
+    refused: [recordPath("trajectories[1]")],
+    walked: [`trajectories[1].extensions["${NS}"].record`],
     back: expectThreeTrajectories,
   },
   {
     name: "a fresh sidechain whose id carries a path separator",
     edit: (document) =>
       withSidechainAgain(document, (again) => ({ ...again, trajectory_id: "nested/agent" }), true),
-    refused: [{ path: "trajectories[2]", why: NO_DESTINATION }],
+    refused: ["trajectories[2]"],
+    walked: ["trajectories[2]"],
     back: expectIds([SESSION_ID, AGENT_ID]),
   },
   // The parent links of a sidechain refused whole go with it, named under nothing.
@@ -246,7 +231,8 @@ const IDENTITY_CASES: Case[] = [
         { ...fresh, trajectory: { ...fresh.trajectory, parent_action_id: "toolu_none" } },
       ]);
     },
-    refused: [{ path: "trajectories[2]", why: NO_DESTINATION }],
+    refused: ["trajectories[2]"],
+    walked: ["trajectories[2]"],
     back: expectIds([SESSION_ID, AGENT_ID]),
   },
   {
@@ -260,7 +246,8 @@ const IDENTITY_CASES: Case[] = [
           file: `${SESSION_ID}/notes.txt`,
         }),
       })),
-    refused: [{ path: "trajectories[1]", why: NO_DESTINATION }],
+    refused: ["trajectories[1]"],
+    walked: ["trajectories[1]"],
     back: expectIds([SESSION_ID]),
   },
   // A yielding record leaves the sidechain under its own id, which may name another's recorded transcript, so
@@ -283,9 +270,10 @@ const IDENTITY_CASES: Case[] = [
           freshSidechain(document, THIRD_ID),
         ],
       ),
-    refused: [
-      { path: recordPath("trajectories[1]"), why: DUPLICATE_FILE },
-      wholeRecord("trajectories[2]", DUPLICATE_FILE),
+    refused: [recordPath("trajectories[1]"), wholeRecord("trajectories[2]")],
+    walked: [
+      `trajectories[1].extensions["${NS}"].record`,
+      `trajectories[2].extensions["${NS}"].record`,
     ],
     back: expectIds([SESSION_ID, AGENT_ID, SECOND_ID, THIRD_ID]),
   },
@@ -307,7 +295,8 @@ const IDENTITY_CASES: Case[] = [
           recordedSidechain(document, THIRD_ID, `agent-${SECOND_ID}.jsonl`),
         ],
       ),
-    refused: [{ path: recordPath("trajectories[1]"), why: DUPLICATE_FILE }],
+    refused: [recordPath("trajectories[1]")],
+    walked: [`trajectories[1].extensions["${NS}"].record`],
     back: expectIds([SESSION_ID, AGENT_ID, SECOND_ID, THIRD_ID]),
   },
   {
@@ -324,7 +313,8 @@ const IDENTITY_CASES: Case[] = [
         })),
         [freshSidechain(document, SECOND_ID)],
       ),
-    refused: [{ path: "trajectories[1]", why: YIELDED_NO_DESTINATION }],
+    refused: ["trajectories[1]"],
+    walked: ["trajectories[1]"],
     back: expectIds([SESSION_ID, SECOND_ID]),
   },
   // Two transcripts apart only by the record suffix share one meta file, which the reader takes the parent from.
@@ -334,7 +324,8 @@ const IDENTITY_CASES: Case[] = [
       withTrajectories(document, [
         recordedSidechain(document, SECOND_ID, `agent-${AGENT_ID}.jsonl.record`),
       ]),
-    refused: [wholeRecord("trajectories[2]", DUPLICATE_FILE)],
+    refused: [wholeRecord("trajectories[2]")],
+    walked: [`trajectories[2].extensions["${NS}"].record`],
     back: expectIds([SESSION_ID, AGENT_ID, SECOND_ID]),
   },
   // A recorded transcript its sidechain cannot leave (its id names no other, or names this one) holds against a
@@ -354,7 +345,8 @@ const IDENTITY_CASES: Case[] = [
         ),
         [recordedSidechain(document, "a/b", "agent-z.jsonl")],
       ),
-    refused: [{ path: recordPath("trajectories[1]"), why: DUPLICATE_FILE }],
+    refused: [recordPath("trajectories[1]")],
+    walked: [`trajectories[1].extensions["${NS}"].record`],
     back: expectIds([SESSION_ID, AGENT_ID, "a/b"]),
   },
   {
@@ -372,7 +364,8 @@ const IDENTITY_CASES: Case[] = [
         ),
         [recordedSidechain(document, SECOND_ID, `agent-${SECOND_ID}.jsonl`)],
       ),
-    refused: [{ path: recordPath("trajectories[1]"), why: DUPLICATE_FILE }],
+    refused: [recordPath("trajectories[1]")],
+    walked: [`trajectories[1].extensions["${NS}"].record`],
     back: expectIds([SESSION_ID, AGENT_ID, SECOND_ID]),
   },
   // Two sidechains under one id would write one transcript; the second goes whole before the placements settle.
@@ -383,7 +376,8 @@ const IDENTITY_CASES: Case[] = [
         freshSidechain(document, "dup"),
         freshSidechain(document, "dup"),
       ]),
-    refused: [{ path: "trajectories[3]", why: DUPLICATE_ID }],
+    refused: ["trajectories[3]"],
+    walked: ["trajectories[3]"],
     back: expectIds([SESSION_ID, AGENT_ID, "dup"]),
   },
   // Of two records on one transcript, the one whose own id names a free transcript yields, whatever the document
@@ -406,7 +400,8 @@ const IDENTITY_CASES: Case[] = [
           recordedSidechain(document, "a/b", `agent-${SECOND_ID}.jsonl`),
         ],
       ),
-    refused: [{ path: recordPath("trajectories[1]"), why: DUPLICATE_FILE }],
+    refused: [recordPath("trajectories[1]")],
+    walked: [`trajectories[1].extensions["${NS}"].record`],
     back: expectIds([SESSION_ID, AGENT_ID, SECOND_ID, "a/b"]),
   },
   // The derived header rules run on the trajectories the drops leave, each at its own place: never on one refused
@@ -428,10 +423,8 @@ const IDENTITY_CASES: Case[] = [
           };
         }),
       ),
-    refused: [
-      { path: "trajectories[2].agent.model", why: FROM_LAST_RESPONSE },
-      { path: "trajectories[3]", why: DUPLICATE_ID },
-    ],
+    refused: ["trajectories[2].agent.model", "trajectories[3]"],
+    walked: ["trajectories[2].agent.model", "trajectories[3]"],
     back: expectIds([SESSION_ID, AGENT_ID, "dup"]),
   },
   {
@@ -448,10 +441,8 @@ const IDENTITY_CASES: Case[] = [
         [{ ...fresh, trajectory: { ...fresh.trajectory, agent } }],
       );
     },
-    refused: [
-      { path: "agent.model", why: FROM_LAST_RESPONSE },
-      { path: "trajectories[2]", why: DUPLICATE_ID },
-    ],
+    refused: ["agent.model", "trajectories[2]"],
+    walked: ["agent.model", "trajectories[2]"],
     back: expectIds([SESSION_ID, AGENT_ID]),
   },
   {
@@ -468,10 +459,8 @@ const IDENTITY_CASES: Case[] = [
         })),
         [freshSidechain(document, "a/b")],
       ),
-    refused: [
-      { path: "trajectories[1].agent.model", why: FROM_LAST_RESPONSE },
-      { path: "trajectories[2]", why: NO_DESTINATION },
-    ],
+    refused: ["trajectories[1].agent.model", "trajectories[2]"],
+    walked: ["trajectories[1].agent.model", "trajectories[2]"],
     back: expectIds([SESSION_ID, "a/b"]),
   },
   // The placements are one assignment over the colliding set: every sidechain kept where that can be, the fewest
@@ -495,9 +484,10 @@ const IDENTITY_CASES: Case[] = [
           recordedSidechain(document, "a/b", `agent-${SECOND_ID}.jsonl`),
         ],
       ),
-    refused: [
-      { path: recordPath("trajectories[1]"), why: DUPLICATE_FILE },
-      wholeRecord("trajectories[3]", DUPLICATE_FILE),
+    refused: [recordPath("trajectories[1]"), wholeRecord("trajectories[3]")],
+    walked: [
+      `trajectories[1].extensions["${NS}"].record`,
+      `trajectories[3].extensions["${NS}"].record`,
     ],
     back: expectIds([SESSION_ID, AGENT_ID, SECOND_ID, THIRD_ID, "a/b"]),
   },
@@ -514,7 +504,8 @@ const IDENTITY_CASES: Case[] = [
           }),
         1,
       ),
-    refused: [{ path: `${recordPath("trajectories[1]")}.meta`, why: META_LINK }],
+    refused: [`${recordPath("trajectories[1]")}.meta`],
+    walked: [`trajectories[1].extensions["${NS}"].record.meta`],
     back: (_reduced, back) => {
       const meta = recordOf((back.trajectories[1] as TrajectoryWithSteps).trajectory)
         .meta as JsonObject;
@@ -528,7 +519,8 @@ const IDENTITY_CASES: Case[] = [
     document: () => structuredClone(UNLINKED_DOCUMENT),
     edit: (document) =>
       withHeader(document, (header) => ({ ...header, parent_action_id: "toolu_902" }), 2),
-    refused: [{ path: `${recordPath("trajectories[2]")}.meta`, why: META_LINK }],
+    refused: [`${recordPath("trajectories[2]")}.meta`],
+    walked: [`trajectories[2].extensions["${NS}"].record.meta`],
     back: (_reduced, back) => {
       const forked = back.trajectories[2] as TrajectoryWithSteps;
       expect(forked.trajectory.parent_action_id).toBe("toolu_902");
@@ -557,7 +549,8 @@ const IDENTITY_CASES: Case[] = [
           ),
         1,
       ),
-    refused: [wholeRecord("trajectories[1].steps[3].actions[0]", DUPLICATE_ROWS)],
+    refused: [wholeRecord("trajectories[1].steps[3].actions[0]")],
+    walked: [`trajectories[1].steps[3].actions[0].extensions["${NS}"].record`],
     same: [1, 3],
   },
   {
@@ -567,14 +560,31 @@ const IDENTITY_CASES: Case[] = [
       ...[0, 1, 2, 3, 4].map((step) => `trajectories[2].steps[${step}]`),
       ...[0, 1].map((call) => `trajectories[2].steps[3].actions[${call}]`),
     ]
-      .map((at) =>
-        wholeRecord(
-          at,
-          outOfShape(`entries[0].row.agentId: ${SECOND_ID}, the sidechain's id, or absent`),
-        ),
-      )
+      .map((at) => wholeRecord(at))
       // The attachment step's record gone, it writes as the meta row, which gives its mark back as meta.
       .concat(markGone("trajectories[2].steps[1].content[0]")),
+    walked: [
+      `trajectories[2].steps[0].extensions["${NS}"].record`,
+      `trajectories[2].steps[1].content[0].extensions["${NS}"].injected`,
+      `trajectories[2].steps[1].extensions["${NS}"].record`,
+      `trajectories[2].steps[2].extensions["${NS}"].record`,
+      `trajectories[2].steps[3].actions[0].extensions["${NS}"].record`,
+      `trajectories[2].steps[3].actions[1].extensions["${NS}"].record`,
+      `trajectories[2].steps[3].extensions["${NS}"].record`,
+      `trajectories[2].steps[4].extensions["${NS}"].record`,
+    ],
+    within: [
+      ...[0, 1, 2, 3, 4].map(
+        (step) => [`trajectories[2].steps[${step}].extensions`, "entries[0].row.agentId"] as const,
+      ),
+      ...[0, 1].map(
+        (call) =>
+          [
+            `trajectories[2].steps[3].actions[${call}].extensions`,
+            "entries[0].row.agentId",
+          ] as const,
+      ),
+    ],
     back: expectThreeTrajectories,
   },
   // The call stands after the content, so its record is counted against the file's uuids as the step's is.
@@ -596,12 +606,14 @@ const IDENTITY_CASES: Case[] = [
         };
       }),
     refused: [
-      wholeRecord("steps[18]", DUPLICATE_ROWS),
-      wholeRecord("steps[18].actions[0]", DUPLICATE_ROWS),
-      {
-        path: "steps[18].metrics.response_id",
-        why: "the reader folds rows into one response by this id, and another response of the file already carries it; without it the writer mints one",
-      },
+      wholeRecord("steps[18]"),
+      wholeRecord("steps[18].actions[0]"),
+      "steps[18].metrics.response_id",
+    ],
+    walked: [
+      `steps[18].actions[0].extensions["${NS}"].record`,
+      `steps[18].extensions["${NS}"].record`,
+      "steps[18].metrics.response_id",
     ],
     back: (_reduced, back) => {
       const ids = [6, 18].map((index) => stepOf(back, [0, index])?.metrics?.response_id);
@@ -615,12 +627,8 @@ const IDENTITY_CASES: Case[] = [
         ...step,
         content: [...(step.content ?? []), { type: "action", action_id: "toolu_001" }],
       })),
-    refused: [
-      {
-        path: "steps[6].content[2]",
-        why: "names a call another marker of the step already names; the reader gives one call per block, so a second block is a second call",
-      },
-    ],
+    refused: ["steps[6].content[2]"],
+    walked: ["steps[6].content[2]"],
     same: [0, 6],
   },
 ];
@@ -699,19 +707,17 @@ test("a lone surrogate in the root's id is refused before anything is written, i
     );
   const rootLone = renamedRoot("\ud800");
   const walk = (): unknown => unsupportedFields(rootLone.trajectory, WORKSPACE, rootLone.blobs);
-  expect(walk).toThrow(UnwritableDocumentError);
-  expect(walk).toThrow(`claude-code cannot write trajectory_id: ${UNSPELLED_ID}`);
+  const [refusal] = attempt(walk);
+  expect(refusal).toBeInstanceOf(UnwritableDocumentError);
+  expect(refusal).toMatchObject({ harness: "claude-code", path: "trajectory_id" });
   await withScratch(async (home) => {
-    const thrown = await writeUnder(rootLone, profile(), {
+    const refused = writeUnder(rootLone, profile(), {
       home,
       userHome: home,
       workspace: WORKSPACE,
       tree: WORKSPACE,
-    }).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+    });
+    await expect(refused).rejects.toBeInstanceOf(UnwritableDocumentError);
     expect(readdirSync(home)).toEqual([]);
 
     const paired = renamedRoot("\u{1F600}");
@@ -746,7 +752,8 @@ test("a lone surrogate in the root's id is refused before anything is written, i
   await expectRefused({
     name: "a lone surrogate in a fresh sidechain's id",
     edit: (document) => withTrajectories(document, [freshSidechain(document, lone)]),
-    refused: [{ path: "trajectories[2]", why: UNSPELLED_ID }],
+    refused: ["trajectories[2]"],
+    walked: ["trajectories[2]"],
     back: expectIds([SESSION_ID, AGENT_ID]),
   });
 });
@@ -766,15 +773,9 @@ test("two recorded sidechains naming one transcript file that is not well formed
         recordedSidechain(document, "x\ufffd", file),
         recordedSidechain(document, "b\ud800", file),
       ]),
-    refused: [
-      wholeRecord(
-        "trajectories[2]",
-        outOfShape(
-          "file: a transcript under the session folder's subagents/, with a transcript suffix and a well-formed name",
-        ),
-      ),
-      { path: "trajectories[3]", why: UNSPELLED_ID },
-    ],
+    refused: [wholeRecord("trajectories[2]"), "trajectories[3]"],
+    walked: [`trajectories[2].extensions["${NS}"].record`, "trajectories[3]"],
+    within: [["trajectories[2].extensions", "file"]],
     back: expectIds([SESSION_ID, AGENT_ID, "x\ufffd"]),
   });
 });

@@ -77,7 +77,13 @@ import {
   writeChecked,
   writeUnder,
 } from "../harness/fixtures.ts";
-import { fixture, refusedFields, withPart, withStep } from "../harness/refusal-cases.ts";
+import {
+  expectRefusal,
+  fixture,
+  type Refusal,
+  withPart,
+  withStep,
+} from "../harness/refusal-cases.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])], ["steps"]);
@@ -89,11 +95,6 @@ function unidentified(rows: readonly StoreRow[]): Record<string, unknown>[] {
     isChainKind(row.type) ? omit(row, ["uuid", "parentUuid", "sourceToolAssistantUUID"]) : row,
   );
 }
-
-const LAYOUT =
-  "the instructions attachment renders its parts in its record's fragments, a text per bare string and a block per block of its kind, which the parts left do not fill";
-const RENDERED_UNFILLED =
-  "the fragments render parts the step leaves none for, so the row writes unrendered";
 
 // The control a 5-5 string's build shows on its system message, at the string's default.
 const CONTROL = { effort: "medium" };
@@ -484,15 +485,17 @@ test("from(to(x)) for a document from another harness refuses a session title pl
   // A session record's title has no row of this plug-in's: refused by its path, never dropped in silence.
   const titled = setIn(foreign, ["trajectory", "sessions", 0, "session", "title"], "A title");
   await withScratch(async (home) => {
-    await expect(
-      writeChecked(titled, profile(), {
-        home,
-        userHome: home,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(
-      "sessions[0].session.title: a session record's field the writer carries nowhere in the store",
+    await expectRefusal(
+      "a planted session title",
+      titled,
+      () =>
+        writeChecked(titled, profile(), {
+          home,
+          userHome: home,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      { refused: ["sessions[0].session.title"], walked: ["sessions[0].session.title"] },
     );
     const written = await writeChecked(foreign, profile(), {
       home,
@@ -564,25 +567,34 @@ test("a call no part names is laid after the content and reads back with its mar
     }
     // An empty list the row cannot tell from none is refused, as the other writers refuse it; dropped, the calls
     // take their markers as with no content at all (the control above).
-    await expect(
-      writeChecked(appended([]), profile(), {
-        home: join(home, "empty"),
-        userHome: join(home, "empty"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(
-      "steps[6].content: an empty list the row cannot tell from none; the reader gives none",
+    const emptied = appended([]);
+    await expectRefusal(
+      "an empty content list",
+      emptied,
+      () =>
+        writeChecked(emptied, profile(), {
+          home: join(home, "empty"),
+          userHome: join(home, "empty"),
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      { refused: ["steps[6].content"], walked: ["steps[6].content"] },
     );
-    await expect(
-      writeChecked(appended([text, marker("call_b")]), profile(), {
-        home: join(home, "reversed"),
-        userHome: join(home, "reversed"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(
-      "steps[6].actions: the reader gives the calls back in the order of their markers in the content, a call no part names after them, and this list orders them otherwise, so the calls go with their markers",
+    const reversed = appended([text, marker("call_b")]);
+    await expectRefusal(
+      "a text before the second marker",
+      reversed,
+      () =>
+        writeChecked(reversed, profile(), {
+          home: join(home, "reversed"),
+          userHome: join(home, "reversed"),
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      {
+        refused: new Set(["steps[6].actions", "steps[6].content[1]", "steps[6].end_time"]),
+        walked: ["steps[6].actions", "steps[6].content[1]", "steps[6].end_time"],
+      },
     );
   });
 });
@@ -915,21 +927,25 @@ test("a recorded sidechain path that leaves the session folder, names the folder
       `${main.trajectory_id}/notes/agent-x.jsonl`,
       `${main.trajectory_id}/subagents/agent-x.txt`,
     ]) {
-      expect(
-        await refusedFields(() =>
-          writeUnder(withFile(file), profile(), {
+      const misfiled = withFile(file);
+      await expectRefusal(
+        `a sidechain filed at ${file}`,
+        misfiled,
+        () =>
+          writeUnder(misfiled, profile(), {
             home,
             userHome: home,
             workspace: WORKSPACE,
             tree: WORKSPACE,
           }),
-        ),
-      ).toEqual([
         {
-          path: `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`,
-          why: "the retained record is not the shape the reader wrote (file: a transcript under the session folder's subagents/, with a transcript suffix and a well-formed name)",
+          refused: [`trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`],
+          walked: [`trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`],
+          within: [
+            [`trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`, "file"],
+          ],
         },
-      ]);
+      );
     }
 
     const relativeHome = relative(process.cwd(), home);
@@ -1046,15 +1062,20 @@ test("a foreign response without a model takes the trajectory's; one with no con
     steps[0] ?? { source: "user" },
     { source: "agent", start_time: "2026-03-04T10:00:01Z", content: [] },
   ]);
+  // The empty response names no model, so the trajectory's agrees with no response and goes with the step.
   await withScratch(async (home) => {
-    await expect(
-      writeChecked(empty, profile(), {
-        home,
-        userHome: home,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(/steps\[1\]: a response row holds at least one block/);
+    await expectRefusal(
+      "an empty response",
+      empty,
+      () =>
+        writeChecked(empty, profile(), {
+          home,
+          userHome: home,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      { refused: new Set(["agent.model", "steps[1]"]), walked: ["agent.model", "steps[1]"] },
+    );
   });
 });
 
@@ -1089,25 +1110,28 @@ test("a sidechain naming a call the session does not make is refused by its link
   });
   const elsewhere = linked({ ...sidechain.trajectory, parent_action_id: "toolu_nobody" });
   await withScratch(async (home) => {
-    expect(
-      (
-        await refusedFields(() =>
-          writeUnder(elsewhere, profile(), {
-            home,
-            userHome: home,
-            workspace: WORKSPACE,
-            tree: WORKSPACE,
-          }),
-        )
-      )
-        .map((field) => field.path)
-        .toSorted(),
-    ).toEqual(
-      [
-        "trajectories[1].parent_action_id",
-        "trajectories[1].parent_step_id",
-        `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
-      ].toSorted(),
+    await expectRefusal(
+      "a parent action no step of the session holds",
+      elsewhere,
+      () =>
+        writeUnder(elsewhere, profile(), {
+          home,
+          userHome: home,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      {
+        refused: new Set([
+          "trajectories[1].parent_action_id",
+          "trajectories[1].parent_step_id",
+          `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+        ]),
+        walked: [
+          `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+          "trajectories[1].parent_action_id",
+          "trajectories[1].parent_step_id",
+        ],
+      },
     );
     expect(readdirSync(home)).toEqual([]);
   });
@@ -1168,10 +1192,9 @@ test("a response left with no model, its own or its trajectory's, is the unwrita
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
-    await expect(write()).rejects.toThrow(UnwritableDocumentError);
-    await expect(write()).rejects.toThrow(
-      /^claude-code cannot write steps\[1\]: an agent step names no model and the trajectory names none; name one on agent.model$/,
-    );
+    const refusal = write();
+    await expect(refusal).rejects.toBeInstanceOf(UnwritableDocumentError);
+    await expect(refusal).rejects.toMatchObject({ harness: "claude-code", path: "steps[1]" });
     expect(readdirSync(home)).toEqual([]);
   });
 });
@@ -1249,21 +1272,27 @@ const AUDIO: MediaPart = {
   source: { uri: "https://example.com/a.wav", media_type: "audio/wav" },
 };
 const PARENTED_CASES: readonly (readonly [
-  string,
-  (given: Parented) => SessionDocument,
-  string[],
+  name: string,
+  edit: (given: Parented) => SessionDocument,
+  also: string[],
+  walked: string[],
+  within: Refusal["within"],
 ])[] = [
-  ["as given", ({ document }) => document, []],
+  ["as given", ({ document }) => document, [], ["parent_reason", "parent_trajectory_id"], []],
   [
     "with a second root after the continuation",
     ({ document, subagent }) =>
       withTrajectoryList(document, [...document.trajectory.trajectories, secondRoot(subagent)]),
     ["trajectories[2]"],
+    ["parent_reason", "parent_trajectory_id", "trajectories[2]"],
+    [],
   ],
   [
     "with a text part appended to the subagent's first response",
     ({ document, subagent, continuation }) =>
       withTrajectoryList(document, [withAppendedText(subagent), continuation]),
+    [],
+    ["parent_reason", "parent_trajectory_id"],
     [],
   ],
   [
@@ -1276,6 +1305,12 @@ const PARENTED_CASES: readonly (readonly [
         continuation,
       ]),
     [`trajectories[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`],
+    [
+      "parent_reason",
+      "parent_trajectory_id",
+      `trajectories[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`,
+    ],
+    [[`trajectories[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`, "file"]],
   ],
   [
     "with a response of no surviving block and no model at the subagent's last response, neither agent naming one",
@@ -1289,6 +1324,8 @@ const PARENTED_CASES: readonly (readonly [
         withoutAgentModel(continuation),
       ]),
     ["trajectories[0].steps[4]"],
+    ["parent_reason", "parent_trajectory_id", "trajectories[0].steps[4]"],
+    [],
   ],
   [
     "with a step refused whole carrying the response id of the step before it",
@@ -1307,27 +1344,28 @@ const PARENTED_CASES: readonly (readonly [
         ),
       ]),
     ["steps[13]"],
+    ["parent_reason", "parent_trajectory_id", "steps[13]"],
+    [],
   ],
 ];
 
 test.each(PARENTED_CASES)(
   "a continuation and its subagent write the continuation as the session and the subagent as its sidechain in one pass, %s",
-  async (name, edit, also) => {
+  async (name, edit, also, walked, within) => {
     const given = edit(await parented());
     const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
     await withScratch(async (home) => {
-      const refused = (
-        await refusedFields(() =>
+      await expectRefusal(
+        name,
+        given,
+        () =>
           writeUnder(given, profile(), {
             home: join(home, "given"),
             userHome: join(home, "given"),
             workspace: WORKSPACE,
             tree: WORKSPACE,
           }),
-        )
-      ).map((field) => field.path);
-      expect(refused.toSorted()).toEqual(
-        ["parent_trajectory_id", "parent_reason", ...also].toSorted(),
+        { refused: new Set(["parent_trajectory_id", "parent_reason", ...also]), walked, within },
       );
 
       const { reduced } = expectOnePass(walk, given.trajectory, name);
@@ -1360,24 +1398,32 @@ test("a subagent alone is the session, its parent links and its retained meta re
   const alone = withTrajectoryList(document, [withAppendedText(subagent)]);
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, alone.blobs);
   await withScratch(async (home) => {
-    const refused = (
-      await refusedFields(() =>
+    await expectRefusal(
+      "a subagent alone",
+      alone,
+      () =>
         writeUnder(alone, profile(), {
           home: join(home, "given"),
           userHome: join(home, "given"),
           workspace: WORKSPACE,
           tree: WORKSPACE,
         }),
-      )
-    ).map((field) => field.path);
-    expect(refused.toSorted()).toEqual(
-      [
-        "parent_trajectory_id",
-        "parent_reason",
-        "parent_action_id",
-        "parent_step_id",
-        `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
-      ].toSorted(),
+      {
+        refused: new Set([
+          "parent_trajectory_id",
+          "parent_reason",
+          "parent_action_id",
+          "parent_step_id",
+          `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+        ]),
+        walked: [
+          `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+          "parent_action_id",
+          "parent_reason",
+          "parent_step_id",
+          "parent_trajectory_id",
+        ],
+      },
     );
 
     const { reduced } = expectOnePass(walk, alone.trajectory, "a subagent alone");
@@ -1402,10 +1448,9 @@ test("a document with no trajectory is the unwritable-document error", async () 
   await withScratch(async (home) => {
     const write = () =>
       writeUnder(empty, profile(), { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE });
-    await expect(write()).rejects.toThrow(UnwritableDocumentError);
-    await expect(write()).rejects.toThrow(
-      /^verbatim cannot write the document: the document holds no trajectory$/,
-    );
+    const refusal = write();
+    await expect(refusal).rejects.toBeInstanceOf(UnwritableDocumentError);
+    await expect(refusal).rejects.toMatchObject({ harness: undefined, path: undefined });
     expect(readdirSync(home)).toEqual([]);
   });
 });
@@ -1429,10 +1474,9 @@ test("a session left with no step is the unwritable-document error with the home
         workspace: WORKSPACE,
         tree: WORKSPACE,
       });
-    await expect(write()).rejects.toThrow(UnwritableDocumentError);
-    await expect(write()).rejects.toThrow(
-      /^claude-code cannot write steps: a session file holds at least one row, and this trajectory has no step left to write$/,
-    );
+    const refusal = write();
+    await expect(refusal).rejects.toBeInstanceOf(UnwritableDocumentError);
+    await expect(refusal).rejects.toMatchObject({ harness: "claude-code", path: "steps" });
     expect(readdirSync(home)).toEqual([]);
   });
 });
@@ -1473,38 +1517,46 @@ test("cache counts an input count does not cover are refused by their paths on a
   };
   const agents = theirs.steps.flatMap((step, index) => (step.source === "agent" ? [index] : []));
   await withScratch(async (home) => {
-    const read = await refusedFields(() =>
-      writeUnder(lowered, profile(), {
-        home,
-        userHome: home,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
+    const read = ["steps[7].metrics.cache_read_tokens", "steps[7].metrics.cache_write_tokens"];
+    await expectRefusal(
+      "cache counts past the input on a read step",
+      lowered,
+      () =>
+        writeUnder(lowered, profile(), {
+          home,
+          userHome: home,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      {
+        refused: read,
+        walked: ["steps[7].metrics.cache_read_tokens", "steps[7].metrics.cache_write_tokens"],
+      },
     );
-    expect(read.map((field) => field.path)).toEqual([
-      "steps[7].metrics.cache_read_tokens",
-      "steps[7].metrics.cache_write_tokens",
-    ]);
-    expect(
-      (
-        await refusedFields(() =>
-          writeUnder(foreignLowered, profile(), {
-            home,
-            userHome: home,
-            workspace: WORKSPACE,
-            tree: WORKSPACE,
-          }),
-        )
-      ).map((field) => field.path),
-    ).toEqual(agents.map((index) => `steps[${index}].metrics.cache_read_tokens`));
+    await expectRefusal(
+      "cache counts past the input on a foreign document's steps",
+      foreignLowered,
+      () =>
+        writeUnder(foreignLowered, profile(), {
+          home,
+          userHome: home,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      {
+        refused: agents.map((index) => `steps[${index}].metrics.cache_read_tokens`),
+        walked: [
+          "steps[1].metrics.cache_read_tokens",
+          "steps[2].metrics.cache_read_tokens",
+          "steps[3].metrics.cache_read_tokens",
+        ],
+      },
+    );
     expect(readdirSync(home)).toEqual([]);
 
     const reduced = {
       ...lowered,
-      trajectory: withoutFields(
-        lowered.trajectory,
-        read.map((field) => field.path),
-      ),
+      trajectory: withoutFields(lowered.trajectory, read),
     };
     const written = await writeChecked(reduced, profile(), {
       home,
@@ -1526,12 +1578,12 @@ test("cache counts an input count does not cover are refused by their paths on a
 // count alone (zero, or past an input it does not name), is refused as the record whole, in one pass, and reads
 // back with the zero usage the row writes, under an id the writer minted.
 test.each([
-  ["a cache read count alone", { cache_read_tokens: 5 }],
-  ["a zero cache read count alone", { cache_read_tokens: 0 }],
-  ["an output count alone", { output_tokens: 3 }],
+  ["a cache read count alone", { cache_read_tokens: 5 }, ["steps[1].metrics"]],
+  ["a zero cache read count alone", { cache_read_tokens: 0 }, ["steps[1].metrics"]],
+  ["an output count alone", { output_tokens: 3 }, ["steps[1].metrics"]],
 ])(
   "a fresh response with %s is refused as its metrics whole, in one pass",
-  async (_name, metrics) => {
+  async (name, metrics, walked) => {
     const foreign = foreignDocument();
     const [theirs] = foreign.trajectory.trajectories;
     if (theirs === undefined) throw new Error("no foreign trajectory");
@@ -1544,15 +1596,21 @@ test.each([
       },
     };
     await withScratch(async (home) => {
-      const refused = await refusedFields(() =>
-        writeUnder(partial, profile(), {
-          home,
-          userHome: home,
-          workspace: WORKSPACE,
-          tree: WORKSPACE,
-        }),
+      await expectRefusal(
+        name,
+        partial,
+        () =>
+          writeUnder(partial, profile(), {
+            home,
+            userHome: home,
+            workspace: WORKSPACE,
+            tree: WORKSPACE,
+          }),
+        {
+          refused: ["steps[1].metrics"],
+          walked,
+        },
       );
-      expect(refused.map((field) => field.path)).toEqual(["steps[1].metrics"]);
       const { reduced } = expectOnePass(
         (document) => unsupportedFields(document, WORKSPACE, new Map()),
         partial.trajectory,
@@ -1591,53 +1649,42 @@ test("content added to an unrendered attachment is refused by its path, as is an
     source: { media_type: "image/png", digest: "urn:sha256:00" as const, size_bytes: 1 },
   };
   await withScratch(async (home) => {
-    expect(
-      await refusedFields(() =>
-        writeUnder(
-          edit(5, (step) => ({ ...step, content: [image] })),
-          profile(),
-          { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE },
-        ),
-      ),
-    ).toEqual([
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const imaged = edit(5, (step) => ({ ...step, content: [image] }));
+    await expectRefusal(
+      "content on an unrendered attachment",
+      imaged,
+      () => writeUnder(imaged, profile(), placement),
+      { refused: ["steps[5].content"], walked: ["steps[5].content"] },
+    );
+    const emptiedList = edit(4, (step) => ({ ...step, content: [] }));
+    const layoutPath = `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
+    await expectRefusal(
+      "an emptied content list on a rendered attachment",
+      emptiedList,
+      () => writeUnder(emptiedList, profile(), placement),
       {
-        path: "steps[5].content",
-        why: "the prompt_snapshot attachment renders nothing, so it takes no content",
+        refused: ["steps[4].content", layoutPath],
+        walked: [
+          "steps[4].content",
+          `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`,
+        ],
       },
-    ]);
-
-    expect(
-      await refusedFields(() =>
-        writeUnder(
-          edit(4, (step) => ({ ...step, content: [] })),
-          profile(),
-          { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE },
-        ),
-      ),
-    ).toEqual([
-      {
-        path: "steps[4].content",
-        why: "an empty list the row cannot tell from none; the reader gives none",
-      },
-      {
-        path: `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`,
-        why: RENDERED_UNFILLED,
-      },
-    ]);
+    );
 
     // The layout the record keeps has no parts to render, so it goes by its path and the row writes unrendered.
     const bare = edit(4, (step) => omit(step, ["content"]));
-    const layoutPath = `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
-    expect(
-      await refusedFields(() =>
-        writeUnder(bare, profile(), {
-          home,
-          userHome: home,
-          workspace: WORKSPACE,
-          tree: WORKSPACE,
-        }),
-      ),
-    ).toEqual([{ path: layoutPath, why: RENDERED_UNFILLED }]);
+    await expectRefusal(
+      "an attachment with no content",
+      bare,
+      () => writeUnder(bare, profile(), placement),
+      {
+        refused: [layoutPath],
+        walked: [
+          `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`,
+        ],
+      },
+    );
     const emptied = await writeChecked(
       { ...bare, trajectory: withoutFields(bare.trajectory, [layoutPath]) },
       profile(),
@@ -1817,25 +1864,23 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
         ],
       },
     };
-    expect(
-      await refusedFields(() =>
+    // The walk names each part before the fold lifts them to the content, so a refusal at the wrong level fails.
+    const layoutPath = `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
+    await expectRefusal(
+      "a part gained beside the recorded layout",
+      gained,
+      () =>
         writeUnder(gained, profile(), {
           home: join(home, "gained"),
           userHome: join(home, "gained"),
           workspace: WORKSPACE,
           tree: WORKSPACE,
         }),
-      ),
-    ).toEqual([
       {
-        path: "steps[3].content",
-        why: `none of it would stand, so it goes whole; [0]: ${LAYOUT}; [1]: ${LAYOUT}`,
+        refused: ["steps[3].content", layoutPath],
+        walked: ["steps[3].content[0]", "steps[3].content[1]", layoutPath],
       },
-      {
-        path: `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`,
-        why: RENDERED_UNFILLED,
-      },
-    ]);
+    );
   });
 });
 

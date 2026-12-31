@@ -52,32 +52,22 @@ import {
 } from "../harness/hand-built.ts";
 import {
   AUDIO,
-  AUDIO_NO_BLOCK,
   BYTES,
   type Case,
   DIGEST,
   type Edit,
   entriesOf,
   expectOwnRow,
+  expectRefusal,
   expectRefused,
   fixture,
-  MARK_NOT_CARRIED,
   markGone,
-  NAMESPACE_KEY,
-  NOTHING_LEFT,
   NS,
-  outOfShape,
-  RESULT_END,
-  RESULT_LINE,
-  type Refusal,
   recordOf,
   recordPath,
-  refusedFields,
-  rowReplaced,
   stepOf,
-  TAIL_PAST,
-  TAIL_UNHELD,
   tailPath,
+  walkPaths,
   wholeRecord,
   withAction,
   withArguments,
@@ -96,56 +86,12 @@ function placed(home: string): Placement {
   return { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
 }
 
-const RESULT_CONTENT =
-  "a result block's content is text or blocks, as the reader holds it, so this content would never read back; the block stands without it";
-
-const RESULT_PLACED =
-  "a later block of its row names a call the step's rows place already (its own record, or a block before it), and one block writes a result; without the record the results write fresh";
-
-const RESULT_LATE =
-  "a later result block of its row stands past a block of another kind, where the reader refuses the row; without the record the results write fresh";
-
-const NOTICE_BEHIND =
-  "the notice's row sits before a result row whose tail a turn before this step took, so the writer would carry the notice back ahead of that turn; without the record the notice writes fresh";
-
-const FROM_SHAPE_ROW =
-  "the store's api-request-shape row says what the harness sent, and the writer carries that row, not the field";
-
-const TAIL_BEHIND =
-  "a turn took the tail of a result row after this one in the file, so the row would carry the blocks back before that turn; without the tail the turn writes fresh";
-
-const RESULT_STRAY =
-  "a block of its row names no answered call of the step, which the row would be written without; without the record the results write fresh";
-
-// A result row of several blocks is one row for every result it holds and for the turn read from the blocks after
-// them. The walk refuses by path every edit that row cannot carry, so an edited document writes faithfully or
-// refuses, never writing a changed row in silence. Each case stands beside its control, the same session in the
-// measured one-result form (oneBlockRows), where the edit stands.
-const RESULT_SHARED_END =
-  "the result shares its row with another call's, and the row carries one time, the holder's; an end apart from it reads back as the row's";
-
-const TAIL_SOURCE =
-  "the tail's turn reads with the source its row's marks give, so another source reads back changed; without the tail the turn writes fresh";
-
-const TAIL_TIME =
-  "the tail's turn starts when its row does, at the result's end, so another start reads back changed; without the tail the turn writes fresh";
-
-const TAIL_EMPTY =
-  "a tail with no block left writes nothing into its row, and the turn would vanish; without the tail the turn writes fresh";
-
-const TAIL_RESULT_PART =
-  "a tail's blocks go back after its row's results, where a tool_result reads as a result past the row's others and is refused";
-
 /** The several-block document and its one-result control, read from the hand-authored home. */
 async function pair(home: string): Promise<{ several: SessionDocument; control: SessionDocument }> {
   return {
     several: await readSession(SEVERAL_BLOCK_SESSION),
     control: await readSession(await oneBlockSession(home)),
   };
-}
-
-function walk(document: SessionDocument) {
-  return unsupportedFields(document.trajectory, WORKSPACE, document.blobs);
 }
 
 // The one-pass contract over the document: nothing named under a record refused whole, and the reduced walks clean.
@@ -178,7 +124,7 @@ test("a held call's row moved past the shared result row refuses the row's recor
         withEntry(recordOf(step), (entry) => ({ ...entry, line: 9 }), 1),
       ),
     );
-    expect(walk(moved)).toEqual([{ path: recordPath("steps[1].actions[0]"), why: RESULT_LINE }]);
+    expect(walkPaths(moved)).toEqual([recordPath("steps[1].actions[0]")]);
 
     const control = await twoCallSession(join(home, "control"), false);
     const movedControl = withStep(control, 1, (step) =>
@@ -187,9 +133,7 @@ test("a held call's row moved past the shared result row refuses the row's recor
         withEntry(recordOf(step), (entry) => ({ ...entry, line: 9 }), 1),
       ),
     );
-    expect(walk(movedControl)).toEqual([
-      { path: recordPath("steps[1].actions[1]"), why: RESULT_LINE },
-    ]);
+    expect(walkPaths(movedControl)).toEqual([recordPath("steps[1].actions[1]")]);
   });
 });
 
@@ -201,16 +145,14 @@ test("a result sharing a row keeps the row's end: an end apart from the holder's
     const edited = withStep(several, 1, (step) =>
       withAction(step, 1, (action) => ({ ...action, end_time: later })),
     );
-    expect(walk(edited)).toEqual([
-      { path: "steps[1].actions[1].end_time", why: RESULT_SHARED_END },
-    ]);
+    expect(walkPaths(edited)).toEqual(["steps[1].actions[1].end_time"]);
 
     // The row's own time is the step's end too, so the control moves both, as any edit of a last result's end does.
     const editedControl = withStep(control, 1, (step) => ({
       ...withAction(step, 1, (action) => ({ ...action, end_time: later })),
       end_time: later,
     }));
-    expect(walk(editedControl)).toEqual([]);
+    expect(walkPaths(editedControl)).toEqual([]);
     const back = await writtenBack(editedControl, join(home, "written"));
     expect(stepsOf(back)[1]?.actions?.[1]?.end_time).toBe(later);
   });
@@ -222,15 +164,15 @@ test("a tail whose turn's source or start left the row is refused as a tail, whe
   await withScratch(async (home) => {
     const { several, control } = await pair(home);
     const later = "2026-03-04T09:10:04.500Z";
-    expect(walk(withStep(several, 3, (step) => ({ ...step, source: "system" })))).toEqual([
-      { path: tailPath(3), why: TAIL_SOURCE },
+    expect(walkPaths(withStep(several, 3, (step) => ({ ...step, source: "system" })))).toEqual([
+      tailPath(3),
     ]);
-    expect(walk(withStep(several, 3, (step) => ({ ...step, start_time: later })))).toEqual([
-      { path: tailPath(3), why: TAIL_TIME },
+    expect(walkPaths(withStep(several, 3, (step) => ({ ...step, start_time: later })))).toEqual([
+      tailPath(3),
     ]);
 
     const editedControl = withStep(control, 3, (step) => ({ ...step, start_time: later }));
-    expect(walk(editedControl)).toEqual([]);
+    expect(walkPaths(editedControl)).toEqual([]);
     const back = await writtenBack(editedControl, join(home, "written"));
     expect(stepsOf(back)[3]?.start_time).toBe(later);
   });
@@ -240,16 +182,16 @@ test("a tail whose turn's source or start left the row is refused as a tail, whe
 test("a tail emptied, as given or by its parts' refusals, is refused as a tail, where a one-result row's own turn stands", async () => {
   await withScratch(async (home) => {
     const { several, control } = await pair(home);
-    expect(walk(withStep(several, 3, (step) => ({ ...step, content: undefined })))).toEqual([
-      { path: tailPath(3), why: TAIL_EMPTY },
+    expect(walkPaths(withStep(several, 3, (step) => ({ ...step, content: undefined })))).toEqual([
+      tailPath(3),
     ]);
-    expect(walk(withStep(several, 3, (step) => ({ ...step, content: [AUDIO] })))).toEqual([
-      { path: "steps[3].content[0]", why: AUDIO_NO_BLOCK },
-      { path: tailPath(3), why: TAIL_EMPTY },
+    expect(walkPaths(withStep(several, 3, (step) => ({ ...step, content: [AUDIO] })))).toEqual([
+      "steps[3].content[0]",
+      tailPath(3),
     ]);
 
     const emptiedControl = withStep(control, 3, (step) => ({ ...step, content: undefined }));
-    expect(walk(emptiedControl)).toEqual([]);
+    expect(walkPaths(emptiedControl)).toEqual([]);
     const back = await writtenBack(emptiedControl, join(home, "written"));
     expect(stepsOf(back)).toHaveLength(stepsOf(control).length);
   });
@@ -269,11 +211,11 @@ test("a tail moved past a response, or with a turn put between it and its row, i
     trajectory: { ...several.trajectory, trajectories: [{ ...main, steps }, ...rest] },
   });
   const past = reordered([...main.steps.slice(0, 3), ...main.steps.slice(4), tail]);
-  expect(walk(past)).toEqual([{ path: tailPath(4), why: TAIL_PAST }]);
+  expect(walkPaths(past)).toEqual([tailPath(4)]);
 
   const prompt: Step = { source: "user", content: [{ type: "text", text: "Also this." }] };
   const between = reordered([...main.steps.slice(0, 3), prompt, ...main.steps.slice(3)]);
-  expect(walk(between)).toEqual([{ path: tailPath(4), why: TAIL_PAST }]);
+  expect(walkPaths(between)).toEqual([tailPath(4)]);
 });
 
 // A row carries one turn's blocks after its results: a second turn naming the row stands past the first, a turn,
@@ -295,7 +237,7 @@ test("a second turn naming one row as its tail stands past the first, and a tool
       ],
     },
   };
-  expect(walk(twice)).toEqual([{ path: tailPath(4), why: TAIL_PAST }]);
+  expect(walkPaths(twice)).toEqual([tailPath(4)]);
 
   const resultPart: ContentPart = {
     type: "data",
@@ -305,7 +247,7 @@ test("a second turn naming one row as its tail stands past the first, and a tool
     ...step,
     content: [...(step.content ?? []), resultPart],
   }));
-  expect(walk(withResult)).toEqual([{ path: "steps[3].content[1]", why: TAIL_RESULT_PART }]);
+  expect(walkPaths(withResult)).toEqual(["steps[3].content[1]"]);
 });
 
 // A call's result has one place among the step's rows: its own record's, else the first later block naming it. A
@@ -317,14 +259,14 @@ test("a record whose later block names a call placed already, by its own record,
     const [a, b, c] = ["toolu_a", "toolu_b", "toolu_c"];
     const control = await twoCallSession(join(home, "control"), false);
     const owned = withStep(control, 1, (step) => namingAfterResults(step, 0, b));
-    expect(walk(owned)).toEqual([{ path: recordPath("steps[1].actions[0]"), why: RESULT_PLACED }]);
+    expect(walkPaths(owned)).toEqual([recordPath("steps[1].actions[0]")]);
 
     const shared = await twoCallSession(join(home, "shared"), true);
-    expect(walk(shared)).toEqual([]);
+    expect(walkPaths(shared)).toEqual([]);
     const twice = withStep(shared, 1, (step) =>
       namingAfterResults(step, 0, b, { cache_control: { type: "ephemeral" } }),
     );
-    expect(walk(twice)).toEqual([{ path: recordPath("steps[1].actions[0]"), why: RESULT_PLACED }]);
+    expect(walkPaths(twice)).toEqual([recordPath("steps[1].actions[0]")]);
     onePass(twice, "a call named twice in one row");
 
     // A later result block naming no call at all is a result the row cannot place, not a block of another kind.
@@ -341,7 +283,7 @@ test("a record whose later block names a call placed already, by its own record,
         ),
       ),
     );
-    expect(walk(unnamed)).toEqual([{ path: recordPath("steps[1].actions[0]"), why: RESULT_STRAY }]);
+    expect(walkPaths(unnamed)).toEqual([recordPath("steps[1].actions[0]")]);
     onePass(unnamed, "a later result naming no call");
 
     // The reader refuses a row whose result stands past a block of another kind, so a record with one cannot be
@@ -360,7 +302,7 @@ test("a record whose later block names a call placed already, by its own record,
         ),
       ),
     );
-    expect(walk(late)).toEqual([{ path: recordPath("steps[1].actions[0]"), why: RESULT_LATE }]);
+    expect(walkPaths(late)).toEqual([recordPath("steps[1].actions[0]")]);
     onePass(late, "a later result past a text block");
 
     // A record refused for a fault of its own frees the call it owned: the valid shared record naming that call
@@ -374,7 +316,7 @@ test("a record whose later block names a call placed already, by its own record,
       ),
       end_time: first,
     }));
-    expect(walk(partner)).toEqual([{ path: recordPath("steps[1].actions[1]"), why: RESULT_STRAY }]);
+    expect(walkPaths(partner)).toEqual([recordPath("steps[1].actions[1]")]);
     onePass(partner, "a stray beside a valid shared record");
 
     // A record naming its own call again is at fault itself, so a valid shared partner naming that call keeps it;
@@ -387,9 +329,7 @@ test("a record whose later block names a call placed already, by its own record,
       })),
       end_time: second,
     }));
-    expect(walk(selfTwice)).toEqual([
-      { path: recordPath("steps[1].actions[0]"), why: RESULT_PLACED },
-    ]);
+    expect(walkPaths(selfTwice)).toEqual([recordPath("steps[1].actions[0]")]);
     onePass(selfTwice, "a record naming its own call again beside a partner naming it");
     const mirror = withStep(control, 1, (step) => ({
       ...withAction(namingAfterResults(namingAfterResults(step, 0, b), 1, b), 1, (action) => ({
@@ -398,7 +338,7 @@ test("a record whose later block names a call placed already, by its own record,
       })),
       end_time: first,
     }));
-    expect(walk(mirror)).toEqual([{ path: recordPath("steps[1].actions[1]"), why: RESULT_PLACED }]);
+    expect(walkPaths(mirror)).toEqual([recordPath("steps[1].actions[1]")]);
     onePass(mirror, "a partner naming a call whose record names it again");
 
     // The line rule reads the head run alone, so a late result reports as late, whatever its call row's line.
@@ -408,18 +348,16 @@ test("a record whose later block names a call placed already, by its own record,
         withEntry(recordOf(step), (entry) => ({ ...entry, line: 9 }), 1),
       ),
     );
-    expect(walk(lateMoved)).toEqual([
-      { path: recordPath("steps[1].actions[0]"), why: RESULT_LATE },
-    ]);
+    expect(walkPaths(lateMoved)).toEqual([recordPath("steps[1].actions[0]")]);
 
     const three = await callsSession(
       join(home, "three"),
       [a, b, c],
       [{ ids: [a, c] }, { ids: [b] }],
     );
-    expect(walk(three)).toEqual([]);
+    expect(walkPaths(three)).toEqual([]);
     const across = withStep(three, 1, (step) => namingAfterResults(step, 1, c));
-    expect(walk(across)).toEqual([{ path: recordPath("steps[1].actions[1]"), why: RESULT_PLACED }]);
+    expect(walkPaths(across)).toEqual([recordPath("steps[1].actions[1]")]);
     onePass(across, "a call named by two records' rows");
 
     const dropped = withStep(shared, 1, (step) => ({
@@ -429,9 +367,7 @@ test("a record whose later block names a call placed already, by its own record,
       ),
       actions: (step.actions ?? []).filter((action) => action.action_id !== "toolu_b"),
     }));
-    expect(unsupportedFields(dropped.trajectory, WORKSPACE, dropped.blobs)).toEqual([
-      { path: recordPath("steps[1].actions[0]"), why: RESULT_STRAY },
-    ]);
+    expect(walkPaths(dropped)).toEqual([recordPath("steps[1].actions[0]")]);
   });
 });
 
@@ -441,10 +377,7 @@ test("a refused shared record holds its row for no tail and times no result: the
   const several = await readSession(SEVERAL_BLOCK_SESSION);
   const stray = (step: Step): Step => namingAfterResults(step, 0, "toolu_999");
   const main = withStep(several, 2, stray);
-  expect(walk(main)).toEqual([
-    { path: recordPath("steps[2].actions[0]"), why: RESULT_STRAY },
-    { path: tailPath(3), why: TAIL_UNHELD },
-  ]);
+  expect(walkPaths(main)).toEqual([recordPath("steps[2].actions[0]"), tailPath(3)]);
   onePass(main, "a stray block on the tail's row");
 
   // The sidechain's record holds the first and third results and a stray; the second writes fresh, at an end of
@@ -478,9 +411,9 @@ test("a refused shared record holds its row for no tail and times no result: the
     }),
     1,
   );
-  expect(walk(sidechain)).toEqual([
-    { path: `trajectories[1].${recordPath("steps[1].actions[0]")}`, why: RESULT_STRAY },
-    { path: "trajectories[1].steps[1].end_time", why: RESULT_END },
+  expect(walkPaths(sidechain)).toEqual([
+    `trajectories[1].${recordPath("steps[1].actions[0]")}`,
+    "trajectories[1].steps[1].end_time",
   ]);
   onePass(sidechain, "a stray block on the three-result row");
 });
@@ -502,7 +435,7 @@ test("a result sharing a row whose holder names no end keeps the time the row is
         end_time: end,
       }));
     const atStart = untimed(shared, start);
-    expect(walk(atStart)).toEqual([]);
+    expect(walkPaths(atStart)).toEqual([]);
     const back = await writtenBack(atStart, join(home, "written"));
     expect([
       ...(stepsOf(back)[1]?.actions ?? []).map((action) => action.end_time),
@@ -512,7 +445,7 @@ test("a result sharing a row whose holder names no end keeps the time the row is
     const control = await twoCallSession(join(home, "control"), false);
     const own = stepsOf(control)[1]?.actions?.[1]?.end_time;
     const controlUntimed = untimed(control, own);
-    expect(walk(controlUntimed)).toEqual([]);
+    expect(walkPaths(controlUntimed)).toEqual([]);
     const controlBack = await writtenBack(controlUntimed, join(home, "control-written"));
     expect(stepsOf(controlBack)[1]?.actions?.map((action) => action.end_time)).toEqual([
       start,
@@ -535,7 +468,7 @@ test("a tail naming a result row before one whose tail a turn took already is re
       stepsOf(document).map((step) =>
         step.content?.map((part) => part.type === "text" && part.text),
       );
-    expect(walk(tailed)).toEqual([]);
+    expect(walkPaths(tailed)).toEqual([]);
     const back = await writtenBack(tailed, join(home, "written"));
     expect(texts(back)).toEqual(texts(tailed));
 
@@ -545,7 +478,7 @@ test("a tail naming a result row before one whose tail a turn took already is re
         steps: [...entry.steps.slice(0, 2), ...entry.steps.slice(2).toReversed()],
       }));
     const swapped = swapTails(tailed);
-    expect(walk(swapped)).toEqual([{ path: tailPath(3), why: TAIL_BEHIND }]);
+    expect(walkPaths(swapped)).toEqual([tailPath(3)]);
     onePass(swapped, "tails in the other order");
 
     // Two rows at one line and one time are ordered as the writer breaks the tie, by call order, and their tails
@@ -573,11 +506,11 @@ test("a tail naming a result row before one whose tail a turn took already is re
         end_time: at,
       }),
     );
-    expect(walk(tied)).toEqual([]);
+    expect(walkPaths(tied)).toEqual([]);
     const tiedBack = await writtenBack(tied, join(home, "tied"));
     expect(texts(tiedBack)).toEqual(texts(tailed));
     const tiedSwapped = swapTails(tied);
-    expect(walk(tiedSwapped)).toEqual([{ path: tailPath(3), why: TAIL_BEHIND }]);
+    expect(walkPaths(tiedSwapped)).toEqual([tailPath(3)]);
     onePass(tiedSwapped, "tied tails in the other order");
   });
 });
@@ -608,7 +541,7 @@ test("a notice between a result row with a tail and the response's next result r
       expect(session.trajectory.trajectories[0]?.trajectory.agent.system_instructions).toBe(
         "Second prompt.",
       );
-      expect(walk(session)).toEqual([]);
+      expect(walkPaths(session)).toEqual([]);
       await expectWrittenByteEqual(session, sessionPath(join(home, dir)), join(home, `${dir}-out`));
     }
   });
@@ -637,7 +570,7 @@ test("a notice between a call row and its result row with a tail leaves the row 
       expect(stepsOf(session).map((step) => step.source)).toEqual(
         tail ? ["user", "agent", "system", "user"] : ["user", "agent", "system"],
       );
-      expect(walk(session)).toEqual([]);
+      expect(walkPaths(session)).toEqual([]);
       await expectWrittenByteEqual(session, sessionPath(join(home, dir)), join(home, `${dir}-out`));
     }
   });
@@ -680,7 +613,7 @@ test("a fresh turn between a response and a notice closes the response's span, a
     const session = await callsSession(join(home, "fresh"), [a], [shaped([a], {})]);
     expect(instructionsOf(session)).toBe("Second prompt.");
     const edited = inserted(session, 2, fresh);
-    expect(walk(edited)).toEqual([{ path: "agent.system_instructions", why: FROM_SHAPE_ROW }]);
+    expect(walkPaths(edited)).toEqual(["agent.system_instructions"]);
     onePass(edited, "a fresh turn before a notice");
     const reduced = withHeader(edited, (header) => ({
       ...header,
@@ -696,15 +629,12 @@ test("a fresh turn between a response and a notice closes the response's span, a
       [a, b],
       [{ ids: [a], after: [{ type: "text", text: "After a." }] }, shaped([b], {})],
     );
-    expect(walk(tailed)).toEqual([]);
+    expect(walkPaths(tailed)).toEqual([]);
     const refusedTail = withStep(tailed, 2, (step) => ({
       ...step,
       start_time: "2026-03-04T09:00:02.250Z",
     }));
-    expect(walk(refusedTail)).toEqual([
-      { path: tailPath(2), why: TAIL_TIME },
-      { path: "agent.system_instructions", why: FROM_SHAPE_ROW },
-    ]);
+    expect(walkPaths(refusedTail)).toEqual([tailPath(2), "agent.system_instructions"]);
     onePass(refusedTail, "a refused tail before a notice");
     const reducedTail = withHeader(
       withStep(refusedTail, 2, (step) => ({ ...step, extensions: undefined })),
@@ -746,7 +676,7 @@ test("a notice going back among a later span's rows is judged by that span alone
         name === "response" ? "agent" : "system",
         "system",
       ]);
-      expect(walk(session)).toEqual([]);
+      expect(walkPaths(session)).toEqual([]);
       const past = withStep(session, 1, (step) =>
         withAction(step, 0, (action) =>
           withRecord(
@@ -755,7 +685,7 @@ test("a notice going back among a later span's rows is judged by that span alone
           ),
         ),
       );
-      expect(walk(past)).toEqual([]);
+      expect(walkPaths(past)).toEqual([]);
       const back = await writtenBack(past, join(home, `${name}-out`));
       expect(stepsOf(back).map((step) => step.source)).toEqual(sources);
     }
@@ -784,7 +714,7 @@ test("a response continued after a boundary leaves the compaction open for its s
       steps[2]?.content?.map((part) => (part.type === "text" ? part.text : part.type)),
     ).toEqual(["First.", "Second."]);
     expect(steps[3]?.compaction?.summary).toBe("What was said so far.");
-    expect(walk(session)).toEqual([]);
+    expect(walkPaths(session)).toEqual([]);
   });
 });
 
@@ -813,7 +743,7 @@ test("a notice and a tail swapped across each other's rows read back in step ord
     );
     expect(stepsOf(after).map((step) => step.source)).toEqual(["user", "agent", "user", "system"]);
     const noticeFirst = swapLast(after);
-    expect(walk(noticeFirst)).toEqual([{ path: tailPath(3), why: TAIL_PAST }]);
+    expect(walkPaths(noticeFirst)).toEqual([tailPath(3)]);
     onePass(noticeFirst, "a notice moved before the tail of a row before it");
     const reducedTail = withStep(noticeFirst, 3, (step) => ({ ...step, extensions: undefined }));
     expect(await sourcesBack(reducedTail, "after-out")).toEqual([
@@ -837,7 +767,7 @@ test("a notice and a tail swapped across each other's rows read back in step ord
       ],
     );
     const tailFirst = swapLast(before);
-    expect(walk(tailFirst)).toEqual([{ path: recordPath("steps[3]"), why: NOTICE_BEHIND }]);
+    expect(walkPaths(tailFirst)).toEqual([recordPath("steps[3]")]);
     onePass(tailFirst, "a notice moved after the tail of a row after it");
     const reducedNotice = withStep(tailFirst, 3, (step) => ({ ...step, extensions: undefined }));
     expect(await sourcesBack(reducedNotice, "before-out")).toEqual([
@@ -859,7 +789,7 @@ test("a mark on a tail's text after the harness's meta result row is judged by t
       [{ ids: ["toolu_a"], after: [{ type: "text", text: "After it." }], over: { isMeta: true } }],
     );
     expect(stepsOf(meta)[2]?.source).toBe("system");
-    expect(walk(meta)).toEqual([]);
+    expect(walkPaths(meta)).toEqual([]);
     const back = await writtenBack(meta, join(home, "written"));
     expect(withoutNamespace(stepsOf(back), ["steps"])).toEqual(
       withoutNamespace(stepsOf(meta), ["steps"]),
@@ -872,11 +802,8 @@ test("a mark on a tail's text after the harness's meta result row is judged by t
         extensions: { [NS]: { ...part.extensions?.[NS], injected: { kind: "compact_summary" } } },
       })),
     }));
-    expect(walk(summary)).toEqual([
-      {
-        path: `steps[2].content[0].extensions[${JSON.stringify(NS)}].injected`,
-        why: MARK_NOT_CARRIED,
-      },
+    expect(walkPaths(summary)).toEqual([
+      `steps[2].content[0].extensions[${JSON.stringify(NS)}].injected`,
     ]);
   });
 });
@@ -892,11 +819,8 @@ test("a mark on a tail's text is judged by the row it goes back into, not the tu
       extensions: { [NS]: { ...part.extensions?.[NS], injected: { kind: "meta" } } },
     })),
   }));
-  expect(unsupportedFields(marked.trajectory, WORKSPACE, several.blobs)).toEqual([
-    {
-      path: `steps[3].content[0].extensions[${JSON.stringify(NS)}].injected`,
-      why: MARK_NOT_CARRIED,
-    },
+  expect(walkPaths({ trajectory: marked.trajectory, blobs: several.blobs })).toEqual([
+    `steps[3].content[0].extensions[${JSON.stringify(NS)}].injected`,
   ]);
 });
 
@@ -908,16 +832,16 @@ test("a tail's start is checked against the time the row is written at when its 
     const untimed = withStep(several, 2, (step) =>
       withAction(step, 0, (action) => omit(action, ["end_time"])),
     );
-    expect(unsupportedFields(untimed.trajectory, WORKSPACE, several.blobs)).toEqual([
-      { path: "steps[2].end_time", why: RESULT_END },
-      { path: tailPath(3), why: TAIL_TIME },
+    expect(walkPaths({ trajectory: untimed.trajectory, blobs: several.blobs })).toEqual([
+      "steps[2].end_time",
+      tailPath(3),
     ]);
 
     const untimedControl = withStep(control, 2, (step) =>
       withAction(step, 0, (action) => omit(action, ["end_time"])),
     );
-    expect(unsupportedFields(untimedControl.trajectory, WORKSPACE, control.blobs)).toEqual([
-      { path: "steps[2].end_time", why: RESULT_END },
+    expect(walkPaths({ trajectory: untimedControl.trajectory, blobs: control.blobs })).toEqual([
+      "steps[2].end_time",
     ]);
   });
 });
@@ -942,9 +866,7 @@ test("a tail with the harness's own step between it and its row is refused as a 
       ...rest,
     ],
   };
-  expect(unsupportedFields(between, WORKSPACE, several.blobs)).toEqual([
-    { path: tailPath(4), why: TAIL_PAST },
-  ]);
+  expect(walkPaths({ trajectory: between, blobs: several.blobs })).toEqual([tailPath(4)]);
 });
 
 // Claude Code's JSONL keeps a lone surrogate as its escape, so a string is held to no encoding here.
@@ -990,15 +912,15 @@ test("a system step whose injected kind rides on an image part is refused there 
   };
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
-    const refused = await refusedFields(() =>
-      writeUnder(given, profile(), placed(join(home, "given"))),
-    );
-    expect(refused).toEqual([
+    await expectRefusal(
+      "a kind on an image part",
+      given,
+      () => writeUnder(given, profile(), placed(join(home, "given"))),
       {
-        path: "steps[15].content[0].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].injected: ${NAMESPACE_KEY}`,
+        refused: ["steps[15].content[0].extensions"],
+        walked: [`steps[15].content[0].extensions["${NS}"].injected`],
       },
-    ]);
+    );
     const { reduced } = expectOnePass(walk, given.trajectory, "a kind on an image part");
     const written = await writeChecked(
       { ...given, trajectory: reduced },
@@ -1117,10 +1039,15 @@ test.each([
       ],
     }));
     await withScratch(async (home) => {
-      const fields = await refusedFields(() => writeUnder(given, profile(), placed(home)));
-      expect(fields.map((field) => [field.path, field.why])).toEqual([
-        ["steps[8].content[1].data.content", RESULT_CONTENT],
-      ]);
+      await expectRefusal(
+        "a malformed result content",
+        given,
+        () => writeUnder(given, profile(), placed(home)),
+        {
+          refused: ["steps[8].content[1].data.content"],
+          walked: ["steps[8].content[1].data.content"],
+        },
+      );
       expectOnePass(
         (document) => unsupportedFields(document, WORKSPACE, given.blobs),
         given.trajectory,
@@ -1148,7 +1075,8 @@ test("a call's output holding a tool_result payload whose content is neither tex
           ] as unknown as Action["output"],
         })),
       ),
-    refused: [{ path: "steps[11].actions[0].output[0].data.content", why: RESULT_CONTENT }],
+    refused: ["steps[11].actions[0].output[0].data.content"],
+    walked: ["steps[11].actions[0].output[0].data.content"],
     same: [0, 11],
   });
 });
@@ -1172,28 +1100,29 @@ test("a response whose first result lost its record keeps its end, which the rec
   });
 });
 
-const SYNTHETIC_RESPONSE =
-  "the synthetic model marks the harness's own row, which the reader gives back as a system step marked synthetic; a response names the model that wrote it, else the trajectory's stands in";
-
-const SYNTHETIC_EMPTY =
-  "the harness's own response row holds a block, and no part of this step would stand, so the step has no row";
-
 const OWN_ROWS_DOCUMENT = await readSession(OWN_ROWS_SESSION);
 
 // A case on the own-rows fixture: step `at` edited, and what it reads back as, through the step and its row.
-function ownRowCase(
-  name: string,
-  at: number,
-  edit: Edit<Step>,
-  refused: readonly Refusal[],
-  back: (step: Step | undefined, row: JsonObject | undefined) => unknown,
-  expected: unknown,
-): Case {
+interface OwnRowCase {
+  readonly name: string;
+  readonly at: number;
+  readonly edit: Edit<Step>;
+  readonly refused: readonly string[];
+  readonly walked: readonly string[];
+  readonly within?: Case["within"];
+  /** What the step and its row read back as, held to `expected`. */
+  readonly back: (step: Step | undefined, row: JsonObject | undefined) => unknown;
+  readonly expected: unknown;
+}
+
+function ownRowCase({ name, at, edit, refused, walked, within, back, expected }: OwnRowCase): Case {
   return {
     name,
     document: () => structuredClone(OWN_ROWS_DOCUMENT),
     edit: (document) => withStep(document, at, edit),
     refused,
+    walked,
+    within,
     back: (_reduced, read) => {
       const step = stepOf(read, [0, at]);
       const row = entriesOf(recordOf(step as Step))[0]?.row as JsonObject | undefined;
@@ -1211,66 +1140,84 @@ const modelOf = (row: JsonObject | undefined) => (row?.message as JsonObject | u
 // its keys unjudged), and a response record holding such a row is off its shape; a fresh step marked synthetic
 // has no row of its own and writes as a meta row.
 const OWN_ROW_CASES: Case[] = [
-  ownRowCase(
-    "a user step over the row",
-    3,
-    (step) => ({
+  ownRowCase({
+    name: "a user step over the row",
+    at: 3,
+    edit: (step) => ({
       ...step,
       source: "user",
       content: [omit(step.content?.[0] as ContentPart, ["extensions"]) as ContentPart],
     }),
-    [wholeRecord("steps[3]", rowReplaced("user", "synthetic"))],
-    (step, row) => [step?.source, row?.type, row?.isApiErrorMessage],
-    ["user", "user", undefined],
-  ),
-  ownRowCase(
-    "a text marked meta over the row",
-    3,
-    (step) =>
+    refused: [wholeRecord("steps[3]")],
+    walked: [`steps[3].extensions["${NS}"].record`],
+    back: (step, row) => [step?.source, row?.type, row?.isApiErrorMessage],
+    expected: ["user", "user", undefined],
+  }),
+  ownRowCase({
+    name: "a text marked meta over the row",
+    at: 3,
+    edit: (step) =>
       withPart(step, 0, (part) => ({
         ...part,
         extensions: { [NS]: { injected: { kind: "meta" } } },
       })),
-    [markGone("steps[3].content[0]")],
-    (step, row) => [injectedKindOf(step?.content?.[0] as ContentPart), row?.isApiErrorMessage],
-    ["synthetic", true],
-  ),
-  ownRowCase(
-    "the step left with no part",
-    3,
-    (step) => omit(step, ["content"]),
-    [{ path: "steps[3]", why: SYNTHETIC_EMPTY }],
-    (step) => step?.content?.map((part) => (part.type === "text" ? part.text : part.type)),
-    ["Try again."],
-  ),
-  ownRowCase(
-    "a response naming the synthetic model, with a key beside the name",
-    1,
-    (step) => ({ ...step, model: { name: "<synthetic>", provider: "example" } }),
-    [{ path: "steps[1].model", why: SYNTHETIC_RESPONSE }],
-    (step, row) => [step?.model, modelOf(row), row?.uuid],
-    [{ name: "example-model" }, "example-model", "00000000-0000-4000-8000-000000000502"],
-  ),
-  ownRowCase(
-    "a response over the harness's own row",
-    3,
-    (step) => ({ ...step, source: "agent", model: { name: "<synthetic>" } }),
-    [
-      wholeRecord("steps[3]", outOfShape("entries[0].row.isApiErrorMessage: must NOT be valid")),
-      { path: "steps[3].model", why: SYNTHETIC_RESPONSE },
-      { path: `steps[3].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED },
+    refused: [markGone("steps[3].content[0]")],
+    walked: [`steps[3].content[0].extensions["${NS}"].injected`],
+    back: (step, row) => [
+      injectedKindOf(step?.content?.[0] as ContentPart),
+      row?.isApiErrorMessage,
     ],
-    (step, row) => [step?.source, step?.model, modelOf(row)],
-    ["agent", { name: "example-model" }, "example-model"],
-  ),
-  ownRowCase(
-    "a fresh step marked synthetic",
-    10,
-    (step) => omit(step, ["extensions"]),
-    [{ path: `steps[10].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED }],
-    (step, row) => [step?.source, injectedKindOf(step?.content?.[0] as ContentPart), row?.isMeta],
-    ["system", "meta", true],
-  ),
+    expected: ["synthetic", true],
+  }),
+  ownRowCase({
+    name: "the step left with no part",
+    at: 3,
+    edit: (step) => omit(step, ["content"]),
+    refused: ["steps[3]"],
+    walked: ["steps[3]"],
+    back: (step) => step?.content?.map((part) => (part.type === "text" ? part.text : part.type)),
+    expected: ["Try again."],
+  }),
+  ownRowCase({
+    name: "a response naming the synthetic model, with a key beside the name",
+    at: 1,
+    edit: (step) => ({ ...step, model: { name: "<synthetic>", provider: "example" } }),
+    refused: ["steps[1].model"],
+    walked: ["steps[1].model"],
+    back: (step, row) => [step?.model, modelOf(row), row?.uuid],
+    expected: [{ name: "example-model" }, "example-model", "00000000-0000-4000-8000-000000000502"],
+  }),
+  ownRowCase({
+    name: "a response over the harness's own row",
+    at: 3,
+    edit: (step) => ({ ...step, source: "agent", model: { name: "<synthetic>" } }),
+    refused: [
+      wholeRecord("steps[3]"),
+      "steps[3].model",
+      `steps[3].content[0].extensions["${NS}"].injected`,
+    ],
+    walked: [
+      `steps[3].content[0].extensions["${NS}"].injected`,
+      `steps[3].extensions["${NS}"].record`,
+      "steps[3].model",
+    ],
+    within: [["steps[3].extensions", "entries[0].row.isApiErrorMessage"]],
+    back: (step, row) => [step?.source, step?.model, modelOf(row)],
+    expected: ["agent", { name: "example-model" }, "example-model"],
+  }),
+  ownRowCase({
+    name: "a fresh step marked synthetic",
+    at: 10,
+    edit: (step) => omit(step, ["extensions"]),
+    refused: [`steps[10].content[0].extensions["${NS}"].injected`],
+    walked: [`steps[10].content[0].extensions["${NS}"].injected`],
+    back: (step, row) => [
+      step?.source,
+      injectedKindOf(step?.content?.[0] as ContentPart),
+      row?.isMeta,
+    ],
+    expected: ["system", "meta", true],
+  }),
   {
     name: "the trajectory's agent naming the synthetic model, with a key beside the name",
     document: () => structuredClone(OWN_ROWS_DOCUMENT),
@@ -1279,7 +1226,8 @@ const OWN_ROW_CASES: Case[] = [
         ...header,
         agent: { ...header.agent, model: { name: "<synthetic>", provider: "example" } },
       })),
-    refused: [{ path: "agent.model", why: SYNTHETIC_RESPONSE }],
+    refused: ["agent.model"],
+    walked: ["agent.model"],
     back: (_reduced, read) => {
       expect(read.trajectories[0]?.trajectory.agent.model).toEqual({ name: "example-model" });
     },

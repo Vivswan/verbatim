@@ -11,7 +11,9 @@ import {
   type FieldKey,
   fieldKeys,
   fieldPath,
+  isFieldPath,
   keysBefore,
+  PATH_PATTERN,
   schemaAt,
   trajectoryKeys,
   withoutFields,
@@ -93,10 +95,20 @@ const MALFORMED_PATHS = [
 test.each(PATH_ROUND_TRIPS)("%s spells its keys and reads back to them", (path, keys) => {
   expect(fieldKeys(path)).toEqual([...keys]);
   expect(fieldPath(...keys)).toBe(path);
+  expect(isFieldPath(path)).toBe(true);
+});
+
+// The pattern finds a path's shape in a text, an opening token and its continuations; the quoted key's JSON is the
+// reader's to refuse, so of the malformed table only the two quoted keys JSON refuses have the shape.
+test("the path pattern matches every round-trip path whole and, of the malformed, only the two JSON refuses", () => {
+  const whole = new RegExp(`^(?:${PATH_PATTERN.source})$`);
+  expect(PATH_ROUND_TRIPS.filter(([path]) => !whole.test(path))).toEqual([]);
+  expect(MALFORMED_PATHS.filter((path) => whole.test(path))).toEqual(['["\\u"]', '["a\u0001b"]']);
 });
 
 test.each(MALFORMED_PATHS)("%j is not a field path", (path) => {
   expect(() => fieldKeys(path)).toThrow(/field path/);
+  expect(isFieldPath(path)).toBe(false);
 });
 
 test("dropping fields takes exactly the named paths, indices as given, an emptied extensions map with them and no other container, a record whole with its extension records, and leaves the input alone", () => {

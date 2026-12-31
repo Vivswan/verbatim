@@ -51,7 +51,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { entriesOf, fixture, NS, withStep } from "../harness/refusal-cases.ts";
+import { entriesOf, fixture, NS, walkPaths, withStep } from "../harness/refusal-cases.ts";
 
 const RECORD: Keys = ["extensions", NS, "record"];
 
@@ -166,10 +166,6 @@ function rowKeys(step: number, entry: number, ...rest: FieldKey[]): Keys {
 
 function actionRowKeys(step: number, action: number, ...rest: FieldKey[]): Keys {
   return actionKeys(step, action, "entries", 0, "row", ...rest);
-}
-
-function walkPaths(document: SessionDocument): string[] {
-  return unsupportedFields(document.trajectory, WORKSPACE, document.blobs).map((f) => f.path);
 }
 
 // The document written under a scratch home and read back, with the rows the main file holds.

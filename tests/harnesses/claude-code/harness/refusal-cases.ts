@@ -1,7 +1,7 @@
 // The case machinery the claude-code refusal suites share: a document edited into one the rows cannot hold as
-// given, the fields the refusal must name for it, and the assertion that runs each case (the typed refusal, the
+// given, the paths the refusal must name for it, and the assertion that runs each case (the typed refusal, the
 // one-pass contract, and the document less the refused paths writing and reading back as the rule claims), with
-// the edits and reasons more than one suite spells.
+// the edits more than one suite spells.
 import { expect } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -22,6 +22,13 @@ import {
   identityBlocksOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
+import {
+  fieldKeys,
+  fieldPath,
+  isFieldPath,
+  PATH_PATTERN,
+  strictlyUnder,
+} from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -40,19 +47,25 @@ export const NS = VERBATIM_EXTENSION_NAMESPACE;
 /** The version the fixture session's chain rows are stamped with, the rows the reader consults for the version it hands back as the harness's. */
 export const FIXTURE_VERSION = "2.1.358";
 
-/** One field a typed refusal names. */
+/** What a write must refuse: the folded paths the typed error names, the raw paths the walk names, and the schema fields the reasons name. */
 export interface Refusal {
-  readonly path: string;
-  readonly why: string;
+  /** The folded paths, in the error's order, or as a set where the rule orders them no way. */
+  readonly refused: readonly string[] | ReadonlySet<string>;
+  readonly walked: readonly string[];
+  readonly within?: readonly (readonly [path: string, field: string])[];
 }
 
-/** A document edited into one the rows cannot hold as given, and the fields the refusal must name for it. */
+/** A document edited into one the rows cannot hold as given, and the paths the refusal must name for it. */
 export interface Case {
   readonly name: string;
   /** The document the edit starts from; the full fixture's when absent. */
   readonly document?: () => SessionDocument;
   readonly edit: (document: SessionDocument) => SessionDocument;
-  readonly refused: readonly Refusal[];
+  readonly refused: readonly string[];
+  /** The paths the walk names before the fold lifts them, so a refusal at the wrong level fails even where the folded list agrees. */
+  readonly walked: readonly string[];
+  /** The schema fields or counts the reasons name beside the lifted paths, each as the refused path and the field's own path: every one a reason spells, none it does not. */
+  readonly within?: Refusal["within"];
   /** A step whose read back equals the document less the refused paths, as trajectory and step index. */
   readonly same?: readonly [trajectory: number, step: number];
   /** What else the reduced document reads back as, where the rule claims it. */
@@ -67,33 +80,11 @@ export function recordPath(at: string): string {
   return `${at}.extensions["${NS}"].record`;
 }
 
-export function outOfShape(fault: string): string {
-  return `the retained record is not the shape the reader wrote (${fault})`;
-}
-
-export const NOTHING_LEFT = "none of it would stand, so it goes whole";
-export const MARK_NOT_CARRIED =
-  "the row this step writes carries no such mark back: the reader gives the row's own kind to a system step's text, and none to any other";
-export const NOT_A_FIELD = "not a field of the record";
-export const DUPLICATE_ROWS =
-  "its rows' uuids are rows another record of the file writes, and the store indexes rows by uuid; without the record the step writes fresh rows";
-export const RESULT_END =
-  "the step's last row is a result at its own end, which the reader gives back as the step's end";
-export const FROM_LAST_RESPONSE =
-  "the reader gives the agent's model as the last response's, and this record names another, or no response writes one";
-export const ONE_ROW_END =
-  "the response's one row carries one time, which reads back as its start and its end alike";
-
 // A step's or an action's namespace holds its record alone, so a record refused whole takes the extensions with
-// it under the shared fold, which spells the reason under each level; a sidechain's namespace holds its harness
-// too, so its record is named as is (recordPath).
-export function wholeRecord(owner: string, why: string): Refusal {
-  const namespace = JSON.stringify(NS);
-
-  return {
-    path: `${owner}.extensions`,
-    why: `${NOTHING_LEFT}; [${namespace}].record: ${why}`,
-  };
+// it under the shared fold; a sidechain's namespace holds its harness too, so its record is named as is
+// (recordPath).
+export function wholeRecord(owner: string): string {
+  return `${owner}.extensions`;
 }
 
 // The fixture session the cases edit, by the steps they name: step 7 is a recorded response of a reasoning and a
@@ -161,7 +152,7 @@ export function rowUuids(step: Step | undefined): unknown[] {
 
 // Whether the writer restores a step's record in place: a record the step kept, holding as many rows as the step
 // has blocks, each of the block's identity in order (a response), or one row (a person's or the harness's turn).
-export function recordRestoredInPlace(step: Step): boolean {
+function recordRestoredInPlace(step: Step): boolean {
   if (step.extensions?.[NS] === undefined || recordOf(step).entries === undefined) return false;
 
   const entries = entriesOf(recordOf(step));
@@ -178,7 +169,7 @@ export function recordRestoredInPlace(step: Step): boolean {
   return isDeepStrictEqual(blockIdentities(live), blockIdentities(recorded as never));
 }
 
-export function recordHolders(step: Step | undefined): string[] {
+function recordHolders(step: Step | undefined): string[] {
   const holders = [
     ["step", step] as const,
     ...(step?.actions ?? []).map((action, index) => [`actions[${index}]`, action] as const),
@@ -191,7 +182,7 @@ export function recordHolders(step: Step | undefined): string[] {
 
 // The row uuid each answered call's retained record holds, by call: a record restored keeps its uuid, a fresh
 // row mints one.
-export function resultRecordUuids(step: Step | undefined): Record<string, unknown> {
+function resultRecordUuids(step: Step | undefined): Record<string, unknown> {
   return Object.fromEntries(
     (step?.actions ?? []).flatMap((action, index) => {
       const record = action.extensions?.[NS]?.record as JsonObject | undefined;
@@ -203,11 +194,9 @@ export function resultRecordUuids(step: Step | undefined): Record<string, unknow
 }
 
 // A text whose mark the row will not give back loses it, the fold lifting the one key to the extensions map.
-export function markGone(part: string): Refusal {
-  return {
-    path: `${part}.extensions`,
-    why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].injected: ${MARK_NOT_CARRIED}`,
-  };
+// A part's namespace holds its mark alone, so a mark refused takes the extensions with it under the shared fold.
+export function markGone(part: string): string {
+  return `${part}.extensions`;
 }
 
 // The step as given with the fields the rows fill where it names none, taken from the read: a response's end and
@@ -251,20 +240,76 @@ export function withRow(record: JsonObject, change: Edit<JsonObject>, index = 0)
   return withEntry(record, (entry) => ({ ...entry, row: change(entry.row as JsonObject) }), index);
 }
 
-/** The typed refusal a write gives, as its fields. */
-export async function refusedFields(run: () => Promise<unknown>): Promise<readonly Refusal[]> {
+// The typed refusal a write gives.
+async function refusal(run: () => Promise<unknown>): Promise<UnsupportedFieldsError> {
   try {
     await run();
   } catch (error) {
-    if (error instanceof UnsupportedFieldsError) return error.fields;
+    if (error instanceof UnsupportedFieldsError) return error;
     throw error;
   }
 
   throw new Error("written, though the rows have no place for a field of it");
 }
 
-export function byPath(fields: readonly Refusal[]): Refusal[] {
-  return fields.toSorted((a, b) => a.path.localeCompare(b.path));
+/** The paths the walk names on `document`, before the write folds them. */
+export function walkPaths(document: SessionDocument): string[] {
+  return unsupportedFields(document.trajectory, WORKSPACE, document.blobs).map(
+    (field) => field.path,
+  );
+}
+
+// A path a reason names before a colon, at its start or after `;` or `(`: the grammar's own shape, whole, so a
+// quoted key keeps its slash or colon and a field is compared as itself, never as a prefix or a child of another;
+// the grammar's reader decides each candidate.
+const NAMED_PATH = new RegExp(`(?:^|[;(]\\s*)(${PATH_PATTERN.source}):`, "g");
+
+function pathsNamedIn(why: string): string[] {
+  return [...why.matchAll(NAMED_PATH)].map((match) => match[1] ?? "").filter(isFieldPath);
+}
+
+// The paths the fold lifted into `path`: every walked path strictly under it, spelled from `path` down as
+// fieldPath spells a path (a dot child bare, a quoted key or an index in brackets), the way the reason names each.
+function liftedInto(path: string, walked: readonly string[]): string[] {
+  const owner = fieldKeys(path);
+
+  return walked
+    .map((raw) => fieldKeys(raw))
+    .filter((keys) => strictlyUnder(keys, owner))
+    .map((keys) => fieldPath(...keys.slice(owner.length)));
+}
+
+/**
+ * `write` refuses `given` as `expected` says: the typed error's paths, the walk's raw paths on `given` before the
+ * fold, and the pairs of refused path and spelled path every reason names, whole (the lifted paths from the refused
+ * path down, and the schema fields `within` names, on no other owner), so a refusal at the wrong level, at a parent
+ * or a child, or on a neighbouring field fails, as does a field declared on a path the error does not name.
+ */
+export async function expectRefusal(
+  name: string,
+  given: SessionDocument,
+  write: () => Promise<unknown>,
+  { refused, walked, within = [] }: Refusal,
+): Promise<UnsupportedFieldsError> {
+  const thrown = await refusal(write);
+  if (refused instanceof Set) {
+    expect(new Set(thrown.paths), name).toEqual(new Set(refused));
+  } else {
+    expect(thrown.paths, name).toEqual([...refused]);
+  }
+  expect(walkPaths(given).toSorted(), `${name}: the walk`).toEqual(walked.toSorted());
+  const named = thrown.fields.flatMap((field) =>
+    pathsNamedIn(field.why).map((spelled) => [field.path, spelled] as const),
+  );
+  const expected = [
+    ...[...refused].flatMap((path) =>
+      liftedInto(path, walked).map((lifted) => [path, lifted] as const),
+    ),
+    ...within,
+  ];
+  expect(named.toSorted(), `${name}: the paths the reasons name`).toEqual(expected.toSorted());
+
+  return thrown;
 }
 
 // The trajectories the session folder reads back as, by id, in any order.
@@ -283,21 +328,27 @@ export async function expectRefused({
   document = fixture,
   edit,
   refused,
+  walked,
+  within,
   same,
   back,
 }: Case): Promise<void> {
   const given = edit(document());
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
-    const fields = await refusedFields(() =>
-      writeUnder(given, profile(), {
-        home: join(home, "given"),
-        userHome: join(home, "given"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
+    await expectRefusal(
+      name,
+      given,
+      () =>
+        writeUnder(given, profile(), {
+          home: join(home, "given"),
+          userHome: join(home, "given"),
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
+      // A table's case holds its refused paths as a set: the rule names them, not their order.
+      { refused: new Set(refused), walked, within },
     );
-    expect(byPath(fields), name).toEqual(byPath(refused));
 
     const { reduced } = expectOnePass(walk, given.trajectory, name);
     const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
@@ -336,29 +387,10 @@ export async function expectRefused({
   });
 }
 
-export const RESULT_LINE =
-  "its result row's line is not past the row holding its call, and the writer lays the rows out by line";
-
-export const NAMESPACE_KEY =
-  "verbatim's namespace holds what the reader wrote there (a record, a trajectory's harness), and no row has a field for this key";
-
-// The reason a record gives when its row is of a kind the step no longer maps to.
-export function rowReplaced(mapped: string, kind: string): string {
-  return `the step maps to a ${mapped} row, not the ${kind} row retained, which the writer would not restore; the record goes with the rows before it, and the step writes fresh`;
-}
-
 export const AUDIO: ContentPart = {
   type: "audio",
   source: { uri: "https://example.com/a.wav", media_type: "audio/wav" },
 };
-
-export const AUDIO_NO_BLOCK = "a audio part has no block in the Messages API";
-
-export const TAIL_UNHELD =
-  "the tail names no result row a record before it holds, so no written row would take the turn's blocks; without it the turn writes fresh";
-
-export const TAIL_PAST =
-  "a step stands between the tail's row and this turn, or a turn took the row's tail already, so the row would carry the blocks back before them; without the tail the turn writes fresh";
 
 export function tailPath(step: number): string {
   return `steps[${step}].extensions[${JSON.stringify(NS)}].tail`;
