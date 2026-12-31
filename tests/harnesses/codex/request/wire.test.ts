@@ -8,7 +8,6 @@ import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { sentItem } from "../../../../src/harnesses/codex/request/wire.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
@@ -36,6 +35,7 @@ import {
   PROFILE_OPENAI,
   passthroughOf,
   RECORDED,
+  requestFor,
   withPlacement,
 } from "./helpers.ts";
 
@@ -78,7 +78,7 @@ function plainOpenaiProfile(): Profile {
 // derives there without the passthrough and without the stored effort update.
 test("under the openai profile the stored passthroughs stand, the fresh items are stamped and classified, and the effort update closes the input", async () => {
   const document = await read(join(FIXTURES, "openai.jsonl"));
-  const request = deriveRequest(
+  const request = await requestFor(
     document,
     PROFILE_OPENAI,
     { type: "user", text: "And now?" },
@@ -129,7 +129,13 @@ test("under the openai profile the stored passthroughs stand, the fresh items ar
 test("under the launcher's own profile the same openai rollout derives without the passthroughs and without the stored effort update", async () => {
   const document = await read(join(FIXTURES, "openai.jsonl"));
   const input = inputOf(
-    deriveRequest(document, PROFILE_LITE, { type: "user", text: "And now?" }, PLACEMENT, RECORDED),
+    await requestFor(
+      document,
+      PROFILE_LITE,
+      { type: "user", text: "And now?" },
+      PLACEMENT,
+      RECORDED,
+    ),
   );
 
   expect(input.map((item) => item.type)).toEqual([
@@ -166,9 +172,9 @@ test("under openai on the plain route a stored call's provenance goes, and its p
     call_id: "call_1",
   });
   const provenance = [{ provenance: { type: "tool", namespace: "functions" } }];
-  const callOf = (given: SessionDocument): JsonObject | undefined =>
+  const callOf = async (given: SessionDocument): Promise<JsonObject | undefined> =>
     inputOf(
-      deriveRequest(
+      await requestFor(
         given,
         plainOpenaiProfile(),
         { type: "user", text: "Next." },
@@ -177,12 +183,12 @@ test("under openai on the plain route a stored call's provenance goes, and its p
       ),
     ).find((item) => item.type === "function_call" && item.call_id === "call_1");
 
-  const bare = callOf(planted(document, at, { content_item_metadata: provenance }));
+  const bare = await callOf(planted(document, at, { content_item_metadata: provenance }));
   expect(bare).toBeDefined();
   expect(bare !== undefined && PASSTHROUGH in bare).toBe(false);
   expect(
     passthroughOf(
-      callOf(
+      await callOf(
         planted(document, at, {
           turn_id: "00000000-0000-4000-8000-0000000000bb",
           content_item_metadata: provenance,
@@ -203,7 +209,7 @@ test("under openai a retained command_sessions fragment renders anew as the turn
     { type: "text", text: "<command_sessions>running 1</command_sessions>" },
   ]);
   const items = inputOf(
-    deriveRequest(sessions, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    await requestFor(sessions, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
   );
   const fresh = items.findIndex(
     (item) =>
@@ -226,8 +232,10 @@ test("under openai a retained command_sessions fragment renders anew as the turn
 // the latest alone is sent (`dedup_by` in `build_responses_request_base`).
 test("under openai a stored effort update without harness_authored_configuration goes unsent, and of two adjacent the latest alone is sent", async () => {
   const document = await read(join(FIXTURES, "openai.jsonl"));
-  const updates = (given: SessionDocument): unknown[] =>
-    inputOf(deriveRequest(given, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED))
+  const updates = async (given: SessionDocument): Promise<unknown[]> =>
+    inputOf(
+      await requestFor(given, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    )
       .filter((item) => item.type === "configuration_update")
       .map((item) => (item.reasoning as JsonObject).effort);
   const stored = [
@@ -241,13 +249,13 @@ test("under openai a stored effort update without harness_authored_configuration
     0,
   ];
 
-  expect(updates(document)).toEqual(["low", "low"]);
+  expect(await updates(document)).toEqual(["low", "low"]);
   const unflagged = planted(document, [...stored, "line", "metadata"], {
     history_sequence: 6,
     sampled_through_sequence: 0,
     client_authored: false,
   });
-  expect(updates(unflagged)).toEqual(["low"]);
+  expect(await updates(unflagged)).toEqual(["low"]);
   const doubled = withSteps(document, (steps) => {
     const fifth = steps[5];
     if (fifth === undefined) throw new Error("the fixture has no sixth step");
@@ -262,7 +270,7 @@ test("under openai a stored effort update without harness_authored_configuration
       ...steps.slice(6),
     ];
   });
-  expect(updates(doubled)).toEqual(["high", "low"]);
+  expect(await updates(doubled)).toEqual(["high", "low"]);
 });
 
 // Under a profile with no compacted record (built under openai, where Codex compacts through the provider's own
@@ -319,7 +327,13 @@ test("under openai a stored message without kinds gets unknown per element, and 
     { turn_id: "00000000-0000-4000-8000-0000000000bb" },
   );
   const attributed = inputOf(
-    deriveRequest(withoutKinds, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    await requestFor(
+      withoutKinds,
+      PROFILE_OPENAI,
+      { type: "user", text: "x" },
+      PLACEMENT,
+      RECORDED,
+    ),
   );
   expect(passthroughOf(attributed[4])).toEqual({
     turn_id: "00000000-0000-4000-8000-0000000000bb",
@@ -327,7 +341,13 @@ test("under openai a stored message without kinds gets unknown per element, and 
   });
 
   const plain = plainOpenaiProfile();
-  const request = deriveRequest(fresh(), plain, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+  const request = await requestFor(
+    fresh(),
+    plain,
+    { type: "user", text: "x" },
+    PLACEMENT,
+    RECORDED,
+  );
   const bare = inputOf(request);
   expect(bare.map((item) => item.type)).toEqual(bare.map(() => "message"));
   expect(bare.every((item) => passthroughOf(item)?.content_item_metadata === undefined)).toBe(true);
@@ -371,7 +391,7 @@ test("under openai a stored item's cell id, executed calls, completeness claim a
     },
   );
   const input = inputOf(
-    deriveRequest(recorded, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    await requestFor(recorded, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
   );
 
   expect(passthroughOf(input[4])).toEqual({
@@ -383,8 +403,8 @@ test("under openai a stored item's cell id, executed calls, completeness claim a
 
 // A new window's pair is recorded before it is sent, so its base item carries the turn's stamp; a legacy window's
 // pair is rebuilt per request and carries its kind and provenance alone (measured on a to-written session).
-test("under openai a new window's base item is stamped, every injected block is classified, and a legacy window's base is classified alone", () => {
-  const request = deriveRequest(
+test("under openai a new window's base item is stamped, every injected block is classified, and a legacy window's base is classified alone", async () => {
+  const request = await requestFor(
     fresh(),
     PROFILE_OPENAI,
     { type: "user", text: "x" },
@@ -432,7 +452,7 @@ test("under openai a new window's base item is stamped, every injected block is 
   });
 
   const legacy = inputOf(
-    deriveRequest(
+    await requestFor(
       withSteps(fresh(), () => [{ source: "user", content: [{ type: "text", text: "Hi." }] }]),
       PROFILE_OPENAI,
       { type: "user", text: "x" },
@@ -466,20 +486,22 @@ test("a stored item's id_allocation goes unsent, an opaque id without one goes, 
     "item",
   ];
   const allocation = { prefix: "msg", salt: "item", counter: 42 };
-  const fourth = (given: SessionDocument): JsonObject | undefined =>
+  const fourth = async (given: SessionDocument): Promise<JsonObject | undefined> =>
     inputOf(
-      deriveRequest(given, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+      await requestFor(given, PROFILE_OPENAI, { type: "user", text: "x" }, PLACEMENT, RECORDED),
     )[4];
 
-  const allocated = fourth(planted(document, [...at, "id_allocation"], allocation));
+  const allocated = await fourth(planted(document, [...at, "id_allocation"], allocation));
   expect(allocated).toBeDefined();
   expect(allocated !== undefined && "id_allocation" in allocated).toBe(false);
   expect(allocated?.id).toBe(getInUnsafe(document.trajectory, [...at, "id"]));
-  const opaque = fourth(planted(document, [...at, "id"], "opaque"));
+  const opaque = await fourth(planted(document, [...at, "id"], "opaque"));
   expect(opaque !== undefined && "id" in opaque).toBe(false);
   expect(
-    fourth(
-      planted(planted(document, [...at, "id"], "opaque"), [...at, "id_allocation"], allocation),
+    (
+      await fourth(
+        planted(planted(document, [...at, "id"], "opaque"), [...at, "id_allocation"], allocation),
+      )
     )?.id,
   ).toBe("opaque");
 });
@@ -516,13 +538,13 @@ test("under the launcher's own provider a message's encrypted content and a call
     "message-sealed",
   );
   const own = inputOf(
-    deriveRequest(sealed, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
+    await requestFor(sealed, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
   );
   const call = own.find((item) => item.type === "function_call" && item.call_id === "call_1");
   expect(call !== undefined && "encrypted_function_args" in call).toBe(false);
   expect(own.some((item) => item.encrypted_content !== undefined)).toBe(false);
   const underOpenai = inputOf(
-    deriveRequest(
+    await requestFor(
       sealed,
       plainOpenaiProfile(),
       { type: "user", text: "Next." },
@@ -539,7 +561,7 @@ test("under the launcher's own provider a message's encrypted content and a call
   // A reasoning item's content is its step's reasoning part's signature, which the writer writes as the item's.
   const signatureAt = ["trajectories", 0, "steps", 3, "content", 0, "reasoning", "signature"];
   const withReasoning = inputOf(
-    deriveRequest(
+    await requestFor(
       planted(reasoned, signatureAt, "reasoning-sealed"),
       PROFILE,
       { type: "user", text: "Next." },

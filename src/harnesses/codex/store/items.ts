@@ -11,8 +11,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { omit, pick } from "es-toolkit";
 import { v5 } from "uuid";
-import type { Blobs } from "../../../atif/document/blobs.ts";
-import type { Action, MediaPart, ReasoningPart, Step } from "../../../atif/document/records.ts";
+import type { Action, ReasoningPart, Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import {
   isJsonObject,
@@ -38,11 +37,14 @@ import {
 } from "../harness/records.ts";
 import { keptItemsOf } from "../session/assignments.ts";
 import {
+  type AdmittedAction,
+  type AdmittedImage,
+  type AdmittedMessagePart,
+  type AdmittedStep,
+  type AnsweringCall,
   boundElements,
   type ItemSlot,
   injectedKinds,
-  isCallKind,
-  isMessagePart,
   type MessagePart,
   messageRole,
   messageStands,
@@ -61,7 +63,6 @@ import {
   callIdOf,
   declaredActionKeys,
   extensionOf,
-  imageCarriage,
 } from "./util.ts";
 
 const ITEM_EXEMPLAR = "response_item";
@@ -109,16 +110,11 @@ export const OUTPUT_KIND_BY_CALL: Readonly<Record<PairedCallKind, OutputOfCall>>
     ),
   ) as Readonly<Record<PairedCallKind, OutputOfCall>>;
 
-/** Whether a call item's type is one ITEM_KINDS pairs with an output (OUTPUT_KIND_BY_CALL). */
-export function isPairedCallKind(type: unknown): type is PairedCallKind {
-  return typeof type === "string" && Object.hasOwn(OUTPUT_KIND_BY_CALL, type);
-}
-
 // The step's stop reason spelled on the last item it writes, where that item is a message or a call and the table
 // spells the word (the walk refused it otherwise): an item that already reads as the word stands as built, its
 // own status and reason with it (a reason the table does not map rides along under the word it reads as).
 function withStopReason(
-  step: Step,
+  step: AdmittedStep,
   slots: readonly ItemSlot[],
   items: readonly BuiltItem[],
 ): BuiltItem[] {
@@ -203,7 +199,7 @@ function renderedMessage(
  * them) and a developer item whose every part is such a block, as the file reads it; never the base instructions
  * by this rule, whatever role they were given. `retainedAcross` adds what the window's route keeps beside them.
  */
-export function messageKeptAcrossCompaction(step: Step): boolean {
+export function messageKeptAcrossCompaction(step: AdmittedStep<Action, MessagePart>): boolean {
   // An earlier compaction's summary is a user message in the context, and stays like one.
   if (step.compaction !== undefined) return true;
 
@@ -239,7 +235,7 @@ export function isBaseFragmentItem(item: JsonObject): boolean {
 
 // The base item a lite window persists: a kept item Codex tells as the base fragment; a seeded thread's header
 // names no base text, so its fragment carries no mark and is told by the passthrough alone.
-function isBaseFragment(step: Step): boolean {
+function isBaseFragment(step: AdmittedStep<Action, MessagePart>): boolean {
   if (injectedKinds(step).includes(BASE_INSTRUCTIONS)) return true;
 
   return keptItemsOf(step).some((kept) => isBaseFragmentItem(kept.item));
@@ -252,7 +248,7 @@ function isBaseFragment(step: Step): boolean {
  * opens the next one with the declaration and the base item again, so both are kept there; a window without one
  * takes its base from the prefix Codex rebuilds, so the base step goes.
  */
-export function retainedAcross(since: readonly Step[]): Step[] {
+export function retainedAcross(since: readonly AdmittedStep[]): AdmittedStep[] {
   const incremental = since.some(declaresTools);
 
   return since.filter(
@@ -276,24 +272,17 @@ export function keptSummaryOf(compaction: Step): JsonObject | undefined {
 }
 
 // By its blob when it names a digest (the walk refuses a URL beside one), else by the URL as given.
-function imageUrl(part: MediaPart, blobs: Blobs): string {
-  const carriage = imageCarriage(part.source);
+function imageUrl(part: AdmittedImage): string {
+  const { carriage } = part;
   if (carriage.by !== "blob") return part.source.uri ?? "";
 
-  const bytes = blobs.get(carriage.digest);
-  if (bytes === undefined) {
-    throw new Error(
-      `image ${carriage.digest} has no bytes in the document, which the walk refuses before anything is built`,
-    );
-  }
-
-  return blobDataUrl(part.source.media_type, bytes);
+  return blobDataUrl(part.source.media_type, carriage.bytes);
 }
 
-function renderPart(part: MessagePart, role: MessageRole, blobs: Blobs): JsonObject {
+function renderPart(part: AdmittedMessagePart, role: MessageRole): JsonObject {
   if (part.type === "text") return { type: TEXT_TYPE_BY_ROLE[role], text: part.text };
 
-  return { type: "input_image", image_url: imageUrl(part, blobs) };
+  return { type: "input_image", image_url: imageUrl(part) };
 }
 
 function joined(parts: TextParts | undefined): string | undefined {
@@ -395,27 +384,22 @@ function renderedAction(
   return { action: { ...kept, ...args } };
 }
 
-function renderedArguments(base: JsonObject, action: Action): JsonObject {
-  if (base.type === "local_shell_call" || base.type === "web_search_call") {
-    return renderedAction(base, base.type, action.arguments);
+// The arguments rendered anew, by the kept call item the action renders from: a local shell call's or a web
+// search's as its action object, a custom call's as its one input string, every other call's as JSON text.
+function renderedArguments(base: JsonObject, action: AdmittedAction): JsonObject {
+  const { retained } = action;
+  if (retained?.kind === "local_shell_call" || retained?.kind === "web_search_call") {
+    return renderedAction(base, retained.kind, action.arguments);
   }
-  if (base.type !== "custom_tool_call")
-    return { arguments: JSON.stringify(action.arguments ?? {}) };
+  if (retained?.kind === "custom_tool_call") return { input: retained.input };
 
-  const input = action.arguments?.input;
-  if (typeof input !== "string") {
-    throw new Error(
-      `custom tool call "${action.action_id}" has no string input, which the walk refuses before anything is built`,
-    );
-  }
-
-  return { input };
+  return { arguments: JSON.stringify(action.arguments ?? {}) };
 }
 
 // The call item for an action: the kept item's keys, the id the action has, its name where the kind carries one,
 // the arguments as kept while they read back to the action's, else rendered from them (a web search's action
 // going when the arguments went); a fresh base renders them always.
-function callItem(base: JsonObject, action: Action, fresh: boolean): JsonObject {
+function callItem(base: JsonObject, action: AdmittedAction, fresh: boolean): JsonObject {
   const named = withActionId(base, action.action_id);
   const item = keptName(base) === base.name ? { ...named, name: action.name } : named;
   if (!fresh && unchangedArguments(action, base)) return item;
@@ -425,19 +409,9 @@ function callItem(base: JsonObject, action: Action, fresh: boolean): JsonObject 
   return { ...stripped, ...renderedArguments(base, action) };
 }
 
-function outputParts(action: Action): MessagePart[] {
-  return (action.output ?? []).map((part) => {
-    if (isMessagePart(part)) return part;
-
-    throw new Error(
-      `the output of call "${action.action_id}" holds a "${part.type}" part, which has no Codex form and which the walk refuses before anything is built`,
-    );
-  });
-}
-
 // What the reader makes of a kept output, held against the action's output parts, element by element.
-function unchangedOutput(action: Action, output: JsonValue | undefined): boolean {
-  const parts = outputParts(action);
+function unchangedOutput(action: AnsweringCall, output: JsonValue | undefined): boolean {
+  const parts = action.output;
   if (typeof output === "string") {
     const [only] = parts;
 
@@ -452,21 +426,21 @@ function unchangedOutput(action: Action, output: JsonValue | undefined): boolean
 }
 
 // A one-text output is a text, as Codex writes a command's output; anything else is a list of parts.
-function renderOutput(action: Action, blobs: Blobs): JsonValue {
-  const parts = outputParts(action);
+function renderOutput(action: AnsweringCall): JsonValue {
+  const parts = action.output;
   const [only] = parts;
   if (parts.length === 1 && only?.type === "text") return only.text;
 
-  return parts.map((part) => renderPart(part, "user", blobs));
+  return parts.map((part) => renderPart(part, "user"));
 }
 
 // A kept output rendered anew: a kept list keeps its form, each part as the kept element it binds
 // (boundElements), the rest rendered; a kept text, or none, renders as the parts say.
-function renderedOutput(action: Action, kept: JsonValue | undefined, blobs: Blobs): JsonValue {
-  if (!Array.isArray(kept)) return renderOutput(action, blobs);
+function renderedOutput(action: AnsweringCall, kept: JsonValue | undefined): JsonValue {
+  if (!Array.isArray(kept)) return renderOutput(action);
 
-  return renderedElements(kept, boundElements(kept, outputParts(action)), (part) =>
-    renderPart(part, "user", blobs),
+  return renderedElements(kept, boundElements(kept, action.output), (part) =>
+    renderPart(part, "user"),
   );
 }
 
@@ -477,7 +451,7 @@ function renderedOutput(action: Action, kept: JsonValue | undefined, blobs: Blob
 function renderedElements(
   kept: readonly JsonValue[],
   planned: readonly PlannedPart[],
-  render: (part: MessagePart) => JsonObject,
+  render: (part: AdmittedMessagePart) => JsonObject,
 ): JsonObject[] {
   const bound = new Set(planned.flatMap(({ element }) => (element === undefined ? [] : [element])));
 
@@ -494,7 +468,7 @@ function renderedElements(
 }
 
 // Whether a kept element is of a part's kind: a text element (of either role) for a text, an image for an image.
-function sameKind(element: JsonObject, part: MessagePart): boolean {
+function sameKind(element: JsonObject, part: AdmittedMessagePart): boolean {
   return part.type === "text"
     ? element.type === "input_text" || element.type === "output_text"
     : element.type === "input_image";
@@ -519,12 +493,13 @@ function sameHistory(kept: readonly ResponseItem[], rebuilt: readonly JsonObject
 }
 
 /**
- * The thread items are built for: its id, the namespace of every minted id, its steps, which place them, and the
- * context lines its rollout kept beside the steps (a usage record no response claimed among them).
+ * The thread items are built for: its id, the namespace of every minted id, its steps as the walk admitted
+ * them, which place them, and the context lines its rollout kept beside the steps (a usage record no response
+ * claimed among them).
  */
 export interface ThreadOfItems {
   readonly id: string;
-  readonly steps: readonly Step[];
+  readonly steps: readonly AdmittedStep[];
   readonly context: readonly ContextLine[];
 }
 
@@ -577,16 +552,14 @@ function retainedIds(thread: ThreadOfItems): string[] {
 /** Builds items for one run of the writer or the derivation, so both get the same items for the same steps. */
 export class ItemBuilder {
   readonly #profile: Profile;
-  readonly #blobs: Blobs;
   readonly #thread: ThreadOfItems;
-  readonly #built = new Map<Step, StepItems>();
-  readonly #summaries = new Map<Step, JsonObject>();
+  readonly #built = new Map<AdmittedStep, StepItems>();
+  readonly #summaries = new Map<AdmittedStep, JsonObject>();
   readonly #minted = new Map<string, number>();
   readonly #taken: Set<string>;
 
-  constructor(profile: Profile, blobs: Blobs, thread: ThreadOfItems) {
+  constructor(profile: Profile, thread: ThreadOfItems) {
     this.#profile = profile;
-    this.#blobs = blobs;
     this.#thread = thread;
     this.#taken = new Set(retainedIds(thread));
   }
@@ -597,7 +570,7 @@ export class ItemBuilder {
    * id in every run; an id a retained item of the document already carries is passed over, so a step inserted
    * before a retained one never takes its id.
    */
-  id(prefix: string, step: Step): string {
+  id(prefix: string, step: AdmittedStep): string {
     const key = `${this.#thread.steps.indexOf(step)}:${prefix}`;
     for (;;) {
       const count = (this.#minted.get(key) ?? 0) + 1;
@@ -616,9 +589,9 @@ export class ItemBuilder {
    * history retains of it); otherwise the message, reasoning, and call items the step expresses, in part order,
    * then the outputs of its calls, in the plan's order.
    *
-   * @throws {Error} a part has no Codex form, an image has no bytes, or the profile lacks an exemplar the step needs
+   * @throws {Error} the profile lacks an exemplar the step needs
    */
-  items(step: Step): StepItems {
+  items(step: AdmittedStep): StepItems {
     const cached = this.#built.get(step);
     if (cached !== undefined) return cached;
     if (step.compaction !== undefined) {
@@ -640,11 +613,7 @@ export class ItemBuilder {
       if (slot.kind === "bare") return [this.#render(step, kept, slot)];
       if (slot.kind !== "output") return [];
 
-      const call = items[slot.call];
-      if (call === undefined)
-        throw new Error("the plan names a call slot the step's items have not");
-
-      return [this.#outputItem(step, slot.action, call.item)];
+      return [this.#outputItem(step, slot.action)];
     });
     const built = { items, outputs };
     this.#built.set(step, built);
@@ -654,10 +623,10 @@ export class ItemBuilder {
 
   // One planned item rendered: a message from its parts under the kept message it names, a reasoning item, a
   // call, or a kept item written as read.
-  #render(step: Step, kept: readonly KeptItem[], slot: ItemSlot): BuiltItem {
+  #render(step: AdmittedStep, kept: readonly KeptItem[], slot: ItemSlot): BuiltItem {
     if (slot.kind === "message") return this.#message(step, kept, slot);
     if (slot.kind === "reasoning") return this.#reasoning(step, kept, slot.part, slot.kept);
-    if (slot.kind === "call") return this.#call(step, kept, slot.action, slot.kept);
+    if (slot.kind === "call") return this.#call(step, slot.action);
 
     const own = kept[slot.kind === "bare" ? slot.kept : -1];
     if (own === undefined) throw new Error("the plan names a kept item the step has not");
@@ -670,7 +639,7 @@ export class ItemBuilder {
    * it was (sameHistory), else Codex's rule applied to the steps since the last compaction, the summary message
    * last.
    */
-  history(compaction: Step, since: readonly Step[]): ReplacementHistory {
+  history(compaction: AdmittedStep, since: readonly AdmittedStep[]): ReplacementHistory {
     const kept = extensionOf<CompactionExtension>(compaction)?.compacted;
     const summary = compaction.compaction?.summary ?? "";
     const prior = retainedAcross(since).flatMap((step) => this.items(step).items);
@@ -685,7 +654,7 @@ export class ItemBuilder {
   // A compaction's summary message: the kept one while its text stands (its identity then carries into a later
   // history), else a user message rendered from the summary like any fresh message, without the exemplar's
   // passthrough; one per compaction, so every history names the same.
-  #summaryItem(compaction: Step, summary: string): JsonObject {
+  #summaryItem(compaction: AdmittedStep, summary: string): JsonObject {
     const cached = this.#summaries.get(compaction);
     if (cached !== undefined) return cached;
 
@@ -703,13 +672,13 @@ export class ItemBuilder {
   // (the plan's parts). Changed, it is rendered anew under its id: each part as the kept element the plan gives
   // it, the rest rendered under the role.
   #message(
-    step: Step,
+    step: AdmittedStep,
     kept: readonly KeptItem[],
     slot: Extract<ItemSlot, { kind: "message" }>,
   ): BuiltItem {
     const { role, parts } = slot;
     const own = slot.kept === undefined ? undefined : kept[slot.kept];
-    const render = (part: MessagePart) => renderPart(part, role, this.#blobs);
+    const render = (part: AdmittedMessagePart) => renderPart(part, role);
     if (own === undefined) {
       const id = this.id("msg", step);
 
@@ -739,12 +708,12 @@ export class ItemBuilder {
   }
 
   // A kept item's id, or one minted for the step where the item carries none.
-  #keptId(step: Step, item: KeptItem["item"]): string {
+  #keptId(step: AdmittedStep, item: KeptItem["item"]): string {
     return typeof item.id === "string" ? item.id : this.id("msg", step);
   }
 
   #reasoning(
-    step: Step,
+    step: AdmittedStep,
     kept: readonly KeptItem[],
     part: ReasoningPart,
     index: number | undefined,
@@ -764,39 +733,32 @@ export class ItemBuilder {
     return { item, line: own.line, kept: index };
   }
 
-  #call(
-    step: Step,
-    kept: readonly KeptItem[],
-    action: Action,
-    index: number | undefined,
-  ): BuiltItem {
-    const own = index === undefined ? undefined : kept[index];
+  // A call renders from the kept call item its record names (the walk held the record to one, CALL_INDEX), else
+  // from the exemplar under a minted id.
+  #call(step: AdmittedStep, action: AdmittedAction): BuiltItem {
     const time = action.start_time;
-    if (own === undefined || !isCallKind(own.item.type)) {
+    const { retained } = action;
+    if (retained === undefined) {
       const base = { ...exemplarItem(this.#profile, "function_call"), id: this.id("fc", step) };
 
       return { item: callItem(base, action, true), time };
     }
 
-    const item = unchangedCall(action, own.item) ? own.item : callItem(own.item, action, false);
+    const { item: own, line } = retained.kept;
+    const item = unchangedCall(action, own) ? own : callItem(own, action, false);
 
-    return { item, line: own.line, kept: index, time };
+    return { item, line, kept: retained.index, time };
   }
 
   // An output keeps its bytes while it reads back to the action's output parts, and its item while the call it
-  // answers is still the action's; its line carries the action's end, when the action has one.
-  #outputItem(step: Step, action: Action, call: JsonObject): BuiltItem {
+  // answers is still the action's; its line carries the action's end, when the action has one. The output's kind
+  // is the kept call item's pairing, a function call's for a fresh call.
+  #outputItem(step: AdmittedStep, action: AnsweringCall): BuiltItem {
     const own = extensionOf<ActionExtension>(action)?.output;
-    const kind = call.type;
-    if (kind === "web_search_call") {
-      throw new Error(
-        `web search "${action.action_id}" has an output, which no item carries and which the walk refuses before anything is built`,
-      );
-    }
-
-    const output = isPairedCallKind(kind)
-      ? OUTPUT_KIND_BY_CALL[kind]
-      : OUTPUT_KIND_BY_CALL.function_call;
+    const output =
+      action.retained === undefined
+        ? OUTPUT_KIND_BY_CALL.function_call
+        : OUTPUT_KIND_BY_CALL[action.retained.kind];
     const time = action.end_time;
     if (own === undefined) {
       const base = {
@@ -805,7 +767,7 @@ export class ItemBuilder {
       };
 
       return {
-        item: { ...base, call_id: action.action_id, output: renderOutput(action, this.#blobs) },
+        item: { ...base, call_id: action.action_id, output: renderOutput(action) },
         time,
       };
     }
@@ -814,9 +776,7 @@ export class ItemBuilder {
     if (sameOutput && own.item.call_id === action.action_id)
       return { item: own.item, line: own.line, time };
 
-    const rendered = sameOutput
-      ? (own.item.output ?? "")
-      : renderedOutput(action, own.item.output, this.#blobs);
+    const rendered = sameOutput ? (own.item.output ?? "") : renderedOutput(action, own.item.output);
 
     return {
       item: { ...own.item, call_id: action.action_id, output: rendered },

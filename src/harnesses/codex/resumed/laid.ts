@@ -6,7 +6,7 @@
 
 import { v7 } from "uuid";
 import { stepIdAt } from "../../../atif/document/model.ts";
-import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import type { Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
@@ -26,7 +26,14 @@ import {
   type ReplacementHistory,
   retainedAcross,
 } from "../store/items.ts";
-import { injectedKinds, isTurnContextLine, type Plan, type PlannedLine } from "../store/plan.ts";
+import {
+  type AdmittedStep,
+  type AdmittedTrajectory,
+  injectedKinds,
+  isTurnContextLine,
+  type Plan,
+  type PlannedLine,
+} from "../store/plan.ts";
 import { callIdOf, extensionOf, kindOf, pairAnswersAction, pairKeyOf } from "../store/util.ts";
 import {
   isRetainedDelivery,
@@ -41,10 +48,10 @@ import {
 /** The step id of each step of the trajectory, read once for the whole walk. */
 type StepIds = ReadonlyMap<Step, number>;
 
-/** What the replay's lines are built from: the plan, the trajectory with its built items, the kept record, the profile's exemplars, and the model the writer settles the turn contexts to. */
+/** What the replay's lines are built from: the plan, the trajectory as admitted with its built items, the kept record, the profile's exemplars, and the model the writer settles the turn contexts to. */
 export interface Laid {
   readonly plan: Plan;
-  readonly trajectory: TrajectoryWithSteps;
+  readonly trajectory: AdmittedTrajectory;
   readonly builder: ItemBuilder;
   readonly kept: TrajectoryExtension | undefined;
   readonly profile: Profile;
@@ -85,7 +92,7 @@ function itemOrigin(item: JsonObject, stepId: number): Origin {
     : { from: "action", step: stepId, action };
 }
 
-function stepIdsOf(trajectory: TrajectoryWithSteps): StepIds {
+function stepIdsOf(trajectory: AdmittedTrajectory): StepIds {
   return new Map(trajectory.steps.map((step, index) => [step, stepIdAt(trajectory, index)]));
 }
 
@@ -99,7 +106,7 @@ function stepIdOf(ids: StepIds, step: Step): number {
 // The origin of each block of a stored step's message item at its own index, by the one rule the writer reads
 // the blocks by, whatever the step's source: a block the harness put in names its kind, as a fresh block does;
 // an ordinary block names nothing and takes its message's place.
-function storedPartOrigins(step: Step): (Origin | undefined)[] {
+function storedPartOrigins(step: AdmittedStep): (Origin | undefined)[] {
   const rendered = (step.content ?? []).map(
     (part) => part.type === "text" || part.type === "image",
   );
@@ -114,7 +121,11 @@ function storedPartOrigins(step: Step): (Origin | undefined)[] {
 // A step's built items, each with the step it renders; the message item of a step the harness wrote carries the
 // kind of each block, as a fresh item does. The passthrough rides beside the item for the replay, with the kept
 // line's metadata, and stays on the item for the wire shape to settle (wire.ts, `sentItem`).
-function replayedItems(ids: StepIds, step: Step, items: readonly BuiltItem[]): ReplayedItem[] {
+function replayedItems(
+  ids: StepIds,
+  step: AdmittedStep,
+  items: readonly BuiltItem[],
+): ReplayedItem[] {
   const stepId = stepIdOf(ids, step);
   const blocks = storedPartOrigins(step);
   const message = items.findIndex(({ item }) => item.type === "message");
@@ -146,7 +157,7 @@ function passthroughOf(item: JsonObject): JsonObject | undefined {
 
 // A step's items, then the outputs of its calls. A base step's go like any other's: Codex replays a stored base
 // item beside the prefix it rebuilds (measured on 0.179.0 under the probe name, the text twice in the request).
-function stepItems(ids: StepIds, step: Step, builder: ItemBuilder): ReplayedItem[] {
+function stepItems(ids: StepIds, step: AdmittedStep, builder: ItemBuilder): ReplayedItem[] {
   const built = builder.items(step);
 
   return replayedItems(ids, step, [...built.items, ...built.outputs]);
@@ -156,8 +167,8 @@ function stepItems(ids: StepIds, step: Step, builder: ItemBuilder): ReplayedItem
 // the summary, the compaction's own; a kept history stands item for item with the rebuilt one, so the places hold.
 function historyOf(
   ids: StepIds,
-  compaction: Step,
-  since: readonly Step[],
+  compaction: AdmittedStep,
+  since: readonly AdmittedStep[],
   builder: ItemBuilder,
 ): ReplayedItem[] {
   const summary: Origin = { from: "step", step: stepIdOf(ids, compaction) };
@@ -208,12 +219,12 @@ function historyMetadata(
 // Each compaction step's replacement history: the steps since the compaction before it, as the writer's history
 // builder reads them.
 function replacementsOf(
-  trajectory: TrajectoryWithSteps,
+  trajectory: AdmittedTrajectory,
   builder: ItemBuilder,
   ids: StepIds,
 ): Map<Step, ReplayedItem[]> {
   const replacements = new Map<Step, ReplayedItem[]>();
-  let since: Step[] = [];
+  let since: AdmittedStep[] = [];
   for (const step of trajectory.steps) {
     if (step.compaction !== undefined) {
       replacements.set(step, historyOf(ids, step, since, builder));
@@ -312,7 +323,7 @@ function plannedTurnId(line: PlannedLine): string | undefined {
 function itemsByLine(laid: Laid, ids: StepIds): Map<PlannedLine, ReplayedItem> {
   const bound = new Map<PlannedLine, ReplayedItem>();
   for (const [position, lines] of laid.plan.byStep.entries()) {
-    const step = laid.trajectory.steps[position] as Step;
+    const step = laid.trajectory.steps[position] as AdmittedStep;
     if (step.compaction !== undefined) continue;
 
     const own = lines.filter((line) => line.kind === "item");

@@ -35,6 +35,7 @@ import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts"
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf, threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { NO_CUSTOM_INPUT, NOTHING_LEFT } from "../../../../src/harnesses/codex/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -990,9 +991,10 @@ test("an action output part the store has no form for is refused by its path, no
   });
 });
 
-// The derivation builds items without the walk, so the builder's own guard says what the walk would have refused
-// instead of writing an empty input in the call's place.
-test("a retained custom call whose input is no string is refused by the item builder when the derivation reaches it without the walk", async () => {
+// The derivation admits the document before it builds an item, so a retained custom call whose input is no
+// string is refused by the walk (its call goes whole, NO_CUSTOM_INPUT) and no empty input is ever written in its
+// place; the builder takes the admitted steps alone, which type the input as one string.
+test("a retained custom call whose input is no string is refused by the walk before the derivation builds an item", async () => {
   const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const edited = withSteps(document, (steps) =>
     steps.map((step) => ({
@@ -1005,22 +1007,9 @@ test("a retained custom call whose input is no string is refused by the item bui
     })),
   );
 
-  const custom = stepsOf(document)
-    .flatMap((step) =>
-      (step.actions ?? []).filter((action) => {
-        const at = extensionOf<ActionExtension>(action)?.item;
-
-        return (
-          at !== undefined &&
-          extensionOf<StepExtension>(step)?.items[at]?.item.type === "custom_tool_call"
-        );
-      }),
-    )
-    .at(0);
-  if (custom === undefined) throw new Error("the fixture has no custom tool call");
-  expect(() => deriveRequest(edited, PROFILE, NEXT_TURN, PLACEMENT, RECORDED)).toThrow(
-    `custom tool call "${custom.action_id}" has no string input`,
-  );
+  const derive = () => deriveRequest(edited, PROFILE, NEXT_TURN, PLACEMENT, RECORDED);
+  expect(derive).toThrow(UnsupportedFieldsError);
+  expect(derive).toThrow(`steps[3].actions: ${NOTHING_LEFT} (actions[0]: ${NO_CUSTOM_INPUT})`);
 });
 
 test("a fresh user inserted before a kept response renumbers the kept compaction's history after it, with no number twice", async () => {

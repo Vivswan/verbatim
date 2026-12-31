@@ -18,7 +18,7 @@ import { partitionWhen } from "@thi.ng/transducers";
 import { difference, omit, zip } from "es-toolkit";
 import { v7 } from "uuid";
 import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
-import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
@@ -45,6 +45,8 @@ import {
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { byPlace, type Key } from "../store/ordinals.ts";
 import {
+  type AdmittedStep,
+  type AdmittedTrajectory,
   type Plan,
   type PlannedLine,
   planLines,
@@ -67,7 +69,6 @@ import {
   uuidSpelled,
 } from "../store/util.ts";
 import { type Admission, admission, unwritableCompactions } from "../walk/walk.ts";
-import { baseInstructionsOf } from "./assignments.ts";
 
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";
@@ -634,13 +635,14 @@ function freshMeta(profile: Profile): Record<string, JsonValue> {
   };
 }
 
-/** What every header of a write is laid under: the profile, the trajectory, the target, the thread id, and the trajectory's start. */
+/** What every header of a write is laid under: the profile, the trajectory as admitted, the target, the thread id, the trajectory's start, and the base instructions the walk settled (Admission.baseText). */
 interface LaidRun {
   readonly profile: Profile;
-  readonly trajectory: TrajectoryWithSteps;
+  readonly trajectory: AdmittedTrajectory;
   readonly target: SessionTarget;
   readonly id: string;
   readonly startTime: string;
+  readonly baseText: string | undefined;
 }
 
 // One segment's header payload: the kept header's, else the exemplar's, under the thread, `startTime` (the
@@ -671,9 +673,10 @@ function sessionMeta(
   if (provider === undefined) delete payload.model_provider;
   else payload.model_provider = provider;
 
-  // The base instructions are the trajectory's: the kept record's text follows them and goes with them, and a
-  // record without them takes the exemplar's shape around the trajectory's text.
-  const text = baseInstructionsOf(trajectory);
+  // The base instructions are the trajectory's, as the walk settled them (the first standing base part's text,
+  // else the mirror): the kept record's text follows them and goes with them, and a record without them takes
+  // the exemplar's shape around the trajectory's text.
+  const text = run.baseText;
   if (text === undefined) {
     delete payload.base_instructions;
   } else {
@@ -808,7 +811,7 @@ class Body {
   readonly #threadId: string;
   readonly #model: string | undefined;
   readonly #now: string;
-  #since: Step[] = [];
+  #since: AdmittedStep[] = [];
   #lastItem: Placed | undefined;
   #lastResponseEnd: Placed | undefined;
   #sampledFrom: Placed | undefined;
@@ -825,7 +828,7 @@ class Body {
   }
 
   /** Render one step's planned lines. */
-  place(step: Step, position: number): void {
+  place(step: AdmittedStep, position: number): void {
     const own = this.#plan.byStep[position] ?? [];
     if (step.compaction === undefined) {
       this.#placeStep(step, own);
@@ -842,7 +845,7 @@ class Body {
 
   // A response samples through the item before it; a person's or the harness's item through the end of the
   // last response, 0 before any. The builder's items are the plan's, in the plan's order.
-  #placeStep(step: Step, own: readonly PlannedLine[]): void {
+  #placeStep(step: AdmittedStep, own: readonly PlannedLine[]): void {
     const built = this.#builder.items(step);
     const agent = step.source === "agent";
     const turn = own.find((line) => line.kind === "turn_context");
@@ -908,7 +911,7 @@ class Body {
   // model still read back to it; else one rendered from the exemplar with the step's. A step naming no response
   // id gets one minted (an identity); the model is optional (TokenUsageRecord), the document's where it names
   // one. Turn ids and totals are settled in the final pass.
-  #placeUsage(step: Step, planned: PlannedLine, timestamp: string): void {
+  #placeUsage(step: AdmittedStep, planned: PlannedLine, timestamp: string): void {
     const usage = usageOf(step);
     const kept = extensionOf<StepExtension>(step)?.usage;
     const responseId = step.metrics?.response_id ?? this.#builder.id("resp", step);
@@ -955,7 +958,7 @@ class Body {
   }
 
   // The window chain and the history numbers are placeholders until the final pass.
-  #placeCompaction(step: Step, planned: PlannedLine, timestamp: string): void {
+  #placeCompaction(step: AdmittedStep, planned: PlannedLine, timestamp: string): void {
     const kept = extensionOf<CompactionExtension>(step)?.compacted;
     const history = this.#builder.history(step, this.#since);
     const summary = step.compaction?.summary ?? "";
@@ -1028,9 +1031,9 @@ export async function writeSeed(
 // kept record is written as read), so every caller writing under such a profile (the writer suite, `request` under
 // the provider's) meets one refusal through one path and a drop removes the step's compaction; `to` writes under the
 // launcher's own profile, which holds the record. The last pass, on the document the drops leave, resolves the model
-// the turn contexts and usage records carry, none when the document writes neither, and the kept name of each
-// segment.
-function admitted(document: SessionDocument, profile: Profile, now: string): Admission {
+// the turn contexts and usage records carry, none when the document writes neither, the kept name of each
+// segment, and the steps as admitted, the one way the writer and the derivation reach the item builder.
+export function admitted(document: SessionDocument, profile: Profile, now: string): Admission {
   const passes: Admission[] = [];
   const under = profile.provider === undefined ? "" : ` under the provider ${profile.provider}`;
   const noRecord =
@@ -1232,8 +1235,8 @@ export async function write(
   // One instant for every line with no time of its own, the admission's and the rendering's alike, so what the
   // admission held the document to is what the file reads back.
   const now = new Date().toISOString();
-  const { model, names } = admitted(document, profile, now);
-  const trajectory = rootTrajectory(document.trajectory);
+  const { model, names, steps, baseText } = admitted(document, profile, now);
+  const trajectory: AdmittedTrajectory = { ...rootTrajectory(document.trajectory), steps };
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
   const id = threadIdOf(trajectory.trajectory_id);
@@ -1250,7 +1253,7 @@ export async function write(
   );
   const lines = new Lines();
   const laid = laidFiles(
-    { profile, trajectory, target, id, startTime },
+    { profile, trajectory, target, id, startTime, baseText },
     segments.length === 0 ? [{ header: undefined, name: undefined }] : segments,
   );
   checkHomeHolds(
@@ -1279,7 +1282,7 @@ export async function write(
     target,
     plan,
     lines,
-    builder: new ItemBuilder(profile, document.blobs, { id, steps: trajectory.steps, context }),
+    builder: new ItemBuilder(profile, { id, steps: trajectory.steps, context }),
     model,
     threadId: id,
     now,

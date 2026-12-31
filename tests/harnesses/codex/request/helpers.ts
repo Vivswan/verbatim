@@ -6,11 +6,19 @@ import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { validate, version } from "uuid";
+import { modelOf } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
-import type { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
-import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
+import {
+  type Placement,
+  reduceSession,
+  type SessionDocument,
+  type Turn,
+} from "../../../../src/harnesses/contract/records.ts";
+import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
+import type { Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
@@ -101,6 +109,27 @@ export function metadataOf(request: ReturnType<typeof deriveRequest>): JsonObjec
   const extras = request.params.extras as JsonObject;
 
   return extras.client_metadata as JsonObject;
+}
+
+/**
+ * The request the CLI derives for `document`: the document less what the store refuses under the profile (the
+ * one drop `request --drop-unsupported` takes, reduceSession, after which the admission takes it and the
+ * derivation reaches the item builder), under the document's model where the slots name none, as the CLI fills
+ * them.
+ */
+export async function requestFor(
+  document: SessionDocument,
+  profile: Profile,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+): Promise<Request> {
+  const model = modelOf(document.trajectory);
+  const filled = model === undefined ? slots : { model, ...slots };
+  const target = { home: placement.home, workspace: placement.workspace };
+  const { document: reduced } = await reduceSession(harness, document, profile, target, true);
+
+  return deriveRequest(reduced, profile, turn, placement, filled);
 }
 
 /** A trajectory no Codex session wrote: no steps, no kept rollout. */

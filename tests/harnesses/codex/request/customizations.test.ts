@@ -4,7 +4,6 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records.ts";
 import { PROFILE } from "../harness/fixtures.ts";
 import {
@@ -12,6 +11,7 @@ import {
   fresh,
   inputOf,
   metadataOf,
+  requestFor,
   SKILLS_INTRO,
   texts,
   withPlacement,
@@ -32,8 +32,14 @@ test("a real placement: the `.agents/skills` root and its skill come from the us
       "user-home/AGENTS.md": "# Never read\n",
       "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
     },
-    (placement) => {
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+    async (placement) => {
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        placement,
+        {},
+      );
       const [, developer, user] = inputOf(request);
 
       expect(texts(developer)[0]).toBe(
@@ -82,8 +88,14 @@ test("the placement's files decide the listing (roots in Codex's order, entries 
       "workspace/.agents/skills/zz-dir/SKILL.md":
         "---\ndescription:   Named   by  its directory.\n---\n",
     },
-    (placement) => {
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+    async (placement) => {
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        placement,
+        {},
+      );
       const [, developer, user] = inputOf(request);
 
       expect(texts(developer)[0]).toBe(
@@ -177,9 +189,9 @@ test("a SKILL.md is a skill as Codex's parser accepts it and where its walk find
       "workspace/.agents/skills/broken/agents/openai.yaml": "policy: [\n",
       "workspace/.agents/skills/dirskill/SKILL.md/keep": "",
     },
-    (placement) => {
+    async (placement) => {
       const [, developer] = inputOf(
-        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
       );
       const listed = texts(developer)[0]
         ?.split("\n")
@@ -213,7 +225,7 @@ test("a skill reached through a directory symlink is named by its real directory
       "shared/apart/SKILL.md": "---\ndescription: Reached by a file symlink alone.\n---\n",
       "workspace/.agents/skills/own/SKILL.md": "---\nname: own\ndescription: Own.\n---\n",
     },
-    (placement) => {
+    async (placement) => {
       const shared = join(dirname(placement.home), "shared", "deploy");
       mkdirSync(join(placement.home, "skills"));
       symlinkSync(shared, join(placement.home, "skills", "shortcut"));
@@ -224,7 +236,7 @@ test("a skill reached through a directory symlink is named by its real directory
         join(placement.workspace, ".agents", "skills", "filelink", "SKILL.md"),
       );
       const [, developer] = inputOf(
-        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
       );
       const lines = texts(developer)[0]?.split("\n") ?? [];
 
@@ -243,9 +255,9 @@ test("a skill reached through a directory symlink is named by its real directory
 });
 
 /** The text between the INSTRUCTIONS tags of a fresh thread's AGENTS.md block at a placement. */
-function instructionsAt(placement: Placement): string {
+async function instructionsAt(placement: Placement): Promise<string> {
   const [, , user] = inputOf(
-    deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+    await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
   );
   const block = texts(user)[0] ?? "";
   const open = "<INSTRUCTIONS>\n";
@@ -255,8 +267,14 @@ function instructionsAt(placement: Placement): string {
 
 test("the home's AGENTS.override.md is read before its AGENTS.md, a blank override passed over, and the home's text alone heads the block with no directory", async () => {
   const block = (files: Readonly<Record<string, string>>) =>
-    withPlacement(files, (placement) => {
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+    withPlacement(files, async (placement) => {
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        placement,
+        {},
+      );
       const [, , user] = inputOf(request);
 
       return texts(user)[0];
@@ -273,39 +291,42 @@ test("the home's AGENTS.override.md is read before its AGENTS.md, a blank overri
 test("a project document is the first candidate that is a regular file: a directory named AGENTS.override.md falls through to AGENTS.md, and an override beside a directory named AGENTS.md is read", async () => {
   await withPlacement(
     { "workspace/AGENTS.override.md/keep": "", "workspace/AGENTS.md": "# Fallback\n" },
-    (placement) => expect(instructionsAt(placement)).toBe("# Fallback\n"),
+    async (placement) => expect(await instructionsAt(placement)).toBe("# Fallback\n"),
   );
   await withPlacement(
     { "workspace/AGENTS.override.md": "# Override\n", "workspace/AGENTS.md/keep": "" },
-    (placement) => expect(instructionsAt(placement)).toBe("# Override\n"),
+    async (placement) => expect(await instructionsAt(placement)).toBe("# Override\n"),
   );
 });
 
 test("the project documents share Codex's 32768-byte budget: a document of that size goes whole, one byte more is cut at the byte (a split character reads as U+FFFD), and a later document is skipped once the first spent it", async () => {
-  await withPlacement({ "workspace/AGENTS.md": "a".repeat(32_768) }, (placement) => {
-    expect(instructionsAt(placement)).toBe("a".repeat(32_768));
+  await withPlacement({ "workspace/AGENTS.md": "a".repeat(32_768) }, async (placement) => {
+    expect(await instructionsAt(placement)).toBe("a".repeat(32_768));
   });
-  await withPlacement({ "workspace/AGENTS.md": `${"a".repeat(32_767)}bc` }, (placement) => {
-    expect(instructionsAt(placement)).toBe(`${"a".repeat(32_767)}b`);
+  await withPlacement({ "workspace/AGENTS.md": `${"a".repeat(32_767)}bc` }, async (placement) => {
+    expect(await instructionsAt(placement)).toBe(`${"a".repeat(32_767)}b`);
   });
   // The cut falls inside a two-byte character: Codex's lossy decode reads the first byte as U+FFFD.
-  await withPlacement({ "workspace/AGENTS.md": `${"a".repeat(32_767)}\u00e9` }, (placement) => {
-    expect(instructionsAt(placement)).toBe(`${"a".repeat(32_767)}\uFFFD`);
-  });
+  await withPlacement(
+    { "workspace/AGENTS.md": `${"a".repeat(32_767)}\u00e9` },
+    async (placement) => {
+      expect(await instructionsAt(placement)).toBe(`${"a".repeat(32_767)}\uFFFD`);
+    },
+  );
   await withPlacement(
     {
       "workspace/.git/HEAD": "ref: refs/heads/main\n",
       "workspace/AGENTS.md": "r".repeat(32_768),
       "workspace/sub/AGENTS.md": "# Sub\n",
     },
-    (placement) => {
+    async (placement) => {
       const sub = {
         ...placement,
         workspace: join(placement.workspace, "sub"),
         tree: join(placement.tree, "sub"),
       };
 
-      expect(instructionsAt(sub)).toBe("r".repeat(32_768));
+      expect(await instructionsAt(sub)).toBe("r".repeat(32_768));
     },
   );
 });
@@ -318,14 +339,14 @@ test("AGENTS.override.md outranks AGENTS.md, and a project root marked by .git a
       "workspace/AGENTS.md": "# Shadowed\n",
       "workspace/sub/AGENTS.md": "# Sub\n",
     },
-    (placement) => {
+    async (placement) => {
       const sub = {
         ...placement,
         workspace: join(placement.workspace, "sub"),
         tree: join(placement.tree, "sub"),
       };
       const [, , user] = inputOf(
-        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, sub, {}),
+        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, sub, {}),
       );
 
       expect(texts(user)[0]).toBe(
@@ -343,10 +364,16 @@ test("a repository skill root and the project document are read under the tree a
       "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
       "workspace/AGENTS.md": "# Project\n\nBe brief.\n",
     },
-    (placement) => {
+    async (placement) => {
       const claimed = { ...placement, workspace: "/home/example/project" };
 
-      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, claimed, {});
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        claimed,
+        {},
+      );
       const all = JSON.stringify(inputOf(request));
 
       expect(all).toContain("/home/example/project/.agents/skills");

@@ -61,9 +61,12 @@ import { ENCODING, HARNESS_NAME, PAGINATED } from "../harness/records.ts";
 import { keptItemsOf, unrecorded, withoutRecordKey } from "../session/assignments.ts";
 import { keptSummaryOf } from "../store/items.ts";
 import {
+  type AdmittedStep,
   attachedUsageLines,
+  type ItemPart,
   inputTexts,
   isTurnContextLine,
+  type MessagePart,
   type Plan,
   planLines,
   projected,
@@ -114,6 +117,7 @@ import {
   REMOVED_TURN,
   type Read,
   SOURCE_BY_TEXT,
+  type StepWalk,
   TELLS_APART,
   TOKEN_USAGE_RECORD,
   UNNAMEABLE_START,
@@ -121,10 +125,10 @@ import {
   UNSPELLED,
   USAGE_ATTACHES,
   USAGE_BEFORE_TURN,
-  type WalkedStep,
 } from "./reasons.ts";
 import {
   admitAssignments,
+  admittedStep,
   apart,
   bareBesideContent,
   baseByText,
@@ -145,18 +149,20 @@ import {
   writtenBaseText,
 } from "./steps.ts";
 
-// The agent's model: whole when the document writes no line that names it, when nothing in it has a field, or
-// when its name or provider JSON would spell otherwise (the turn contexts and session_meta cannot name it), else
-// its keys outside the table.
+// The agent's model: whole when no line will carry it (`carried`), when nothing in it has a field, or when its
+// name or provider JSON would spell otherwise (the turn contexts and session_meta cannot name it), else its keys
+// outside the table. A turn context the document writes carries it; a document no step of which stands is the
+// session before its first turn, whose context will, so its model stands (the probe derives the first turn from
+// one) and the file written meanwhile reads back without the name (gaps/codex.md).
 function checkAgentModel(
   out: Out,
   agent: AgentMetadata,
   at: readonly FieldKey[],
-  modelLine: boolean,
+  carried: boolean,
 ): void {
   if (agent.model === undefined) return;
 
-  if (!modelLine) {
+  if (!carried) {
     refuseField(out, [...at, "model"], NO_TURN_LINE);
     return;
   }
@@ -403,7 +409,7 @@ function checkKeptBase(
   out: Out,
   rollout: KeptRollout | undefined,
   root: TrajectoryWithSteps,
-  walked: readonly WalkedStep[],
+  walked: readonly StepWalk[],
 ): void {
   if (rollout === undefined) return;
 
@@ -597,14 +603,14 @@ function allOnce(
 
 function checkUniqueIds(
   out: Out,
-  walked: readonly WalkedStep[],
+  walked: readonly StepWalk[],
   at: readonly FieldKey[],
   kept: readonly number[],
   rollout: KeptRollout | undefined,
 ): void {
   const seen: Seen = { items: new Set(), responses: new Set(), named: namedKeys(out) };
   for (const position of kept) {
-    const entry = walked[position] as WalkedStep;
+    const entry = walked[position] as StepWalk;
     checkStepIds(out, seen, entry.step, [...at, "steps", position], entry.read);
   }
   if (rollout === undefined) return;
@@ -659,14 +665,32 @@ function requiredModel(document: AtifTrajectory): string {
 }
 
 /**
- * One pass of the walk: every field it refuses, and the model of the document those drops leave, which every
- * turn context and usage record names; none when the document writes neither line.
+ * One pass of the walk: every field it refuses, the model of the document those drops leave, which every turn
+ * context and usage record names (none when the document writes neither line), and the standing steps as the
+ * rules admitted them, which the writer and the derivation build from.
  */
 export interface Admission {
   readonly fields: UnsupportedField[];
   readonly model: string | undefined;
   /** The kept name of each segment of the kept lineage, oldest first, as the writer keeps it; none for a segment whose name is absent or refused, and none at all without a kept record. */
   readonly names: readonly (KeptName | undefined)[];
+  /** The root's steps in order, each with its parts and calls as the rules typed them, on the pass that names no field; none on a pass that names one, whose steps no reader takes (the last pass is the readers', session/write.ts admitted). */
+  readonly steps: readonly AdmittedStep[];
+  /** The base instructions the written session_meta carries: the first standing base part's text, else the mirror; a mirror that disagrees with the part is refused (MIRROR), so the writer and the derivation read one text. */
+  readonly baseText: string | undefined;
+}
+
+// A standing step as the writer takes it: its parts and its calls as the rules admitted them, in place of the
+// parts and actions as given.
+function admittedOf(entry: StepWalk): AdmittedStep {
+  const { survivors, admitted } = entry;
+  const { content, actions, ...rest } = entry.step;
+
+  return {
+    ...rest,
+    ...(content === undefined ? {} : { content: survivors.map((survivor) => survivor.part) }),
+    ...(actions === undefined ? {} : { actions: admitted }),
+  };
 }
 
 // The steps as walked: a compaction with no summary it can write goes whole; every other step is read with its
@@ -762,7 +786,7 @@ function idCensusOf(root: TrajectoryWithSteps): IdCensus {
   };
 }
 
-function walkSteps(root: TrajectoryWithSteps, at: readonly FieldKey[], blobs: Blobs): WalkedStep[] {
+function walkSteps(root: TrajectoryWithSteps, at: readonly FieldKey[], blobs: Blobs): StepWalk[] {
   const ids = idCensusOf(root);
 
   return root.steps.map((given, position) => {
@@ -775,7 +799,7 @@ function walkSteps(root: TrajectoryWithSteps, at: readonly FieldKey[], blobs: Bl
       held,
       rules: [],
       survivors: [],
-      answered: [],
+      admitted: [],
       byText: [],
       mismarked: [],
     };
@@ -793,7 +817,7 @@ function walkSteps(root: TrajectoryWithSteps, at: readonly FieldKey[], blobs: Bl
 // The injected marks the reader would not give back (markGivenBack), by the content index of their parts.
 function mismarkedParts(
   step: Step,
-  left: readonly (readonly [ContentPart, number])[],
+  left: readonly (readonly [ItemPart<Action, MessagePart>, number])[],
   text: string | undefined,
 ): number[] {
   const inputs = inputTexts({ ...step, content: left.map(([part]) => part) });
@@ -803,45 +827,34 @@ function mismarkedParts(
   );
 }
 
-// The survivors with the content position each stands at: they stand in content order, and a part is judged by
-// its position, never by identity (an edit may place one part object twice).
-function survivorPositions(
-  content: readonly ContentPart[],
-  survivors: readonly ContentPart[],
-): (readonly [ContentPart, number])[] {
-  let next = 0;
-
-  return content.flatMap((part, index): (readonly [ContentPart, number])[] => {
-    if (survivors[next] !== part) return [];
-
-    next += 1;
-
-    return [[part, index]];
-  });
-}
-
 /** The marked base parts whose mark the reader derives (derivable), of the standing steps, in step order: the base parts the writer can write as the base. */
-function basePartsOf(entries: readonly WalkedStep[]): ContentPart[] {
+function basePartsOf(entries: readonly StepWalk[]): ContentPart[] {
   return entries.flatMap((entry) => {
     if (entry.whole !== undefined) return [];
 
-    const inputs = inputTexts({ ...entry.step, content: entry.survivors });
+    const parts = entry.survivors.map((survivor) => survivor.part);
+    const inputs = inputTexts({ ...entry.step, content: parts });
 
-    return entry.survivors.filter((part) => marked(part) && derivable(entry.step, part, inputs));
+    return parts.filter((part) => marked(part) && derivable(entry.step, part, inputs));
   });
 }
 
 /** The parts a step keeps under a base text: its survivors less those that would read back as the base part, each part whose mark the reader would not give back (mismarkedParts) as the drop of the mark leaves it. */
 function keptUnder(
-  entry: WalkedStep,
+  entry: StepWalk,
   text: string | undefined,
-): { readonly byText: number[]; readonly mismarked: number[]; readonly kept: ContentPart[] } {
-  const content = entry.step.content ?? [];
+): {
+  readonly byText: number[];
+  readonly mismarked: number[];
+  readonly kept: ItemPart<Action, MessagePart>[];
+} {
   // The plan binds a text to a kept element by its content and its place, never by identity, so a drop may
   // re-pair the parts left: the parts that read back as the base part are taken until none is left, and the
   // marks are judged on what stands then, which is what the writer renders.
   const byText: number[] = [];
-  let left = survivorPositions(content, entry.survivors);
+  let left: (readonly [ItemPart<Action, MessagePart>, number])[] = entry.survivors.map(
+    (survivor) => [survivor.part, survivor.index] as const,
+  );
   for (;;) {
     const more = baseByText(entry.step, left, text);
     if (more.length === 0) break;
@@ -860,7 +873,7 @@ function keptUnder(
 // Whether a step's role and the text left (its parts that would read back as the base part under `text` gone)
 // would read back as the other side's; those parts and the marks the writer cannot write are noted on the step
 // (for admitSteps) when `note` is set, which the decision under the settled text does.
-function goesBySource(entry: WalkedStep, text: string | undefined, note: boolean): boolean {
+function goesBySource(entry: StepWalk, text: string | undefined, note: boolean): boolean {
   const { byText, mismarked, kept } = keptUnder(entry, text);
   if (note) {
     entry.byText = byText;
@@ -876,7 +889,7 @@ function goesBySource(entry: WalkedStep, text: string | undefined, note: boolean
 // other side's under that text); while it goes, the next such step is judged, and with none left the mirror is
 // the text.
 function settleBaseText(
-  walked: WalkedStep[],
+  walked: StepWalk[],
   root: TrajectoryWithSteps,
 ): { readonly text: string | undefined; readonly marked: boolean } {
   let marked = false;
@@ -885,7 +898,9 @@ function settleBaseText(
     const parts = basePartsOf(standing);
     const text = writtenBaseText(root, parts);
     const part = basePartOf(parts);
-    const entry = standing.find((own) => part !== undefined && own.survivors.includes(part));
+    const entry = standing.find(
+      (own) => part !== undefined && own.survivors.some((survivor) => survivor.part === part),
+    );
     if (entry === undefined) return { text, marked };
 
     const next = standing
@@ -901,9 +916,10 @@ function settleBaseText(
 
 // A kept bare item beside content the drops leave (the parts that would read back as the base part among them
 // gone) takes the step's record: the step is read without it, and its own rules run again.
-function dropBareRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolean {
-  const content = entry.step.content ?? [];
-  const kept = entry.survivors.filter((part) => !entry.byText.includes(content.indexOf(part)));
+function dropBareRecord(entry: StepWalk, stepAt: readonly FieldKey[]): boolean {
+  const kept = entry.survivors.flatMap((survivor) =>
+    entry.byText.includes(survivor.index) ? [] : [survivor.part],
+  );
   if (!bareBesideContent(entry.step, kept)) return false;
 
   refuseWhole(entry.held, [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE], BARE_ITEM_PLACE);
@@ -920,12 +936,10 @@ function dropBareRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolean
 // leaves its item unexpressed, and a kept bare item beside content left takes its step's record; then a response
 // goes whole when the next step the drops leave is a response the store could not tell it from. A step gone
 // changes what stands, so the marking runs until no step goes and no record goes, and a step gone stays gone.
-function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
+function markWhole(walked: StepWalk[], root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
   const standing = () => walked.filter((entry) => entry.whole === undefined);
   // Mark the standing steps `reason` names whole; whether any went.
-  const mark = (
-    reason: (entry: WalkedStep, index: number, left: WalkedStep[]) => string | undefined,
-  ) =>
+  const mark = (reason: (entry: StepWalk, index: number, left: StepWalk[]) => string | undefined) =>
     standing().reduce((went, entry, index, left) => {
       const why = reason(entry, index, left);
       if (why === undefined) return went;
@@ -960,13 +974,15 @@ function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly
 }
 
 // The times a standing step's lines carry, judged on the document every other drop leaves (`left`, whose steps
-// are the kept ones in order): the start and the end the drops leave it, against the lines the plan gives it; a
-// checkpoint's one line carries its start, so an end that differs has no line.
+// are the kept ones in order, each read as the rules admitted it): the start and the end the drops leave it,
+// against the lines the plan gives it; a checkpoint's one line carries its start, so an end that differs has no
+// line.
 function checkTimes(
   out: Out,
   left: AtifTrajectory,
   kept: readonly number[],
   at: readonly FieldKey[],
+  blobs: Blobs,
 ): void {
   const steps = rootTrajectory(left).steps;
   for (const [index, position] of kept.entries()) {
@@ -974,7 +990,9 @@ function checkTimes(
     if (step === undefined) continue;
 
     const checkpoint = step.compaction !== undefined && step.source === "system";
-    const ends = checkpoint ? { first: undefined, last: undefined, count: 1 } : lineEnds(step);
+    const ends = checkpoint
+      ? { first: undefined, last: undefined, count: 1 }
+      : lineEnds(admittedStep(step, blobs));
     checkLineTimes(out, step, [...at, "steps", position], ends);
   }
 }
@@ -986,11 +1004,14 @@ function checkStopReasons(
   left: AtifTrajectory,
   kept: readonly number[],
   at: readonly FieldKey[],
+  blobs: Blobs,
 ): void {
   const steps = rootTrajectory(left).steps;
   for (const [index, position] of kept.entries()) {
     const step = steps[index];
-    if (step !== undefined) checkStopReason(out, step, [...at, "steps", position]);
+    if (step !== undefined) {
+      checkStopReason(out, admittedStep(step, blobs), [...at, "steps", position]);
+    }
   }
 }
 
@@ -1020,7 +1041,7 @@ function checkEndError(
 // would read back as the base part by its path (the content whole when every survivor would, as the empty list
 // left would read back as none), with nothing of its own named under a part so refused, and a base mark the
 // writer cannot write by the mark's path, its part standing. Returns the positions of the steps that stay.
-function admitSteps(out: Out, at: readonly FieldKey[], walked: readonly WalkedStep[]): number[] {
+function admitSteps(out: Out, at: readonly FieldKey[], walked: readonly StepWalk[]): number[] {
   const kept: number[] = [];
   for (const entry of walked) {
     const { position, held, rules, survivors, byText, mismarked, whole } = entry;
@@ -1079,13 +1100,15 @@ interface PlannedBody {
   readonly lines: readonly number[];
 }
 
-// The body as the writer would plan it for the document the drops so far leave: its steps beside the kept
-// context lines left, each line's given index kept for the paths the plan names.
+// The body as the writer would plan it for the document the drops so far leave: its steps, each as the rules
+// admitted it (admittedStep), beside the kept context lines left, each line's given index kept for the paths the
+// plan names.
 function plannedBody(
   document: AtifTrajectory,
   out: Out,
   rollout: KeptRollout | undefined,
   id: string,
+  blobs: Blobs,
 ): PlannedBody {
   const left = reduced(document, out);
   const kept = left.extensions.find((record) => isKeptRecord(record, id));
@@ -1101,8 +1124,9 @@ function plannedBody(
         });
 
   const headers = laterHeaderOrdinals(kept?.extension.data as TrajectoryExtension | undefined);
+  const steps = rootTrajectory(left).steps.map((step) => admittedStep(step, blobs));
 
-  return { plan: planLines(rootTrajectory(left).steps, context, headers), lines };
+  return { plan: planLines(steps, context, headers), lines };
 }
 
 // The reader gives a usage line to the response open when it arrives while that response has none, so a kept
@@ -1146,6 +1170,45 @@ function recordWritten(document: AtifTrajectory): (holder: readonly FieldKey[]) 
   };
 }
 
+// The derivations count the steps as the file reads them back, the writer's own projection of each (its lines'
+// times, its stop reason), and the status is the kept end event's first.
+function refuseProjected(
+  out: Out,
+  document: AtifTrajectory,
+  byStep: Plan["byStep"],
+  end: TurnEnd | undefined,
+  now: string,
+  blobs: Blobs,
+): void {
+  const root = rootTrajectory(document);
+  refuseDerived(out, document, (entry) => {
+    if (entry.trajectory_id !== root.trajectory_id) return {};
+
+    const steps = projectedSteps(entry.steps, byStep, now, blobs);
+
+    return {
+      steps,
+      header: compact({
+        status: end?.status,
+        start_time: trajectoryStart(entry.trajectory, steps[0], now),
+      }),
+    };
+  });
+}
+
+// The steps as the file reads them back (`projected`), each read as the rules admitted it, under the planned
+// lines of its position and the write instant.
+function projectedSteps(
+  steps: readonly Step[],
+  byStep: Plan["byStep"],
+  now: string,
+  blobs: Blobs,
+): Step[] {
+  return steps.map(
+    (step, position) => projected(admittedStep(step, blobs), byStep[position] ?? [], now).step,
+  );
+}
+
 /**
  * Every field of the document the rollout has no place for, in document order: the root trajectory's header and
  * agent, its steps with their parts and actions (an image by digest held to `blobs`), the mirror of the base
@@ -1174,7 +1237,8 @@ export function admission(
   const walked = walkSteps(root, at, blobs);
   markWhole(walked, root, at);
   const kept = admitSteps(out, at, walked);
-  checkMirror(out, root, basePartsOf(walked), at);
+  const baseParts = basePartsOf(walked);
+  checkMirror(out, root, baseParts, at);
   for (const [index, entry] of document.trajectories.entries()) {
     if (entry !== root) refuseField(out, ["trajectories", index], ONE_THREAD);
   }
@@ -1192,7 +1256,7 @@ export function admission(
   checkKeptBase(out, rollout, root, walked);
   checkUniqueIds(out, walked, at, kept, rollout);
   // The plan reads the document less every drop so far, a record refused for the id it carries included.
-  const body = plannedBody(document, out, rollout, root.trajectory_id);
+  const body = plannedBody(document, out, rollout, root.trajectory_id, blobs);
   // The thread's start is judged before the times, on the first surviving step as the writer lays it (its first
   // line's time), so the times judged against a refused start stand.
   const [position] = kept;
@@ -1206,7 +1270,7 @@ export function admission(
       : { position, candidates: startCandidates(first, body.plan.byStep[0] ?? [], now) },
   );
   const modelLine = writesTurnContext(body.plan);
-  checkAgentModel(out, root.trajectory.agent, [...at, "agent"], modelLine);
+  checkAgentModel(out, root.trajectory.agent, [...at, "agent"], modelLine || kept.length === 0);
   checkKeptProvider(out, rollout, root, at);
   if (rollout !== undefined) checkUsageLines(out, rollout, body);
   checkUsageBeforeTurn(out, rollout, body);
@@ -1215,39 +1279,30 @@ export function admission(
   refuseUnwrittenNamespace(out, document, recordWritten(document));
   // A step's times and stop reason are judged last, on the step the other drops leave it.
   const settled = reduced(document, out);
-  checkTimes(out, settled, kept, at);
-  checkStopReasons(out, settled, kept, at);
+  checkTimes(out, settled, kept, at, blobs);
+  checkStopReasons(out, settled, kept, at, blobs);
   // The run's end is the last turn's kept end event's, as the written file orders the lines the drops leave;
   // the file derives it otherwise.
-  const settledBody = plannedBody(document, out, rollout, root.trajectory_id);
+  const settledBody = plannedBody(document, out, rollout, root.trajectory_id, blobs);
   const end = turnEndOf(plannedContextOf(settledBody));
   checkEndError(out, root, at, end);
-  // The derivations count the steps as the file reads them back, the writer's own projection of each (its lines'
-  // times, its stop reason), and the status is the kept end event's first.
-  const { byStep } = settledBody.plan;
-  const projectedSteps = (steps: readonly Step[]): Step[] =>
-    steps.map((step, position) => projected(step, byStep[position] ?? [], now).step);
-  refuseDerived(out, document, (entry) => {
-    if (entry.trajectory_id !== root.trajectory_id) return {};
-
-    const steps = projectedSteps(entry.steps);
-
-    return {
-      steps,
-      header: compact({
-        status: end?.status,
-        start_time: trajectoryStart(entry.trajectory, steps[0], now),
-      }),
-    };
-  });
+  refuseProjected(out, document, settledBody.plan.byStep, end, now, blobs);
   const left = withoutFields(
     document,
     out.map((field) => field.path),
   );
 
   const names = rollout === undefined ? [] : [...rollout.ancestors, rollout.leaf];
+  const steps = out.length === 0 ? walked.map((entry) => admittedOf(entry)) : [];
+  const baseText = writtenBaseText(root, baseParts);
 
-  return { fields: out, model: modelLine ? requiredModel(left) : undefined, names };
+  return {
+    fields: out,
+    model: modelLine ? requiredModel(left) : undefined,
+    names,
+    steps,
+    baseText,
+  };
 }
 
 /** The fields of one pass alone, the walk as the shared helper and the tests run it. */

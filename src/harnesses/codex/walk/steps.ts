@@ -8,9 +8,12 @@ import type {
   Action,
   ContentPart,
   MediaPart,
+  OutputContentPart,
+  ReasoningPart,
   Step,
   StepMetrics,
   StepSource,
+  TextPart,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
@@ -44,15 +47,27 @@ import {
   unrecorded,
   withoutRecordKey,
 } from "../session/assignments.ts";
-import { inputTexts, isCallKind, messageRole, planItems, slotTime } from "../store/plan.ts";
+import {
+  type AdmittedAction,
+  type AdmittedCarriage,
+  type AdmittedImage,
+  type AdmittedMessagePart,
+  type AdmittedStep,
+  type ItemPart,
+  inputTexts,
+  isCallKind,
+  type MessagePart,
+  messageRole,
+  planItems,
+  type Retained,
+  slotTime,
+} from "../store/plan.ts";
 import { actionFault, type RecordKind, recordFault } from "../store/record-schema.ts";
 import {
-  type ActionKind,
   actionKeysOf,
   actionRuleOf,
   exitedNonZero,
   extensionOf,
-  type ImageCarriage,
   idWrittenFromAction,
   imageCarriage,
   isSpelled,
@@ -124,13 +139,14 @@ import {
   SEARCH_OUTPUT_UNPAIRED,
   START_ON_LINE,
   STOP_ON_RESPONSE,
+  type StepWalk,
   SURPLUS_METADATA,
+  type Survivor,
   TYPED_URI_IMAGE,
   UNSPELLED,
   URI_IMAGE,
   USAGE_ON_TURN,
   USAGE_RECORD_UNWRITTEN,
-  type WalkedStep,
   WEB_SEARCH_ACTION,
   WEB_SEARCH_OUTPUT,
   ZERO_COUNT,
@@ -332,45 +348,47 @@ function outputPairs(call: JsonObject, output: JsonObject): boolean {
   return answer !== undefined && answer.kind === key.kind && answer.id === key.id;
 }
 
-// The bytes an image carried this way reads back with: its blob's, a base64 data URL's own, none by another URL.
-function carriedBytes(carriage: ImageCarriage, blobs: Blobs): Uint8Array | undefined {
-  if (carriage.by === "blob") return blobs.get(carriage.digest);
-
-  return carriage.by === "data" ? carriage.bytes : undefined;
-}
-
-// An image is carried as the writer carries it (`imageCarriage`): by its blob, whose bytes the document must
-// hold and whose size the reader gives back, under a media type the data URL gives back as given, with no URL
-// beside the digest; by a data URL, whose own media type the reader gives back with the size of its bytes when it
-// is base64 and no size otherwise, so a type that differs refuses the part (ATIF requires the type) and a size
-// that differs is refused by path; by any other URL alone, read back as image/*, so a typed one refuses the part
-// and a size has no place. A source JSON would spell otherwise refuses the part, which cannot stand without it.
-function imageWhole(
-  part: MediaPart,
-  carriage: ImageCarriage,
-  bytes: Uint8Array | undefined,
-): string | undefined {
+// An image as the writer carries it (`imageCarriage`), admitted: by its blob, whose bytes the document must hold
+// and whose size the reader gives back, under a media type the data URL gives back as given, with no URL beside
+// the digest; by a data URL, whose own media type the reader gives back with the size of its bytes when it is
+// base64 and no size otherwise, so a type that differs refuses the part (ATIF requires the type) and a size that
+// differs is refused by path; by any other URL alone, read back as image/*, so a typed one refuses the part and a
+// size has no place. A source JSON would spell otherwise refuses the part, which cannot stand without it. The
+// carriage, or why the part goes whole.
+function admittedCarriage(part: MediaPart, blobs: Blobs): AdmittedCarriage | string {
   const { media_type, digest, uri } = part.source;
   if (![media_type, digest, uri].every(isSpelled)) return `the source ${UNSPELLED}`;
+
+  const carriage = imageCarriage(part.source);
   if (carriage.by !== "blob") {
-    if (media_type === carriage.media) return undefined;
+    if (media_type === carriage.media) return carriage;
 
     return carriage.by === "data" ? DATA_IMAGE_TYPE : TYPED_URI_IMAGE;
   }
   // The blob goes into a data URL under the type as given, read back by the one decoder.
   if (!mediaTypeCarried(media_type)) return MEDIA_TYPE_FORM;
 
-  return bytes === undefined ? NO_BLOB : undefined;
+  const bytes = blobs.get(carriage.digest);
+
+  return bytes === undefined ? NO_BLOB : { ...carriage, bytes };
 }
 
-function checkImage(out: Out, part: MediaPart, at: readonly FieldKey[], read: Read): boolean {
+// The bytes an admitted image reads back with: its blob's, a base64 data URL's own, none by another URL.
+function carriedBytes(carriage: AdmittedCarriage): Uint8Array | undefined {
+  return carriage.by === "url" ? undefined : carriage.bytes;
+}
+
+function checkImage(
+  out: Out,
+  part: MediaPart,
+  at: readonly FieldKey[],
+  read: Read,
+): AdmittedImage | undefined {
   const { size_bytes, uri } = part.source;
-  const carriage = imageCarriage(part.source);
-  const bytes = carriedBytes(carriage, read.blobs);
-  const whole = imageWhole(part, carriage, bytes);
-  if (whole !== undefined) {
-    refuseField(out, at, whole);
-    return false;
+  const carriage = admittedCarriage(part, read.blobs);
+  if (typeof carriage === "string") {
+    refuseField(out, at, carriage);
+    return undefined;
   }
 
   refuseStripped(out, part, read.faults, at);
@@ -379,8 +397,10 @@ function checkImage(out: Out, part: MediaPart, at: readonly FieldKey[], read: Re
   refuseNamespaces(out, part, at);
   const source = [...at, "source"];
   if (carriage.by === "blob" && uri !== undefined) refuseField(out, [...source, "uri"], BLOB_IMAGE);
-  if (size_bytes === undefined) return true;
+  const admitted: AdmittedImage = { ...part, type: "image", carriage };
+  if (size_bytes === undefined) return admitted;
 
+  const bytes = carriedBytes(carriage);
   if (bytes === undefined) refuseField(out, [...source, "size_bytes"], URI_IMAGE);
   else if (size_bytes !== bytes.byteLength) {
     refuseField(
@@ -390,25 +410,25 @@ function checkImage(out: Out, part: MediaPart, at: readonly FieldKey[], read: Re
     );
   }
 
-  return true;
+  return admitted;
 }
 
 // A reasoning item spells its text by its lists, so a part naming none, or a text JSON would spell otherwise,
 // goes whole; its signature goes by path when JSON would spell it otherwise.
 function checkReasoning(
   out: Out,
-  part: ContentPart & { type: "reasoning" },
+  part: ReasoningPart,
   at: readonly FieldKey[],
   read: Read,
-): boolean {
+): ReasoningPart | undefined {
   const { text, signature, summarized } = part.reasoning;
   if (text === undefined) {
     refuseField(out, at, EMPTY_REASONING);
-    return false;
+    return undefined;
   }
   if (!isSpelled(text)) {
     refuseField(out, at, `the text ${UNSPELLED}`);
-    return false;
+    return undefined;
   }
 
   refuseStripped(out, part, read.faults, at);
@@ -419,49 +439,84 @@ function checkReasoning(
   if (!isSpelled(signature))
     refuseField(out, [...at, "reasoning", "signature"], `the signature ${UNSPELLED}`);
 
-  return true;
+  return part;
 }
 
-// A text or an image is a message part anywhere; a reasoning part or an action marker is an item of a response;
-// a data part, and any other media, has no item. A text JSON would spell otherwise takes its part. The reason a
-// part goes whole by its kind and place, or nothing when it may stand.
-function partWhole(part: ContentPart, step: Step, inOutput: boolean): string | undefined {
-  if (part.type === "image") return undefined;
-  if (part.type === "text") return isSpelled(part.text) ? undefined : `the text ${UNSPELLED}`;
-  if (inOutput) return NO_OUTPUT_FORM;
-  if (part.type === "reasoning") return step.source === "agent" ? undefined : RESPONSE_REASONING;
-  if (part.type === "action") {
-    const named = (step.actions ?? []).some((action) => action.action_id === part.action_id);
-
-    return named ? undefined : NO_ACTION;
+// A text JSON would spell otherwise takes its part; one that stands is held to its record, its keys, and its
+// namespaces.
+function checkText(
+  out: Out,
+  part: TextPart,
+  at: readonly FieldKey[],
+  read: Read,
+): TextPart | undefined {
+  if (!isSpelled(part.text)) {
+    refuseField(out, at, `the text ${UNSPELLED}`);
+    return undefined;
   }
 
-  return `a ${part.type} part ${NO_ITEM}`;
+  refuseStripped(out, part, read.faults, at);
+  refuseKeys(out, part, KEPT.text, at, NO_FIELD);
+  refuseNamespaces(out, part, at);
+
+  return part;
 }
 
-// A part goes whole by its kind and place, by its image's carriage, or by its reasoning's lists, with nothing
-// under it named; one that stands is held to its record, its keys, and its namespaces. Whether the part
-// survives: false when it is refused whole, so a rule on what is left can tell.
+// The adapter admits text and images alone in a tool output (the pinned format takes more, each refused by path,
+// gaps/codex.md): a part of either kind is held to its own rules, any other goes whole. The part as admitted,
+// none when it is refused whole, so a rule on what is left can tell.
+function checkOutputPart(
+  out: Out,
+  part: OutputContentPart,
+  read: Read,
+  at: readonly FieldKey[],
+): AdmittedMessagePart | undefined {
+  if (part.type === "text") return checkText(out, part, at, read);
+  if (part.type === "image") return checkImage(out, part, at, read);
+
+  refuseField(out, at, NO_OUTPUT_FORM);
+
+  return undefined;
+}
+
+// A text or an image is a message part; a reasoning part is an item of a response alone; a marker is its call's,
+// one of the calls the rules admitted (`admitted`); a data part, and any other media, has no item. A part goes
+// whole by its kind and place, by its image's carriage, or by its reasoning's lists, with nothing under it named;
+// one that stands is held to its record, its keys, and its namespaces. The part as admitted, with its carriage
+// or its action, none when it is refused whole, so a rule on what is left can tell.
 function checkPart(
   out: Out,
   part: ContentPart,
   read: Read,
   at: readonly FieldKey[],
-  inOutput: boolean,
-): boolean {
-  const whole = partWhole(part, read.step, inOutput);
-  if (whole !== undefined) {
-    refuseField(out, at, whole);
-    return false;
-  }
+  admitted: readonly AdmittedAction[],
+): ItemPart | undefined {
+  if (part.type === "text") return checkText(out, part, at, read);
   if (part.type === "image") return checkImage(out, part, at, read);
-  if (part.type === "reasoning") return checkReasoning(out, part, at, read);
+  if (part.type === "reasoning") {
+    if (read.step.source === "agent") return checkReasoning(out, part, at, read);
 
-  refuseStripped(out, part, read.faults, at);
-  refuseKeys(out, part, part.type === "text" ? KEPT.text : KEPT.marker, at, NO_FIELD);
-  refuseNamespaces(out, part, at);
+    refuseField(out, at, RESPONSE_REASONING);
 
-  return true;
+    return undefined;
+  }
+  if (part.type === "action") {
+    const action = admitted.find((own) => own.action_id === part.action_id);
+    if (action === undefined) {
+      refuseField(out, at, NO_ACTION);
+      return undefined;
+    }
+
+    refuseStripped(out, part, read.faults, at);
+    refuseKeys(out, part, KEPT.marker, at, NO_FIELD);
+    refuseNamespaces(out, part, at);
+
+    return { ...part, action };
+  }
+
+  refuseField(out, at, `a ${part.type} part ${NO_ITEM}`);
+
+  return undefined;
 }
 
 /** A standing step's assignments (assignmentsOf), with the content index of each part judged. */
@@ -472,7 +527,9 @@ interface StepAssignments {
 
 // The calls the retained-call rules alone take whole: gone with them judged, standing without.
 function retainedRuleCalls(read: Read): Set<number> {
-  return new Set(callFates(read).keys()).difference(callFates(read, false));
+  return new Set(callFates(read).gone.keys()).difference(
+    new Set(callFates(read, false).gone.keys()),
+  );
 }
 
 // The assignments of a standing step: judged on the parts the drops leave (survivors less byText, the mismarked as
@@ -481,7 +538,7 @@ function retainedRuleCalls(read: Read): Set<number> {
 // those rules, since a shifted call renders as a fresh function_call that carries its arguments whole), and is
 // gone otherwise.
 function stepAssignments(
-  entry: WalkedStep,
+  entry: StepWalk,
   stepAt: readonly FieldKey[],
   unsettled: ReadonlySet<number>,
 ): StepAssignments {
@@ -492,22 +549,24 @@ function stepAssignments(
   const byRules = (j: number) =>
     gone.has(fieldPath(...stepAt, "actions")) || gone.has(fieldPath(...stepAt, "actions", j));
   const standing = actions.flatMap((_action, j) => (unsettled.has(j) || !byRules(j) ? [j] : []));
-  const callOf = (part: ContentPart) =>
-    part.type === "action"
-      ? actions.findIndex((action) => action.action_id === part.action_id)
-      : -1;
-  // Judged by position, never by identity (an edit may place one part object twice): the survivors stand in
-  // content order, each taken at the position it stands at, a copy per position so the plan tells them apart.
-  let next = 0;
-  const judged = content.flatMap((part, index): [ContentPart, number][] => {
-    if (survivors[next] !== part) {
-      return unsettled.has(callOf(part)) ? [[{ ...part }, index]] : [];
-    }
+  const survivorAt = new Map(survivors.map((survivor) => [survivor.index, survivor.part]));
+  // Judged by position, never by identity (an edit may place one part object twice): each part taken at the
+  // position it stands at, a copy per position so the plan tells them apart.
+  const judged = content.flatMap((part, index): [ItemPart<Action, MessagePart>, number][] => {
+    const survivor = survivorAt.get(index);
+    if (survivor === undefined) {
+      if (part.type !== "action") return [];
 
-    next += 1;
+      const call = actions.findIndex((action) => action.action_id === part.action_id);
+      const action = actions[call];
+
+      return action !== undefined && unsettled.has(call) ? [[{ ...part, action }, index]] : [];
+    }
     if (byText.includes(index)) return [];
 
-    return [[mismarked.includes(index) ? withoutRecordKey(part, "injected") : { ...part }, index]];
+    return [
+      [mismarked.includes(index) ? withoutRecordKey(survivor, "injected") : { ...survivor }, index],
+    ];
   });
 
   return {
@@ -527,7 +586,7 @@ function stepAssignments(
 // shift it; a later one cannot), so it shifts and renders anew or is gone; with every one settled, the calls past
 // their items shift. The marking runs until no reading shifts a call, so the admission finds none. Whether any
 // record went.
-export function dropShiftedRecords(entry: WalkedStep, stepAt: readonly FieldKey[]): boolean {
+export function dropShiftedRecords(entry: StepWalk, stepAt: readonly FieldKey[]): boolean {
   const retained =
     entry.step.source === "agent"
       ? [...retainedRuleCalls(entry.read)].toSorted((a, b) => a - b)
@@ -561,7 +620,7 @@ export function dropShiftedRecords(entry: WalkedStep, stepAt: readonly FieldKey[
 // The paths the assignments name on a standing step once the marking settled them (no call's record shifts any
 // more): each misplaced index, and each kept item no slot expresses by its path, the record whole when none is.
 export function admitAssignments(
-  entry: WalkedStep,
+  entry: StepWalk,
   stepAt: readonly FieldKey[],
 ): { readonly fields: Out; readonly whole: FieldKey[][] } {
   const { own, indexOf } = stepAssignments(entry, stepAt, new Set());
@@ -591,46 +650,36 @@ export function admitAssignments(
 
 // The reader derives `errored` from a one-text output's exit line and from nothing else; the output it reads is
 // the one that survives the drop of the parts a tool output has no form for.
-function erroredByOutput(parts: readonly ContentPart[]): boolean {
+function erroredByOutput(parts: readonly AdmittedMessagePart[]): boolean {
   const [only] = parts;
 
   return parts.length === 1 && only?.type === "text" && exitedNonZero(only.text);
 }
 
-// The kept call item an action renders from, when it names one.
-function retainedItem(action: Action, step: Step): KeptItem | undefined {
+/** The kept call item an action's record names, read for the rules: the retained record as the builder takes it, or why the call goes whole instead (a custom item whose call carries no one input string). */
+type RetainedReading = Retained | { readonly refused: string };
+
+// The kept call item an action renders from, when its record names one, by the item's kind; a custom item's
+// call carries one input string JSON spells as given, else the call goes whole (NO_CUSTOM_INPUT), since the item
+// has nothing of it to carry and the writer would put an empty input in its place. A record naming no call item
+// was stripped (heldStep, CALL_INDEX), so such an action renders afresh.
+function retainedOf(action: Action, step: Step): RetainedReading | undefined {
   const index = extensionOf<ActionExtension>(action)?.item;
+  if (index === undefined) return undefined;
 
-  return index === undefined ? undefined : keptItemsOf(step)[index];
-}
+  const kept = keptItemsOf(step)[index];
+  if (kept === undefined) return undefined;
 
-// The kind of the kept call item an action renders from, when it names one.
-function retainedKind(action: Action, step: Step): unknown {
-  return retainedItem(action, step)?.item.type;
-}
+  const { type } = kept.item;
+  if (type === "web_search_call") return { kind: type, index, kept };
+  if (type === "function_call" || type === "local_shell_call") return { kind: type, index, kept };
+  if (type !== "custom_tool_call") return undefined;
 
-// Whether the action is a call retained from a custom_tool_call item, which carries its input text and nothing
-// else as its arguments.
-function retainedCustom(action: Action, step: Step): boolean {
-  return retainedKind(action, step) === "custom_tool_call";
-}
-
-// The kind of a retained call whose arguments are an action object Codex reads by its own definition
-// (actionFault), none for another kind.
-function actionKindOf(action: Action, step: Step): ActionKind | undefined {
-  const kind = retainedKind(action, step);
-
-  return kind === "local_shell_call" || kind === "web_search_call" ? kind : undefined;
-}
-
-// A retained custom call whose input is no string goes whole, with its marker: the item has nothing of it to
-// carry, and the writer would put an empty input in its place. A retained custom call's input is one string
-// JSON spells as given; a call with none, or one JSON would spell otherwise, goes whole on the pass that would
-// have dropped the leaf.
-function customInputGone(action: Action, step: Step): boolean {
   const input = action.arguments?.input;
 
-  return retainedCustom(action, step) && (typeof input !== "string" || !isSpelled(input));
+  return typeof input === "string" && isSpelled(input)
+    ? { kind: type, index, kept, input }
+    : { refused: NO_CUSTOM_INPUT };
 }
 
 // Whether a retained call's written item id (one the reader named the action by the item's own id) is another
@@ -656,38 +705,45 @@ export function holderKey(position: number, index: number): string {
 // an item id another holder of the document carries (the id is written from the action; the holder is keyed by
 // the step's position, `read.position`), or a local shell call whose arguments are no exec action Codex reads
 // (the item cannot stand without one).
-function kindCallGone(action: Action, read: Read): string | undefined {
-  const { step, ids } = read;
-  const kind = actionKindOf(action, step);
-  const kept = retainedItem(action, step);
-  const index = extensionOf<ActionExtension>(action)?.item;
-  if (kind === undefined || kept === undefined || index === undefined) return undefined;
-  if (action.name !== actionRuleOf(kind)?.actionName) return FIXED_CALL_NAME;
-  if (writtenIdTaken(action, kept, holderKey(read.position, index), ids)) return DUPLICATE_ITEM_ID;
-  if (kind !== "local_shell_call") return undefined;
+function kindCallGone(
+  action: Action,
+  retained: Retained | undefined,
+  read: Read,
+): string | undefined {
+  if (retained?.kind !== "local_shell_call" && retained?.kind !== "web_search_call") {
+    return undefined;
+  }
+  if (action.name !== actionRuleOf(retained.kind)?.actionName) return FIXED_CALL_NAME;
+  if (writtenIdTaken(action, retained.kept, holderKey(read.position, retained.index), read.ids)) {
+    return DUPLICATE_ITEM_ID;
+  }
+  if (retained.kind !== "local_shell_call") return undefined;
 
-  const fault = actionFault(kind, action.arguments);
+  const fault = actionFault(retained.kind, action.arguments);
 
   return fault === undefined ? undefined : `${NO_EXEC_ACTION} (${fault})`;
 }
 
 // Why a retained call's output has no line of its own kind: a web search pairs with nothing, and a local shell
 // call Codex wrote with a null call_id pairs with none (NO_CALL_ID_OUTPUT); nothing for a call that writes one.
-function outputUnwritable(action: Action, step: Step): string | undefined {
-  const kept = retainedItem(action, step)?.item;
-  if (kept === undefined || pairKeyOf(kept) !== undefined) return undefined;
+function outputUnwritable(retained: Retained | undefined): string | undefined {
+  if (retained === undefined || pairKeyOf(retained.kept.item) !== undefined) return undefined;
 
-  return kindOf(kept.type)?.pairs === undefined ? WEB_SEARCH_OUTPUT : NO_CALL_ID_OUTPUT;
+  return kindOf(retained.kind)?.pairs === undefined ? WEB_SEARCH_OUTPUT : NO_CALL_ID_OUTPUT;
 }
 
 // The argument keys a retained call of a kind carries, which alone the reader reads back: a custom call its input,
 // a local shell call and a web search the keys their action declares (actionKeysOf).
-function declaredArgumentKeys(action: Action, step: Step): readonly string[] | undefined {
-  if (retainedCustom(action, step)) return ["input"];
+function declaredArgumentKeys(
+  action: Action,
+  retained: Retained | undefined,
+): readonly string[] | undefined {
+  if (retained?.kind === "custom_tool_call") return ["input"];
+  if (retained?.kind !== "local_shell_call" && retained?.kind !== "web_search_call") {
+    return undefined;
+  }
 
-  const kind = actionKindOf(action, step);
-
-  return kind === undefined ? undefined : actionKeysOf(kind, action.arguments ?? {});
+  return actionKeysOf(retained.kind, action.arguments ?? {});
 }
 
 // The arguments a kept call kind can carry: the keys it declares, each other key going by its path; a web
@@ -695,24 +751,23 @@ function declaredArgumentKeys(action: Action, step: Step): readonly string[] | u
 function checkKindArguments(
   out: Out,
   action: Action,
-  step: Step,
+  retained: Retained | undefined,
   at: readonly FieldKey[],
 ): boolean {
-  const declared = declaredArgumentKeys(action, step);
+  const declared = declaredArgumentKeys(action, retained);
   if (declared === undefined) return false;
 
-  const reason = retainedCustom(action, step) ? CUSTOM_INPUT : ACTION_KEYS_ONLY;
+  const reason = retained?.kind === "custom_tool_call" ? CUSTOM_INPUT : ACTION_KEYS_ONLY;
   for (const key of Object.keys(action.arguments ?? {})) {
     if (!declared.includes(key)) refuseField(out, [...at, "arguments", key], reason);
   }
-  const kind = actionKindOf(action, step);
   const fault =
-    kind === "web_search_call" && action.arguments !== undefined
-      ? actionFault(kind, action.arguments)
+    retained?.kind === "web_search_call" && action.arguments !== undefined
+      ? actionFault(retained.kind, action.arguments)
       : undefined;
   if (fault !== undefined)
     refuseField(out, [...at, "arguments"], `${WEB_SEARCH_ACTION} (${fault})`);
-  const unwritable = outputUnwritable(action, step);
+  const unwritable = outputUnwritable(retained);
   if (unwritable !== undefined && action.output !== undefined) {
     refuseField(out, [...at, "output"], unwritable);
   }
@@ -720,17 +775,60 @@ function checkKindArguments(
   return fault !== undefined;
 }
 
+// The action as the builder takes it: the kept call item it renders from, and its output as the parts that
+// stand (none where no output line is written).
+function admittedAction(
+  action: Action,
+  retained: Retained | undefined,
+  output: readonly AdmittedMessagePart[] | undefined,
+): AdmittedAction {
+  const { output: _given, ...rest } = action;
+  const answered = output === undefined ? rest : { ...rest, output };
+  if (retained === undefined) return answered;
+  if (retained.kind === "web_search_call") return { ...rest, retained };
+  if (retained.kind === "custom_tool_call") return { ...answered, retained };
+
+  return { ...answered, retained };
+}
+
+// The output that answers the call (an output line is written), as the drops leave it and the reader will read
+// it: none where the kind cannot write one (checkKindArguments), so its parts are not judged, and none where no
+// part of it survives; an output given as an empty list is an answer, an output item with no parts, read back as
+// the empty list.
+function answeredOutput(
+  out: Out,
+  action: Action,
+  retained: Retained | undefined,
+  read: Read,
+  at: readonly FieldKey[],
+): AdmittedMessagePart[] | undefined {
+  if (outputUnwritable(retained) !== undefined || action.output === undefined) return undefined;
+
+  const left: AdmittedMessagePart[] = [];
+  for (const [index, part] of action.output.entries()) {
+    const admitted = checkOutputPart(out, part, read, [...at, "output", index]);
+    if (admitted !== undefined) left.push(admitted);
+  }
+
+  return action.output.length === 0 || left.length > 0 ? left : undefined;
+}
+
 // The output and the errored flag are judged on the output parts the drops leave, the output the reader will
 // read: an output none of whose parts survive is none (the empty list left goes whole with them), so an end has
 // no line to carry it and a retained output item no line to ride on; a false flag reads back as none, a true one
-// the output does not say has no mark; an empty arguments object is the call item's text for none. Whether the
-// call writes an output line.
-function checkAction(out: Out, action: Action, read: Read, at: readonly FieldKey[]): boolean {
+// the output does not say has no mark; an empty arguments object is the call item's text for none.
+function checkAction(
+  out: Out,
+  action: Action,
+  retained: Retained | undefined,
+  read: Read,
+  at: readonly FieldKey[],
+): AdmittedAction {
   refuseKeys(out, action, KEPT.action, at, NO_FIELD);
   refuseNamespaces(out, action, at);
   refuseStripped(out, action, read.faults, at);
   // The arguments go once: an empty object the kind check named as no action of the kind's is not named again.
-  const argumentsGone = checkKindArguments(out, action, read.step, at);
+  const argumentsGone = checkKindArguments(out, action, retained, at);
   if (
     !argumentsGone &&
     action.arguments !== undefined &&
@@ -738,31 +836,21 @@ function checkAction(out: Out, action: Action, read: Read, at: readonly FieldKey
   ) {
     refuseField(out, [...at, "arguments"], EMPTY_ARGUMENTS);
   }
-  // An output the kind cannot write goes whole (checkKindArguments), so its parts are not judged and nothing
-  // answers the call.
-  const outputStands = outputUnwritable(action, read.step) === undefined;
-  const left = outputStands
-    ? (action.output ?? []).filter((part, index) =>
-        checkPart(out, part, read, [...at, "output", index], true),
-      )
-    : [];
-  // An output given as an empty list is an answer: an output item with no parts, read back as the empty list.
-  const answered =
-    outputStands && action.output !== undefined && (action.output.length === 0 || left.length > 0);
-  if (!answered && action.end_time !== undefined) {
+  const output = answeredOutput(out, action, retained, read, at);
+  if (output === undefined && action.end_time !== undefined) {
     refuseField(out, [...at, "end_time"], END_WITHOUT_OUTPUT);
   }
-  if (!answered && extensionOf<ActionExtension>(action)?.output !== undefined) {
+  if (output === undefined && extensionOf<ActionExtension>(action)?.output !== undefined) {
     const record = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, "output"];
     refuseField(out, record, OUTPUT_RECORD_UNWRITTEN);
   }
-  const failed = erroredByOutput(left);
+  const failed = erroredByOutput(output ?? []);
   if (action.errored === true && !failed) refuseField(out, [...at, "errored"], NO_FAILURE_MARK);
   if (action.errored === false) {
     refuseField(out, [...at, "errored"], failed ? FAILED_BY_OUTPUT : FALSE_FLAG);
   }
 
-  return answered;
+  return admittedAction(action, retained, output);
 }
 
 // The kept reasoning item a reasoning part renders from, when it names one.
@@ -784,7 +872,7 @@ interface LineEnds {
 // The lines a step writes, as the plan has them: its items, the usage record when the metrics survive, then an
 // output per surviving call whose output survives. A call item carries its action's start and an output its
 // action's end; every other line takes the step's time at its place.
-export function lineEnds(reduced: Step): LineEnds {
+export function lineEnds(reduced: AdmittedStep): LineEnds {
   const plan = planItems(reduced);
   const times = [
     ...plan.items.map(slotTime),
@@ -852,7 +940,7 @@ function checkTurnStep(out: Out, step: Step, at: readonly FieldKey[]): void {
  * plan's last slot moves with them): refused where that item carries no status (a reasoning item), where no item
  * status spells the word, and where the spelling would read back as another word (harness/end-state.ts).
  */
-export function checkStopReason(out: Out, step: Step, at: readonly FieldKey[]): void {
+export function checkStopReason(out: Out, step: AdmittedStep, at: readonly FieldKey[]): void {
   if (step.source !== "agent" || step.stop_reason === undefined) return;
 
   const last = planItems(step).items.at(-1);
@@ -927,19 +1015,29 @@ function checkResponse(out: Out, step: Step, at: readonly FieldKey[]): void {
   }
 }
 
-/** How a response's calls fare: the calls that go whole by index, with why. */
-type CallFates = ReadonlyMap<number, string>;
+/** How a response's calls fare under the rules: the calls that go whole by index, with why, and for each that stands the kept call item it renders from, none for a fresh one. */
+interface CallFates {
+  readonly gone: ReadonlyMap<number, string>;
+  readonly retained: ReadonlyMap<number, Retained | undefined>;
+}
+
+/** One call's verdict: gone for the reason, or standing with the kept call item it renders from. */
+type Verdict =
+  | { readonly gone: string; readonly retained?: undefined }
+  | { readonly gone?: undefined; readonly retained: Retained | undefined };
 
 // A call goes whole, with its markers, when a retained-call rule takes it (a retained custom call with no string
-// input, a retained local shell or web search call under another name, a taken id or no exec action: kindCallGone;
-// `retainedRules` turns these off for the shift's reading), when its id or name JSON would spell otherwise (the
-// call item cannot stand without them), or when it sits out of the order the reader gives the calls back in: the
-// markers' calls in content order, then the calls no part names, which the plan lays after the content
-// (markedContent); a marker naming no call, or a second for one, is checkParts's own.
+// input: retainedOf; a retained local shell or web search call under another name, a taken id or no exec action:
+// kindCallGone; `retainedRules` turns these off for the shift's reading, under which such a call stands and
+// renders afresh, as a shifted call does), when its id or name JSON would spell otherwise (the call item cannot
+// stand without them), or when it sits out of the order the reader gives the calls back in: the markers' calls in
+// content order, then the calls no part names, which the plan lays after the content (markedContent); a marker
+// naming no call, or a second for one, is checkParts's own.
 function callFates(read: Read, retainedRules = true): CallFates {
   const { step } = read;
   const actions = step.actions ?? [];
-  const calls = new Map<number, string>();
+  const gone = new Map<number, string>();
+  const retained = new Map<number, Retained | undefined>();
   const seen = new Set<number>();
   // The first marker of each call, in content order, with the call's index among the actions.
   const named = (step.content ?? []).flatMap((part) => {
@@ -954,23 +1052,32 @@ function callFates(read: Read, retainedRules = true): CallFates {
     return [call];
   });
   const unmarked = actions.flatMap((_action, call) => (seen.has(call) ? [] : [call]));
-  const whole = (action: Action): string | undefined => {
-    if (![action.action_id, action.name].every(isSpelled)) return `the id or name ${UNSPELLED}`;
-    if (retainedRules && customInputGone(action, step)) return NO_CUSTOM_INPUT;
-    const byKind = retainedRules ? kindCallGone(action, read) : undefined;
-    if (byKind !== undefined) return byKind;
+  const judge = (action: Action): Verdict => {
+    if (![action.action_id, action.name].every(isSpelled)) {
+      return { gone: `the id or name ${UNSPELLED}` };
+    }
 
-    return undefined;
+    const reading = retainedOf(action, step);
+    if (reading !== undefined && "refused" in reading) {
+      return retainedRules ? { gone: reading.refused } : { retained: undefined };
+    }
+
+    const byKind = retainedRules ? kindCallGone(action, reading, read) : undefined;
+
+    return byKind === undefined ? { retained: reading } : { gone: byKind };
   };
   let last = -1;
   for (const call of [...named, ...unmarked]) {
-    const reason = whole(actions[call] as Action);
-    if (reason !== undefined) calls.set(call, reason);
-    else if (call < last) calls.set(call, MARKER_ORDER);
-    else last = call;
+    const verdict = judge(actions[call] as Action);
+    if (verdict.gone !== undefined) gone.set(call, verdict.gone);
+    else if (call < last) gone.set(call, MARKER_ORDER);
+    else {
+      last = call;
+      retained.set(call, verdict.retained);
+    }
   }
 
-  return calls;
+  return { gone, retained };
 }
 
 // The reason a marker goes with its call: the call's own, said of the marker.
@@ -991,13 +1098,13 @@ interface PartsSeen {
 function partGone(
   step: Step,
   part: ContentPart,
-  fates: CallFates,
+  gone: ReadonlyMap<number, string>,
   seen: PartsSeen,
 ): string | undefined {
   if (part.type === "action") {
     const call = seen.actions.findIndex((action) => action.action_id === part.action_id);
-    const gone = fates.get(call);
-    if (gone !== undefined) return markerReason(gone);
+    const fate = gone.get(call);
+    if (fate !== undefined) return markerReason(fate);
 
     return seen.named.has(part.action_id) ? REPEATED_MARKER : undefined;
   }
@@ -1007,82 +1114,98 @@ function partGone(
 }
 
 // A step's parts: a person's markers go with the step's calls (checkTurnStep names them), and each other part goes
-// by partGone or is held to its own rules. Returns the parts that survive.
+// by partGone or is held to its own rules, a marker with the admitted call it names. Returns the parts that
+// survive, each at its content index.
 function checkParts(
   out: Out,
   read: Read,
   at: readonly FieldKey[],
-  fates: CallFates,
+  gone: ReadonlyMap<number, string>,
   callsGo: boolean,
-): ContentPart[] {
+  admitted: readonly AdmittedAction[],
+): Survivor[] {
   const { step } = read;
   const seen: PartsSeen = { actions: step.actions ?? [], named: new Set(), reasoned: new Set() };
-  const survivors: ContentPart[] = [];
+  const survivors: Survivor[] = [];
   for (const [index, part] of (step.content ?? []).entries()) {
     const partAt = [...at, "content", index];
     if (part.type === "action" && callsGo) continue;
 
-    const gone = partGone(step, part, fates, seen);
-    if (gone !== undefined) {
-      refuseField(out, partAt, gone);
+    const whole = partGone(step, part, gone, seen);
+    if (whole !== undefined) {
+      refuseField(out, partAt, whole);
       continue;
     }
-    if (!checkPart(out, part, read, partAt, false)) continue;
+    const survivor = checkPart(out, part, read, partAt, admitted);
+    if (survivor === undefined) continue;
 
     if (part.type === "action") seen.named.add(part.action_id);
     const kept = keptReasoningOf(step, part);
     if (kept !== undefined) seen.reasoned.add(kept);
-    survivors.push(part);
+    survivors.push({ part: survivor, index });
   }
 
   return survivors;
 }
 
-/** What a step's own rules leave of it: the parts that survive, and the calls whose output line is written. */
+/** What a step's own rules leave of it: the parts that survive, and the calls the rules admitted, each with the output that answers it. */
 interface Checked {
-  readonly survivors: ContentPart[];
-  readonly answered: Action[];
+  readonly survivors: readonly Survivor[];
+  readonly admitted: readonly AdmittedAction[];
 }
 
 // A step's parts and actions: a person's calls go whole (checkTurnStep names them), a response's call that goes
 // whole is named once, with its markers, and a list none of whose elements would survive goes whole, since the
-// empty list left behind reads back as none. The times the step's lines carry are judged once every drop is
-// settled (checkTimes).
+// empty list left behind reads back as none. The calls are judged first, so a marker carries the call the rules
+// admitted; the calls' refusals follow the parts' in the pass, as the document orders them. The times the step's
+// lines carry are judged once every drop is settled (checkTimes).
 function checkCalls(out: Out, read: Read, at: readonly FieldKey[]): Checked {
   const { step } = read;
   const callsGo = step.source !== "agent" && step.actions !== undefined;
-  const fates = callsGo ? new Map<number, string>() : callFates(read);
+  const fates = callsGo ? { gone: new Map(), retained: new Map() } : callFates(read);
+  const calls: Out = [];
+  const admitted = callsGo ? [] : checkActions(calls, read, at, fates);
   const own: Out = [];
-  const survivors = checkParts(own, read, at, fates, callsGo);
+  const survivors = checkParts(own, read, at, fates.gone, callsGo, admitted);
   if ((step.content ?? []).length > 0 && survivors.length === 0) {
     refuseField(out, [...at, "content"], NOTHING_LEFT);
   } else {
     out.push(...own);
   }
-  const answered = callsGo ? [] : checkActions(out, read, at, fates);
+  out.push(...calls);
 
-  return { survivors, answered };
+  return { survivors, admitted };
 }
 
 // A response's actions: a list none of whose calls would survive goes whole, else each call that goes whole is
-// named once and each that stays is held to its own rules. Returns the calls whose output line is written.
-function checkActions(out: Out, read: Read, at: readonly FieldKey[], fates: CallFates): Action[] {
+// named once and each that stays is held to its own rules. Returns the calls admitted.
+function checkActions(
+  out: Out,
+  read: Read,
+  at: readonly FieldKey[],
+  fates: CallFates,
+): AdmittedAction[] {
   const actions = read.step.actions ?? [];
-  if (actions.length > 0 && fates.size === actions.length) {
+  if (actions.length > 0 && fates.gone.size === actions.length) {
     // The list goes as one holder, each call's own reason kept beside it.
-    const reasons = [...fates].map(([j, why]) => `actions[${j}]: ${why}`).join("; ");
+    const reasons = [...fates.gone].map(([j, why]) => `actions[${j}]: ${why}`).join("; ");
     refuseField(out, [...at, "actions"], `${NOTHING_LEFT} (${reasons})`);
     return [];
   }
 
-  return actions.filter((action, index) => {
-    const gone = fates.get(index);
-    if (gone === undefined) return checkAction(out, action, read, [...at, "actions", index]);
+  const admitted: AdmittedAction[] = [];
+  for (const [index, action] of actions.entries()) {
+    const gone = fates.gone.get(index);
+    if (gone !== undefined) {
+      refuseField(out, [...at, "actions", index], gone);
+      continue;
+    }
 
-    refuseField(out, [...at, "actions", index], gone);
+    const path = [...at, "actions", index];
+    admitted.push(checkAction(out, action, fates.retained.get(index), read, path));
+  }
 
-    return false;
-  });
+  return admitted;
 }
 
 // A checkpoint is the harness's step; a compaction on a person's or the model's step is refused by itself, and
@@ -1095,7 +1218,7 @@ export function checkStep(out: Out, read: Read, at: readonly FieldKey[]): Checke
   refuseNamespaces(out, step, at);
   if (step.compaction !== undefined && step.source === "system") {
     checkCheckpoint(out, step, at);
-    return { survivors: [], answered: [] };
+    return { survivors: [], admitted: [] };
   }
 
   if (step.compaction !== undefined) refuseField(out, [...at, "compaction"], NOT_HARNESS);
@@ -1131,13 +1254,15 @@ function closedBySearchOutput(step: Step): boolean {
 // Codex tells two responses apart by the usage record or the output between them: a response that would write
 // neither (no metrics that survive, no call whose output survives, no carried search output), followed on the
 // document the drops leave by another response, would read back as part of it, so it goes whole.
-export function apart(entry: WalkedStep, next: WalkedStep | undefined): boolean {
+export function apart(entry: StepWalk, next: StepWalk | undefined): boolean {
   const { step } = entry;
   if (step.source !== "agent" || next?.step.source !== "agent") return false;
 
   const counted = step.metrics !== undefined && metricsCarried(step.metrics);
 
-  return !counted && entry.answered.length === 0 && !closedBySearchOutput(step);
+  const answered = entry.admitted.some((call) => call.output !== undefined);
+
+  return !counted && !answered && !closedBySearchOutput(step);
 }
 
 // The source a step reads back with, as the reader derives it from the role the step is written with and its
@@ -1146,7 +1271,7 @@ export function apart(entry: WalkedStep, next: WalkedStep | undefined): boolean 
 // would read back as the other side's goes whole, since the rollout marks no author beside the role.
 export function readBackSource(
   step: Step,
-  survivors: readonly ContentPart[],
+  survivors: readonly ItemPart<Action, MessagePart>[],
   baseText: string | undefined,
 ): StepSource {
   if (step.compaction !== undefined && step.source === "system") return "system";
@@ -1174,7 +1299,7 @@ export function readBackSource(
 // a text the reader derives a mark from (derivable) that is the base text.
 export function baseByText(
   step: Step,
-  left: readonly (readonly [ContentPart, number])[],
+  left: readonly (readonly [ItemPart<Action, MessagePart>, number])[],
   baseText: string | undefined,
 ): number[] {
   if (step.source === "agent" || baseText === undefined) return [];
@@ -1238,4 +1363,85 @@ export function writtenBaseText(
   const part = basePartOf(survivors);
 
   return part?.type === "text" ? part.text : root.trajectory.agent.system_instructions;
+}
+
+// A part the rules cannot type, or a call they cannot: the walk refused it by path on this very pass
+// (checkPart, checkAction, retainedOf), and the document the drops leave holds none, so none is met here.
+function unreachable(what: string, why: string): never {
+  throw new Error(`the codex walk refused ${what} on this pass, so it cannot stand here: ${why}`);
+}
+
+/**
+ * A part of a step the drops left, as the rules typed it (checkPart): a text or a reasoning part as it is, an
+ * image with its carriage, a marker with the action it names among `actions`. The walk's own reading of a part
+ * it judged.
+ */
+function admittedPart<A extends Action>(
+  part: ContentPart,
+  actions: readonly A[],
+  blobs: Blobs,
+): ItemPart<A> {
+  if (part.type === "text" || part.type === "reasoning") return part;
+  if (part.type === "image") {
+    const carriage = admittedCarriage(part, blobs);
+
+    return typeof carriage === "string"
+      ? unreachable("an image", carriage)
+      : { ...part, type: "image", carriage };
+  }
+  if (part.type === "action") {
+    const action = actions.find((own) => own.action_id === part.action_id);
+
+    return action === undefined ? unreachable("a marker", NO_ACTION) : { ...part, action };
+  }
+
+  return unreachable(`a ${part.type} part`, NO_ITEM);
+}
+
+// An output part of a call the drops left, as the rules typed it (checkOutputPart).
+function admittedOutputPart(part: OutputContentPart, blobs: Blobs): AdmittedMessagePart {
+  if (part.type === "text") return part;
+  if (part.type !== "image") return unreachable("an output part", NO_OUTPUT_FORM);
+
+  const carriage = admittedCarriage(part, blobs);
+
+  return typeof carriage === "string"
+    ? unreachable("an output image", carriage)
+    : { ...part, type: "image", carriage };
+}
+
+// A call of a step the drops left, as the rules typed it (checkAction).
+function admittedCallOf(action: Action, step: Step, blobs: Blobs): AdmittedAction {
+  const reading = retainedOf(action, step);
+  if (reading !== undefined && "refused" in reading) unreachable("a call", reading.refused);
+
+  const retained = reading;
+  const unwritable = outputUnwritable(retained);
+  if (unwritable !== undefined && action.output !== undefined) unreachable("an output", unwritable);
+
+  return admittedAction(
+    action,
+    retained,
+    action.output?.map((part) => admittedOutputPart(part, blobs)),
+  );
+}
+
+/**
+ * A step the drops so far leave, as the rules admitted it: the stripped step with its parts and calls typed as
+ * checkPart and checkAction type them, so the plan reads it as the writer will. The walk's own reading of the
+ * stripped document (walk.ts: checkTimes, checkStopReasons, plannedBody, refuseDerived), where what the rules
+ * refused is already gone. The step must be one of the reduced document, every field the pass refused stripped
+ * from it: a part or call the rules refuse has no typed form, and meeting one here throws (unreachable), the
+ * walk's own invariant rather than a reader's guard.
+ */
+export function admittedStep(step: Step, blobs: Blobs): AdmittedStep {
+  const { content: given, actions: calls, ...rest } = step;
+  const actions = calls?.map((action) => admittedCallOf(action, step, blobs));
+  const content = given?.map((part) => admittedPart(part, actions ?? [], blobs));
+
+  return {
+    ...rest,
+    ...(content === undefined ? {} : { content }),
+    ...(actions === undefined ? {} : { actions }),
+  };
 }

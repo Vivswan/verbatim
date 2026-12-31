@@ -6,6 +6,7 @@ import { expect } from "bun:test";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
 import type { Sha256Urn } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -16,7 +17,7 @@ import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { reduceSession, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
@@ -35,7 +36,6 @@ import { expectedUnsupported } from "./expected.ts";
 
 // The refusals the derivation documents (derive.ts); any other error is a defect and propagates.
 const KNOWN_REFUSALS = [
-  /^base instructions differ/,
   /; what Codex re-sends of a stored world under the switch is unmeasured, so use --live$/,
 ];
 // The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
@@ -70,17 +70,20 @@ function keptIdsOf(document: SessionDocument): Set<string> {
 }
 
 /**
- * The next-turn request a document derives, or the documented refusal. The `id` of an input item the edited
+ * The next-turn request a document derives, or the documented refusal; the document less what the store refuses
+ * (reduceSession), as the CLI's one drop leaves it for the derivation. The `id` of an input item the edited
  * document does not keep is a minted one (a fresh item's, an injected block's, the turn item's); only those, at
  * those positions, and the minted metadata keys are reduced to a marker. A kept id must come through as it is,
  * and nothing else in the body is touched, so a retained id the writer changed shows.
  */
-function derivation(
+async function derivation(
   document: SessionDocument,
   keptIds: ReadonlySet<string>,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   try {
-    const request = deriveRequest(document, PROFILE, NEXT_TURN, PLACEMENT, RECORDED);
+    const target = { home: PLACEMENT.home, workspace: PLACEMENT.workspace };
+    const { document: reduced } = await reduceSession(harness, document, PROFILE, target, true);
+    const request = deriveRequest(reduced, PROFILE, NEXT_TURN, PLACEMENT, RECORDED);
     const body = JSON.parse(JSON.stringify(openaiResponses.render(request))) as JsonObject;
     const input = Array.isArray(body.input) ? body.input : [];
     const items = input.map((item) =>
@@ -143,7 +146,7 @@ export async function runCase(
   expectReadsBackAs(back, document);
   expect([...back.blobs.keys()].toSorted()).toEqual(expectedBlobs(document));
   const keptIds = keptIdsOf(document);
-  expect(derivation(back, keptIds)).toEqual(derivation(document, keptIds));
+  expect(await derivation(back, keptIds)).toEqual(await derivation(document, keptIds));
 }
 
 /** The blobs a reading carries: one per image by digest or base64 data URL in a step's content or a tool output. */

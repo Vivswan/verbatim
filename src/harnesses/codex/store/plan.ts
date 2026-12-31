@@ -8,15 +8,18 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { partition } from "es-toolkit";
-import { markedContent } from "../../../atif/document/model.ts";
+import { unmarkedActions } from "../../../atif/document/model.ts";
 import type {
   Action,
+  ActionPart,
   ContentPart,
   MediaPart,
   ReasoningPart,
+  Sha256Urn,
   Step,
   TextPart,
   Trajectory,
+  TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonValue } from "../../../shared/json.ts";
@@ -29,6 +32,7 @@ import {
 import { type ItemEnd, itemStatusOf, stopReasonOf } from "../harness/end-state.ts";
 import type {
   ActionExtension,
+  CallItem,
   CompactionExtension,
   ContextLine,
   InjectedKind,
@@ -47,7 +51,14 @@ import {
   type PlacedLine,
   tailsOf,
 } from "./ordinals.ts";
-import { extensionOf, imageSourceOf, isCallKind, kindOf, searchOutputReading } from "./util.ts";
+import {
+  extensionOf,
+  type ImageCarriage,
+  imageSourceOf,
+  isCallKind,
+  kindOf,
+  searchOutputReading,
+} from "./util.ts";
 
 export { isCallKind };
 
@@ -66,29 +77,150 @@ export const TEXT_TYPE_BY_ROLE: Readonly<Record<MessageRole, TextType>> = {
 /** A message part: a text or an image. */
 export type MessagePart = TextPart | MediaPart;
 
+/**
+ * How an admitted image is carried (imageCarriage): by its blob, with the bytes the document holds under the
+ * digest, by a data URL, or by another URL.
+ */
+export type AdmittedCarriage =
+  | Exclude<ImageCarriage, { readonly by: "blob" }>
+  | { readonly by: "blob"; readonly digest: Sha256Urn; readonly bytes: Uint8Array };
+
+/** An image the walk admitted, with its carriage; an image by digest the document holds no bytes for has none (walk/steps.ts, NO_BLOB). */
+export interface AdmittedImage extends MediaPart {
+  readonly type: "image";
+  readonly carriage: AdmittedCarriage;
+}
+
+/** A message part the walk admitted: a text, or an image with its carriage. */
+export type AdmittedMessagePart = TextPart | AdmittedImage;
+
+/** A kept call item an admitted call renders from: its kind, its index among the step's kept items, and the item with its line. */
+export interface RetainedItem<K extends CallItem["type"]> {
+  readonly kind: K;
+  readonly index: number;
+  readonly kept: KeptItem;
+}
+
+/** The kept call item behind an admitted call, by kind; a custom item's carries the one input string the walk held the call to (walk/steps.ts, NO_CUSTOM_INPUT). */
+export type Retained =
+  | RetainedItem<"function_call" | "local_shell_call">
+  | (RetainedItem<"custom_tool_call"> & { readonly input: string })
+  | RetainedItem<"web_search_call">;
+
+/** A call whose output the walk admitted: text and image parts alone (walk/steps.ts, NO_OUTPUT_FORM). */
+interface AnsweredCall extends Action {
+  readonly output?: readonly AdmittedMessagePart[];
+}
+
+/** A call rendered from the profile's exemplar: no kept call item behind it. */
+export interface FreshCall extends AnsweredCall {
+  readonly retained?: undefined;
+}
+
+/** A call rendered from a kept function_call or local_shell_call item. */
+export interface RetainedCall extends AnsweredCall {
+  readonly retained: RetainedItem<"function_call" | "local_shell_call">;
+}
+
+/** A call rendered from a kept custom_tool_call item, its input one string. */
+export interface RetainedCustomCall extends AnsweredCall {
+  readonly retained: RetainedItem<"custom_tool_call"> & { readonly input: string };
+}
+
+/** A call rendered from a kept web_search_call item, which no output item answers (walk/steps.ts, WEB_SEARCH_OUTPUT). */
+export interface RetainedWebSearch extends Action {
+  readonly retained: RetainedItem<"web_search_call">;
+  readonly output?: undefined;
+}
+
+/** An action as the walk admitted it, by the kept call item it renders from. */
+export type AdmittedAction = FreshCall | RetainedCall | RetainedCustomCall | RetainedWebSearch;
+
+/** The admitted calls an output item answers: every kind but a web search, with the output that answers it (the empty list an answer with no parts). */
+export type AnsweringCall = Exclude<AdmittedAction, RetainedWebSearch> & {
+  readonly output: readonly AdmittedMessagePart[];
+};
+
+/** Whether an output item answers the call: it has an output (a web search's is refused by path, walk/steps.ts WEB_SEARCH_OUTPUT). */
+function answers(action: AdmittedAction): action is AnsweringCall {
+  return action.output !== undefined;
+}
+
+/** An action marker with the action it names, which the walk resolved (walk/steps.ts, NO_ACTION). */
+export interface Marker<A extends Action = AdmittedAction> extends ActionPart {
+  readonly action: A;
+}
+
+/** A content part the rollout has an item for, as the walk admits a step's content: a message part `M`, a reasoning part, or a marker carrying its action `A` (walk/steps.ts, NO_ITEM). */
+export type ItemPart<
+  A extends Action = AdmittedAction,
+  M extends MessagePart = AdmittedMessagePart,
+> = M | ReasoningPart | Marker<A>;
+
+/**
+ * A step as the walk admitted it: its content of item parts, its actions of `A`. The walk reads a step by plain
+ * actions and images while a call rule is still open (session/assignments.ts), since the plan reads neither a
+ * call's kept item nor an image's bytes; every reader after it takes the admitted ones.
+ */
+export interface AdmittedStep<
+  A extends Action = AdmittedAction,
+  M extends MessagePart = AdmittedMessagePart,
+> extends Step {
+  readonly content?: readonly ItemPart<A, M>[];
+  readonly actions?: readonly A[];
+}
+
+/** The root trajectory with its steps as the walk admitted them. */
+export interface AdmittedTrajectory extends TrajectoryWithSteps {
+  readonly steps: readonly AdmittedStep[];
+}
+
 /** A message part as planned: the part, and the kept element it is written as, by its index in the kept message's content; none for a part rendered anew (messageElements). */
-export interface PlannedPart {
-  readonly part: MessagePart;
+export interface PlannedPart<M extends MessagePart = AdmittedMessagePart> {
+  readonly part: M;
   readonly element?: number;
 }
 
-/**
- * One item a step writes, before rendering: a message of the step's role from a run of parts (none for a kept
- * message no part expresses, kept under its id), a reasoning item, a call, a kept item written as read (a
- * harness control, or a kind of the model's carried with no part), or the output of a call; `kept` is the kept
- * item it renders from, when one.
- */
-export type ItemSlot =
-  | {
-      readonly kind: "message";
-      readonly role: MessageRole;
-      readonly kept?: number;
-      readonly parts: readonly PlannedPart[];
-    }
-  | { readonly kind: "reasoning"; readonly kept?: number; readonly part: ReasoningPart }
-  | { readonly kind: "call"; readonly kept?: number; readonly action: Action }
-  | { readonly kind: "bare"; readonly kept: number; readonly reads: BareReading }
-  | { readonly kind: "output"; readonly action: Action; readonly call: number };
+/** A message of the step's role from a run of parts; none for a kept message no part expresses, kept under its id. */
+interface MessageSlot<M extends MessagePart = AdmittedMessagePart> {
+  readonly kind: "message";
+  readonly role: MessageRole;
+  readonly kept?: number;
+  readonly parts: readonly PlannedPart<M>[];
+}
+
+/** A reasoning item, from the kept one its part names when one. */
+interface ReasoningSlot {
+  readonly kind: "reasoning";
+  readonly kept?: number;
+  readonly part: ReasoningPart;
+}
+
+/** A call, from the kept call item its action names when one. */
+interface CallSlot<A extends Action> {
+  readonly kind: "call";
+  readonly kept?: number;
+  readonly action: A;
+}
+
+/** A kept item written as read: a harness control, or a kind of the model's carried with no part. */
+interface BareSlot {
+  readonly kind: "bare";
+  readonly kept: number;
+  readonly reads: BareReading;
+}
+
+/** The output of a call among the step's items. */
+interface OutputSlot {
+  readonly kind: "output";
+  readonly action: AnsweringCall;
+}
+
+/** One item a step writes, before rendering; `kept` is the kept item it renders from, when one. */
+export type ItemSlot<
+  A extends Action = AdmittedAction,
+  M extends MessagePart = AdmittedMessagePart,
+> = MessageSlot<M> | ReasoningSlot | CallSlot<A> | BareSlot | OutputSlot;
 
 /**
  * What the reader makes of a kept item written as read: a `control` of the harness's (ITEM_KINDS) is a bare
@@ -150,9 +282,10 @@ export function textCandidate(step: Step, part: ContentPart): BlockCandidate {
 }
 
 // The block kind of each content part by its text alone (blockKind): the base by the reader's mark where the
-// admission admits the part (its text is free; a mark on a person's text or on the model's is no base, as
-// admittedBase reads it); none where the part is a person's text, or no longer the block it was read as. What
-// the role of a step with no kept message is read from, whose fresh texts render under that role.
+// admission admits the part (its text is free; a mark on a person's text or on the model's is no base, as the
+// walk reads it, derivable in walk/steps.ts); none where the part is a person's text, or no longer the block it
+// was read as. What the role of a step with no kept message is read from, whose fresh texts render under that
+// role.
 function kindsByText(step: Step): (InjectedKind | undefined)[] {
   return (step.content ?? []).map((part) => {
     const candidate = textCandidate(step, part);
@@ -189,9 +322,11 @@ export function messageRole(step: Step): MessageRole {
     : "developer";
 }
 
-/** A text or an image, the parts a message item carries. */
-export function isMessagePart(part: ContentPart): part is MessagePart {
-  return part.type === "text" || part.type === "image";
+/** A reasoning part or a marker: the item parts with an item of their own, where a message part joins a run. */
+function hasOwnItem<A extends Action, M extends MessagePart>(
+  part: ItemPart<A, M>,
+): part is ReasoningPart | Marker<A> {
+  return part.type === "reasoning" || part.type === "action";
 }
 
 /**
@@ -213,7 +348,7 @@ export function messageStands(
 }
 
 /** The kept item a slot renders from, when one. */
-function keptOf(slot: ItemSlot): number | undefined {
+function keptOf(slot: ItemSlot<Action, MessagePart>): number | undefined {
   return slot.kind === "output" ? undefined : slot.kept;
 }
 
@@ -247,10 +382,10 @@ export function unchangedPart(part: MessagePart, element: JsonValue | undefined)
  * taken that reads back to the part; none for a part rendered anew (the list goes back as read when every part
  * binds its own place and no element is left).
  */
-export function boundElements(
+export function boundElements<M extends MessagePart>(
   elements: readonly JsonValue[],
-  parts: readonly MessagePart[],
-): PlannedPart[] {
+  parts: readonly M[],
+): PlannedPart<M>[] {
   // By position first: a part that reads back to the element at its place keeps it, so an element edited in place
   // among equals is the one edited, not its twin; by content after, among the elements left.
   const taken = new Set<number>();
@@ -277,11 +412,11 @@ export function boundElements(
 
 // The parts of a message as planned (boundElements) while the kept message has the message's role; every part
 // renders anew once the role changed, since a text's element type follows the role.
-function messageElements(
+function messageElements<M extends MessagePart>(
   own: KeptItem | undefined,
-  parts: readonly MessagePart[],
+  parts: readonly M[],
   role: MessageRole,
-): PlannedPart[] {
+): PlannedPart<M>[] {
   if (own === undefined || own.item.role !== role) return parts.map((part) => ({ part }));
 
   return boundElements(Array.isArray(own.item.content) ? own.item.content : [], parts);
@@ -289,10 +424,7 @@ function messageElements(
 
 // The element types a message slot's parts are written as: the kept element's where the plan keeps one, else
 // the role's.
-function elementTypes(
-  slot: Extract<ItemSlot, { kind: "message" }>,
-  kept: readonly KeptItem[],
-): unknown[] {
+function elementTypes(slot: MessageSlot<MessagePart>, kept: readonly KeptItem[]): unknown[] {
   const own = slot.kept === undefined ? undefined : kept[slot.kept];
   const content = Array.isArray(own?.item.content) ? own.item.content : [];
 
@@ -311,20 +443,20 @@ function namedMessage(kept: readonly KeptItem[], part: MessagePart): number | un
 }
 
 /** A run of message parts split by the kept message each names; a fresh part joins the nearest kept part before it, else the one after it. */
-interface MessageGroup {
+interface MessageGroup<M extends MessagePart> {
   index?: number;
   readonly names: Set<number>;
-  readonly parts: MessagePart[];
+  readonly parts: M[];
 }
 
 // The model's parts split by the kept message each names; a person's or the harness's step is one message item,
 // so its whole run is one group under the first kept message it names, whatever items its parts came from.
-function messageGroups(
+function messageGroups<M extends MessagePart>(
   kept: readonly KeptItem[],
-  run: readonly MessagePart[],
+  run: readonly M[],
   role: MessageRole,
-): MessageGroup[] {
-  const groups: MessageGroup[] = [];
+): MessageGroup<M>[] {
+  const groups: MessageGroup<M>[] = [];
   for (const part of run) {
     const named = namedMessage(kept, part);
     const last = groups.at(-1);
@@ -349,12 +481,12 @@ function messageGroups(
 // The messages of one run of message parts, each kept identity taken by the first group that names it; a group
 // naming none takes the first kept message no group has taken, so replaced content keeps the message's identity;
 // every kept message a group's parts came from is expressed by that group.
-function messageSlots(
+function messageSlots<M extends MessagePart>(
   kept: readonly KeptItem[],
-  run: readonly MessagePart[],
+  run: readonly M[],
   role: MessageRole,
   expressed: Set<number>,
-): ItemSlot[] {
+): MessageSlot<M>[] {
   return messageGroups(kept, run, role).map((group) => {
     const named = group.index !== undefined && !expressed.has(group.index) ? group.index : -1;
     const index =
@@ -376,7 +508,7 @@ function messageSlots(
 }
 
 // A call renders from the kept call item its action names, else afresh.
-function callSlot(kept: readonly KeptItem[], action: Action): ItemSlot {
+function callSlot<A extends Action>(kept: readonly KeptItem[], action: A): CallSlot<A> {
   const index = extensionOf<ActionExtension>(action)?.item;
   const own = index === undefined ? undefined : kept[index];
 
@@ -385,28 +517,18 @@ function callSlot(kept: readonly KeptItem[], action: Action): ItemSlot {
     : { kind: "call", action };
 }
 
-// A reasoning part renders from the kept reasoning item it names, else afresh; an action part is its call.
-function partSlot(
-  step: Step,
+// A reasoning part renders from the kept reasoning item it names, else afresh; a marker is its action's call.
+function partSlot<A extends Action>(
   kept: readonly KeptItem[],
-  part: ReasoningPart | { readonly type: "action"; readonly action_id: string },
-): ItemSlot {
-  if (part.type === "reasoning") {
-    const index = keptIndexOf(part);
+  part: ReasoningPart | Marker<A>,
+): ReasoningSlot | CallSlot<A> {
+  if (part.type === "action") return callSlot(kept, part.action);
 
-    return index !== undefined && kept[index]?.item.type === "reasoning"
-      ? { kind: "reasoning", kept: index, part }
-      : { kind: "reasoning", part };
-  }
+  const index = keptIndexOf(part);
 
-  const action = (step.actions ?? []).find((candidate) => candidate.action_id === part.action_id);
-  if (action === undefined) {
-    throw new Error(
-      `action part "${part.action_id}" names no action of its step, which the walk refuses before anything is built`,
-    );
-  }
-
-  return callSlot(kept, action);
+  return index !== undefined && kept[index]?.item.type === "reasoning"
+    ? { kind: "reasoning", kept: index, part }
+    : { kind: "reasoning", part };
 }
 
 // What a kept item no part expresses goes back as: a bare item (a harness control, or a kind of the model's the
@@ -418,7 +540,7 @@ function unexpressedSlot(
   kept: readonly KeptItem[],
   role: MessageRole,
   alone: boolean,
-): ItemSlot | undefined {
+): MessageSlot<never> | BareSlot | undefined {
   const own = kept[index] as KeptItem;
   const { type } = own.item;
   const message = type === "message";
@@ -444,12 +566,12 @@ function bareReadingOf(kept: readonly KeptItem[], index: number): BareReading {
 }
 
 // A kept item no part expresses keeps its place among the step's kept items.
-function withUnexpressed(
-  items: ItemSlot[],
+function withUnexpressed<A extends Action, M extends MessagePart>(
+  items: ItemSlot<A, M>[],
   kept: readonly KeptItem[],
   role: MessageRole,
   expressed: ReadonlySet<number>,
-): ItemSlot[] {
+): ItemSlot<A, M>[] {
   const alone = items.length === 0;
   for (const index of kept.keys()) {
     const slot = expressed.has(index) ? undefined : unexpressedSlot(index, kept, role, alone);
@@ -467,7 +589,10 @@ function withUnexpressed(
 }
 
 /** The kept line a slot renders from, when it renders from one: its kept item's, or its output record's. */
-export function slotLine(step: Step, slot: ItemSlot): LineEnvelope | undefined {
+export function slotLine(
+  step: Step,
+  slot: ItemSlot<Action, MessagePart>,
+): LineEnvelope | undefined {
   if (slot.kind === "output") return extensionOf<ActionExtension>(slot.action)?.output?.line;
 
   const kept = extensionOf<StepExtension>(step)?.items ?? [];
@@ -476,7 +601,7 @@ export function slotLine(step: Step, slot: ItemSlot): LineEnvelope | undefined {
 }
 
 /** The time a slot's line carries of its own: a call its action's start, an output its action's end. */
-export function slotTime(slot: ItemSlot): string | undefined {
+export function slotTime(slot: ItemSlot<Action, MessagePart>): string | undefined {
   if (slot.kind === "call") return slot.action.start_time;
 
   return slot.kind === "output" ? slot.action.end_time : undefined;
@@ -485,23 +610,21 @@ export function slotTime(slot: ItemSlot): string | undefined {
 // Whether a bare slot is the output of a tool search the harness ran (an `answer`), which Codex writes after
 // the response's usage record as it writes a call's output, so it is placed among the outputs; a provider's
 // inline search output keeps its place among the items.
-function isCarriedOutput(slot: ItemSlot): boolean {
+function isCarriedOutput(slot: ItemSlot<Action, MessagePart>): boolean {
   return slot.kind === "bare" && slot.reads === "answer";
 }
 
-// The outputs of a step: its answered calls' (each bound to its call's slot among the items, `call`, so the
-// output answers the item the plan renders for its action, never a kept item that happens to carry its id) and
-// the tool search outputs it carries, the kept ones in their file order (tools finish in any order), fresh ones
-// after them in the calls' order.
+// The outputs of a step: its answered calls' (each the output of a call among the items, so the output answers
+// the item the plan renders for its action, never a kept item that happens to carry its id) and the tool search
+// outputs it carries, the kept ones in their file order (tools finish in any order), fresh ones after them in
+// the calls' order.
 function outputSlots(
   step: Step,
   items: readonly ItemSlot[],
   carried: readonly ItemSlot[],
 ): ItemSlot[] {
-  const answered = items.flatMap((slot, call): ItemSlot[] =>
-    slot.kind === "call" && slot.action.output !== undefined
-      ? [{ kind: "output", action: slot.action, call }]
-      : [],
+  const answered = items.flatMap((slot): ItemSlot[] =>
+    slot.kind === "call" && answers(slot.action) ? [{ kind: "output", action: slot.action }] : [],
   );
   const ordinalOf = (slot: ItemSlot) => slotLine(step, slot)?.ordinal;
   const kept = [...answered, ...carried]
@@ -514,8 +637,8 @@ function outputSlots(
 // Whether every kept line of the step (its items, its usage record, its outputs) still stands in its file order.
 function retainedOrderOf(
   step: Step,
-  items: readonly ItemSlot[],
-  outputs: readonly ItemSlot[],
+  items: readonly ItemSlot<Action, MessagePart>[],
+  outputs: readonly ItemSlot<Action, MessagePart>[],
 ): boolean {
   const usage = extensionOf<StepExtension>(step)?.usage?.line.ordinal;
   const ordinals = [
@@ -529,30 +652,37 @@ function retainedOrderOf(
   );
 }
 
+// A step's content with every call named, as the reader gives it back (markedContent in atif/document/model.ts):
+// the parts as given, then a marker for each action no part names (unmarkedActions), each carrying its action.
+function itemContent<A extends Action, M extends MessagePart>(
+  step: AdmittedStep<A, M>,
+): ItemPart<A, M>[] {
+  const appended = unmarkedActions(step).map(
+    (action): Marker<A> => ({ type: "action", action_id: action.action_id, action }),
+  );
+
+  return [...(step.content ?? []), ...appended];
+}
+
 // The items the step's parts express, in part order, a call for every action no part names after them
-// (markedContent), with the kept items they express.
-function expressedSlots(
-  step: Step,
+// (itemContent), with the kept items they express.
+function expressedSlots<A extends Action, M extends MessagePart>(
+  step: AdmittedStep<A, M>,
   kept: readonly KeptItem[],
   role: MessageRole,
-): { readonly items: ItemSlot[]; readonly expressed: Set<number> } {
-  const items: ItemSlot[] = [];
+): { readonly items: ItemSlot<A, M>[]; readonly expressed: Set<number> } {
+  const items: ItemSlot<A, M>[] = [];
   const expressed = new Set<number>();
-  let run: MessagePart[] = [];
-  for (const part of markedContent(step)) {
-    if (isMessagePart(part)) {
+  let run: M[] = [];
+  for (const part of itemContent(step)) {
+    if (!hasOwnItem(part)) {
       run.push(part);
       continue;
     }
 
     items.push(...messageSlots(kept, run, role, expressed));
     run = [];
-    if (part.type !== "reasoning" && part.type !== "action") {
-      throw new Error(
-        `a "${part.type}" part has no Codex item, which the walk refuses before anything is built`,
-      );
-    }
-    items.push(partSlot(step, kept, part));
+    items.push(partSlot(kept, part));
   }
   items.push(...messageSlots(kept, run, role, expressed));
   for (const slot of items) {
@@ -563,24 +693,42 @@ function expressedSlots(
   return { items, expressed };
 }
 
+/** A step's items before its outputs: the items in order, and the tool search outputs it carries, set apart. */
+export interface StepSlots<
+  A extends Action = AdmittedAction,
+  M extends MessagePart = AdmittedMessagePart,
+> {
+  readonly items: ItemSlot<A, M>[];
+  readonly carried: ItemSlot<A, M>[];
+}
+
 /**
  * The items of one step that is no compaction, in part order: a run of message parts as the messages it names
- * (each kept identity once), a reasoning part as its item, an action part as its call, a call no part names after
- * them (markedContent); a kept item no part expresses at its kept place; a step with no item at all as one empty
- * message. Then the outputs of its answered calls and the tool search outputs it carries, and whether its kept
- * lines keep their file order.
- *
- * @throws {Error} a part has no Codex item or names no action, which the walk refuses before anything is built
+ * (each kept identity once), a reasoning part as its item, a marker as its call, a call no part names after them
+ * (itemContent); a kept item no part expresses at its kept place; a step with no item at all as one empty
+ * message. The tool search outputs it carries are set apart (`carried`), placed among the outputs by planItems.
  */
-export function planItems(step: Step): StepPlan {
+export function planSlots<A extends Action, M extends MessagePart>(
+  step: AdmittedStep<A, M>,
+): StepSlots<A, M> {
   const kept = extensionOf<StepExtension>(step)?.items ?? [];
   const role = messageRole(step);
   const { items, expressed } = expressedSlots(step, kept, role);
   const [carried, all] = partition(withUnexpressed(items, kept, role, expressed), isCarriedOutput);
   if (all.length === 0) all.push({ kind: "message", role, parts: [] });
-  const outputs = outputSlots(step, all, carried);
 
-  return { items: all, outputs, retainedOrder: retainedOrderOf(step, all, outputs) };
+  return { items: all, carried };
+}
+
+/**
+ * The items of one step that is no compaction (planSlots), then the outputs of its answered calls and the tool
+ * search outputs it carries, and whether its kept lines keep their file order.
+ */
+export function planItems(step: AdmittedStep): StepPlan {
+  const { items, carried } = planSlots(step);
+  const outputs = outputSlots(step, items, carried);
+
+  return { items, outputs, retainedOrder: retainedOrderOf(step, items, outputs) };
 }
 
 /**
@@ -588,10 +736,10 @@ export function planItems(step: Step): StepPlan {
  * base from: a kept input_text element the part goes back as, or a text rendered anew under the person's or the
  * harness's role; a kept output_text element goes back as it is, and a text the model's role renders is one.
  */
-export function inputTexts(step: Step): ReadonlySet<ContentPart> {
+export function inputTexts(step: AdmittedStep<Action, MessagePart>): ReadonlySet<ContentPart> {
   const kept = extensionOf<StepExtension>(step)?.items ?? [];
   const inputs = new Set<ContentPart>();
-  for (const slot of planItems(step).items) {
+  for (const slot of planSlots(step).items) {
     if (slot.kind !== "message") continue;
 
     const types = elementTypes(slot, kept);
@@ -608,7 +756,9 @@ export function inputTexts(step: Step): ReadonlySet<ContentPart> {
  * an input_text element (inputTexts), none for a text written as an output_text, which the reader reads as a
  * text whatever it says. Compaction retention and the request derivation read the blocks from this.
  */
-export function injectedKinds(step: Step): (InjectedKind | undefined)[] {
+export function injectedKinds(
+  step: AdmittedStep<Action, MessagePart>,
+): (InjectedKind | undefined)[] {
   const inputs = inputTexts(step);
   const kinds = kindsByText(step);
 
@@ -648,14 +798,18 @@ class Cursor {
 // The planner's state over the steps: the cursor, the rank of the next line, and whether a turn was opened.
 class Planner {
   readonly #cursor = new Cursor();
-  readonly #steps: readonly Step[];
+  readonly #steps: readonly AdmittedStep[];
   readonly #tails: readonly number[];
   readonly #maxKept: number;
   readonly #firstKeptTurn: number | undefined;
   #order = 0;
   #turnPlaced = false;
 
-  constructor(steps: readonly Step[], context: readonly ContextLine[], headers: readonly number[]) {
+  constructor(
+    steps: readonly AdmittedStep[],
+    context: readonly ContextLine[],
+    headers: readonly number[],
+  ) {
     this.#steps = steps;
     this.#maxKept = Math.max(
       0,
@@ -690,7 +844,7 @@ class Planner {
 
   /** One step's lines, in writing order. */
   step(position: number): PlannedLine[] {
-    const step = this.#steps[position] as Step;
+    const step = this.#steps[position] as AdmittedStep;
     const moved = this.#displaced(step);
     const lines =
       step.compaction === undefined
@@ -736,7 +890,7 @@ class Planner {
   // a fresh line it gained lands inside its own turn and its kept turn context counts as its own. A turn starts
   // at a fresh user step (at every user step when the file kept no turn context), and before an agent step
   // outside every turn when it is fresh or writes a usage record, so no usage record sits outside a turn.
-  #response(step: Step, position: number, moved: boolean): PlannedLine[] {
+  #response(step: AdmittedStep, position: number, moved: boolean): PlannedLine[] {
     const items = planItems(step);
     const fresh = extensionOf<StepExtension>(step)?.items === undefined;
     const agent = step.source === "agent";
@@ -799,7 +953,7 @@ function withIndexes(plan: Plan, origin: readonly number[]): Plan {
 
 // One reading of the plan over the context lines given, the empty turns gone.
 function planOnce(
-  steps: readonly Step[],
+  steps: readonly AdmittedStep[],
   context: readonly ContextLine[],
   headers: readonly number[],
 ): Plan {
@@ -831,7 +985,7 @@ function planOnce(
  * place as given; `headers` are a lineage's later headers' kept ordinals, each a kept line opening its segment.
  */
 export function planLines(
-  steps: readonly Step[],
+  steps: readonly AdmittedStep[],
   context: readonly ContextLine[],
   headers: readonly number[] = [],
 ): Plan {
@@ -1025,7 +1179,10 @@ function keptTimeOf(step: Step, slot: PlannedLine): string | undefined {
 
 // How the step's last item ends it, and the kept item it renders from when one: a message's or a call's status is
 // the stop reason's source, a reasoning item's or a bare item's never is.
-function lastItemEnd(step: Step): { readonly end: ItemEnd; readonly kept: KeptItem | undefined } {
+function lastItemEnd(step: AdmittedStep): {
+  readonly end: ItemEnd;
+  readonly kept: KeptItem | undefined;
+} {
   const last = planItems(step).items.at(-1);
   if (last?.kind !== "message" && last?.kind !== "call") return { end: "none", kept: undefined };
 
@@ -1040,7 +1197,7 @@ function lastItemEnd(step: Step): { readonly end: ItemEnd; readonly kept: KeptIt
  * through the end-state table; a fresh message's `completed` and a fresh call's `tools`, the exemplar's status being
  * a done item's; none under an item of another kind, or on a step that is no response.
  */
-export function ownStopReason(step: Step): string | undefined {
+export function ownStopReason(step: AdmittedStep): string | undefined {
   if (step.source !== "agent" || step.compaction !== undefined) return undefined;
 
   const { end, kept } = lastItemEnd(step);
@@ -1070,7 +1227,11 @@ export interface Projected {
  * the admission derives the file's status and rollups from the step it gives back, so no field of the read-back
  * is derived twice. `lines` are the step's planned lines; `now` stands in where no time names a line.
  */
-export function projected(step: Step, lines: readonly PlannedLine[], now: string): Projected {
+export function projected(
+  step: AdmittedStep,
+  lines: readonly PlannedLine[],
+  now: string,
+): Projected {
   const slots = lines.filter((line) => line.kind !== "turn_context");
   const times = slotTimes(step, slots, now);
   const calls = new Map<string, { start?: string; end?: string }>();

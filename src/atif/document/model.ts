@@ -5,6 +5,7 @@
 // marker after the content, in the calls' order.
 import { differenceBy } from "es-toolkit";
 import type {
+  Action,
   ActionPart,
   AtifTrajectory,
   ContentPart,
@@ -90,12 +91,20 @@ export function stepIdAt(entry: TrajectoryWithSteps, index: number): number {
  * writer lays such a call out there, and every reader gives its marker back there.
  */
 export function appendedMarkers(step: Step): ActionPart[] {
-  const markers = (step.content ?? []).filter((part) => part.type === "action");
-
-  return differenceBy(step.actions ?? [], markers, (item) => item.action_id).map((action) => ({
+  return unmarkedActions(step).map((action) => ({
     type: "action" as const,
     action_id: action.action_id,
   }));
+}
+
+/** The calls no part of the step's content names, in the calls' order: those whose markers ATIF appends. */
+export function unmarkedActions<A extends Action>(step: {
+  readonly content?: readonly ContentPart[];
+  readonly actions?: readonly A[];
+}): A[] {
+  const markers = (step.content ?? []).filter((part) => part.type === "action");
+
+  return differenceBy(step.actions ?? [], markers, (item) => item.action_id);
 }
 
 /** A step's content with every call named: the parts as given, then the markers ATIF appends (appendedMarkers). */

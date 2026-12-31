@@ -37,11 +37,16 @@ import extension from "../../../../src/harnesses/codex/store/extension.schema.js
 };
 import {
   attachedUsageLines,
+  type ItemPart,
+  type ItemSlot,
   inputTexts,
   isCallKind,
+  type MessagePart,
   messageRole,
   planItems,
   planLines,
+  planSlots,
+  type StepSlots,
   slotTime,
   writesTurnContext,
 } from "../../../../src/harnesses/codex/store/plan.ts";
@@ -49,6 +54,7 @@ import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" 
   type: "json",
 };
 import { threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
+import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import {
   type FieldKey,
   fieldKeys,
@@ -835,9 +841,13 @@ function assignmentPaths(
   let current = [...parts];
   let calls = standing.map((j) => actions[j] as Action);
   for (;;) {
-    const plan = planItems({ ...step, content: current, actions: calls });
-    const expressed = expressedIn(plan);
-    const { fresh, freshCalls } = goingNext(plan, items.length, current, calls, expressed);
+    const slots = planSlots({
+      ...step,
+      content: itemParts({ ...step, actions: calls }, current),
+      actions: calls,
+    });
+    const expressed = expressedIn(slots);
+    const { fresh, freshCalls } = goingNext(slots, items.length, current, calls, expressed);
     if (fresh.size === 0 && freshCalls.size === 0) {
       return settledAssignments(at, items.length, expressed, misplaced, shifted);
     }
@@ -858,13 +868,13 @@ function assignmentPaths(
 // What goes on one reading of the plan (the smallest set): the first misplaced index alone, and, behind a kept
 // item left unexpressed before an expressed one, every index and call record naming an item past it (the shift).
 function goingNext(
-  plan: ReturnType<typeof planItems>,
+  slots: StepSlots<Action, MessagePart>,
   kept: number,
   current: readonly ContentPart[],
   calls: readonly Action[],
   expressed: ReadonlySet<number>,
 ): { readonly fresh: Set<ContentPart>; readonly freshCalls: Set<number> } {
-  const fresh = new Set(misplacedIn(plan, kept).slice(0, 1));
+  const fresh = new Set(misplacedIn(slots.items, kept).slice(0, 1));
   const freshCalls = new Set<number>();
   const blocking = Array.from({ length: kept }, (_item, k) => k).find(
     (k) => !expressed.has(k) && [...expressed].some((index) => index > k),
@@ -935,8 +945,8 @@ function unrecordedCall(action: Action): Action {
 }
 
 // The parts of a plan whose index is not the position of the item the plan writes them into.
-function misplacedIn(plan: ReturnType<typeof planItems>, kept: number): ContentPart[] {
-  return plan.items.flatMap((slot, position) => {
+function misplacedIn(items: readonly ItemSlot<Action, MessagePart>[], kept: number): ContentPart[] {
+  return items.flatMap((slot, position) => {
     if (slot.kind !== "reasoning" && slot.kind !== "message") return [];
 
     const parts: ContentPart[] = slot.kind === "reasoning" ? [slot.part] : [];
@@ -956,9 +966,9 @@ function misplacedIn(plan: ReturnType<typeof planItems>, kept: number): ContentP
 }
 
 // The kept items a plan's slots express, a carried output among the outputs included.
-function expressedIn(plan: ReturnType<typeof planItems>): Set<number> {
+function expressedIn(slots: StepSlots<Action, MessagePart>): Set<number> {
   return new Set(
-    [...plan.items, ...plan.outputs].flatMap((slot) =>
+    [...slots.items, ...slots.carried].flatMap((slot) =>
       slot.kind !== "output" && slot.kept !== undefined ? [slot.kept] : [],
     ),
   );
@@ -1263,7 +1273,7 @@ function sourceReadBack(
   if (role === "developer") return "system";
   if (keptMessageOf(step)?.line.metadata?.retained_source !== undefined) return "user";
 
-  const inputs = inputTexts({ ...step, content: survivors });
+  const inputs = inputTexts({ ...step, content: itemParts(step, survivors) });
   const injected =
     survivors.length > 0 &&
     survivors.every(
@@ -1287,7 +1297,13 @@ function baseByTextPaths(
 ): string[] {
   if (step.source === "agent" || baseText === undefined) return [];
 
-  const inputs = inputTexts({ ...step, content: left.map(([part]) => part) });
+  const inputs = inputTexts({
+    ...step,
+    content: itemParts(
+      step,
+      left.map(([part]) => part),
+    ),
+  });
 
   return left.flatMap(([part, index]) =>
     part.type === "text" && !marked(part) && derivable(step, part, inputs) && part.text === baseText
@@ -1310,6 +1326,22 @@ function survivorPositions(
     next += 1;
 
     return [[part, index]];
+  });
+}
+
+// The parts as the plan takes them (ItemPart): each marker with the action it names among the step's, as the walk
+// pairs them; the plan reads no image's bytes, so an image stands as given. A part the plan has no item for
+// never reaches here, since the part rules named it first.
+function itemParts(step: Step, parts: readonly ContentPart[]): ItemPart<Action, MessagePart>[] {
+  return parts.map((part) => {
+    if (part.type === "data")
+      throw new Error("a data part has no item, which the rules name first");
+    if (part.type !== "action") return part;
+
+    const action = (step.actions ?? []).find((own) => own.action_id === part.action_id);
+    if (action === undefined) throw new Error(`a marker names no action: ${part.action_id}`);
+
+    return { ...part, action };
   });
 }
 
@@ -1541,14 +1573,14 @@ const SPELLED_ON_CALL: readonly string[] = [
 
 // A response's stop reason, judged like its times on the document the other paths leave: the last item the plan
 // writes carries no status (a reasoning item), or the word is none the writer spells on that item.
-function stopReasonPaths(left: AtifTrajectory, kept: readonly number[]): string[] {
+function stopReasonPaths(left: AtifTrajectory, kept: readonly number[], blobs: Blobs): string[] {
   const steps = rootTrajectory(left).steps;
 
   return kept.flatMap((position, index) => {
     const step = steps[index];
     if (step?.source !== "agent" || step.stop_reason === undefined) return [];
 
-    const last = planItems(step).items.at(-1);
+    const last = planItems(admittedStep(step, blobs)).items.at(-1);
     let spelled: readonly string[] = [];
     if (last?.kind === "call") spelled = SPELLED_ON_CALL;
     else if (last?.kind === "message") spelled = SPELLED_ON_MESSAGE;
@@ -1680,8 +1712,8 @@ interface LineEnds {
 
 // The lines in the writer's order, as the plan has them: the items, the usage record when the metrics survive,
 // then an output per surviving call whose output survives, each carrying its call's end.
-function lineEnds(reduced: Step): LineEnds {
-  const plan = planItems(reduced);
+function lineEnds(reduced: Step, blobs: Blobs): LineEnds {
+  const plan = planItems(admittedStep(reduced, blobs));
   const times = [
     ...plan.items.map(slotTime),
     ...(reduced.source === "agent" && reduced.metrics !== undefined ? [undefined] : []),
@@ -1840,11 +1872,11 @@ function expectedDocumentPaths(document: AtifTrajectory, rootId: string): string
 }
 
 // The agent's model: whole when nothing in it has a field, when its name or provider JSON would spell otherwise
-// (the turn contexts and session_meta cannot name it), or when the document writes no line that names it, else
-// its refused keys.
-function expectedAgentModelPaths(model: object | undefined, modelLine: boolean): string[] {
+// (the turn contexts and session_meta cannot name it), or when no line will carry it (a turn context the document
+// writes, or the first turn's of a document no step of which stands), else its refused keys.
+function expectedAgentModelPaths(model: object | undefined, carried: boolean): string[] {
   if (model === undefined) return [];
-  if (!modelLine || wholeWhenAllRefused(model, AGENT_MODEL_KEPT)) return ["agent.model"];
+  if (!carried || wholeWhenAllRefused(model, AGENT_MODEL_KEPT)) return ["agent.model"];
 
   const { name, provider } = model as { name?: unknown; provider?: unknown };
   if (![name, provider].every(spelledLeaf)) return ["agent.model"];
@@ -1861,9 +1893,10 @@ function expectedAgentModelPaths(model: object | undefined, modelLine: boolean):
 // instant always names the file, so the list ends there.
 function startCandidates(
   step: Step,
+  blobs: Blobs,
 ): { readonly time: string; readonly field: string; readonly action?: string }[] {
   const checkpoint = step.compaction !== undefined && step.source === "system";
-  const first = checkpoint ? undefined : planItems(step).items[0];
+  const first = checkpoint ? undefined : planItems(admittedStep(step, blobs)).items[0];
   const out: { time: string; field: string; action?: string }[] = [];
   if (first?.kind === "call" && first.action.start_time !== undefined) {
     out.push({
@@ -1873,7 +1906,7 @@ function startCandidates(
     });
   }
   if (step.start_time !== undefined) out.push({ time: step.start_time, field: "start_time" });
-  const count = checkpoint ? 1 : lineEnds(step).count;
+  const count = checkpoint ? 1 : lineEnds(step, blobs).count;
   if (count === 1 && step.end_time !== undefined) {
     out.push({ time: step.end_time, field: "end_time" });
   }
@@ -1891,6 +1924,7 @@ function unnameableStart(
   root: TrajectoryWithSteps,
   left: TrajectoryWithSteps,
   first: number | undefined,
+  blobs: Blobs,
 ): string[] {
   const own = root.trajectory.start_time;
   const ownGoes = own !== undefined && !stamped(own);
@@ -1898,7 +1932,7 @@ function unnameableStart(
   const step = left.steps[0];
   const given = first === undefined ? undefined : root.steps[first];
   if ((own === undefined || ownGoes) && step !== undefined && first !== undefined) {
-    for (const candidate of startCandidates(step)) {
+    for (const candidate of startCandidates(step, blobs)) {
       if (stamped(candidate.time)) break;
 
       const at =
@@ -2514,7 +2548,7 @@ function basePartsOf(entries: readonly Walked[]): ContentPart[] {
   return entries.flatMap((entry) => {
     if (entry.whole) return [];
 
-    const inputs = inputTexts({ ...entry.step, content: entry.survivors });
+    const inputs = inputTexts({ ...entry.step, content: itemParts(entry.step, entry.survivors) });
 
     return entry.survivors.filter((part) => marked(part) && derivable(entry.step, part, inputs));
   });
@@ -2526,7 +2560,13 @@ function mismarkedPaths(
   text: string | undefined,
   at: string,
 ): string[] {
-  const inputs = inputTexts({ ...step, content: left.map(([part]) => part) });
+  const inputs = inputTexts({
+    ...step,
+    content: itemParts(
+      step,
+      left.map(([part]) => part),
+    ),
+  });
 
   return left.flatMap(([part, index]) =>
     injectedKindOf(part) !== undefined && !markGivenBack(step, part, text, inputs)
@@ -2686,7 +2726,7 @@ function markWhole(walked: Walked[], root: TrajectoryWithSteps, blobs: Blobs): v
 // The times a standing step's lines carry (GAPS `line-times`), judged on the document every other path leaves
 // (`left`, whose steps are the kept ones in order), against the lines the plan gives it; a checkpoint's one line
 // carries its start.
-function timePaths(left: AtifTrajectory, kept: readonly number[]): string[] {
+function timePaths(left: AtifTrajectory, kept: readonly number[], blobs: Blobs): string[] {
   const steps = rootTrajectory(left).steps;
 
   return kept.flatMap((position, index) => {
@@ -2694,7 +2734,9 @@ function timePaths(left: AtifTrajectory, kept: readonly number[]): string[] {
     if (step === undefined) return [];
 
     const checkpoint = step.compaction !== undefined && step.source === "system";
-    const ends = checkpoint ? { first: undefined, last: undefined, count: 1 } : lineEnds(step);
+    const ends = checkpoint
+      ? { first: undefined, last: undefined, count: 1 }
+      : lineEnds(step, blobs);
 
     return lineTimePaths(step, ends, `steps[${position}]`);
   });
@@ -2794,6 +2836,7 @@ function plannedBody(
   paths: readonly string[],
   record: { readonly index: number; readonly data: TrajectoryExtension } | undefined,
   rootId: string,
+  blobs: Blobs,
 ): PlannedBody {
   const left = reduced(document, paths);
   // The surviving rollout record by its identity, as the writer finds it, wherever the drops moved it.
@@ -2815,7 +2858,11 @@ function plannedBody(
     .flatMap((header) => (header === undefined ? [] : [header.ordinal]));
 
   return {
-    plan: planLines(rootTrajectory(left).steps, context?.rollout.lines ?? [], headers),
+    plan: planLines(
+      rootTrajectory(left).steps.map((step) => admittedStep(step, blobs)),
+      context?.rollout.lines ?? [],
+      headers,
+    ),
     lines,
   };
 }
@@ -2956,10 +3003,13 @@ export async function expectedUnsupported(document: SessionDocument): Promise<st
   // The plan reads the document less every path so far, a record named for the id it carries included.
   const steps = walked.map((entry) => entry.step);
   const named = foldUnder([...before, ...duplicateIdPaths(steps, kept, record, before)]);
-  const body = plannedBody(document.trajectory, named, record, root.trajectory_id);
+  const body = plannedBody(document.trajectory, named, record, root.trajectory_id, document.blobs);
   const paths = [
     ...named,
-    ...expectedAgentModelPaths(header.agent.model, writesTurnContext(body.plan)),
+    ...expectedAgentModelPaths(
+      header.agent.model,
+      writesTurnContext(body.plan) || kept.length === 0,
+    ),
   ];
   paths.push(...keptProviderPaths(document.trajectory, index, root, paths));
   paths.push(...usageLinePaths(record, body));
@@ -2980,9 +3030,12 @@ export async function expectedUnsupported(document: SessionDocument): Promise<st
   const settled = reduced(document.trajectory, paths);
   // The thread's start is judged before the times, on the first step those drops leave, as the writer lays it, so
   // the times judged against a refused start stand.
-  paths.push(...unnameableStart(root, rootTrajectory(settled), kept[0]));
+  paths.push(...unnameableStart(root, rootTrajectory(settled), kept[0], document.blobs));
   const timed = reduced(document.trajectory, paths);
-  paths.push(...timePaths(timed, kept), ...stopReasonPaths(timed, kept));
+  paths.push(
+    ...timePaths(timed, kept, document.blobs),
+    ...stopReasonPaths(timed, kept, document.blobs),
+  );
   // The run's status and error are what the written file gives back, measured on the document the drops leave;
   // the rollup is the file's derivation on it, since a dropped stop reason moves it.
   const left = reduced(document.trajectory, paths);

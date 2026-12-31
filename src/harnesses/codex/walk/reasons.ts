@@ -3,8 +3,9 @@
 // and the admission (walk.ts) read one declaration.
 
 import type { Blobs } from "../../../atif/document/blobs.ts";
-import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
+import type { Step } from "../../../atif/document/records.ts";
 import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/walk.ts";
+import type { AdmittedAction, ItemPart } from "../store/plan.ts";
 import type { KeptNameFate } from "../store/util.ts";
 
 // The reason each rule gives, in the words the refusal carries.
@@ -267,19 +268,26 @@ export interface Held {
   readonly faults: Faults;
 }
 
-// A walked step: the step as the rules read it (`read`, with the faults of the records stripped from it), the
-// refusals of holding its records and of its own rules, held back until the rules judged over every step have
-// run, the parts that survive them, the calls whose output line is written, the content indexes of the survivors
-// that would read back as the base part, and why the step goes whole when it does. The step, its rules, and what
-// survives them are set again when its record goes late (dropBareRecord).
-export interface WalkedStep {
+/** A content part that stands, as the rules admitted it, with its content index: a part is judged by its position, never by identity (an edit may place one part object twice). */
+export interface Survivor {
+  readonly part: ItemPart;
+  readonly index: number;
+}
+
+// The walk of one step: the step as the rules read it (`read`, with the faults of the records stripped from it),
+// the refusals of holding its records and of its own rules, held back until the rules judged over every step have
+// run, the parts that survive them, the calls the rules admitted (each with the output that answers it), the
+// content indexes of the survivors that would read back as the base part, and why the step goes whole when it
+// does. The step, its rules, and what survives them are set again when its record goes late
+// (dropBareRecord).
+export interface StepWalk {
   readonly position: number;
   read: Read;
   step: Step;
   readonly held: Out;
   rules: Out;
-  survivors: ContentPart[];
-  answered: readonly Action[];
+  survivors: readonly Survivor[];
+  admitted: readonly AdmittedAction[];
   byText: number[];
   mismarked: number[];
   whole?: string;

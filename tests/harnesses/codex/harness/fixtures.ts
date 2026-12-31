@@ -38,6 +38,7 @@ import {
   parseRolloutName,
   renderRolloutName,
 } from "../../../../src/harnesses/codex/store/util.ts";
+import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -576,17 +577,22 @@ export function held(side: Side, step: Step, edited: Step, lent: Lent): Record<s
     extensions: heldExtensions(side, step, { record: heldStepRecord(edited, model) }),
     start_time: sideValue(side, step.start_time, edited.start_time ?? STORE),
     end_time: sideValue(side, step.end_time, edited.end_time ?? STORE),
-    stop_reason: sideValue(side, step.stop_reason, edited.stop_reason ?? heldStopReason(edited)),
+    stop_reason: sideValue(
+      side,
+      step.stop_reason,
+      edited.stop_reason ?? heldStopReason(edited, blobs),
+    ),
   };
 }
 
 // A response's stop reason where the edited step names none: the store's own when the last item the step writes
 // is a call (a call reads as tools with or without a status) or a message with a status (a kept one's, the
 // exemplar's on a fresh one); none when it is a kept message without a status, a reasoning item, or no response.
-function heldStopReason(edited: Step): string | undefined {
+// The edited step is the document as reduced, so the walk's own typing of it (admittedStep) holds.
+function heldStopReason(edited: Step, blobs: Blobs): string | undefined {
   if (edited.source !== "agent" || edited.compaction !== undefined) return undefined;
 
-  const last = planItems(edited).items.at(-1);
+  const last = planItems(admittedStep(edited, blobs)).items.at(-1);
   if (last?.kind === "call") return STORE;
   if (last?.kind !== "message") return undefined;
 
@@ -631,7 +637,13 @@ export function heldTrajectory(
       trajectory.trajectory.start_time,
       edited.trajectory.start_time ?? edited.steps[0]?.start_time ?? STORE,
     ),
-    model: side === "expected" ? model : trajectory.trajectory.agent.model?.name,
+    // A stepless document's model rides no line (the first turn's context would carry it), so its file reads
+    // back without the name.
+    model: sideValue(
+      side,
+      trajectory.trajectory.agent.model?.name,
+      edited.steps.length === 0 ? undefined : model,
+    ),
     provider:
       side === "expected"
         ? edited.trajectory.agent.model?.provider

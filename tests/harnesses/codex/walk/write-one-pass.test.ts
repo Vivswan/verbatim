@@ -28,6 +28,7 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { planted } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
@@ -1381,17 +1382,15 @@ test("a retained usage record on a response that writes no usage line is refused
 });
 
 // A kept turn context that no item follows goes with the steps the trajectory removed, and the turn contexts
-// alone name the model: a document whose every kept turn is emptied, and that opens none, writes no turn
-// context, so its agent's model is refused by its path and the file reads back naming none.
+// alone name the model: a document with steps whose every kept turn is emptied, and that opens none, writes no
+// turn context, so its agent's model is refused by its path and the file reads back naming none.
 test("every kept turn emptied and none opened: the agent's model is refused by its path, and the file reads back without one", async () => {
   const secondTurn = await readFixtureDocument("second-turn.jsonl");
   const compaction = await readFixtureDocument("compaction.jsonl");
-  const textTurn = await readFixtureDocument("text-turn.jsonl");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
   const trimmed: [string, SessionDocument][] = [
     ["blocks", withSteps(secondTurn, (steps) => steps.slice(0, 1))],
     ["compaction", withSteps(compaction, (steps) => [steps[compacted] as Step])],
-    ["none", withSteps(textTurn, () => [])],
   ];
   await withHome(async (home) => {
     for (const [name, document] of trimmed) {
@@ -1416,6 +1415,28 @@ test("every kept turn emptied and none opened: the agent's model is refused by i
         name,
         undefined,
       ]);
+    }
+  });
+});
+
+// A stepless document is the session before its first turn, whose turn context will carry the model: the walk
+// leaves the model standing (the build derives the first turn from such a document, the probe runner's
+// freshDocument), and the file written meanwhile names no model (the fresh document's is session_meta alone; the
+// emptied fixture keeps its event and state lines, its kept turn context, which no item follows, going), so the
+// read-back holds the name absent (heldTrajectory, through runCase).
+test("a stepless document keeps its model: the walk leaves agent.model standing, and the file reads back without the name", async () => {
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
+  const stepless: [string, SessionDocument][] = [
+    ["fresh", freshDocument("00000000-0000-4000-8000-00000000aa01", "codex", "m", "openai")],
+    ["emptied", withSteps(textTurn, () => [])],
+  ];
+  await withHome(async (home) => {
+    for (const [name, document] of stepless) {
+      const paths = unsupportedFields(document.trajectory, document.blobs).map(
+        (field) => field.path,
+      );
+      expect([name, paths.includes("agent.model")]).toEqual([name, false]);
+      await runCase(join(home, name), document);
     }
   });
 });

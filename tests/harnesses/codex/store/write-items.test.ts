@@ -18,14 +18,15 @@ import type {
   CompactionExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
-import { admittedBase } from "../../../../src/harnesses/codex/session/assignments.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { messageKeptAcrossCompaction } from "../../../../src/harnesses/codex/store/items.ts";
 import { injectedKinds } from "../../../../src/harnesses/codex/store/plan.ts";
 import { extensionOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
-import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
+import { MISMARKED } from "../../../../src/harnesses/codex/walk/reasons.ts";
+import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
+import { admission, unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   SESSION_DERIVED,
@@ -992,14 +993,15 @@ function unmarkedParts(step: Step): Step {
 test("a kept message whose block texts are output_text elements reads as no blocks: its kinds are none, and the developer's is not kept across a compaction", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const [developer, user] = stepsOf(document) as [Step, Step];
-  const blocks = [developer, user].map(unmarkedParts);
+  const admitted = (step: Step) => admittedStep(step, document.blobs);
+  const blocks = [developer, user].map(unmarkedParts).map(admitted);
   expect(blocks.map(injectedKinds)).toEqual([
     ["skills_instructions", "permissions_instructions"],
     ["agents_md", "environment_context"],
   ]);
   expect(blocks.map(messageKeptAcrossCompaction)).toEqual([true, true]);
 
-  const texts = blocks.map((step) => withElementType(step, "output_text"));
+  const texts = blocks.map((step) => admitted(withElementType(step, "output_text")));
   expect(texts.map(injectedKinds)).toEqual([
     [undefined, undefined],
     [undefined, undefined],
@@ -1049,24 +1051,40 @@ function unretained(step: Step): Step {
 
 // The base mark goes through the admission every block does (harness/blocks.ts): on a person's text, whose line
 // retains a source, or on the model's (its line retaining none, so the role alone excludes it), it is no base to
-// the derivation (admittedBase) nor to the compaction retention (injectedKinds), so a refused mark loses nothing
-// from the history; on a fresh system step it is.
-test("a base mark on a retained user text or on the model's input_text is no base: admittedBase and injectedKinds agree, and the user message stays kept across a compaction", async () => {
+// the walk (the mark is refused by its path, MISMARKED, and the base text stays the base step's) nor to the
+// compaction retention (injectedKinds), so a refused mark loses nothing from the history; on a fresh system step
+// it is the base.
+test("a base mark on a retained user text or on the model's input_text is no base: the walk refuses the mark and keeps its base text, injectedKinds agrees, and the user message stays kept across a compaction", async () => {
   const document = await readFixtureDocument("compaction.jsonl");
   const steps = stepsOf(document);
-  const user = steps.find((step) => step.source === "user");
-  const agent = steps.find((step) => step.source === "agent");
-  if (user === undefined || agent === undefined) throw new Error("no user or agent step");
+  const userAt = steps.findIndex((step) => step.source === "user");
+  const agentAt = steps.findIndex((step) => step.source === "agent");
+  if (userAt < 0 || agentAt < 0) throw new Error("no user or agent step");
 
-  const refused = [markedBase(user), markedBase(unretained(withElementType(agent, "input_text")))];
-  for (const step of refused) {
-    expect(admittedBase(step)).toBeUndefined();
+  const admit = (edited: SessionDocument) => admission(edited.trajectory, edited.blobs);
+  const control = admit(document).baseText;
+  const refused: [number, SessionDocument][] = [
+    [userAt, replacing(document, userAt, markedBase)],
+    [
+      agentAt,
+      replacing(document, agentAt, (step) =>
+        markedBase(unretained(withElementType(step, "input_text"))),
+      ),
+    ],
+  ];
+  for (const [at, edited] of refused) {
+    const out = admit(edited);
+    const mark = `steps[${at}].content[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].injected`;
+    expect([at, out.baseText]).toEqual([at, control]);
+    expect([at, out.fields.find((field) => field.path === mark)?.why]).toEqual([at, MISMARKED]);
+    const step = admittedStep(stepsOf(edited)[at] as Step, edited.blobs);
     expect(injectedKinds(step).every((kind) => kind === undefined)).toBe(true);
   }
-  expect(messageKeptAcrossCompaction(refused[0] as Step)).toBe(true);
+  const marked = admittedStep(markedBase(steps[userAt] as Step), document.blobs);
+  expect(messageKeptAcrossCompaction(marked)).toBe(true);
 
-  const admitted = baseStep("Base.");
-  expect(admittedBase(admitted)).toBe("Base.");
-  expect(injectedKinds(admitted)).toEqual(["base_instructions"]);
-  expect(messageKeptAcrossCompaction(admitted)).toBe(false);
+  expect(admit(inserting(document, 0, baseStep("Base."))).baseText).toBe("Base.");
+  const base = admittedStep(baseStep("Base."), document.blobs);
+  expect(injectedKinds(base)).toEqual(["base_instructions"]);
+  expect(messageKeptAcrossCompaction(base)).toBe(false);
 });

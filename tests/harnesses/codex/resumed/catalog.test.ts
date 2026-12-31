@@ -8,7 +8,6 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { apply as applyMergePatch } from "json-merge-patch";
-import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import {
   catalogUpdates,
   declaredHashes,
@@ -29,6 +28,7 @@ import {
   PROFILE_LITE,
   PROFILE_OPENAI,
   RECORDED,
+  requestFor,
   texts,
   withPlacement,
   worldStatePath,
@@ -115,12 +115,15 @@ function withCatalog(
 }
 
 function derive(document: SessionDocument, placement: Placement = PLACEMENT) {
-  return deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, placement, RECORDED);
+  return requestFor(document, PROFILE_LITE, { type: "user", text: "x" }, placement, RECORDED);
 }
 
 /** The items behind the last history item, each as its type, role, id prefix, and texts or declared tools. */
-function tail(document: SessionDocument, placement: Placement = PLACEMENT): unknown[] {
-  const request = derive(document, placement);
+async function tail(
+  document: SessionDocument,
+  placement: Placement = PLACEMENT,
+): Promise<unknown[]> {
+  const request = await derive(document, placement);
   const input = inputOf(request);
   const history = input.findLastIndex((item) => item.role === "assistant");
 
@@ -137,8 +140,8 @@ function tail(document: SessionDocument, placement: Placement = PLACEMENT): unkn
   });
 }
 
-function origins(document: SessionDocument): unknown[] {
-  const request = derive(document);
+async function origins(document: SessionDocument): Promise<unknown[]> {
+  const request = await derive(document);
   const history = (request.messages ?? []).findLastIndex(
     (message) => message.origin?.from !== "injected" && message.origin?.from !== "turn",
   );
@@ -167,14 +170,14 @@ test("the field's catalog shape draws the removal notice, the hint, the changed 
   const [functions] = declarationOf(PROFILE_LITE) as [JsonObject];
   const exec = (functions.tools as JsonObject[])[0];
 
-  expect(tail(field)).toEqual([
+  expect(await tail(field)).toEqual([
     ["developer", "msg_v7", REMOVED],
     ["developer", "msg_v7", HINT],
     ["additional_tools", "at_v7", [{ ...functions, tools: [exec] }]],
     ["developer", "msg_v7", ADDED_LISTING],
     ["user", "msg_v7", "x"],
   ]);
-  expect(origins(field)).toEqual([
+  expect(await origins(field)).toEqual([
     { from: "injected", kind: "tools_removed" },
     { from: "injected", kind: "tools_update_hint" },
     { from: "injected", kind: "additional_tools" },
@@ -207,32 +210,36 @@ test("under the granular exec mode a matching catalog draws nothing, a moved or 
   const turn = ["user", "msg_v7", "x"];
   const moved = { ...recorded.exec, [WRITE_STDIN]: HASH("9") };
 
-  expect(tail(stored(recorded))).toEqual([turn]);
-  expect(tail(withExec(moved))).toEqual([execUpdate(entryOf("### `write_stdin`")), turn]);
+  expect(await tail(stored(recorded))).toEqual([turn]);
+  expect(await tail(withExec(moved))).toEqual([execUpdate(entryOf("### `write_stdin`")), turn]);
   const { [SLEEP]: _added, ...before } = recorded.exec;
-  expect(tail(withExec(before))).toEqual([execUpdate(entryOf("### `clock__sleep`")), turn]);
+  expect(await tail(withExec(before))).toEqual([execUpdate(entryOf("### `clock__sleep`")), turn]);
   expect(
-    tail(withExec({ ...recorded.exec, [CLOCK]: HASH("9"), "Tool: tools.exec_command": HASH("8") })),
+    await tail(
+      withExec({ ...recorded.exec, [CLOCK]: HASH("9"), "Tool: tools.exec_command": HASH("8") }),
+    ),
   ).toEqual([execUpdate(entryOf("### `exec_command`"), entryOf("## clock")), turn]);
-  expect(tail(withExec(recorded.exec, HASH("9")))).toEqual([hint, execItem, turn]);
-  expect(tail(withExec(moved, null))).toEqual([hint, execItem, turn]);
+  expect(await tail(withExec(recorded.exec, HASH("9")))).toEqual([hint, execItem, turn]);
+  expect(await tail(withExec(moved, null))).toEqual([hint, execItem, turn]);
   expect(
-    tail(withExec({ ...recorded.exec, [GONE]: HASH("a"), "Tool: tools.a_gone": HASH("a") })),
+    await tail(withExec({ ...recorded.exec, [GONE]: HASH("a"), "Tool: tools.a_gone": HASH("a") })),
   ).toEqual([execRemoved("Tool: tools.a_gone", GONE), turn]);
-  expect(tail(withExec({ ...moved, [GONE]: HASH("a") }))).toEqual([
+  expect(await tail(withExec({ ...moved, [GONE]: HASH("a") }))).toEqual([
     execUpdate(entryOf("### `write_stdin`")),
     execRemoved(GONE),
     turn,
   ]);
-  expect(tail(withExec({ ...recorded.exec, [GONE]: HASH("a") }, HASH("9")))).toEqual([
+  expect(await tail(withExec({ ...recorded.exec, [GONE]: HASH("a") }, HASH("9")))).toEqual([
     hint,
     execItem,
     execRemoved(GONE),
     turn,
   ]);
   const frozen = { ...recorded.tools, "functions.exec": HASH("f") };
-  expect(tail(stored({ ...recorded, tools: frozen }))).toEqual([turn]);
-  expect(tail(stored({ ...recorded, tools: { ...frozen, "functions.gone": HASH("c") } }))).toEqual([
+  expect(await tail(stored({ ...recorded, tools: frozen }))).toEqual([turn]);
+  expect(
+    await tail(stored({ ...recorded, tools: { ...frozen, "functions.gone": HASH("c") } })),
+  ).toEqual([
     [
       "developer",
       "msg_v7",
@@ -241,7 +248,7 @@ test("under the granular exec mode a matching catalog draws nothing, a moved or 
     turn,
   ]);
   expect(
-    tail(withCatalog(document, { "functions.exec": HASH("f"), "functions.gone": HASH("c") })),
+    await tail(withCatalog(document, { "functions.exec": HASH("f"), "functions.gone": HASH("c") })),
   ).toEqual([
     [
       "developer",
@@ -253,7 +260,7 @@ test("under the granular exec mode a matching catalog draws nothing, a moved or 
     turn,
   ]);
   expect(
-    tail(withCatalog(document, { "functions.exec": HASH("f"), "functions.wait": HASH("w") })),
+    await tail(withCatalog(document, { "functions.exec": HASH("f"), "functions.wait": HASH("w") })),
   ).toEqual([
     hint,
     ["additional_tools", "at_v7", [{ ...functions, tools: [wait] }]],
@@ -267,23 +274,23 @@ test("under the granular exec mode a matching catalog draws nothing, a moved or 
     [...EXEC_STATE, "exec", WRITE_STDIN],
     HASH("2"),
   ) as typeof PROFILE_LITE;
-  expect(() =>
-    deriveRequest(withExec(moved), unproven, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("split of the profile's exec declaration into catalog entries does not hash");
+  await expect(
+    requestFor(withExec(moved), unproven, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).rejects.toThrow("split of the profile's exec declaration into catalog entries does not hash");
   const flat = setInUnsafe(PROFILE_LITE, EXEC_STATE, recorded.tools) as typeof PROFILE_LITE;
-  expect(() =>
-    deriveRequest(document, flat, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("the profile predates the pinned version");
+  await expect(
+    requestFor(document, flat, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).rejects.toThrow("the profile predates the pinned version");
   // The profile's shape is checked whatever the stored world holds: an unreadable snapshot bypasses nothing.
-  expect(() =>
-    deriveRequest(
+  await expect(
+    requestFor(
       planted(document, [...state, "top_level_tools"], "invalid"),
       flat,
       { type: "user", text: "x" },
       PLACEMENT,
       RECORDED,
     ),
-  ).toThrow("the profile predates the pinned version");
+  ).rejects.toThrow("the profile predates the pinned version");
 });
 
 // With the switch off Codex keeps no exec catalog (`exec_definitions` none): the exec member compares like any
@@ -299,24 +306,24 @@ test("with incremental_exec_tools off a moved exec entry or helper hash draws no
     planted(document, [...state, "top_level_tools"], snapshot);
   await withPlacement(
     { "home/config.toml": "[features]\nincremental_exec_tools = false\n" },
-    (placement) => {
+    async (placement) => {
       const turn = ["user", "msg_v7", "x"];
       // The laid home moves the skills root, so the turn re-sends the skills block, which is not the catalog's.
-      const catalog = (snapshot: JsonValue): unknown[] =>
-        tail(stored(snapshot), placement).filter(
+      const catalog = async (snapshot: JsonValue): Promise<unknown[]> =>
+        (await tail(stored(snapshot), placement)).filter(
           (item) => !String((item as unknown[])[2]).startsWith("<skills_instructions>"),
         );
 
-      expect(catalog(recorded)).toEqual([turn]);
+      expect(await catalog(recorded)).toEqual([turn]);
       expect(
-        catalog({
+        await catalog({
           ...recorded,
           exec: { ...recorded.exec, [WRITE_STDIN]: HASH("9"), [GONE]: HASH("a") },
           exec_helpers: HASH("9"),
         }),
       ).toEqual([turn]);
       expect(
-        catalog({
+        await catalog({
           ...recorded,
           tools: { ...recorded.tools, "functions.exec": HASH("f"), "functions.gone": HASH("c") },
         }),
@@ -367,13 +374,13 @@ test("the exec-update fixture: its two fragments read as the harness's steps, it
   );
   expect(read).toEqual(fragments.map((text) => ["system", text]));
 
-  const input = inputOf(derive(document));
+  const input = inputOf(await derive(document));
   const first = input.findIndex((item) => item.role === "assistant");
   const next = input.findIndex((item, index) => index > first && item.role === "user");
   expect(input.slice(first + 1, next).map((item) => [item.role, ...texts(item)])).toEqual(
     fragments.map((text) => ["developer", text]),
   );
-  expect(tail(document)).toEqual([["user", "msg_v7", "x"]]);
+  expect(await tail(document)).toEqual([["user", "msg_v7", "x"]]);
 
   const full = getInUnsafe(document.trajectory, [
     ...worldStatePath(document, true),
@@ -400,18 +407,18 @@ test("each catalog move alone draws what Codex measured: a changed member, a gon
   const exec = (functions.tools as JsonObject[])[0];
   const turn = ["user", "msg_v7", "x"];
 
-  expect(tail(withCatalog(document, { "functions.exec": HASH("f") }))).toEqual([
+  expect(await tail(withCatalog(document, { "functions.exec": HASH("f") }))).toEqual([
     ["developer", "msg_v7", HINT],
     ["additional_tools", "at_v7", [{ ...functions, tools: [exec] }]],
     turn,
   ]);
-  expect(tail(withCatalog(document, { clock: null, "clock.sleep": null }))).toEqual([
+  expect(await tail(withCatalog(document, { clock: null, "clock.sleep": null }))).toEqual([
     ["developer", "msg_v7", HINT],
     ["additional_tools", "at_v7", [clock]],
     turn,
   ]);
   expect(
-    tail(
+    await tail(
       withCatalog(document, {
         extra: HASH("e"),
         "extra.lookup": HASH("d"),
@@ -422,7 +429,7 @@ test("each catalog move alone draws what Codex measured: a changed member, a gon
   // Gone namespaces in byte order as a BTreeSet keeps them: `a` before `a-b`, whatever order their members' keys
   // put them in; the gone tools likewise.
   expect(
-    tail(
+    await tail(
       withCatalog(document, {
         "a-b": HASH("1"),
         "a-b.x": HASH("2"),
@@ -439,7 +446,7 @@ test("each catalog move alone draws what Codex measured: a changed member, a gon
     ],
     turn,
   ]);
-  expect(tail(withCatalog(document, { clock: HASH("a") }))).toEqual([
+  expect(await tail(withCatalog(document, { clock: HASH("a") }))).toEqual([
     ["developer", "msg_v7", CLOCK_INSTRUCTIONS],
     turn,
   ]);
@@ -447,7 +454,7 @@ test("each catalog move alone draws what Codex measured: a changed member, a gon
     without(document, [...state, "top_level_tools"]),
     planted(document, [...state, "top_level_tools"], "invalid"),
   ]) {
-    expect(tail(unreadable)).toEqual([
+    expect(await tail(unreadable)).toEqual([
       ["additional_tools", "at_v7", declarationOf(PROFILE_LITE)],
       turn,
     ]);
@@ -463,7 +470,7 @@ test("the namespace instructions join the developer run while nothing parts them
   const header = withCatalog(document, { clock: HASH("a") });
   const turn = ["user", "msg_v7", "x"];
 
-  const withSkills = tail(planted(header, [...state, "host_skills", "body"], "other"));
+  const withSkills = await tail(planted(header, [...state, "host_skills", "body"], "other"));
   expect(withSkills).toHaveLength(2);
   expect(withSkills[0]).toEqual([
     "developer",
@@ -473,7 +480,7 @@ test("the namespace instructions join the developer run while nothing parts them
   ]);
   expect(withSkills[1]).toEqual(turn);
 
-  expect(tail(withCatalog(header, { extra: HASH("e"), "extra.lookup": HASH("d") }))).toEqual([
+  expect(await tail(withCatalog(header, { extra: HASH("e"), "extra.lookup": HASH("d") }))).toEqual([
     ["developer", "msg_v7", CLOCK_INSTRUCTIONS],
     [
       "developer",
@@ -495,7 +502,7 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     await withPlacement({ "home/config.toml": config }, run);
   };
   const derived = (edited: SessionDocument, placement: Placement) =>
-    deriveRequest(edited, PROFILE_LITE, { type: "user", text: "x" }, placement, RECORDED);
+    requestFor(edited, PROFILE_LITE, { type: "user", text: "x" }, placement, RECORDED);
 
   // One of the launcher's own keys away from the fence's value refuses by name on every window; a forwarded key at
   // any value, a laid key at its laid value, and a key that reaches no request derive.
@@ -504,21 +511,21 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     ["[analytics]\nenabled = true\n", "analytics"],
     ['[model_providers.verbatim]\nname = "verbatim"\nwire_api = "chat"\n', "model_providers"],
   ] as const) {
-    await under(config, (placement) => {
-      expect(() => derived(gone, placement)).toThrow(
+    await under(config, async (placement) => {
+      await expect(derived(gone, placement)).rejects.toThrow(
         `sets ${named} away from the launcher's fenced configuration`,
       );
-      expect(() => derived(moved, placement)).toThrow(
+      await expect(derived(moved, placement)).rejects.toThrow(
         `sets ${named} away from the launcher's fenced configuration`,
       );
     });
   }
   // The home's provider follows the record (measured in the fence): the fixture's rollout records one, so another
   // provider in the home derives on either window; a thread recording none resumes under the home's provider.
-  await under('model_provider = "other"\n', (placement) => {
-    expect(() => derived(gone, placement)).not.toThrow();
-    expect(() => derived(moved, placement)).not.toThrow();
-    expect(() => derived(fresh(), placement)).toThrow(
+  await under('model_provider = "other"\n', async (placement) => {
+    await expect(derived(gone, placement)).resolves.toBeDefined();
+    await expect(derived(moved, placement)).resolves.toBeDefined();
+    await expect(derived(fresh(), placement)).rejects.toThrow(
       'sets model_provider = "other" and the thread records no provider; Codex then resumes under it',
     );
   });
@@ -529,8 +536,8 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     "hide_agent_reasoning = true\n",
     'web_search = "disabled"\n',
   ]) {
-    await under(config, (placement) => {
-      expect(texts(inputOf(derived(gone, placement)).at(-3))).toEqual([
+    await under(config, async (placement) => {
+      expect(texts(inputOf(await derived(gone, placement)).at(-3))).toEqual([
         "The following tools are no longer available. Do not call them:\n- functions.gone",
       ]);
     });
@@ -542,8 +549,8 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     [...kept.path, "lines"],
     kept.lines.filter((line) => line.type !== "turn_context"),
   );
-  await under('web_search = "live"\n', (placement) => {
-    expect(() => derived(reopened, placement)).toThrow(
+  await under('web_search = "live"\n', async (placement) => {
+    await expect(derived(reopened, placement)).rejects.toThrow(
       "sets web_search away from the launcher's fenced configuration",
     );
   });
@@ -557,7 +564,9 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     { type: "text", text: "<command_sessions>running 1</command_sessions>" },
   ]);
   const SESSIONS = "<command_sessions>none</command_sessions>";
-  expect(tail(withCatalog(sessions, { extra: HASH("e"), "extra.lookup": HASH("d") }))).toEqual([
+  expect(
+    await tail(withCatalog(sessions, { extra: HASH("e"), "extra.lookup": HASH("d") })),
+  ).toEqual([
     ["developer", "msg_v7", SESSIONS],
     [
       "developer",
@@ -566,13 +575,13 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     ],
     ["user", "msg_v7", "x"],
   ]);
-  expect(tail(sessions)).toEqual([
+  expect(await tail(sessions)).toEqual([
     ["developer", "msg_v7", SESSIONS],
     ["user", "msg_v7", "x"],
   ]);
-  expect(origins(sessions)[0]).toEqual({ from: "injected", kind: "command_sessions" });
+  expect((await origins(sessions))[0]).toEqual({ from: "injected", kind: "command_sessions" });
   // The block comes through the history diff alone: with no retained fragment nothing of the name renders.
-  expect(inputOf(derive(document)).flatMap((item) => texts(item))).not.toContain(SESSIONS);
+  expect(inputOf(await derive(document)).flatMap((item) => texts(item))).not.toContain(SESSIONS);
   // A catalog exposing write_stdin neither by name nor through exec: Codex would note it unavailable in the block,
   // unmeasured, so the turn stops by name; the hashes follow the renamed declaration on both sides.
   const [functions, clock] = declarationOf(PROFILE_LITE) as [JsonObject, JsonObject];
@@ -595,15 +604,15 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     ["exemplars", "world_state", "payload", "state", "top_level_tools"],
     hashes,
   ) as typeof PROFILE_LITE;
-  expect(() =>
-    deriveRequest(
+  await expect(
+    requestFor(
       planted(sessions, [...state, "top_level_tools"], hashes),
       noExec,
       { type: "user", text: "x" },
       PLACEMENT,
       RECORDED,
     ),
-  ).toThrow("declares neither exec nor write_stdin");
+  ).rejects.toThrow("declares neither exec nor write_stdin");
   const { path } = kept;
   const spec = {
     type: "function",
@@ -613,19 +622,22 @@ test("a home away from the launcher's own keys refuses on every window; a retain
     deferLoading: true,
   };
   const restoring = planted(document, [...path, "meta", "payload", "dynamic_tools"], [spec]);
-  expect(() => derive(restoring)).toThrow(
+  await expect(derive(restoring)).rejects.toThrow(
     "restores 1 dynamic tool(s) from session_meta.dynamic_tools",
   );
   // Both stop a compaction turn too, which compares no world but resumes the same home and thread.
-  await under('model_auto_compact_token_limit = 20000\nweb_search = "live"\n', (placement) => {
-    expect(() =>
-      deriveRequest(gone, PROFILE_LITE, { type: "compact" }, placement, RECORDED),
-    ).toThrow("sets web_search away from the launcher's fenced configuration");
-  });
-  await under("model_auto_compact_token_limit = 20000\n", (placement) => {
-    expect(() =>
-      deriveRequest(restoring, PROFILE_LITE, { type: "compact" }, placement, RECORDED),
-    ).toThrow("restores 1 dynamic tool(s) from session_meta.dynamic_tools");
+  await under(
+    'model_auto_compact_token_limit = 20000\nweb_search = "live"\n',
+    async (placement) => {
+      await expect(
+        requestFor(gone, PROFILE_LITE, { type: "compact" }, placement, RECORDED),
+      ).rejects.toThrow("sets web_search away from the launcher's fenced configuration");
+    },
+  );
+  await under("model_auto_compact_token_limit = 20000\n", async (placement) => {
+    await expect(
+      requestFor(restoring, PROFILE_LITE, { type: "compact" }, placement, RECORDED),
+    ).rejects.toThrow("restores 1 dynamic tool(s) from session_meta.dynamic_tools");
   });
 });
 
@@ -647,11 +659,14 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
     config: string,
     named: string | undefined,
   ): Promise<void> => {
-    await withPlacement({ "home/config.toml": config }, (placement) => {
+    await withPlacement({ "home/config.toml": config }, async (placement) => {
       const run = () =>
-        deriveRequest(document, profile, { type: "user", text: "x" }, placement, RECORDED);
-      if (named === undefined) expect(run).not.toThrow();
-      else expect(run).toThrow(`sets ${named} away from the launcher's fenced configuration`);
+        requestFor(document, profile, { type: "user", text: "x" }, placement, RECORDED);
+      if (named === undefined) await expect(run()).resolves.toBeDefined();
+      else
+        await expect(run()).rejects.toThrow(
+          `sets ${named} away from the launcher's fenced configuration`,
+        );
     });
   };
   // A fresh openai trajectory (no kept rollout) resumes under openai: its home is held to `openai_base_url`, and
@@ -670,15 +685,15 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
   await under(unnamed, PROFILE_OPENAI, VERBATIM_HOME, undefined);
   await under(unnamed, PROFILE_OPENAI, VERBATIM_OTHER, "model_providers");
   await under(unnamed, PROFILE_OPENAI, OPENAI_OTHER, undefined);
-  expect(() =>
-    deriveRequest(
+  await expect(
+    requestFor(
       planted(lite, agentProvider, "ollama"),
       PROFILE_LITE,
       { type: "user", text: "x" },
       PLACEMENT,
       RECORDED,
     ),
-  ).toThrow("a Codex built-in the launcher does not point at the recorder");
+  ).rejects.toThrow("a Codex built-in the launcher does not point at the recorder");
 });
 
 // The probe runner's document before a build's first turn names the build's provider, as the session Codex writes
@@ -686,17 +701,17 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
 // one naming none records no provider, so the home's is the one Codex would follow, refused by name.
 test("the probe runner's fresh document names the build's provider, so an openai build's first turn passes its laid home; one naming none is held to the launcher's", async () => {
   const LAID_OPENAI = 'model_provider = "openai"\nopenai_base_url = "http://127.0.0.1:43121/v1"\n';
-  await withPlacement({ "home/config.toml": LAID_OPENAI }, (placement) => {
-    const under = (provider: string | undefined) => () =>
-      deriveRequest(
+  await withPlacement({ "home/config.toml": LAID_OPENAI }, async (placement) => {
+    const under = (provider: string | undefined) =>
+      requestFor(
         freshDocument(FRESH_THREAD, "codex", PROFILE.model, provider),
         PROFILE,
         { type: "user", text: "x" },
         placement,
         RECORDED,
       );
-    expect(under("openai")).not.toThrow();
-    expect(under(undefined)).toThrow(
+    await expect(under("openai")).resolves.toBeDefined();
+    await expect(under(undefined)).rejects.toThrow(
       'sets model_provider = "openai" and the thread records no provider; Codex then resumes under it',
     );
   });
@@ -734,7 +749,7 @@ test("write_stdin is exposed by the default namespace's exec or write_stdin memb
     ) as typeof PROFILE_LITE;
 
     return () =>
-      deriveRequest(
+      requestFor(
         planted(sessions, [...state, "top_level_tools"], hashes),
         profile,
         { type: "user", text: "x" },
@@ -746,7 +761,7 @@ test("write_stdin is exposed by the default namespace's exec or write_stdin memb
   const clockMembers = clock.tools as JsonObject[];
   for (const foreign of [exec, stdin]) {
     expect(
-      under([
+      await under([
         { ...functions, tools: withoutExec },
         { ...clock, tools: [...clockMembers, foreign] },
       ]),
@@ -754,10 +769,10 @@ test("write_stdin is exposed by the default namespace's exec or write_stdin memb
   }
   // A namespace sharing the name is no visible spec of it.
   expect(
-    under([{ ...functions, tools: withoutExec }, clock, { ...clock, name: "write_stdin" }]),
+    await under([{ ...functions, tools: withoutExec }, clock, { ...clock, name: "write_stdin" }]),
   ).toThrow("declares neither exec nor write_stdin");
   expect(
-    texts(inputOf(under([{ ...functions, tools: [...withoutExec, stdin] }, clock])()).at(-2)),
+    texts(inputOf(await under([{ ...functions, tools: [...withoutExec, stdin] }, clock])()).at(-2)),
   ).toEqual([SESSIONS]);
   const plain = {
     type: "function",
@@ -766,7 +781,7 @@ test("write_stdin is exposed by the default namespace's exec or write_stdin memb
     parameters: { type: "object", properties: {} },
   };
   expect(
-    texts(inputOf(under([{ ...functions, tools: withoutExec }, clock, plain])()).at(-2)),
+    texts(inputOf(await under([{ ...functions, tools: withoutExec }, clock, plain])()).at(-2)),
   ).toEqual([SESSIONS]);
 });
 
@@ -780,15 +795,17 @@ test("the shapes no probe measured are refused by name: a routed withdrawal, a c
     { tools: { broken: 1 }, exec: {} },
     { tools: {}, exec: {}, exec_helpers: false },
   ]) {
-    expect(tail(planted(document, [...state, "top_level_tools"], malformed))).toEqual([
+    expect(await tail(planted(document, [...state, "top_level_tools"], malformed))).toEqual([
       ["additional_tools", "at_v7", declarationOf(PROFILE_LITE)],
       ["user", "msg_v7", "x"],
     ]);
   }
-  expect(() => derive(withCatalog(document, { "goals.set": HASH("b") }))).toThrow(
+  await expect(derive(withCatalog(document, { "goals.set": HASH("b") }))).rejects.toThrow(
     "declares goals.set under a deferred namespace, which Codex's tool router may send",
   );
-  expect(() => derive(withCatalog(document, { goals: HASH("b"), "goals.set": HASH("b") }))).toThrow(
+  await expect(
+    derive(withCatalog(document, { goals: HASH("b"), "goals.set": HASH("b") })),
+  ).rejects.toThrow(
     "declares goals, goals.set under a deferred namespace, which Codex's tool router may send",
   );
 
@@ -826,13 +843,13 @@ test("the shapes no probe measured are refused by name: a routed withdrawal, a c
       },
     },
   };
-  expect(() =>
-    deriveRequest(document, edited, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow("hashes of the profile's tools declaration differ");
+  await expect(
+    requestFor(document, edited, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).rejects.toThrow("hashes of the profile's tools declaration differ");
 
-  expect(() =>
+  await expect(
     derive(planted(document, [...state, "tools", "goals"], " (listed by name)")),
-  ).toThrow("names-only listing marker");
+  ).rejects.toThrow("names-only listing marker");
   const marked = structuredClone(PROFILE_LITE) as typeof PROFILE_LITE;
   const markedState = (marked.exemplars.world_state as JsonObject).payload as JsonObject;
   ((markedState.state as JsonObject).tools as Record<string, JsonValue>).goals =
@@ -841,9 +858,9 @@ test("the shapes no probe measured are refused by name: a routed withdrawal, a c
     planted(document, [...state, "tools", "goals"], "Tools in the goals namespace."),
     without(document, [...state, "tools"]),
   ]) {
-    expect(() =>
-      deriveRequest(edited, marked, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-    ).toThrow("names-only listing marker");
+    await expect(
+      requestFor(edited, marked, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+    ).rejects.toThrow("names-only listing marker");
   }
   // Twelve namespaces of 200 three-byte characters each: 7200 bytes of descriptions under 2400 code units, so a
   // cap counted in code units would pass what Codex cuts.
@@ -853,15 +870,15 @@ test("the shapes no probe measured are refused by name: a routed withdrawal, a c
   for (let index = 0; index < 12; index += 1) {
     namespaces[`wide_${index}`] = "\u4e2d".repeat(200);
   }
-  expect(() =>
-    deriveRequest(
+  await expect(
+    requestFor(
       planted(document, [...state, "tools"], { goals: "Tools in the goals namespace." }),
       wide,
       { type: "user", text: "x" },
       PLACEMENT,
       RECORDED,
     ),
-  ).toThrow("against Codex's cap of 4096");
+  ).rejects.toThrow("against Codex's cap of 4096");
 });
 
 // The listing's groups and lines (`render_namespace_groups`): added before removed, each `- name: description`,

@@ -91,9 +91,9 @@ import {
   selectedSkillsNotice,
   sessionsBlock,
 } from "../resumed/updates.ts";
-import { baseInstructionsOf } from "../session/assignments.ts";
+import { admitted } from "../session/write.ts";
 import { exemplarOf, ItemBuilder } from "../store/items.ts";
-import { planLines } from "../store/plan.ts";
+import { type AdmittedTrajectory, planLines } from "../store/plan.ts";
 import { keptExtension, laterHeaderOrdinals, providerOf, threadIdOf } from "../store/util.ts";
 import {
   AGENTS_FILES,
@@ -814,20 +814,20 @@ interface Instructions {
   readonly incremental: string;
 }
 
-// The thread inherits the header's text, the trajectory's own, else the current model's, which the profile's live
-// base item carries (the writer then writes no header and Codex renders its own; `get_base_instructions`,
-// `session/mod.rs`). The prompt copy (`get_prompt_base_instructions`) is that text without the checklist-tool
-// guidance where the model's own, whole otherwise; Codex's two other conditions hold on every derived request, since
-// `tools` and `model_catalog_json` in config.toml refuse by name as unmeasured (settings.ts). An incremental window
-// renders and hashes the current model's own text instead where the model's (`world_state.rs`), the inherited text
-// otherwise (measured: a header carrying the guidance went without it in the prefix under the model provenance,
-// whole under the custom one).
+// The thread inherits the header's text, the trajectory's own as the walk settled it (`own`, Admission.baseText),
+// else the current model's, which the profile's live base item carries (the writer then writes no header and
+// Codex renders its own; `get_base_instructions`, `session/mod.rs`). The prompt copy
+// (`get_prompt_base_instructions`) is that text without the checklist-tool guidance where the model's own, whole
+// otherwise; Codex's two other conditions hold on every derived request, since `tools` and `model_catalog_json`
+// in config.toml refuse by name as unmeasured (settings.ts). An incremental window renders and hashes the current
+// model's own text instead where the model's (`world_state.rs`), the inherited text otherwise (measured: a header
+// carrying the guidance went without it in the prefix under the model provenance, whole under the custom one).
 function instructionsOf(
   document: SessionDocument,
   trajectory: TrajectoryWithSteps,
   opening: Opening,
+  own: string | undefined,
 ): Instructions {
-  const own = baseInstructionsOf(trajectory);
   const rendered = textParts(opening.base)[0] ?? "";
   const inherited = own ?? rendered;
   const model = modelsOwnText(document, trajectory, own, rendered);
@@ -1036,10 +1036,14 @@ function turnIds(threadId: string, minted: Minted, replay: Reconstruction): Turn
  *
  * @param slots - the caller's fixed slot values; `model` defaults to the trajectory's, then the last kept turn
  * context's (the model in effect when the trajectory names none), then the live request's
+ * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named: the
+ * walk admits the document first, the one way to the item builder
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
+ * and names no model for it
  * @throws {Error} the profile holds no live request of the turn's kind, lacks a block or an exemplar a step
- * needs, a step has no Codex form, the home's config.toml holds a value Codex's loader refuses or a key no fenced
- * run measured, a compact turn finds no threshold in config.toml nor a window in the profile, or a placement file
- * cannot be read for a reason other than its absence
+ * needs, the home's config.toml holds a value Codex's loader refuses or a key no fenced run measured, a compact
+ * turn finds no threshold in config.toml nor a window in the profile, or a placement file cannot be read for a
+ * reason other than its absence
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -1048,18 +1052,15 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
-  const trajectory = rootTrajectory(document.trajectory);
+  const { steps, baseText } = admitted(document, profile, new Date().toISOString());
+  const trajectory: AdmittedTrajectory = { ...rootTrajectory(document.trajectory), steps };
   const config = homeConfig(placement);
   const configured = configuredSettings(config);
   const threadId = threadIdOf(trajectory.trajectory_id);
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
-  const builder = new ItemBuilder(profile, document.blobs, {
-    id: threadId,
-    steps: trajectory.steps,
-    context,
-  });
+  const builder = new ItemBuilder(profile, { id: threadId, steps: trajectory.steps, context });
   const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
   const settledModel = modelOf(document.trajectory) ?? readModel;
   // The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
@@ -1085,7 +1086,7 @@ export function deriveRequest(
   // An incremental window of the lite route carries the persisted pair as history and compares its stored
   // catalog; every other window takes the prefix.
   const carried = opening.declaration !== undefined && window === "incremental";
-  const text = instructionsOf(document, trajectory, opening);
+  const text = instructionsOf(document, trajectory, opening, baseText);
   const stored = replay.world;
   refuseUnmeasuredResume(trajectory, kept, profile, config, model);
   const switched = switchFor(
