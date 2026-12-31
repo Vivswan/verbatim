@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { remoteID } from "@opencode/core/project";
 import { buildPrompt } from "@opencode/core/session/compaction";
 import { outputLimit as coreOutputLimit } from "@opencode/core/session/model-request";
 import { estimate as coreEstimate } from "@opencode/core/util/token";
@@ -51,6 +52,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/s
 import { scaled } from "../../../helpers/host/constants.ts";
 import { spelledDirectory } from "../../../helpers/host/fs.ts";
 import {
+  gitEnv,
   NORMALIZED_ORIGIN,
   originUnder,
   REWRITTEN_ORIGIN,
@@ -166,10 +168,9 @@ test("the slots take the placement's values in the harness's own spelling, and t
 
 // The project header names the project as the harness resolves it (session/project.ts): git looks at the host
 // tree holding the workspace's files, a digest spells the claimed workspace, and git runs under the user home. A
-// repository at the tree with an origin names the remote's digest whatever the claim, in the header and in the
-// written row alike; a plain tree under a claimed cwd absent on this host names the claim's digest.
+// plain tree under a claimed cwd absent on this host names the claim's digest: the control for the origin cases.
 test(
-  "a repository at the tree with an origin names the remote's digest under a claimed cwd absent on this host, in the header and the written row; a plain tree names the claim's digest",
+  "a plain tree under a claimed cwd absent on this host names the claim's digest",
   async () => {
     using place = await scratch();
     const claimed = "/home/example/claimed";
@@ -179,22 +180,45 @@ test(
       workspace: claimed,
       tree: place.workspace,
     };
-    const turn = { type: "user", text: "x" } as const;
-    const plain = derive(place.document, turn, roots).headers["x-opencode-project"];
-    expect(plain).toBe(Hash.fast(`directory:${claimed}`));
 
-    const env = { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" };
+    expect(
+      derive(place.document, { type: "user", text: "x" }, roots).headers["x-opencode-project"],
+    ).toBe(Hash.fast(`directory:${claimed}`));
+  },
+  GIT_CAP,
+);
+
+// A repository at the tree with an origin names the remote's id whatever the claim, in the header and the written
+// row alike, as the harness's own remoteID mints it (@opencode/core/project at 2.7.0): the host lowercased, and
+// the path too on its case-insensitive hosts (github.com, gitlab.com, bitbucket.org, dev.azure.com,
+// ssh.dev.azure.com, vs-ssh.visualstudio.com), kept elsewhere; an scp origin with no user reads as host and path,
+// where URL.parse reads its host as a scheme.
+test.each<[origin: string, normalized: string]>([
+  ["https://Example.com/octocat/Example.git", "example.com/octocat/Example"],
+  ["https://github.com/octocat/Example.git", "github.com/octocat/example"],
+  ["example.com:octocat/Example.git", "example.com/octocat/Example"],
+])(
+  "a repository whose origin is %s names the remote's id under a claimed cwd absent on this host, in the header and the written row",
+  async (origin, normalized) => {
+    using place = await scratch();
+    const roots = {
+      ...placementOf(place),
+      temp: place.temp,
+      workspace: "/home/example/claimed",
+      tree: place.workspace,
+    };
+    const env = gitEnv(place.userHome);
     execFileSync("git", ["init", "-q", place.workspace], { env });
-    execFileSync("git", ["remote", "add", "origin", "https://Example.com/octocat/Example.git"], {
-      cwd: place.workspace,
-      env,
-    });
-    const expected = Hash.fast("git-remote:example.com/octocat/Example");
+    execFileSync("git", ["remote", "add", "origin", origin], { cwd: place.workspace, env });
+    const id = String(remoteID(origin));
     const files = await write(FRESH, PROFILE, roots);
     const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
 
-    expect(derive(place.document, turn, roots).headers["x-opencode-project"]).toBe(expected);
-    expect(row?.project_id).toBe(expected);
+    expect(id).toBe(Hash.fast(`git-remote:${normalized}`));
+    expect(
+      derive(place.document, { type: "user", text: "x" }, roots).headers["x-opencode-project"],
+    ).toBe(id);
+    expect(row?.project_id).toBe(id);
   },
   GIT_CAP,
 );
