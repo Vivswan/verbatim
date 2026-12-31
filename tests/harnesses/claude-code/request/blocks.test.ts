@@ -10,7 +10,15 @@
 
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { omit } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
@@ -20,6 +28,7 @@ import {
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
+  gitStatusText,
   instructionsText,
   type LaunchEnvironment,
   launchSplices,
@@ -279,12 +288,12 @@ function layUnder(root: string, path: string, text: string): void {
   layFile(join(root, path), text);
 }
 
-/** `tree` made a repository on an unborn `main`, under `osHome`'s git environment. */
-function repositoryAt(tree: string, osHome: string): void {
+/** `tree` made a repository on an unborn `main`, under `userHome`'s git environment. */
+function repositoryAt(tree: string, userHome: string): void {
   mkdirSync(tree, { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main"], {
     cwd: tree,
-    env: gitEnv(osHome),
+    env: gitEnv(userHome),
     stdio: "ignore",
   });
 }
@@ -2251,3 +2260,32 @@ test(
   },
   REPOSITORY_CAP,
 );
+
+// The derive expands a `~` in the repository's own configuration under the user home, the HOME the launcher hands
+// the binary (launch.ts), never under the config directory: an include of `~/name.gitconfig` under a layout where
+// the two differ names the user home's file.
+test("a git reading expands a ~ in the repository's configuration under the user home, not the config directory", async () => {
+  await withScratch((scratch) => {
+    const userHome = join(scratch, "user-home");
+    const home = join(scratch, "config-home");
+    const tree = join(scratch, "tree");
+    const names: readonly [root: string, name: string][] = [
+      [userHome, "user-home-user"],
+      [home, "config-home-user"],
+    ];
+    for (const [root, name] of names) {
+      layUnder(root, "name.gitconfig", `[user]\n\tname = ${name}\n`);
+    }
+    repositoryAt(tree, userHome);
+    appendFileSync(join(tree, ".git", "config"), "[include]\n\tpath = ~/name.gitconfig\n");
+
+    const text = gitStatusText(
+      { home, userHome, workspace: WORKSPACE, tree },
+      { git: "true" },
+      "start",
+    );
+
+    expect(text).toContain("Git user: user-home-user");
+    expect(text).not.toContain("config-home-user");
+  });
+});

@@ -9,7 +9,6 @@
 // output, which no reimplementation gives byte for byte; whether the workspace is a repository is the slot's answer.
 
 import { readdirSync, readFileSync } from "node:fs";
-import { devNull } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { projectPathToHash } from "cc-session-io";
 import { difference } from "es-toolkit";
@@ -18,7 +17,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { visit } from "tree-visit";
 import { projectOf, type Splice } from "../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../profile/store/records.ts";
-import { firstLine, runCollectedSync } from "../../../sandbox/process/util.ts";
+import { firstLine, gitEnvironment, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { claimedPath, type Placement } from "../../contract/records/records.ts";
@@ -219,14 +218,6 @@ const LOG_ARGS = [
 // at which its own override does (measured; GAPS `git-status`).
 const UNAVAILABLE_SECTIONS: ReadonlySet<string> = new Set(["include", "includeif"]);
 const UNAVAILABLE_FILTER_NAME = "=";
-
-// The global and system configuration files switched off, so the repository's own alone speaks: the live placement
-// lays no configuration under its homes, and a reading under this process's would differ from it.
-const CONFIGURATION_OFF: Readonly<Record<string, string>> = {
-  GIT_CONFIG_GLOBAL: devNull,
-  GIT_CONFIG_SYSTEM: devNull,
-  GIT_CONFIG_NOSYSTEM: "1",
-};
 
 // git's exits for a value that is not there: a quiet symbolic-ref or rev-parse of a missing ref, a config key
 // unset, and a status git refuses outright, which the harness renders as unavailable.
@@ -734,8 +725,9 @@ function configEnvironment(settings: readonly ConfigSetting[]): Record<string, s
   return { GIT_CONFIG_COUNT: String(settings.length), ...Object.fromEntries(entries) };
 }
 
-// One git reading without its final newline, run in the workspace tree as the slot rule runs git (the caller's git
-// variables kept out, the harness home as HOME), the configuration off beyond the repository's own and `settings`,
+// One git reading without its final newline, run in the workspace tree under the environment every git reading of
+// a tree gets (gitEnvironment: the user home as HOME, where a `~` in the repository's configuration expands, as the
+// launcher hands it to the binary; the machine's configuration files off), `settings` over the repository's own,
 // and with no optional lock, so no index is rewritten. A required reading refuses on any failure, the harness's
 // own response to it being unmeasured; an optional one answers nothing on the exit that means the value is not
 // there.
@@ -755,9 +747,7 @@ function gitRead(
   const result = runCollectedSync(["git", NO_OPTIONAL_LOCKS, ...args], {
     cwd: placement.tree,
     env: {
-      PATH: process.env.PATH ?? "",
-      HOME: placement.home,
-      ...CONFIGURATION_OFF,
+      ...gitEnvironment(process.env.PATH, placement.userHome),
       ...configEnvironment(settings),
     },
   });
