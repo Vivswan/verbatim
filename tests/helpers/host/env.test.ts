@@ -3,7 +3,7 @@
 // Held in a bun process under the suite's preload where a test really times out, and under the interleaving
 // replayed in this one.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type FolderVariable, folderScope } from "./env.ts";
@@ -48,6 +48,22 @@ test("the test after both has the run's TMPDIR and cache", () => {
 });
 `;
 
+// Run with TMPDIR behind a link: the scope's folder must read by the kernel's spelling, in its path and in the
+// variable, never by the launcher's.
+const LINKED_PROBE = `import { expect, test } from "bun:test";
+import { realpathSync } from "node:fs";
+import { tmpdirScope } from ${JSON.stringify(HELPER)};
+
+const given = process.env.TMPDIR ?? "";
+
+test("the scope under a TMPDIR behind a link is the kernel's spelling", () => {
+  using scope = tmpdirScope("probe-linked-");
+  expect([scope.path, process.env.TMPDIR]).toEqual([realpathSync.native(scope.path), scope.path]);
+  expect(scope.path.startsWith(realpathSync.native(given) + "/")).toBe(true);
+  expect(scope.path.startsWith(given + "/")).toBe(false);
+});
+`;
+
 // The two orders the late disposal and the live scope's end can come in, and whose value the variable holds after the first.
 const ORDERS: readonly [
   name: string,
@@ -82,6 +98,25 @@ test("a test that times out while holding a scope leaves the next test's TMPDIR 
   expect(report).toMatch(/\n 2 pass\n/);
   expect(report).toMatch(/\n 1 fail\n/);
   expect(run.exitCode).toBe(1);
+});
+
+// A sandbox root, which tempRoot resolves through the kernel, compared against a scope's folder read false under a
+// launcher TMPDIR behind a link, since the folder kept the launcher's spelling; the scope now hands out the kernel's.
+test("under a TMPDIR behind a link, a folder scope's path and the variable it sets are the kernel's spelling of its folder", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-env-test-"));
+  mkdirSync(join(scratch.path, "real"));
+  symlinkSync(join(scratch.path, "real"), join(scratch.path, "link"));
+  writeFileSync(join(scratch.path, "probe.test.ts"), LINKED_PROBE);
+
+  const run = Bun.spawnSync([process.execPath, "test", "--preload", PRELOAD, "./probe.test.ts"], {
+    cwd: scratch.path,
+    env: { ...process.env, TMPDIR: join(scratch.path, "link") },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const report = Bun.stripANSI(run.stderr.toString());
+
+  expect([run.exitCode, report]).toEqual([0, expect.stringMatching(/\n 1 pass\n/)]);
 });
 
 test.each(CASES)(

@@ -2,7 +2,7 @@
 // at a folder), put back however the call ends. And a folder variable, TMPDIR or the cache's XDG_CACHE_HOME, pointed
 // at a scratch folder for one test's scope: the scope puts back only a value still its own, and the preload puts
 // both back after every test.
-import { mkdtempDisposableSync, readdirSync } from "node:fs";
+import { mkdtempDisposableSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -15,7 +15,7 @@ const LAUNCHER = {
 /** A variable a scope points at a folder of one test's own; the preload puts each back after every test. */
 export type FolderVariable = keyof typeof LAUNCHER;
 
-/** A fresh folder `variable` points at until the scope ends. */
+/** A fresh folder `variable` points at until the scope ends, by the kernel's spelling of its path. */
 export interface FolderScope extends Disposable {
   readonly path: string;
 }
@@ -67,13 +67,16 @@ export function launcherFoldersBack(): void {
 /** `variable` pointed at a fresh folder under the run's temp directory until the scope ends, then the launcher's value back and the folder removed. */
 export function folderScope(variable: FolderVariable, prefix: string): FolderScope {
   const scratch = mkdtempDisposableSync(join(LAUNCHER.TMPDIR, prefix));
-  process.env[variable] = scratch.path;
+  // The kernel's spelling, since the launcher's TMPDIR may sit behind a link and the code under test resolves what
+  // it is handed: a consumer compares those resolved paths against this one.
+  const path = realpathSync.native(scratch.path);
+  process.env[variable] = path;
 
   return {
-    path: scratch.path,
+    path,
     [Symbol.dispose]: () => {
       // A scope whose test timed out disposes late, beside the next test's live scope; only the live one puts the launcher's value back.
-      if (process.env[variable] === scratch.path) assign(variable, LAUNCHER[variable]);
+      if (process.env[variable] === path) assign(variable, LAUNCHER[variable]);
 
       scratch[Symbol.dispose]();
     },
