@@ -4,7 +4,6 @@
 
 import { expect, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
-import { Result } from "effect";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -1549,13 +1548,19 @@ test("judgedRecord reads the record as present says and leaves the holder as str
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { kind: "row" }, tail: true } },
   };
   const rule = { at: "record", present: "defined", strip: "none" } as const;
-  const standing = judgedRecord(holder, at, { ...rule, held: (record) => Result.succeed(record) });
+  const standing = judgedRecord(holder, at, {
+    ...rule,
+    held: (record) => ({ kind: "record", record }),
+  });
   expect(standing).toEqual({ kind: "standing", holder, record: { kind: "row" } });
   expect(standing.holder).toBe(holder);
 
   const given = judgedRecord(holder, at, {
     ...rule,
-    held: (record, keys) => Result.fail(`${JSON.stringify(record)} at ${fieldPath(...keys)}`),
+    held: (record, keys) => ({
+      kind: "fault",
+      fault: `${JSON.stringify(record)} at ${fieldPath(...keys)}`,
+    }),
   });
   expect(given).toEqual({
     kind: "refused",
@@ -1567,7 +1572,7 @@ test("judgedRecord reads the record as present says and leaves the holder as str
   const stripped = judgedRecord(holder, at, {
     ...rule,
     strip: "key",
-    held: () => Result.fail("off shape"),
+    held: () => ({ kind: "fault", fault: "off shape" }),
   });
   expect(stripped.holder).toEqual({
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { tail: true } },
@@ -1578,8 +1583,11 @@ test("judgedRecord reads the record as present says and leaves the holder as str
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { kind: "row" } } },
   };
   expect(
-    judgedRecord(recordOnly, at, { ...rule, strip: "key", held: () => Result.fail("off shape") })
-      .holder,
+    judgedRecord(recordOnly, at, {
+      ...rule,
+      strip: "key",
+      held: () => ({ kind: "fault", fault: "off shape" }),
+    }).holder,
   ).toEqual({
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} },
   });
@@ -1588,25 +1596,35 @@ test("judgedRecord reads the record as present says and leaves the holder as str
   const keyAlone = {
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: undefined } },
   } as unknown as Extensible;
-  expect(judgedRecord(keyAlone, at, { ...rule, held: () => Result.fail("off shape") }).kind).toBe(
-    "absent",
-  );
-  const own: RecordKeyRule = { ...rule, present: "own", held: () => Result.fail("off shape") };
+  expect(
+    judgedRecord(keyAlone, at, { ...rule, held: () => ({ kind: "fault", fault: "off shape" }) })
+      .kind,
+  ).toBe("absent");
+  const own: RecordKeyRule = {
+    ...rule,
+    present: "own",
+    held: () => ({ kind: "fault", fault: "off shape" }),
+  };
   expect(judgedRecord(keyAlone, at, own).kind).toBe("refused");
   const bare: Extensible = { extensions: {} };
   expect(judgedRecord(bare, at, own)).toEqual({ kind: "absent", holder: bare });
 
   const out: UnsupportedField[] = [];
-  expect(heldRecord(out, bare, at, { ...rule, held: () => Result.fail("off shape") }).kind).toBe(
-    "absent",
-  );
+  expect(
+    heldRecord(out, bare, at, { ...rule, held: () => ({ kind: "fault", fault: "off shape" }) })
+      .kind,
+  ).toBe("absent");
   expect(out).toEqual([]);
-  expect(heldRecord(out, holder, at, { ...rule, held: () => Result.fail("off shape") }).kind).toBe(
-    "refused",
-  );
+  expect(
+    heldRecord(out, holder, at, { ...rule, held: () => ({ kind: "fault", fault: "off shape" }) })
+      .kind,
+  ).toBe("refused");
   expect(out).toEqual([{ path: fieldPath(...at, ...RECORD_KEYS), why: "off shape" }]);
   expect(
-    heldRecord(out, holder, at, { ...rule, held: (record) => Result.succeed(record) }),
+    heldRecord(out, holder, at, {
+      ...rule,
+      held: (record) => ({ kind: "record", record }),
+    }),
   ).toEqual({
     kind: "standing",
     holder,
@@ -1639,8 +1657,8 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
     at: "namespace",
     held: (payload) =>
       (payload as { items?: unknown[] }).items?.length === 0
-        ? Result.fail("no item")
-        : Result.succeed(payload),
+        ? { kind: "fault", fault: "no item" }
+        : { kind: "record", record: payload },
   };
   const alone: Extensible = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { items: [] } } };
   const refused = judgedRecord(alone, at, rule);
@@ -1669,7 +1687,9 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
   const undefinedRule: NamespaceRecordRule = {
     at: "namespace",
     held: (payload) =>
-      payload === undefined ? Result.fail("no payload") : Result.succeed(payload),
+      payload === undefined
+        ? { kind: "fault", fault: "no payload" }
+        : { kind: "record", record: payload },
   };
   expect(judgedRecord(ownUndefined, at, undefinedRule)).toStrictEqual({
     kind: "refused",
@@ -1695,7 +1715,7 @@ test("judgedRecord under the namespace rule reads the payload by the key's exist
       at: "record",
       present: "defined",
       strip: "key",
-      held: () => Result.fail("no item"),
+      held: () => ({ kind: "fault", fault: "no item" }),
     }).holder,
   ).toEqual({ extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } });
 });
@@ -1746,13 +1766,17 @@ test("withoutRecord refuses the payload whole at the holder's namespace, taking 
 test("a namespace rule carries no strip, and a refused holder keeps its type under the record key rule with strip none, promises no record under strip key, and no payload under the namespace rule", () => {
   const at: FieldKey[] = ["trajectories", 0, "steps", 0];
   const typed = { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { items: [1] } } } };
-  const withStrip = { at: "namespace", strip: "none", held: () => Result.fail("refused") } as const;
+  const withStrip = {
+    at: "namespace",
+    strip: "none",
+    held: () => ({ kind: "fault" as const, fault: "refused" }),
+  } as const;
   // @ts-expect-error a namespace rule with a strip is no RetainedRule, so Left never reads it as the holder as given
   expect(judgedRecord(typed, at, withStrip).kind).toBe("refused");
 
   const namespaced = judgedRecord(typed, at, {
     at: "namespace",
-    held: () => Result.fail("refused"),
+    held: () => ({ kind: "fault", fault: "refused" }),
   });
   if (namespaced.kind !== "refused") throw new Error("the namespace rule refused");
   // @ts-expect-error the holder a namespace rule leaves promises no payload
@@ -1762,7 +1786,7 @@ test("a namespace rule carries no strip, and a refused holder keeps its type und
     at: "record",
     present: "own",
     strip: "none",
-    held: () => Result.fail("refused"),
+    held: () => ({ kind: "fault", fault: "refused" }),
   });
   if (kept.kind !== "refused") throw new Error("the record key rule refused");
   expect(kept.holder.extensions[VERBATIM_EXTENSION_NAMESPACE].record.items).toEqual([1]);
@@ -1771,7 +1795,7 @@ test("a namespace rule carries no strip, and a refused holder keeps its type und
     at: "record",
     present: "own",
     strip: "key",
-    held: () => Result.fail("refused"),
+    held: () => ({ kind: "fault", fault: "refused" }),
   });
   if (stripped.kind !== "refused") throw new Error("the record key rule refused");
   // @ts-expect-error the holder strip key leaves promises no record under the namespace, which the strip took

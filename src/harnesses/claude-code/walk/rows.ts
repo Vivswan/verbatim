@@ -3,7 +3,6 @@
 // tail's place among the rows before, and the plan of a response's result rows. Nothing is named under a record
 // refused whole.
 
-import { Result } from "effect";
 import { takeWhile } from "es-toolkit";
 import type {
   Action,
@@ -149,7 +148,9 @@ export function retained(
         recordRefusal(recordFault(kind, record, agentId), recordKeys(at), faults) ??
         also?.(record as RowRecord);
 
-      return fault === undefined ? Result.succeed(record as RowRecord) : Result.fail(fault);
+      return fault === undefined
+        ? { kind: "record", record: record as RowRecord }
+        : { kind: "fault", fault };
     },
   });
 
@@ -207,7 +208,9 @@ export function retainedOfTrajectory(
         walk.verdicts.get(fieldPath(...recordKeys(at))) ??
         recordRefusal(trajectoryRecordFault(record, sidechain), recordKeys(at), walk.faults);
 
-      return fault === undefined ? Result.succeed(record as TrajectoryRecord) : Result.fail(fault);
+      return fault === undefined
+        ? { kind: "record", record: record as TrajectoryRecord }
+        : { kind: "fault", fault };
     },
   });
 

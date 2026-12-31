@@ -55,6 +55,7 @@ import {
   allRefused,
   DERIVED_HEADER,
   foldEmptied,
+  type HeldRecord,
   heldRecord,
   type KnownRecordRule,
   knownRecord,
@@ -75,6 +76,7 @@ import {
   type WalkResult,
   withoutFolded,
 } from "../../contract/walk/walk.ts";
+
 import { enumNameOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ConversationHeader,
@@ -501,7 +503,13 @@ function recordFaults(
   names: StepNames,
 ): { step: RecordedStep; faults: Out } {
   const faults: Out = [];
-  const held = (record: unknown) => checkedStep(record, names);
+  const held = (record: unknown): HeldRecord<StoredStep> => {
+    const checked = checkedStep(record, names);
+
+    return Result.isSuccess(checked)
+      ? { kind: "record", record: checked.success }
+      : { kind: "fault", fault: checked.failure };
+  };
   const own = heldRecord(faults, step, at, { ...RECORD_RULE, held });
   const actions = (own.holder.actions ?? []).map((action, index) =>
     heldRecord(faults, action, [...at, "actions", index], { ...RECORD_RULE, held }),

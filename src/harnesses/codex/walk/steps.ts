@@ -3,7 +3,6 @@
 // `checkStep` and the source and base-part rules that read a step back; the agent, the kept rollout, the ids, the
 // header, and the admission that ties the passes together stay in walk.ts.
 
-import { Result } from "effect";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
   Action,
@@ -177,8 +176,8 @@ function holdRecord<T extends NamespaceOwner>(
       const fault = recordFault(kind, record) ?? fits(record);
 
       return fault === undefined
-        ? Result.succeed(record)
-        : Result.fail(`${RECORD_FAULT} (${fault})`);
+        ? { kind: "record", record }
+        : { kind: "fault", fault: `${RECORD_FAULT} (${fault})` };
     },
   });
   if (judged.kind !== "refused") return holder;
@@ -253,13 +252,13 @@ function heldStepRecord(out: Out, given: Step, at: readonly FieldKey[]): Step {
     ...NAMESPACE_RECORD,
     held: (record) => {
       const shape = recordFault("step", record);
-      if (shape !== undefined) return Result.fail(`${RECORD_FAULT} (${shape})`);
+      if (shape !== undefined) return { kind: "fault", fault: `${RECORD_FAULT} (${shape})` };
 
       const held = record as StepExtension | CompactionExtension;
       const fault =
         recordKindFault(given, held) ?? (unstampedLine(held) ? RECORD_LINE_UNSTAMPED : undefined);
 
-      return fault === undefined ? Result.succeed(held) : Result.fail(fault);
+      return fault === undefined ? { kind: "record", record: held } : { kind: "fault", fault };
     },
   });
 
