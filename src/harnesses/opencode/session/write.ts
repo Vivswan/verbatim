@@ -62,6 +62,7 @@ import {
   compactionOutcome,
   HARNESS_NAME,
   INLINE_PART,
+  isSwitchRowType,
   MESSAGE_ID_PREFIX,
   MESSAGES_USAGE,
   type MessageRow,
@@ -1016,9 +1017,9 @@ function idleRows(
 ): MessageRow[] {
   const rows: MessageRow[] = [];
   for (const entry of records) {
-    // A model-switched row names its kind on the record; an idle row is the list's own kind.
+    // A switch row names its kind on the record; an idle row is the list's own kind.
     const { type, ...record } = (entry ?? {}) as JsonObject;
-    const kind = type === "model-switched" ? type : "idle";
+    const kind = isSwitchRowType(type) ? type : "idle";
     rows.push(messageRow(record, sessionId, kind, rowFields(record), idleTimes(record), sequence));
   }
 

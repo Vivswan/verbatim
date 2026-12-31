@@ -78,12 +78,12 @@ const OWNED: readonly Owned[] = [
   { label: "a response row's finish", keys: stepKeys(RESPONSE, "finish"), plant: "length" },
   { label: "a response row's agent", keys: stepKeys(RESPONSE, "agent"), plant: "other" },
   { label: "a response row's part count", keys: stepKeys(RESPONSE, "parts"), plant: 9 },
-  // The order is a floor: a sequence behind the idle row before it (28) comes back right after that row.
+  // The order is a floor: a sequence behind the switch row before it (30) comes back right after that row.
   {
     label: "a prompt row's sequence behind the row before it",
     keys: stepKeys(SECOND_PROMPT, "seq"),
     plant: 1,
-    back: 29,
+    back: 31,
   },
   { label: "a compaction row's reason", keys: stepKeys(COMPLETED, "reason"), plant: "manual" },
   {

@@ -36,6 +36,7 @@ import {
   type EventSequenceRow,
   HARNESS_NAME,
   INLINE_PART,
+  isSwitchRowType,
   MEDIA_PREFIX,
   MEDIA_REF,
   MESSAGES_USAGE,
@@ -401,14 +402,16 @@ function messagesUsage(rows: readonly MessageRow[]): JsonObject {
   return total;
 }
 
-// A turn row's record: the row's identity and data; a model-switched row carries its type, since an idle row is
-// the kind the list is named for. A switch within one provider and model (switchesWithinModel, the walk's rule
-// too) is refused as the kinds not read are: 2.7.0 replays it as a system message with an effort part this plug-in does not derive,
-// where a switch of provider or model replays as nothing.
+// A turn row's record: the row's identity and data; a switch row carries its type, since an idle row is the kind
+// the list is named for. A switch within one provider and model (switchesWithinModel, the walk's rule too) is
+// refused as the kinds not read are: 2.7.0 replays it as a system message with an effort part this plug-in does
+// not derive, where a switch of provider or model, or of agent, replays as nothing.
 function turnRowRecord(row: MessageRow): JsonObject {
   const data = JSON.parse(row.data) as JsonObject;
-  if (row.type !== "model-switched") return { ...rowIdentity(row), ...data };
-  if (switchesWithinModel(data)) throw new Error(`message ${row.id} ${WITHIN_MODEL_SWITCH}`);
+  if (!isSwitchRowType(row.type)) return { ...rowIdentity(row), ...data };
+  if (row.type === "model-switched" && switchesWithinModel(data)) {
+    throw new Error(`message ${row.id} ${WITHIN_MODEL_SWITCH}`);
+  }
 
   return { ...rowIdentity(row), type: row.type, ...data };
 }
@@ -436,7 +439,7 @@ function stepsOf(
       steps.push(assistantStep(row, store.parts(row.id)));
     } else if (row.type === "compaction") {
       steps.push(compactionStep(row));
-    } else if (row.type === "idle" || row.type === "model-switched") {
+    } else if (row.type === "idle" || isSwitchRowType(row.type)) {
       const last = steps.pop();
       if (last === undefined) {
         leadingIdle.push(turnRowRecord(row));

@@ -42,6 +42,7 @@ import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
   A1,
+  agentSwitchedRow,
   buildStore,
   callRow,
   dataOf,
@@ -73,6 +74,7 @@ const U3 = "msg_example0000000000000000u3";
 // What git runs with in the project id cases, and the id an origin at example.com/octocat/Example resolves to.
 const PATH = process.env.PATH ?? "";
 const REMOTE_ID = createHash("sha1").update("git-remote:example.com/octocat/Example").digest("hex");
+const ROOT = "ses_example000000000000000000root";
 
 test("to(from(s)) writes the fixture rows back byte for byte", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-"));
@@ -1198,4 +1200,60 @@ test("a document whose id is no ses_ one writes under the same session id in two
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// A turn row as the reader keeps it: the row's identity and data, its kind on it.
+function turnRow(row: Record<string, unknown>): JsonObject {
+  const { session_id: _session, data, ...identity } = row;
+
+  return { ...identity, ...(data as JsonObject) } as JsonObject;
+}
+
+// 2.7.0 stores an agent-switched row when a session is resumed under another agent (`--agent`), before the turn's
+// prompt, naming the agent the session row's column had where it had one; the fixture holds one with it. A switch
+// off an empty column names none: the fixture's own switch so, and a switch before the first prompt (the column
+// filled for the fixture's to name), each rewrite byte for byte and read where they sit, on the step before the
+// prompt or on the header where no step precedes it.
+test("an agent-switched row off an empty column rewrites as read, on the step before its prompt and leading the session", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-agent-switched-"));
+  const rows = fixture<RowsFixture>("session.json");
+  const g1 = "msg_example0000000000000000g1";
+  const onStep = await rewritten(
+    withRows((row) => (row.id === g1 ? { ...row, data: omit(dataOf(row), ["previous"]) } : row)),
+    join(root.path, "on-step"),
+  );
+  expectSameRows(onStep.source, onStep.target);
+  const stepped = await readStore(join(root.path, "on-step", "source"));
+  const steps = stepped.trajectory.trajectories[0]?.steps ?? [];
+  const secondPrompt = steps.findIndex((step, index) => step.source === "user" && index > 0);
+  expect(verbatimExtension("step", steps[secondPrompt - 1] ?? {})?.record.idle).toEqual([
+    expect.objectContaining({ id: "msg_example0000000000000000i1", outcome: "succeeded" }),
+    {
+      id: g1,
+      seq: 30,
+      time_created: 1736935219900,
+      time_updated: 1736935219900,
+      type: "agent-switched",
+      time: { created: 1736935219900 },
+      agent: "build",
+    },
+  ]);
+
+  const leading = agentSwitchedRow(ROOT, 4);
+  const led = await rewritten(
+    {
+      ...rows,
+      session_message: (rows.session_message ?? []).flatMap((row) =>
+        row.id === U1 ? [leading, row] : [row],
+      ),
+    },
+    join(root.path, "leading"),
+  );
+  expectSameRows(led.source, led.target);
+  const document = await readStore(join(root.path, "leading", "source"));
+  const header = verbatimExtension(
+    "trajectory",
+    document.trajectory.trajectories[0]?.trajectory ?? { agent: { name: "x" } },
+  )?.record as JsonObject | undefined;
+  expect(header?.leading_idle).toEqual([turnRow(leading)]);
 });

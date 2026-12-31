@@ -44,7 +44,7 @@
       "tokens_cache_write": 100,
       "revert": null,
       "permission": null,
-      "agent": null,
+      "agent": "build",
       "model": "{\"id\":\"example-model\",\"providerID\":\"anthropic\"}",
       "time_created": 1736935201000,
       "time_updated": 1736935230000,
@@ -129,7 +129,7 @@
           "streamed": 1736935202400,
           "completed": 1736935203000
         },
-        "agent": "build",
+        "agent": "plan",
         "model": {
           "id": "example-model",
           "providerID": "anthropic",
@@ -164,7 +164,7 @@
           "streamed": 1736935204400,
           "completed": 1736935205000
         },
-        "agent": "build",
+        "agent": "plan",
         "model": {
           "id": "example-model",
           "providerID": "anthropic",
@@ -199,7 +199,7 @@
           "streamed": 1736935206400,
           "completed": 1736935207000
         },
-        "agent": "build",
+        "agent": "plan",
         "model": {
           "id": "example-model",
           "providerID": "anthropic",
@@ -232,6 +232,21 @@
           "created": 1736935207100
         },
         "outcome": "succeeded"
+      }
+    },
+    {
+      "id": "msg_example0000000000000000g1",
+      "session_id": "ses_example000000000000000000root",
+      "type": "agent-switched",
+      "seq": 30,
+      "time_created": 1736935219900,
+      "time_updated": 1736935219900,
+      "data": {
+        "time": {
+          "created": 1736935219900
+        },
+        "agent": "build",
+        "previous": "plan"
       }
     },
     {

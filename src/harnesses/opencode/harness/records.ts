@@ -5,6 +5,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { FinishReason } from "@opencode/schema/llm";
+import { Schema } from "effect";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { markedContent, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
@@ -118,6 +119,9 @@ export const UNFINISHED_STATES = ["streaming", "running"] as const;
 
 /** The states a compaction row holds (2.7.0): running with the summary so far, completed, or failed with its error. */
 export const COMPACTION_STATES = ["running", "completed", "failed"] as const;
+
+/** The turn rows that carry their kind on the record, where an idle row is the list's own kind: the rows 2.7.0 stores on a resume under another model or another agent. */
+export const SWITCH_ROW_TYPES = ["model-switched", "agent-switched"] as const;
 
 /** Why an errored flag without an error has no row. */
 export const FLAG_WITHOUT_ERROR =
@@ -350,14 +354,20 @@ export interface SessionRow {
   readonly doorbell: number;
 }
 
+/** A switch row's kind, which its record carries as `type`. */
+export type SwitchRowType = (typeof SWITCH_ROW_TYPES)[number];
+
+/** Whether a stored row type is a switch row's. */
+export const isSwitchRowType: (type: unknown) => type is SwitchRowType = Schema.is(
+  Schema.Literals(SWITCH_ROW_TYPES),
+);
+
 /**
  * The message kinds a session holds that the reader maps: `idle` closes each turn, `compaction` records a summary
- * or its failure, and `model-switched` marks a resume on another model (2.7.0 stores one, its data the time, the
- * model moved to, the one before where the session had one, and the metadata any message may carry, and replays
- * a switch to another model as nothing, a switch of variant alone as an effort note); the reader keeps the last
- * two kinds as turn rows on the step before them, a variant switch refused as the kinds not read are.
+ * or its failure, and a switch row marks a resume under another model or another agent; the reader keeps the idle
+ * and switch rows as turn rows on the step before them, a switch within one model refused as the kinds not read are.
  */
-export type MessageType = "user" | "assistant" | "compaction" | "idle" | "model-switched";
+export type MessageType = "user" | "assistant" | "compaction" | "idle" | SwitchRowType;
 
 /** A `session_message` row; `seq` orders messages and parts together from the session's event sequence. */
 export interface MessageRow {

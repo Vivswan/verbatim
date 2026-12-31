@@ -339,3 +339,18 @@ export function switchedRow(sessionId: string, seq: number): Record<string, unkn
     },
   };
 }
+
+/** The agent-switched row 2.7.0 stores on a resume under another agent off an empty agent column, hand authored to its measured shape: the time and the agent moved to; the fixture holds the shape naming the previous agent. */
+export function agentSwitchedRow(sessionId: string, seq: number): Record<string, unknown> {
+  const created = 1736935200000 + seq * 1000;
+
+  return {
+    id: `msg_example00000000000000g${String(seq).padStart(3, "0")}`,
+    session_id: sessionId,
+    type: "agent-switched",
+    seq,
+    time_created: created,
+    time_updated: created,
+    data: { time: { created }, agent: "plan" },
+  };
+}

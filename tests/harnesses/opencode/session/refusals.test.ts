@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempDisposableSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { omit } from "es-toolkit";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -1018,4 +1019,47 @@ test("a completed response whose only call is refused keeps its stop reason and 
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// A turn row is held to the schema the reader wrote it by, as every retained record is: an agent-switched entry
+// without its agent is no row 2.7.0 decodes (session-message.ts AgentSelected), so the record goes whole, the map
+// with it, and the step writes as one from elsewhere once it is dropped.
+test("an agent-switched entry without its agent takes the record whole, and the step writes once it is dropped", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-agent-switched-record-"));
+  const document = await fixtureDocument();
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const holder = steps.findIndex((step) =>
+    ((verbatimExtension("step", step)?.record.idle as JsonObject[] | undefined) ?? []).some(
+      (row) => row.type === "agent-switched",
+    ),
+  );
+  expect(holder).toBeGreaterThan(-1);
+  const agentless = editStep(
+    document,
+    (step) => step === steps[holder],
+    (step) => {
+      const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+      const record = (payload.record ?? {}) as JsonObject;
+      const idle = (record.idle as JsonObject[]).map((row) =>
+        row.type === "agent-switched" ? omit(row, ["agent"]) : row,
+      );
+
+      return {
+        ...step,
+        extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...payload, record: { ...record, idle } } },
+      };
+    },
+  );
+  const named = refusedPaths(await refusalOf(agentless, join(root.path, "refused")));
+  expect(named).toEqual([`steps[${holder}].extensions`]);
+  const reduced = { ...agentless, trajectory: withoutFields(agentless.trajectory, named) };
+  const less = join(root.path, "less");
+  const files = await write(reduced, PROFILE, {
+    home: less,
+    osHome: less,
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  });
+  const kinds = tableRows(files.paths[0] ?? "", "session_message", "seq").map((row) => row.type);
+  expect(kinds.filter((kind) => kind === "agent-switched")).toEqual([]);
 });

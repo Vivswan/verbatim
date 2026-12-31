@@ -53,9 +53,10 @@ test("every row kind of the probe session comes back blanked, with the schema be
       sandboxes: "[]",
     });
     expect(found["message.user"]).toEqual({ time: null, text: null, files: null });
+    // The first response's row is the exemplar: the fixture's first turn ran under plan, before its switch to build.
     expect(found["message.assistant"]).toMatchObject({
       time: null,
-      agent: "build",
+      agent: "plan",
       model: null,
       finish: "tool-calls",
     });

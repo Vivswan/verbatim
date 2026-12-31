@@ -1,6 +1,6 @@
 // Each OpenCode row kind to its ATIF shape: a user message with an attachment, an assistant message with text
-// and tool parts, a failed tool, an edit's patch, a compaction, the idle rows, a child session, and the token
-// sums made inclusive. A field dropped or moved here would be lost silently by `from` and never put back by `to`.
+// and tool parts, a failed tool, an edit's patch, a compaction, the idle rows and the agent switch among them, a
+// child session, and the token sums made inclusive. A field dropped or moved here would be lost silently by `from` and never put back by `to`.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
@@ -89,7 +89,9 @@ test("the document validates and carries the root and the child as sibling traje
   }
 });
 
-test("messages become steps in sequence order with the idle rows on the step before them", async () => {
+// 2.7.0 stores an agent-switched row on a resume under another agent (`--agent`), before the turn's prompt, and
+// replays it to the model as nothing: it is a turn row like the idle row, kept whole with its kind.
+test("messages become steps in sequence order with the idle rows and an agent switch on the step before them", async () => {
   const { document, home } = await readFixture();
   try {
     const kinds = steps(document, ROOT).map(
@@ -109,13 +111,35 @@ test("messages become steps in sequence order with the idle rows on the step bef
     ]);
     const idles = steps(document, ROOT).map((step) => record(step).idle);
     expect(idles.map((idle) => (Array.isArray(idle) ? idle.length : 0))).toEqual([
-      0, 0, 0, 1, 0, 1, 0, 0, 0, 1,
+      0, 0, 0, 2, 0, 1, 0, 0, 0, 1,
     ]);
     expect((idles[3] as Record<string, unknown>[])[0]).toMatchObject({
       id: "msg_example0000000000000000i1",
       seq: 28,
       outcome: "succeeded",
     });
+    expect((idles[3] as Record<string, unknown>[])[1]).toEqual({
+      id: "msg_example0000000000000000g1",
+      seq: 30,
+      time_created: 1736935219900,
+      time_updated: 1736935219900,
+      type: "agent-switched",
+      time: { created: 1736935219900 },
+      agent: "build",
+      previous: "plan",
+    });
+    expect(steps(document, ROOT).map((step) => step.agent_name)).toEqual([
+      undefined,
+      "plan",
+      "plan",
+      "plan",
+      undefined,
+      "build",
+      undefined,
+      undefined,
+      undefined,
+      "build",
+    ]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -125,7 +149,7 @@ test("an assistant message keeps its text, its tool calls as actions, and inclus
   const { document, home } = await readFixture();
   try {
     const first = steps(document, ROOT)[1];
-    expect(first?.agent_name).toBe("build");
+    expect(first?.agent_name).toBe("plan");
     expect(first?.stop_reason).toBe("tools");
     expect(first?.model).toEqual({ name: "example-model", provider: "anthropic" });
     expect(first?.metrics).toEqual({
